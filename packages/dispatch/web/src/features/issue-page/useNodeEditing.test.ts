@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { artifact } from "./decisions-filter/decisions-fixtures";
 import type { DocumentAdmissions } from "./document-admission";
@@ -11,7 +11,7 @@ import { nodeEditable } from "./useNodeEditing";
 // block of one of the issue's documents (`documentOfNode`), on an issue that is open, unless that
 // document's room admitted the page read-only.
 
-const ARTIFACTS: ReadonlyMap<string, Artifact> = new Map(
+const ARTIFACTS: ReadonlyMap<string, ArtifactV2> = new Map(
   ["spec", "verification", "decisions"].map((slug) => [
     slug,
     artifact(`artifact-${slug}`, slug, slug === "spec"),

@@ -1203,7 +1203,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(entries.at(-1)?.id, `the foot's reply ${at} is not drawn at the record's foot`).toBe(
         atFoot.id
       );
-      const stored = (await getMessage(key, first)).replies ?? [];
+      const stored = (await getMessage(first)).replies ?? [];
       expect(
         stored.find((one) => one.id === underEntry.id)?.in_reply_to,
         "the reply control's reply is stored answering another entry"
@@ -1320,7 +1320,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
     await body.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
-      .poll(async () => (await getAsk(ask)).ask.state, {
+      .poll(async () => (await getAsk(ask)).state, {
         message: "the answer did not settle the ask",
       })
       .not.toBe("open");
@@ -1445,10 +1445,10 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         endsWith(threadsPath(key, id))
       );
       await expect(openedRecord(page)).toHaveAttribute("data-thread-record", id);
-      const stored = await getMessage(key, id);
-      expect(stored.message.target, "the stored message names another target").toBe(party.target);
+      const stored = await getMessage(id);
+      expect(stored.target, "the stored message names another target").toBe(party.target);
       expect(
-        stored.message.deliveries?.find((attempt) => attempt.attempt === 1)?.delivery,
+        stored.deliveries?.find((attempt) => attempt.attempt === 1)?.delivery,
         "the stored message carries another delivery"
       ).toBe(delivery);
 
@@ -2475,7 +2475,7 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       "A reply from Threads in the open ask.",
       `/api/v1/issues/${key}/comments`
     );
-    const askReply = (await getComment(inAsk.id)).comment;
+    const askReply = await getComment(inAsk.id);
     expect(askReply.ask_id, "the reply in the open ask is stored on another ask").toBe(
       seed.asks.open
     );

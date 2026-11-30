@@ -1,6 +1,7 @@
 import { type Mock, spyOn } from "bun:test";
 
 import { api } from "../../api/client";
+import { marksOf } from "../agents/marks-fixture";
 
 /** Pinned's reads of the issue's questions, comments and messages (`emptyDetailsReads`), which a
  *  case asserts on or answers with the items its pins name. */
@@ -32,13 +33,18 @@ export function emptyDetailsReads(): DetailsReads {
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({
+      items: [],
+      limit: 50,
+      offset: 0,
+      total: 0,
+    }),
     // Details' People rows count the issue's subscribed agents on every load (`details-more.tsx`).
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     // Details' history reads the issue's log while Details is open (`IssueHistory.tsx`), its step
     // records, each run an entry, and the list of its handoffs.
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   const pinReads: PinReads = {
@@ -46,9 +52,9 @@ export function emptyDetailsReads(): DetailsReads {
     comments: spyOn(api, "listComments").mockResolvedValue([]),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
   };
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-  });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue(
+    marksOf("issue", { "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 } })
+  );
   return {
     getMyState,
     pinReads,

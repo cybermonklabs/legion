@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import type { ArtifactV2, AskV2, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
@@ -80,7 +80,7 @@ export interface MarginSheetModel {
     /** The decisions beside the spec's blocks, in the spec's order; none beside any other
      *  document. */
     decisions: readonly DecisionMarginItem[];
-    historicalAsks: Ask[];
+    historicalAsks: AskV2[];
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
@@ -89,7 +89,7 @@ export interface MarginSheetModel {
     /** What the margin's compose kept for words of the open document (`AwayDraft.anchor`), which
      *  the margin draws while no compose is open there. */
     keptDrafts: readonly AwayDraft[];
-    needsYou: Ask[];
+    needsYou: AskV2[];
     onSelectCard: (id: string, blockID?: string) => void;
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
@@ -101,7 +101,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: Artifact | undefined;
+    visibleArtifact: ArtifactV2 | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;

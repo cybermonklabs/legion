@@ -61,7 +61,7 @@ export function ordinalEnding(place: number): string {
   }
 }
 
-/** The issue's documents, as `GET /api/v1/issues/{key}/artifacts` lists them, where a gate's
+/** The issue's documents, as `GET /api/v2/issues/{key}/artifacts` lists them, where a gate's
  *  document is found by its id; undefined while they are not read. */
 export type LegionDocuments = readonly { readonly id: string; readonly slug: string }[] | undefined;
 

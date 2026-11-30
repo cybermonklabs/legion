@@ -11,39 +11,59 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import {
+  ApiError,
+  api,
+  NetworkError,
+  REFERENCE_TARGETS_MAX,
+  type WholeList,
+} from "../../api/client";
 import type {
-  Artifact,
   ArtifactText,
-  AskRead,
   Comment,
   Decision,
   DecisionKeep,
   DisplayTree,
-  IssueAskRow,
-  IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  askRow,
+  askWithThread,
+  documentRow,
+  issueSummary,
+  questionsRead,
+} from "../refs/reference-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
+
+/** The decisions read `getIssueDecisions` answers: every decision, and the open questions. */
+type DecisionsRead = WholeList<"/api/v2/issues/{key}/decisions">;
 
 const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const questionId = "qqqqqqqq-qqqq-4qqq-8qqq-qqqqqqqqqqqq";
 
+/** The issue's `decisions.md`, whose text a Change's send reads. */
+const decisionsDocument = documentRow({
+  id: documentId,
+  issue_key: "CORE-1",
+  name: "decisions.md",
+  project: "",
+  slug: "decisions-md",
+});
+
 const artifacts = [
-  { id: "spec-id", issue_key: "CORE-1", kind: "doc", primary: true, project: "", slug: "spec" },
-  {
-    id: documentId,
+  documentRow({
+    id: "spec-id",
     issue_key: "CORE-1",
-    kind: "doc",
-    name: "decisions.md",
-    primary: false,
+    name: "spec.md",
+    primary: true,
     project: "",
-    slug: "decisions-md",
-  },
-] as unknown as Artifact[];
+    slug: "spec",
+  }),
+  decisionsDocument,
+];
 
 function decision(fields: Partial<Decision> & Pick<Decision, "block_id" | "heading" | "text">) {
   return {
@@ -67,7 +87,7 @@ function decision(fields: Partial<Decision> & Pick<Decision, "block_id" | "headi
   } as Decision;
 }
 
-function issueView(): IssueDecisions {
+function issueView(): DecisionsRead {
   const table = decision({
     block_id: "store",
     heading: "Store notices in a table",
@@ -115,15 +135,14 @@ function issueView(): IssueDecisions {
     text: "### Keep them in a file\n\nA file was simpler.",
   });
   return {
-    decisions: [table, named, file],
     document: "dispatch://CORE-1/artifact/decisions-md",
+    items: [table, named, file],
+    limit: 50,
+    offset: 0,
     open_questions: [
-      {
-        block_id: "q1",
-        id: questionId,
-        question: "Which index should the table carry?",
-      } as unknown as IssueAskRow,
+      askRow({ block_id: "q1", id: questionId, question: "Which index should the table carry?" }),
     ],
+    total: 3,
   };
 }
 
@@ -173,6 +192,7 @@ const DECISIONS_TEXT = [
 function spyDecisionsText() {
   return spyOn(api, "getArtifactText").mockImplementation(
     async (): Promise<ArtifactText> => ({
+      ...decisionsDocument,
       markdown: DECISIONS_TEXT,
       markdown_tree: displayTree(DECISIONS_TEXT),
       token: "token",
@@ -247,7 +267,7 @@ test("Keep records the decision and moves it from Waiting for your review to You
     await user.click(within(waiting).getByRole("button", { name: "Keep" }));
 
     await waitFor(() => expect(keep).toHaveBeenCalled());
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([documentId, "store", "sum-store"]);
+    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual(["CORE-1", "store", "sum-store"]);
     await waitFor(() =>
       expect(
         within(list("Waiting for your review")).queryByText("Store notices in a table")
@@ -265,7 +285,7 @@ test("Keep records the decision and moves it from Waiting for your review to You
 test("a read of the decisions asked before a Keep does not put the kept decision back as waiting", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const before = Promise.withResolvers<IssueDecisions>();
+  const before = Promise.withResolvers<DecisionsRead>();
   const read = spyOn(api, "getIssueDecisions")
     .mockResolvedValueOnce(issueView())
     .mockReturnValueOnce(before.promise);
@@ -295,7 +315,7 @@ test("a read of the decisions asked before a Keep does not put the kept decision
     const view = issueView();
     read.mockResolvedValueOnce({
       ...view,
-      decisions: (view.decisions ?? []).map((row) =>
+      items: view.items.map((row) =>
         row.block_id === kept.block_id ? { ...row, kept, waiting_review: false } : row
       ),
     });
@@ -367,8 +387,9 @@ test("Change opens the comment composer on decisions.md, quoting the decision's 
 test("an open question and the Change's name read their text's plain-text projection", async () => {
   const user = userEvent.setup();
   const question = "**Which** index does dispatch://CORE-2 need?";
-  const view: IssueDecisions = {
-    decisions: [
+  const view: DecisionsRead = {
+    document: "dispatch://CORE-1/artifact/decisions-md",
+    items: [
       decision({
         block_id: "only",
         heading: "Warm dispatch://CORE-2 first",
@@ -376,24 +397,17 @@ test("an open question and the Change's name read their text's plain-text projec
         waiting_review: true,
       }),
     ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
+    limit: 50,
+    offset: 0,
     open_questions: [
-      {
-        block_id: "q1",
-        id: questionId,
-        question,
-        question_tree: displayTree(question),
-      } as unknown as IssueAskRow,
+      askRow({ block_id: "q1", id: questionId, question, question_tree: displayTree(question) }),
     ],
+    total: 1,
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  }));
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+    issueSummary({ key, status: "in_progress", title: "Cut the release" })
+  );
   try {
     renderPanel();
     const open = await screen.findByRole("region", { name: "Open questions" });
@@ -419,8 +433,8 @@ test("an open question and the Change's name read their text's plain-text projec
 // reads as its target's name, as the same text reads in any other plain line. Drawn as the
 // characters it is, the link would hold `**Warm** dispatch://CORE-2 before the cut.`.
 test("a shaped block's link reads its first line as plain words, never by the block's id", async () => {
-  const view: IssueDecisions = {
-    decisions: [
+  const view: DecisionsRead = {
+    items: [
       decision({
         block_id: "only",
         heading: "Keep the notices queryable",
@@ -443,16 +457,15 @@ test("a shaped block's link reads its first line as plain words, never by the bl
       }),
     ],
     document: "dispatch://CORE-1/artifact/decisions-md",
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 1,
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  }));
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+    issueSummary({ key, status: "in_progress", title: "Cut the release" })
+  );
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -491,9 +504,9 @@ const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is ref
 
 /** A decision that waits for review whose ties name their statements by address alone, as the
  *  bare decisions read does today, so the words of each come from the names read alone. */
-function unnamedView(): IssueDecisions {
+function unnamedView(): DecisionsRead {
   return {
-    decisions: [
+    items: [
       decision({
         block_id: "store",
         heading: "Store notices in a table",
@@ -509,7 +522,10 @@ function unnamedView(): IssueDecisions {
       }),
     ],
     document: "dispatch://CORE-1/artifact/decisions-md",
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 1,
   };
 }
 
@@ -522,12 +538,13 @@ test("a refused read of the statements' names says so with a Retry, keeps every 
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(unnamedView());
   const names = spyOn(api, "getReferenceTargets")
     .mockRejectedValueOnce(REFUSED)
-    .mockImplementation(async (refs) => ({
-      targets: refs.flatMap((ref): ReferenceTarget[] => {
+    .mockImplementation(async (refs) => {
+      const items = refs.flatMap((ref): ReferenceTarget[] => {
         const named = SHAPED.find((one) => one.ref === ref);
         return named === undefined ? [] : [{ gone: false, kind: "block", name: named.name, ref }];
-      }),
-    }));
+      });
+      return { items, limit: REFERENCE_TARGETS_MAX, offset: 0, total: items.length };
+    });
   try {
     renderPanel();
     const alert = await screen.findByRole("alert");
@@ -565,7 +582,7 @@ test("a refused read of the statements' names says so with a Retry, keeps every 
 test("a Keep the reader stopped says it may have been made, not a message's words", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   const keep = spyOn(api, "keepDecision").mockRejectedValue(
-    new NetworkError("/api/v1/decisions/keep", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/decisions", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
@@ -590,7 +607,7 @@ test("a Keep the reader stopped says it may have been made, not a message's word
 test("a change the reader stopped says it may have been posted, not a message's words", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   const comment = spyOn(api, "createComment").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/comments", new TypeError("Failed to fetch"))
   );
   const text = spyDecisionsText();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -621,16 +638,19 @@ test("a change the reader stopped says it may have been posted, not a message's 
  *  Change beside the blocks of its text. */
 function waitingView(
   fields: Partial<Decision> & Pick<Decision, "heading" | "text">
-): IssueDecisions {
+): DecisionsRead {
   return {
-    decisions: [decision({ block_id: "only", waiting_review: true, ...fields })],
     document: "dispatch://CORE-1/artifact/decisions-md",
+    items: [decision({ block_id: "only", waiting_review: true, ...fields })],
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 1,
   };
 }
 
 /** The quote the Change composer offers for the one decision `view` holds. */
-async function quoteOf(view: IssueDecisions): Promise<string> {
+async function quoteOf(view: DecisionsRead): Promise<string> {
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   try {
@@ -682,13 +702,9 @@ test("a decision's references are read from its own markdown, not from the words
       text: `## Read the keys\n\nIt answers [the earlier ask](dispatch://CORE-1/ask/${askId}), and a \`CORE-9\`-style key names the issue it shaped.`,
     })
   );
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: "The ninth issue",
-  }));
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+    issueSummary({ key, project: "CORE", status: "in_progress", title: "The ninth issue" })
+  );
   const ask = spyOn(api, "getAsk").mockRejectedValue(new Error("the ask is not read here"));
   try {
     renderPanel();
@@ -742,8 +758,9 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
 // a `#id` in either names the question of that record's document, so the question's link and
 // the Keep's write read it as the question it names. Handed no record, both keep `#q2`.
 test("a #id in an open question and in a decision's heading names the question of its record", async () => {
-  const view: IssueDecisions = {
-    decisions: [
+  const view: DecisionsRead = {
+    document: "dispatch://CORE-1/artifact/decisions-md",
+    items: [
       decision({
         block_id: "only",
         heading: "Settle #q2 first",
@@ -751,10 +768,10 @@ test("a #id in an open question and in a decision's heading names the question o
         waiting_review: true,
       }),
     ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    open_questions: [
-      { block_id: "q1", id: questionId, question: "Decide #q2 now?" } as unknown as IssueAskRow,
-    ],
+    limit: 50,
+    offset: 0,
+    open_questions: [askRow({ block_id: "q1", id: questionId, question: "Decide #q2 now?" })],
+    total: 1,
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   for (const [kind, id, words] of [
@@ -798,32 +815,25 @@ test("a block of an answer with no reading cites its own markdown, not the decis
       text_tree: undefined,
     })
   );
-  const questions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
-    document: documentId,
-    questions: [{ ask: askId, block_id: "q2", reference: `dispatch://CORE-1/ask/${askId}` }],
-  });
+  const questions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
+    questionsRead(
+      [
+        askRow({
+          block_id: "q2",
+          id: askId,
+          question: "Which region?",
+          question_block_id: "q2",
+          ref: `dispatch://CORE-1/ask/${askId}`,
+        }),
+      ],
+      documentId
+    )
+  );
   // The link reads the ask it names, so the row answers that read rather than leaving it to
   // reach a network no test serves.
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: {
-      block_id: "q2",
-      id: askId,
-      issue_key: "CORE-1",
-      kind: "question",
-      options: [],
-      question: "Which region?",
-      state: "open",
-    } as unknown as IssueAskRow,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  } as unknown as AskRead);
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    askWithThread({ block_id: "q2", id: askId, question: "Which region?" })
+  );
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });

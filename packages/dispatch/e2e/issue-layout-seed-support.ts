@@ -120,7 +120,7 @@ export async function awaitSeededCheckStates(
   for (;;) {
     const read = await getIssueResults(issueKey);
     const seen = new Map(
-      (read.checks ?? []).map((check) => [check.block_id, checkStanding(check).state])
+      read.items.map((check) => [check.block_id, checkStanding(check).state])
     );
     if ([...wanted].every(([block, state]) => seen.get(block) === state)) return;
     if (Date.now() > deadline) {

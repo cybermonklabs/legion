@@ -13,10 +13,11 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow, Issue } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { installInboxApiMocks, issueAsk, mockAskReads, withSnooze } from "./inbox-fixture";
 import {
   address,
   headings,
@@ -199,8 +200,8 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
   let served: InboxRow[] = rows;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
-    served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
+    return markOf("ask", id, until === null ? {} : { snoozed_until: until });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -1029,7 +1030,7 @@ test("below 1280 px the line saying the open row left is a live region that is a
 test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for a later row to take the focus to", async () => {
   const user = userEvent.setup();
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
-  const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
+  const later = withSnooze(inboxIssue("ask-later", "CORE-2", "Which format?"), soon());
   const rows = [open, later];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);

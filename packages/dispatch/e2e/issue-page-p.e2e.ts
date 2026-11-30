@@ -87,7 +87,7 @@ import { asUser } from "./users";
  *  answers `AskRead`, whose `ask` carries `waiting_on_person`, resolved at read time: the stored
  *  row holds no such field (`packages/contracts/src/dispatch-api-asks.ts`). */
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
-  return (await getAsk(askId)).ask.waiting_on_person;
+  return (await getAsk(askId)).waiting_on_person;
 }
 
 /** The address a press of the count pushes: Dashboard's own (R5 of dispatch://INFRA-3940). */
@@ -656,7 +656,7 @@ test("the approval entries stay in the header and read the document each step ap
     // spec's own text. The version is the request's own: the document's approval names one only
     // once someone has reviewed it, and nobody has reviewed this spec.
     const awaiting = await getArtifact(root.primary_artifact_id ?? "");
-    const pinned = (await getAsk(awaiting.approval?.ask_id ?? "")).ask.approval?.version ?? 0;
+    const pinned = (await getAsk(awaiting.approval?.ask_id ?? "")).approval?.version ?? 0;
     expect(pinned, "the approval pins no version of the spec").toBeGreaterThan(0);
     expect(
       (await getArtifactVersion(root.primary_artifact_id ?? "", pinned)).markdown,

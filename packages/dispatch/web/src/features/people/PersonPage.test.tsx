@@ -4,8 +4,9 @@ import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
+import type { PersonNode, PersonNodes } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PERSON_PATH } from "../refs/routes";
 import { PersonPage } from "./PersonPage";
@@ -17,13 +18,7 @@ beforeAll(async () => {
 });
 
 /** The issue the node's line names, as its summary read answers it. */
-const named: IssueReferenceSummary = {
-  documents: [],
-  key: "CORE-9",
-  project: "CORE",
-  status: "in_progress",
-  title: "Warm the cache",
-};
+const named = issueSummary({ key: "CORE-9", status: "in_progress", title: "Warm the cache" });
 
 /** One comment alice wrote, as the person nodes read sends it: the first line of its text, which
  *  holds a mark and a reference, and no tree of that line. */
@@ -89,7 +84,8 @@ test("a role the line's issue records reads as that role, read by the issue its 
     total: 1,
   });
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [
+    issue_key: "CORE-1",
+    items: [
       {
         kind: "session",
         last_at: null,
@@ -105,10 +101,11 @@ test("a role the line's issue records reads as that role, read by the issue its 
         title: "A reviewer",
       },
     ],
-    issue_key: "CORE-1",
     legion_registry: "ok",
-    people: [],
-  } as never);
+    limit: 50,
+    offset: 0,
+    total: 1,
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], []);
   const view = render(

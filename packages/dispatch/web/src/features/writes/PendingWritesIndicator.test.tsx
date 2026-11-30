@@ -18,7 +18,7 @@ import {
   SEND_DEADLINE_MS,
   sameKeyRetryNote,
 } from "./keyed-write";
-import { PendingWritesIndicator } from "./PendingWritesIndicator";
+import { API_V1_ENDED_REASON, PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
@@ -838,7 +838,7 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
   }
 });
 
-const patch = { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" } as const;
+const patch = { body: { status: "done" }, method: "PATCH", path: "/api/v2/issues/CORE-1" } as const;
 
 // W37. A write waiting its turn behind another on its line was never sent: it reads "Waiting to
 // send", never "Saving" or "Sending", and offers Discard, which drops it with nothing sent.
@@ -898,7 +898,7 @@ test("an upload in progress reads Uploading… N% until an attempt fails", async
       bounds.sent?.({
         body: { name: "spec.md" },
         method: "POST",
-        path: "/api/v1/issues/CORE-1/artifacts",
+        path: "/api/v2/issues/CORE-1/artifacts",
       });
       if (attempts > 1) return Promise.withResolvers<never>().promise;
       bounds.progress?.(40, 100);
@@ -952,7 +952,7 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
             bounds.sent?.({
               body: { status: "done" },
               method: "PATCH",
-              path: "/api/v1/issues/CORE-1",
+              path: "/api/v2/issues/CORE-1",
             });
             return Promise.reject(refusal);
           },
@@ -1181,6 +1181,67 @@ test("a 500 refusal still reads Not saved with its reason, Retry and Discard", a
   }
 });
 
+// Decision 14. A write a build older than `/api/v2` kept in this tab goes to its own `/api/v1`
+// path once the page loads again; a deployment that has ended `/api/v1` answers it `410`, and
+// nothing can make that write now. The page says it was not saved, and why in words that tell the
+// reader to make the change again, and offers Discard alone: a Retry would meet the same answer.
+test("a kept /api/v1 write answered 410 reads Not saved, with Discard and no Retry", async () => {
+  const key = keyMinted(Date.now());
+  const entry = `dispatch.write:${key}`;
+  window.sessionStorage.setItem(
+    entry,
+    JSON.stringify({
+      carried: "PATCH",
+      detail: null,
+      key,
+      kind: "write",
+      label: "CORE-1 set to done",
+      login: "alice",
+      presentation: "indicator",
+      pressedAt: Date.now(),
+      request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+      sent: true,
+      state: { status: "sending" },
+      target: null,
+      version: 1,
+    })
+  );
+  const fetched = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json(
+      {
+        code: "API_V1_ENDED",
+        error: "/api/v1 ended at 2026-11-20T00:00:00Z; GET /api/v2 lists every route",
+        hint: "GET /api/v2",
+      },
+      { status: 410 }
+    )) as unknown as typeof fetch);
+  const user = userEvent.setup();
+  const { client, unmount } = mountIndicator();
+  try {
+    // The reload's resume puts the kept write on the page at once, so it goes inside `act`.
+    act(() => {
+      writesOf(client).resume("alice");
+    });
+    const indicator = await screen.findByTestId("pending-writes");
+    expect(
+      await within(indicator).findByText(`Not saved: CORE-1 set to done — ${API_V1_ENDED_REASON}`)
+    ).toBeTruthy();
+    expect(fetched.mock.calls.map(([input]) => String(input))).toEqual(["/api/v1/issues/CORE-1"]);
+    expect(within(indicator).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    // Nothing of it is kept for a reload to bring back.
+    expect(window.sessionStorage.getItem(entry)).toBeNull();
+
+    await user.click(within(indicator).getByRole("button", { name: "Discard" }));
+    await settle();
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    fetched.mockRestore();
+    window.sessionStorage.removeItem(entry);
+  }
+});
+
 /** Presses a write of `method` labelled `label` whose every attempt Dispatch answers `503`, waits
  *  it late and stops it; answers the indicator, which then shows it stopped, and its unmount. */
 async function stoppedIn(method: WriteMethod, label: string) {
@@ -1188,7 +1249,7 @@ async function stoppedIn(method: WriteMethod, label: string) {
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
   indicatorWrite(writesOf(client), label, method, (bounds) => {
-    bounds.sent?.({ method, path: "/api/v1/issues/CORE-1" });
+    bounds.sent?.({ method, path: "/api/v2/issues/CORE-1" });
     return Promise.reject(refusal);
   });
   await settle();
@@ -1199,15 +1260,15 @@ async function stoppedIn(method: WriteMethod, label: string) {
   return { indicator, unmount };
 }
 
-// A `PUT` or a `DELETE` sends no key (`goesUnderKey`), and the store knows that of each write
-// from its press (`Write.keyed`): a stopped one says its Retry sends the same change again, not
-// that it asks again under the same key.
-test("a stopped write that sends no key says its Retry sends the same change again", async () => {
+// A `PUT` or a `DELETE` goes under its key as a `POST` and a `PATCH` do (`send`), and the store
+// knows that of each write from its press (`Write.keyed`): a stopped one says its Retry asks
+// again under the same key, as every write's does.
+test("a stopped DELETE goes under its key too, so its Retry asks again under that key", async () => {
   const { indicator, unmount } = await stoppedIn("DELETE", "Source removed");
   try {
     expect(
       within(indicator).getByText(
-        "Not saved: Source removed — Dispatch has not confirmed it. A Retry sends the same change again, which is the same however often it is made."
+        `Not saved: Source removed — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
       )
     ).toBeTruthy();
   } finally {
@@ -1231,8 +1292,9 @@ test("a stopped write that goes under its key says its Retry asks again under th
 });
 
 // A write a reload interrupted too long ago comes back refused, for the reader to Retry: a `PUT`
-// kept from its press as one that sends no key (`KeptWrite.keyed`) says its Retry sends the same
-// change again, not that it asks again under the same key.
+// an older build kept from its press as one that sends no key (`KeptWrite.keyed`) is read as it
+// was kept, and says its Retry sends the same change again, not that it asks again under the same
+// key.
 test("a write a reload interrupted says what its Retry does by whether it sends a key", async () => {
   const key = "kept-pin";
   window.sessionStorage.setItem(

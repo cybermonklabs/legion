@@ -4,13 +4,14 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { type GraphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
-import type { GraphEdge, GraphReferences } from "../../api/types";
+import type { GraphEdge, GraphEdgeWithTrees } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import { issueSummary, referencesRead } from "./reference-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -48,16 +49,18 @@ function blockEdge(
 
 /** The panel over a client that already holds CORE-1's summary: an excerpt that is the head of
  *  a stored body is drawn by the renderer, which reads a reference in it as its target's name. */
-function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+function renderPanel(
+  read: { edges: GraphEdgeWithTrees[]; node: GraphNode },
+  reference = "dispatch://CORE-1"
+) {
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(read.node, read.edges)
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], {
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Fix the thing",
-  });
+  client.setQueryData(
+    ["issue-summary", "CORE-1"],
+    issueSummary({ key: "CORE-1", status: "in_progress", title: "Fix the thing" })
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -281,7 +284,7 @@ test("one source citing two blocks of the shown document is two rows, each linke
   ]);
 
   // The comment stops citing a: its row goes, and b's row keeps its link and its expanded excerpt.
-  getReferences.mockResolvedValue({ edges: [citing("b")], node });
+  getReferences.mockResolvedValue(referencesRead(node, [citing("b")]));
   await act(() => client.refetchQueries());
   expect(rows()).toEqual([["/issues/CORE-1/spec#b-b", "true"]]);
   expect(consoleError.mock.calls.some((call) => String(call[0]).includes("same key"))).toBeFalse();

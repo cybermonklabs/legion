@@ -5,20 +5,21 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  AskRead,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  MyReplyRow,
-} from "../../api/types";
+import { ApiError, api, type WholeList } from "../../api/client";
+import type { Agent, IssueReadV2, MyReplyRow } from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { partyLink } from "./ref-picker";
+import {
+  askWithThread,
+  documentRow,
+  issueSummary,
+  questionsRead,
+  referencesRead,
+} from "./reference-fixture";
 import { ReferenceHostIs } from "./reference-host";
 import { shortForm } from "./routes";
 import type { TextSource } from "./text-references";
@@ -35,13 +36,11 @@ beforeAll(async () => {
  * what is being read is how the rule draws a resolved reference - never whether it resolves.
  */
 
-const summary: IssueReferenceSummary = {
-  documents: [],
+const summary: IssueReadV2 = issueSummary({
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Fix the thing",
-};
+});
 
 /** A query client holding CORE-1's summary, so every reference below resolves at once. */
 function clientWithIssue(): QueryClient {
@@ -521,52 +520,24 @@ const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 const COMMENT: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
 
 /** An ask of CORE-1 whose question is `Ship it?`, as its own read answers it. */
-const shipIt = {
-  answers: [],
-  ask: {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
-    author: { id: "planner", kind: "session" },
-    block_id: "q2",
-    created_at: "2026-01-01T00:00:00Z",
-    edited_at: null,
-    id: ASK_ID,
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
-    question: "Ship it?",
-    state: "open",
-    urgency: "med",
-  },
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-} as AskRead;
+const shipIt = askWithThread({
+  block_id: "q2",
+  created_at: "2026-01-01T00:00:00Z",
+  id: ASK_ID,
+  question: "Ship it?",
+  question_block_id: "q2",
+  ref: ASK,
+});
 
 /** Answers the three reads the ask is reached through: its own, the graph read that resolves
  *  its id written short, and the question map of the comment above. */
 function answerTheAsk(): void {
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue(shipIt),
-    spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
-      node: graphNode({ id: ASK_ID, kind: "ask", ref: ASK }),
-    }),
-    spyOn(api, "getReferenceQuestions").mockResolvedValue({
-      document: "artifact-1",
-      questions: [{ ask: ASK_ID, block_id: "q2", reference: ASK }],
-    })
+    spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: ASK_ID, kind: "ask", ref: ASK }))
+    ),
+    spyOn(api, "getReferenceQuestions").mockResolvedValue(questionsRead([shipIt], "artifact-1"))
   );
 }
 
@@ -599,35 +570,40 @@ const STOPPED_ROLE = "legion-p-core-1-implementer";
 
 /** An issue's collaborators as Dispatch answers them: CORE-1's record its implementer, whose
  *  session has stopped, and any other issue's record no Legion role. */
-function collaboratorsOf(key: string): IssueCollaborators {
-  return {
-    agents:
-      key === "CORE-1"
-        ? [
-            {
-              kind: "session",
-              last_at: null,
-              legion: {
-                replaced_at: null,
-                replaced_by: null,
-                role: "implementer",
-                role_token: STOPPED_ROLE,
-                started_at: "2026-10-26T00:00:00Z",
-              },
-              reasons: [],
-              session_id: "old-implementer",
-              title: "Old implementer",
+function collaboratorsOf(key: string): WholeList<"/api/v2/issues/{key}/collaborators"> {
+  const items: WholeList<"/api/v2/issues/{key}/collaborators">["items"] =
+    key === "CORE-1"
+      ? [
+          {
+            kind: "session",
+            last_at: null,
+            legion: {
+              replaced_at: null,
+              replaced_by: null,
+              role: "implementer",
+              role_token: STOPPED_ROLE,
+              started_at: "2026-10-26T00:00:00Z",
             },
-          ]
-        : [],
+            reasons: [],
+            session_id: "old-implementer",
+            title: "Old implementer",
+          },
+        ]
+      : [];
+  return {
     issue_key: key,
+    items,
     legion_registry: "ok",
-    people: [],
+    limit: 50,
+    offset: 0,
+    total: items.length,
   };
 }
 
 /** Answers each issue's collaborators read with `answer`, and hands back the spy. */
-function answerCollaborators(answer: (key: string) => IssueCollaborators = collaboratorsOf) {
+function answerCollaborators(
+  answer: (key: string) => WholeList<"/api/v2/issues/{key}/collaborators"> = collaboratorsOf
+) {
   const read = spyOn(api, "getIssueCollaborators").mockImplementation(async (key) => answer(key));
   spies.push(read);
   return read;
@@ -753,10 +729,11 @@ test("a held role is linked with no read of the record's issue's collaborators",
 // keeps its link in the words its writer wrote, as it does while any read is out, rather than
 // reading as a target Dispatch answered does not exist.
 test("a role keeps its link in its words while Legion's record of the issue cannot be read", async () => {
-  const unavailable = (key: string): IssueCollaborators => ({
+  const unavailable = (key: string): WholeList<"/api/v2/issues/{key}/collaborators"> => ({
     ...collaboratorsOf(key),
-    agents: [],
+    items: [],
     legion_registry: "unavailable",
+    total: 0,
   });
   answerCollaborators(unavailable);
   const client = clientWithParties();
@@ -1115,20 +1092,21 @@ test("a party picked by a name holding formatting characters reads as its curren
 
 /** CORE-1's summary with its spec and a picture among its documents, so a link to either
  *  resolves at once. */
-const documented: IssueReferenceSummary = {
-  ...summary,
-  documents: [
-    { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    {
+const documented: IssueReadV2 = issueSummary({
+  artifacts: [
+    documentRow({ id: "spec", issue_key: "CORE-1", name: "Spec.md", primary: true, slug: "spec" }),
+    documentRow({
       id: "artifact-shot",
+      issue_key: "CORE-1",
       kind: "image",
-      latest_version: 1,
       name: "shot.png",
-      primary: false,
       slug: "shot-png",
-    },
+    }),
   ],
-};
+  key: "CORE-1",
+  status: "in_progress",
+  title: "Fix the thing",
+});
 
 /** The formatting inside `element`, each element as its tag and its words. Sorted, so two marks
  *  over the same words read the same whichever of them the painter draws outside the other. */

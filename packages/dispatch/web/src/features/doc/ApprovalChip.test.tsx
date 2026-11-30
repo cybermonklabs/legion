@@ -10,7 +10,7 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
+import type { ArtifactApprovalWithTrees, ArtifactReview, ArtifactV2 } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
@@ -24,25 +24,29 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function artifact(approval: ArtifactApproval | undefined): Artifact {
+function artifact(approval: ArtifactApprovalWithTrees | undefined): ArtifactV2 {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id: "artifact-1",
     issue_key: "CORE-1",
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name: "Design notes",
     primary: false,
     project: "CORE",
     ref_key: "CORE-1/design-notes",
     session_id: null,
     slug: "design-notes",
-    versions: [],
+    unsettled: null,
+    version_count: 0,
     ...(approval === undefined ? {} : { approval }),
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(target: ArtifactV2, variant?: "header" | "list", onReviewed?: () => void) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -74,7 +78,7 @@ test("renders nothing for a draft document in every variant", () => {
 });
 
 test("renders each approval state's label", () => {
-  const cases: Array<[ArtifactApproval, string]> = [
+  const cases: Array<[ArtifactApprovalWithTrees, string]> = [
     [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
     [{ latest_version: 3, state: "changes_requested", version: 2 }, "Changes requested"],
@@ -206,7 +210,7 @@ test("approving again after a stopped approval and a change request goes under i
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -281,7 +285,7 @@ test("a change request the reader stopped says it may have been made, not that i
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -646,7 +650,7 @@ test("a second approval takes the earlier form refusal away", async () => {
 
 /** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
  *  page draws them. */
-function renderChipInShell(target: Artifact) {
+function renderChipInShell(target: ArtifactV2) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -799,7 +803,7 @@ test("a review the server records tells the host, once, that the document was re
 });
 
 /** The address of `target`'s own page on its issue. */
-function pathOf(target: Artifact): string {
+function pathOf(target: ArtifactV2): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: target.slug });
 }
 
@@ -815,7 +819,7 @@ function GoBack(): ReactNode {
 
 /** The header of whichever of `documents` the route names: as on an issue's page, one header is
  *  drawn for one document after another as the route moves. */
-function HeaderOfRoute({ documents }: { readonly documents: readonly Artifact[] }): ReactNode {
+function HeaderOfRoute({ documents }: { readonly documents: readonly ArtifactV2[] }): ReactNode {
   const route = parseIssuePath(useLocation().pathname);
   const shown =
     route?.kind === "artifact" ? documents.find(({ slug }) => slug === route.slug) : undefined;
@@ -839,7 +843,7 @@ function HeaderOfRoute({ documents }: { readonly documents: readonly Artifact[] 
 test("a change request refused on one document posts none of its reason on the document the reader goes back to", async () => {
   const user = userEvent.setup();
   const designNotes = artifact({ latest_version: 3, state: "awaiting" });
-  const releaseNotes: Artifact = {
+  const releaseNotes: ArtifactV2 = {
     ...designNotes,
     id: "artifact-2",
     name: "Release notes",

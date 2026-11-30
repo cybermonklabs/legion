@@ -245,11 +245,11 @@ async function sentDelivery(body: string): Promise<{ attempt: number; id: string
     .poll(async () => {
       const frame = (await getSentMessages()).find((sent) => sent.message === body);
       const stored = (await listAgentMessages(READING_SESSION_ID)).find(
-        (row) => row.message.body === body
+        (row) => row.body === body
       );
       if (frame === undefined || stored === undefined) return false;
       const { delivery } = JSON.parse(String(frame.payload)) as { delivery: { attempt: number } };
-      found = { attempt: delivery.attempt, id: stored.message.id };
+      found = { attempt: delivery.attempt, id: stored.id };
       return true;
     })
     .toBe(true);

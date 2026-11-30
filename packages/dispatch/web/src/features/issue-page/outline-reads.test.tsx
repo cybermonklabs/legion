@@ -48,6 +48,25 @@ function bodyReads(held: Held): typeof useOutlineReadsItself {
   };
 }
 
+/** The reads' answers with no row in them, each as `/api/v2` answers a list: one whole page. */
+const NO_DECISIONS = {
+  document: null,
+  items: [],
+  limit: 50,
+  offset: 0,
+  open_questions: [],
+  total: 0,
+};
+const NO_RESULTS = {
+  issue: "CORE-1",
+  items: [],
+  limit: 50,
+  offset: 0,
+  total: 0,
+  verification_artifact_id: "",
+};
+const NO_NAMES = { items: [], limit: 50, offset: 0, total: 0 };
+
 /** Each of the outline's six reads, sent once. */
 const SENT_ONCE = { asks: 1, comments: 1, coverage: 1, decisions: 1, messages: 1, results: 1 };
 
@@ -62,20 +81,16 @@ test("the body and a second caller of the outline's reads send each read once an
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    } as never),
+    decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(NO_DECISIONS),
     messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
-    results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    results: spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS),
   };
   const sent = () =>
     Object.fromEntries(Object.entries(reads).map(([name, read]) => [name, read.mock.calls.length]));
   // The reader and the names, answered so that neither reaches the network.
   const others = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    spyOn(api, "getReferenceTargets").mockResolvedValue(NO_NAMES),
   ];
   const held: Held = {};
   const body = spyOn(outlineReads, "useOutlineReads").mockImplementation(bodyReads(held));
@@ -158,18 +173,14 @@ test("the outline's reads are settled once each read and each document's blocks 
       spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
       spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
       spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
-      spyOn(api, "getIssueDecisions").mockResolvedValue({
-        decisions: [],
-        document: null,
-        open_questions: [],
-      } as never),
+      spyOn(api, "getIssueDecisions").mockResolvedValue(NO_DECISIONS),
       spyOn(api, "listIssueMessages").mockReturnValue(messages.promise as never),
-      spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+      spyOn(api, "getIssueResults").mockResolvedValue(NO_RESULTS),
       spyOn(api, "getArtifactBlocks").mockImplementation(
         (id: string) => (id === "artifact-spec" ? blocks.promise : Promise.resolve([])) as never
       ),
       spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-      spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+      spyOn(api, "getReferenceTargets").mockResolvedValue(NO_NAMES),
     ];
     const held: Held = {};
     try {

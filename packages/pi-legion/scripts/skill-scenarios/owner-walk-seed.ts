@@ -29,9 +29,9 @@ import {
   answerAsk,
   createHandoff,
   createIssue,
-  getArtifact,
   getArtifactVersion,
   getIssue,
+  listArtifactVersions,
   patchIssue,
   requestApproval,
   withOpenedAsk,
@@ -63,7 +63,7 @@ const SPEC_SETTLE_POLL_MS = 250;
  * the approved version. */
 async function approveSpec(artifact: string): Promise<number> {
   const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
+  while ((await listArtifactVersions(artifact, { as: "agent" })).length === 0) {
     if (Date.now() > deadline)
       throw new Error(
         `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
@@ -205,9 +205,9 @@ export async function captureScored(file: string, runDir: string): Promise<void>
     const artifacts: Captured["issues"][number]["artifacts"] = [];
     for (const artifact of issue.artifacts ?? []) {
       if (artifact.kind !== "doc") continue;
-      const read = await getArtifact(artifact.id, reader);
+      const stored = await listArtifactVersions(artifact.id, reader);
       const versions: Captured["issues"][number]["artifacts"][number]["versions"] = [];
-      for (const version of read.versions ?? []) {
+      for (const version of stored) {
         const text = await getArtifactVersion(artifact.id, version.number, reader);
         versions.push({
           version: version.number,

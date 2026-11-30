@@ -1,11 +1,17 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
-import type { HandoffSummary, IssueSteps } from "../../api/types";
+import type { HandoffSummary } from "../../api/types";
 import { pageInkText, pageLineBorder, pageMutedText, pageQuietText } from "../../theme/classes";
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
-import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import {
+  type PlannedStep,
+  type StepTask,
+  type StepTaskRows,
+  stepTasks,
+  stepVariant,
+} from "../steps/steps-model";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
@@ -30,7 +36,7 @@ export function HistoryTasks({
   handoffs: UseQueryResult<readonly HandoffSummary[]>;
   /** The history's heading, which takes the focus a Retry held as its line goes. */
   heading: RefObject<HTMLElement | null>;
-  runs: UseQueryResult<IssueSteps>;
+  runs: UseQueryResult<readonly StepTask[]>;
 }): ReactNode {
   // A failed read of the runs, or of the list of handoffs, is said under the heading while it
   // holds no answer (`standsFailed`), and every entry the other reads give stays drawn: the

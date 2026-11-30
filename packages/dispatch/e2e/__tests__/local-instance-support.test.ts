@@ -622,14 +622,15 @@ describe("awaitSeededInbox", () => {
   ];
   const decisionRow: InboxRowRead = {
     block_id: "b-9f3c1a",
+    document: null,
     id: "ask-decision",
     issue_key: "CORE-1",
   };
   /** The four rows ahead of the decision row, which is the one a short set lacks. */
   const shortSet: readonly InboxRowRead[] = [
-    { block_id: null, id: "ask-blocking", issue_key: "CORE-2" },
-    { block_id: null, id: "ask-snoozed", issue_key: "CORE-3" },
-    { block_id: null, id: "ask-rotate", issue_key: "CORE-4" },
+    { block_id: null, document: null, id: "ask-blocking", issue_key: "CORE-2" },
+    { block_id: null, document: null, id: "ask-snoozed", issue_key: "CORE-3" },
+    { block_id: null, document: null, id: "ask-rotate", issue_key: "CORE-4" },
     {
       block_id: null,
       document: { name: "Runbook", project: "CORE", slug: "runbook" },
@@ -716,7 +717,12 @@ describe("awaitSeededInbox", () => {
 
   test("the right number of rows with one not declared names it and the absent row", async () => {
     // The stray row carries the declared block id on another issue, so it is not the decision row.
-    const stray: InboxRowRead = { block_id: "b-9f3c1a", id: "ask-stray", issue_key: "CORE-7" };
+    const stray: InboxRowRead = {
+      block_id: "b-9f3c1a",
+      document: null,
+      id: "ask-stray",
+      issue_key: "CORE-7",
+    };
     const inbox = reader(() => [...shortSet, stray]);
     const waiting = awaitSeededInbox(declared, inbox.read, quick);
     await settledAfter(quick.boundMs, waiting);
@@ -734,7 +740,12 @@ describe("awaitSeededInbox", () => {
   });
 
   test("every declared row and one more names the extra row and no missing row", async () => {
-    const extra: InboxRowRead = { block_id: null, id: "ask-extra", issue_key: "CORE-9" };
+    const extra: InboxRowRead = {
+      block_id: null,
+      document: null,
+      id: "ask-extra",
+      issue_key: "CORE-9",
+    };
     const inbox = reader(() => [...wholeSet, extra]);
     const waiting = awaitSeededInbox(declared, inbox.read, quick);
     await settledAfter(quick.boundMs, waiting);
@@ -816,7 +827,7 @@ describe("awaitSeededInbox", () => {
 
   test("reads that fail first and then answer the whole set return", async () => {
     const inbox = reader((call) =>
-      call <= 3 ? new Error("GET /api/v1/inbox failed: 502 bad gateway") : wholeSet
+      call <= 3 ? new Error("GET /api/v2/asks failed: 502 bad gateway") : wholeSet
     );
     const waiting = awaitSeededInbox(declared, inbox.read, { boundMs: 10_000, intervalMs: 20 });
     // Reads at 0, 20, 40 and 60 ms.
@@ -828,7 +839,7 @@ describe("awaitSeededInbox", () => {
   });
 
   test("reads that always fail say that no read answered, and the last error", async () => {
-    const inbox = reader((call) => new Error(`GET /api/v1/inbox failed: 500 attempt ${call}`));
+    const inbox = reader((call) => new Error(`GET /api/v2/asks failed: 500 attempt ${call}`));
     const waiting = awaitSeededInbox(declared, inbox.read, quick);
     await settledAfter(quick.boundMs, waiting);
     const message = await failureOf(waiting);
@@ -837,7 +848,7 @@ describe("awaitSeededInbox", () => {
       new RegExp(`^${fact}: no read answered in \\d+\\.\\d s over ${inbox.calls} reads\\.$`)
     );
     expect(lines.slice(1)).toEqual([
-      `  the last read failed: GET /api/v1/inbox failed: 500 attempt ${inbox.calls}`,
+      `  the last read failed: GET /api/v2/asks failed: 500 attempt ${inbox.calls}`,
       declares,
       owner,
     ]);
@@ -862,7 +873,7 @@ describe("awaitSeededInbox", () => {
 
   test("a short set and then failed reads name the missing row and the last error", async () => {
     const inbox = reader((call) =>
-      call === 1 ? shortSet : new Error(`GET /api/v1/inbox failed: 500 attempt ${call}`)
+      call === 1 ? shortSet : new Error(`GET /api/v2/asks failed: 500 attempt ${call}`)
     );
     const waiting = awaitSeededInbox(declared, inbox.read, quick);
     await settledAfter(quick.boundMs, waiting);
@@ -875,7 +886,7 @@ describe("awaitSeededInbox", () => {
         missingDecision,
         "  unexpected (the Inbox listed it, the seed declares no such row):",
         "    - none",
-        `  the last read failed: GET /api/v1/inbox failed: 500 attempt ${inbox.calls}`,
+        `  the last read failed: GET /api/v2/asks failed: 500 attempt ${inbox.calls}`,
         declares,
         owner,
       ].join("\n")

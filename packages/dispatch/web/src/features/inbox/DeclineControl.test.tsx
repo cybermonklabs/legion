@@ -14,7 +14,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import type { AskV2, AskWithThread, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -38,8 +38,11 @@ beforeEach(() => {
     login: "alice",
   });
   getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    items: [],
+    limit: 50,
     node: graphNode({ id: "ask-1", kind: "ask" }),
+    offset: 0,
+    total: 0,
   });
   // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
   // nobody is subscribed here, so the card lists its followers alone.
@@ -53,7 +56,7 @@ afterEach(() => {
 });
 
 /** An open question: the one ask the decline control is drawn on. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
+function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
   return {
     anchor: null,
     answer: null,
@@ -64,14 +67,19 @@ function openAsk(overrides: Partial<Ask> = {}): Ask {
     author: { id: "session-1", kind: "session" },
     block_id: null,
     created_at: "2026-10-08T00:00:00Z",
+    document: null,
     edited_at: null,
     id: "ask-1",
+    issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
     issue_key: "CORE-1",
     kind: "question",
+    last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [{ label: "Ship" }, { label: "Hold" }],
+    priority: null,
     question: "Which release path?",
+    ref: "dispatch://CORE-1/ask/ask-1",
     state: "open",
     urgency: "med",
     waiting_on: "human",
@@ -80,7 +88,7 @@ function openAsk(overrides: Partial<Ask> = {}): Ask {
 }
 
 /** The same question, answered: a card that offers a change of answer, never a decline. */
-function answeredAsk(): Ask {
+function answeredAsk(): AskV2 {
   return openAsk({
     answer: {
       at: "2026-10-08T01:00:00Z",
@@ -94,7 +102,7 @@ function answeredAsk(): Ask {
 
 /** An open approval request for version 12 of `spec.md`, which is answered with its two options
  *  and never declined. */
-function approvalAsk(): Ask {
+function approvalAsk(): AskV2 {
   return openAsk({
     approval: {
       artifact_id: "artifact-1",
@@ -119,7 +127,7 @@ const DISPATCH_WORDS =
 
 /** The ask as the server hands it back once the person has declined it, with `note` as the
  *  reason they wrote; an empty note leaves an empty reason. */
-function declinedAsk(note: string): Ask {
+function declinedAsk(note: string): AskV2 {
   return openAsk({
     resolution: {
       actor: { id: "alice", kind: "user" },
@@ -132,18 +140,21 @@ function declinedAsk(note: string): Ask {
   });
 }
 
-function thread(ask: Ask): AskRead {
+/** The ask read with its thread, as `getAsk` answers it and the card holds it. */
+function thread(ask: AskV2): AskWithThread {
   return {
-    answers: ask.answer === null ? [] : [ask.answer],
-    ask,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
+    ...ask,
+    thread: {
+      answers: ask.answer === null ? [] : [ask.answer],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_status: null,
+      route_holder: null,
+      route_status_reason: null,
+    },
   };
 }
 
@@ -254,7 +265,7 @@ test("a decline sends the person's note and closes the question", async () => {
     await user.paste(note);
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
 
-    await waitFor(() => expect(sent).toEqual([{ note }]));
+    await waitFor(() => expect(sent).toEqual([{ reason: note }]));
     const record = await card.findByTestId("ask-ask-1");
     expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
@@ -351,7 +362,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 
-    await waitFor(() => expect(sent).toEqual([{ note: "short" }]));
+    await waitFor(() => expect(sent).toEqual([{ reason: "short" }]));
   } finally {
     view.unmount();
   }
@@ -366,7 +377,7 @@ test("a decline out keeps its dialog through Escape and the backdrop, and shows 
   const open = openAsk();
   // The decline the server has not answered yet, refused by hand once the dialog has stood
   // through both ways out of it.
-  const out = Promise.withResolvers<Ask>();
+  const out = Promise.withResolvers<AskV2>();
   const { view } = renderCard(
     <AskCard
       ask={open}
@@ -409,9 +420,9 @@ test("a read of the thread asked before a decline answered does not put back the
   const user = userEvent.setup();
   const open = openAsk();
   const declined = declinedAsk("");
-  const reads: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<AskWithThread>>[] = [];
   const getAskThread = () => {
-    const read = Promise.withResolvers<AskRead>();
+    const read = Promise.withResolvers<AskWithThread>();
     reads.push(read);
     return read.promise;
   };
@@ -483,7 +494,7 @@ test("an Inbox read asked while a decline is out waits for its answer, and bring
   const user = userEvent.setup();
   const open = openAsk();
   const declined = declinedAsk("");
-  const out = Promise.withResolvers<Ask>();
+  const out = Promise.withResolvers<AskV2>();
   const other = issueAsk({ id: "ask-2" });
   // What Dispatch lists before the decline is in, and after it: the declined question gone, and
   // a question asked since.
@@ -561,7 +572,7 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   const user = userEvent.setup();
   const open = openAsk();
   const declined = declinedAsk("");
-  const out = Promise.withResolvers<Ask>();
+  const out = Promise.withResolvers<AskV2>();
   const other = issueAsk({ id: "ask-2" });
   let served: InboxRow[] = [issueAsk({ id: open.id }), other];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
@@ -644,7 +655,7 @@ test("a decline the reader stopped says it may have been made, not that it faile
     <AskCard
       ask={open}
       declineAsk={() =>
-        Promise.reject(new NetworkError("/api/v1/asks/ask-1/decline", new TypeError("Failed")))
+        Promise.reject(new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed")))
       }
       getAskThread={async () => thread(open)}
       initialThread={thread(open)}

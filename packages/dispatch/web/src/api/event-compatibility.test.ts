@@ -58,8 +58,8 @@ function refreshedBy(raw: unknown, entries: readonly Cached[]): QueryKey[] {
 // text belongs to (`referenceQuestions` in the server's api/references.go).
 const ON_CORE_1 = { issue_key: "CORE-1", artifact_id: null, anchor: null };
 const CONTENT: readonly Cached[] = [
-  { key: ["issue-summary", "CORE-1"], data: { key: "CORE-1", documents: [{ id: SPEC }] } },
-  { key: ["issue-summary", "CORE-2"], data: { key: "CORE-2", documents: [] } },
+  { key: ["issue-summary", "CORE-1"], data: { key: "CORE-1", artifacts: [{ id: SPEC }] } },
+  { key: ["issue-summary", "CORE-2"], data: { key: "CORE-2", artifacts: [] } },
   { key: ["issue-messages", "CORE-1"], data: [] },
   { key: ["issue-messages", "CORE-2"], data: [] },
   { key: ["ask", "on-CORE-1"], data: { ask: ON_CORE_1 } },
@@ -227,7 +227,7 @@ const NOTES_MAP = questionMap(NOTES);
 // document too, which a list of the role ids alone would read.
 const ISSUE_DOCUMENTS = [{ id: SPEC }, { id: NOTES }];
 for (const [lister, listing] of [
-  ["its summary", { key: ["issue-summary", "CORE-1"], data: { documents: ISSUE_DOCUMENTS } }],
+  ["its summary", { key: ["issue-summary", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS } }],
   [
     "its details",
     { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },

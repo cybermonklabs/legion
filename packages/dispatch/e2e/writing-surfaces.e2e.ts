@@ -668,7 +668,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).priorities?.find((row) => row.id === priority.id)
+            (await listPriorities()).items.find((row) => row.id === priority.id)
               ?.description ?? "",
           { timeout: 30_000 }
         )

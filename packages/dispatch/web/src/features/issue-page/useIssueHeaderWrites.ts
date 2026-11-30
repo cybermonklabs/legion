@@ -1,16 +1,21 @@
 import { useMutationState, useQueryClient } from "@tanstack/react-query";
 
 import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
-import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
+import {
+  type IssuePatchAnswer,
+  landIssueWrite,
+  mergeIssue,
+  patchedIssue,
+} from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import type { Issue, IssueDetails, Marks, MarkV2 } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
   useIssueStatusMove,
 } from "../issue/parent-status/useIssueStatusMove";
-import { stateForIssue } from "../issue/pins";
+import { type IssueState, stateForIssue } from "../issue/pins";
 import { type IssueDrafts, type IssueUpdateInput, useIssueDrafts } from "../issue/useIssueDrafts";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -83,11 +88,11 @@ export interface IssueHeaderWrites {
    *  Reopen (`requestStatus`), which goes through the drafts (`requestStatusSubmit`); the Status
    *  pill's pick is a write of its own (`pickStatus`). Each press names its issue
    *  (`IssueFieldsSave`). */
-  readonly updateIssue: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
+  readonly updateIssue: KeyedWriteResult<IssuePatchAnswer, IssueFieldsSave, unknown>;
   /** The labels, which the popover saves as one set when it closes. */
-  readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
+  readonly labels: KeyedWriteResult<IssuePatchAnswer, IssueLabelsSave, unknown>;
   /** The pin, applied to the person's state at once and rolled back on a refusal. */
-  readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
+  readonly pin: KeyedWriteResult<MarkV2, IssuePinSave, PinRollback>;
   /** One press at a time on the pin, whose write is optimistic. */
   readonly pinGuard: SubmitGuard;
   /** The release of the claim on the issue a press names, by its key. */
@@ -153,13 +158,10 @@ export interface IssuePinSave {
 
 /** What the pin's optimistic write puts back when Dispatch refuses it. */
 interface PinRollback {
-  readonly previous: UserState | undefined;
+  readonly previous: Marks | undefined;
 }
 
-export function useIssueHeaderWrites(
-  issue: IssueDetails,
-  state: UserIssueState
-): IssueHeaderWrites {
+export function useIssueHeaderWrites(issue: IssueDetails, state: IssueState): IssueHeaderWrites {
   const queryClient = useQueryClient();
   // Every write here states its method - `write` with its own, a `request` with the request's -
   // and takes the issue it is of from its press, never from the issue this hook is drawn for
@@ -187,14 +189,14 @@ export function useIssueHeaderWrites(
   const mutationKey = ["issue-update", issue.key];
   // What the two writes of the issue's fields share, written once so the pick can never part
   // from `updateIssue`'s key, line, request or landing.
-  const fieldWrite: KeyedWriteOptions<Issue, IssueFieldsSave, unknown> = {
+  const fieldWrite: KeyedWriteOptions<IssuePatchAnswer, IssueFieldsSave, unknown> = {
     mutationKey,
     label: ({ input, issueKey }) => issueUpdateLabel(issueKey, input),
     target: ({ issueKey }) => `issue:${issueKey}`,
     request: ({ input, issueKey }) => issuePatchRequest(issueKey, input),
     onSuccess: (next, { input, issueKey }) => {
       landIssueWrite(queryClient, issueKey, next);
-      drafts.onIssueSuccess(next ?? issue, input);
+      drafts.onIssueSuccess(next === null ? issue : patchedIssue(next), input);
     },
   };
   // Every status write of the header goes through the rule's question (`useIssueStatusMove`):
@@ -261,26 +263,35 @@ export function useIssueHeaderWrites(
     },
     onMutate: async ({ issueKey, pinned }) => {
       await queryClient.cancelQueries({ queryKey: userStateQuery().queryKey });
-      const previous = queryClient.getQueryData<UserState>(userStateQuery().queryKey);
+      const previous = queryClient.getQueryData<Marks>(userStateQuery().queryKey);
       // The press's issue shows pinned at once: from the state this hook is handed where the
       // press is of its issue, else as the person's state read holds that issue.
       const shown = issueKey === issue.key ? state : stateForIssue(previous, issueKey);
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
+      queryClient.setQueryData<Marks>(userStateQuery().queryKey, (current) => ({
         ...current,
-        [issueKey]: { ...shown, pinned },
+        [issueKey]: {
+          ...current?.[issueKey],
+          id: issueKey,
+          kind: "issue",
+          last_read_seq: shown.last_read_seq,
+          pinned,
+          pinned_items: [...shown.pinned_items],
+          seq: shown.seq,
+        },
       }));
       return { previous };
     },
     onError: (_error, { issueKey }, context) => {
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
+      // The mark as it stood before the pin; none reads as an unpinned issue (`stateForIssue`).
+      queryClient.setQueryData<Marks>(userStateQuery().queryKey, (current) => ({
         ...current,
-        [issueKey]: stateForIssue(context?.previous, issueKey),
+        [issueKey]: { ...context?.previous?.[issueKey], id: issueKey, kind: "issue" },
       }));
     },
     onSuccess: (next, { issueKey }) => {
       if (next === null) return;
       // Over any read of the state still out, asked before the answer (`replaceQueryData`).
-      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) => ({
+      replaceQueryData<Marks>(queryClient, userStateQuery().queryKey, (current) => ({
         ...current,
         [issueKey]: next,
       }));

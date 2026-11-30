@@ -1,10 +1,10 @@
 import type {
+  AskV2,
   CommentWithTrees,
   DisplayTree,
   GraphEdge,
-  GraphReferences,
-  IssueAskRow,
   MessageWithTrees,
+  ReferencesV2,
   ReferenceTarget,
 } from "../../../api/types";
 import { LINE_FEED } from "../../decision-card/stored-reading";
@@ -54,7 +54,7 @@ import { knownIssueKeys, rowReferences, rowReferenceWords } from "../row-referen
 const MENTIONS = "mentions";
 
 /** One edge of the references read as the page holds it. */
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = NonNullable<ReferencesV2["items"]>[number];
 
 /** What a row draws of its node's words: the words, and whether they are a code block's line,
  *  which the component draws as code (`ReferenceRow.code`). */
@@ -113,13 +113,12 @@ export interface ReferenceRow {
 /** The reads of an issue that hold its comments, messages and questions, as the outline reads
  *  them (`useIssueTree.ts`); each `undefined` while it has no answer. */
 export interface IssueItemReads {
-  readonly asks: readonly Pick<IssueAskRow, "id" | "question_tree">[] | undefined;
+  readonly asks: readonly Pick<AskV2, "id" | "question_tree">[] | undefined;
   readonly comments: readonly Pick<CommentWithTrees, "body_tree" | "id">[] | undefined;
   readonly messages:
-    | readonly {
-        readonly message: Pick<MessageWithTrees, "body_tree" | "id">;
+    | readonly (Pick<MessageWithTrees, "body_tree" | "id"> & {
         readonly replies: readonly Pick<MessageWithTrees, "body_tree" | "id">[] | null;
-      }[]
+      })[]
     | undefined;
 }
 
@@ -138,7 +137,7 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
   for (const ask of reads.asks ?? []) add(ask.id, ask.question_tree);
   for (const comment of reads.comments ?? []) add(comment.id, comment.body_tree);
   for (const thread of reads.messages ?? []) {
-    add(thread.message.id, thread.message.body_tree);
+    add(thread.id, thread.body_tree);
     for (const reply of thread.replies ?? []) add(reply.id, reply.body_tree);
   }
   return words;

@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { Actor, Artifact } from "../../../api/types";
+import type { Actor, ArtifactV2 } from "../../../api/types";
 import {
   pageFocusedRow,
   pageInkText,
@@ -128,7 +128,7 @@ export function DecisionsRow({
    *  or the cycle key opens every body. */
   body: boolean;
   /** The decisions document a decision is a block of, which its Keep writes against. */
-  document?: Artifact;
+  document?: ArtifactV2;
   entry: DecisionsEntry | NamedEntry;
   focused: boolean;
   /** Whether the issue is closed, which Keep and Change are refused on. */

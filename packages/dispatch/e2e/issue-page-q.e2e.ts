@@ -137,7 +137,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
     const D = (index: number) => blockNodeId(decisionsSlug, seeded.decisions[index] ?? "");
     const open = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
-    const stored = (await getAsk(seeded.optionedAskId)).ask.answer;
+    const stored = (await getAsk(seeded.optionedAskId)).answer;
     expect(stored?.text ?? "", "the seed's answered ask holds no answer").not.toBe("");
     // A heading is its words and its count; the foot's is its control's, which says whether the
     // rows under it are drawn. White space between the parts of one is the browser's to lay out.

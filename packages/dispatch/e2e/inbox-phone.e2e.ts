@@ -4,7 +4,7 @@
  * an item's one strip reach every control by touch and by key. Each row runs in the `iphone`
  * project alone (`@phone-only`), at a phone's whole screen.
  */
-import { createAsk, createIssue, createProject, resolveAsk } from "./api";
+import { createAsk, createIssue, createProject, retractAsk } from "./api";
 import { inboxSearchBox } from "./inbox-filter";
 import {
   backToList,
@@ -587,7 +587,7 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     const view = readingView(page);
     const card = view.getByTestId(`ask-${last}`);
     await card.locator("[data-ask-answer]").fill("Only on a cold start.");
-    await resolveAsk(last, { kind: "retracted", reason: "Answered on another issue." }, session);
+    await retractAsk(last, { reason: "Answered on another issue." }, session);
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(view).toHaveAttribute("data-inbox-reading-row", last);
 

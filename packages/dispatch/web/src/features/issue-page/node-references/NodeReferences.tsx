@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
-import type { GraphReferences, ReferenceTarget } from "../../../api/types";
+import type { ReferencesV2, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl, pageInkText, pageQuietText } from "../../../theme/classes";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
@@ -37,7 +37,7 @@ const NO_ROWS: readonly ReferenceRow[] = [];
 
 /** The edges of no list, and the members of no names read: while the list is shut, or the read
  *  has not answered. */
-const NO_EDGES: Readonly<NonNullable<GraphReferences["edges"]>> = [];
+const NO_EDGES: Readonly<NonNullable<ReferencesV2["items"]>> = [];
 const NO_TARGETS: readonly ReferenceTarget[] = [];
 
 /**
@@ -156,7 +156,7 @@ export function NodeReferences({
   // the node kind's, which says it was only named. Built while the list is open, and again only
   // when what they are read from changes, not on every move of the focus.
   const edges = useMemo(
-    () => (open ? (query.data?.edges ?? NO_EDGES).filter(drawsEdge) : NO_EDGES),
+    () => (open ? (query.data?.items ?? NO_EDGES).filter(drawsEdge) : NO_EDGES),
     [open, query.data]
   );
   // The citing blocks' own words: one batched names read of their addresses once the references

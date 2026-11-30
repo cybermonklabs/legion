@@ -11,7 +11,7 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, UserState } from "../../api/types";
+import type { Actor, Marks } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import {
   pageHeaderControl,
@@ -100,7 +100,7 @@ export function FocusedNodeFacts({
   /** The issue's title, drawn when the focused node is the issue itself. */
   issueTitle: string;
   node: FocusedNode;
-  state: UserState | undefined;
+  state: Marks | undefined;
 }): ReactNode {
   const agentText = useAgentText();
   const section = useRef<HTMLElement>(null);
@@ -214,10 +214,10 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
  * write, as the hand-on control is (`ItemControls`).
  *
  * Both are drawn from the question's thread. Where the page holds the issue's questions read
- * with each one's thread (`GET /api/v1/issues/{key}/asks?thread=1`, under `["asks", key,
+ * with each one's thread (`GET /api/v2/issues/{key}/asks?include=thread`, under `["asks", key,
  * "thread"]`), the thread is that read's, watched and never asked for, so it costs no request.
  * Where it does not, the thread is the question's own read (`askThreadQuery`,
- * `GET /api/v1/asks/{id}`), sent only while Details is open, and once for each question: it
+ * `GET /api/v2/asks/{id}?include=thread`), sent only while Details is open, and once for each question: it
  * never goes stale on its own, and an event that changes the question reads it again
  * (`api/event-refresh.ts`). It is asked again as every read of the app is (`queryRetry`), and a
  * read that still failed is said with Retry, as Details says each of its failed reads.
@@ -249,8 +249,8 @@ function AskThreadFacts({
   });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
-  const ask = held ?? own.data?.ask;
-  const thread = held?.thread ?? own.data;
+  const ask = held ?? own.data;
+  const thread = held?.thread ?? own.data?.thread;
   // Retry is never disabled while it reads again, since Chromium drops the focus of a focused
   // button that turns disabled to the page, so a read that fails again leaves the focus on it; a
   // press while the question is read joins that read (`retryRead`).
@@ -323,7 +323,7 @@ function ItemControls({
   isClosed: boolean;
   issueKey: string;
   item: NonNullable<FocusedNode["item"]>;
-  state: UserState | undefined;
+  state: Marks | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const writer = useOutlineWriter();
@@ -380,7 +380,7 @@ function ItemControls({
     write: (delivery: Delivery, bounds) => delivery.retry(bounds),
   });
   const pinId = conversationItemId(item.kind, item.id);
-  const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
+  const pinned = isPinnedConversation(stateForIssue(state, issueKey).pinned_items, pinId);
   const comment =
     item.kind === "comment" ? comments.data?.find((one) => one.id === item.id) : undefined;
   const message =

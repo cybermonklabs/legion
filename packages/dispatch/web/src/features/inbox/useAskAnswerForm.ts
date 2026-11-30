@@ -13,6 +13,7 @@ import {
 } from "react";
 
 import {
+  type AnswerAskInput,
   ApiError,
   api,
   apiErrorMessage,
@@ -23,13 +24,11 @@ import {
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  AnswerAskInput,
-  Ask,
   AskAnswer,
   AskAnswerWithTrees,
   AskEditWithTrees,
-  AskRead,
-  AskWithTrees,
+  AskV2,
+  AskWithThread,
   Comment,
   CreateCommentInput,
 } from "../../api/types";
@@ -62,16 +61,16 @@ import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 
 interface UseAskAnswerFormOptions {
-  ask: AskWithTrees;
-  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
+  ask: AskV2;
+  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskV2>;
   createReply: (
     issueKey: string,
     input: CreateCommentInput,
     bounds: WriteBounds
   ) => Promise<Comment>;
-  getAskThread: (id: string) => Promise<AskRead>;
+  getAskThread: (id: string) => Promise<AskWithThread>;
   /** Data the Inbox response already hydrated for this card's first render. */
-  initialThread?: AskRead;
+  initialThread?: AskWithThread;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
   /** Called once the server has recorded the reader's answer from this card. */
@@ -124,7 +123,7 @@ function changesAnswer({ input }: AnswerPress): boolean {
 
 /** The versions a press of an answer to `ask` judges: each document the request names, at the
  *  version the request names (`requestVersions`). */
-function formRefusalVersionsOf(ask: Ask): string | undefined {
+function formRefusalVersionsOf(ask: AskV2): string | undefined {
   return ask.approval === undefined
     ? undefined
     : requestVersions(ask.approval.documents, {
@@ -162,17 +161,17 @@ export interface AskAnswerForm {
   readonly choiceShown: boolean;
   readonly clarification: KeyedWriteResult<Comment, ClarificationPress, unknown>;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
-  readonly completed: AskWithTrees | null;
+  readonly completed: AskV2 | null;
   /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
   readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
    *  closed under the reader, else the one its caller handed. */
-  readonly displayedAsk: AskWithTrees;
+  readonly displayedAsk: AskV2;
   readonly edits: AskEditWithTrees[];
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
   readonly isApproval: boolean;
-  readonly mutation: KeyedWriteResult<Ask, AnswerPress, unknown>;
+  readonly mutation: KeyedWriteResult<AskV2, AnswerPress, unknown>;
   /** Ask back has nothing to send, read as `cannotAnswer` is. */
   readonly nothingToAskBack: boolean;
   readonly otherSelected: boolean;
@@ -206,7 +205,7 @@ export interface AskAnswerForm {
    *  the one given: true once, and only for this form or a form drawn in its place. */
   readonly takeFormRefusalFocus: (root: Element | null) => boolean;
   readonly toggleOther: () => void;
-  readonly threadQuery: UseQueryResult<AskRead, Error>;
+  readonly threadQuery: UseQueryResult<AskWithThread, Error>;
   readonly unsentAnswer: string;
   /** The files pasted or dropped into the answer box, each uploaded and its text added to the
    *  answer of the ask it was pasted under. */
@@ -297,7 +296,7 @@ export function useAskAnswerForm({
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
-  const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
+  const [justAnswered, setJustAnswered] = useState<AskV2 | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   // The reader's unsent answer, which outlives this form: the ask's own Inbox row can leave
@@ -349,7 +348,7 @@ export function useAskAnswerForm({
       threadBeforeSeed.data === undefined &&
       threadBeforeSeed.fetchStatus !== "idle"
   );
-  const threadQuery = useQuery<AskRead, Error>({
+  const threadQuery = useQuery<AskWithThread, Error>({
     enabled: readThread,
     initialData: refreshInitialThread ? undefined : initialThread,
     initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
@@ -364,7 +363,7 @@ export function useAskAnswerForm({
   useLayoutEffect(() => {
     if (!seedsOverRead.current) return;
     seedsOverRead.current = false;
-    replaceQueryData<AskRead>(
+    replaceQueryData<AskWithThread>(
       queryClient,
       ["ask-thread", ask.id],
       (current) => current ?? initialThread
@@ -375,8 +374,8 @@ export function useAskAnswerForm({
       clearPendingAskThreadInvalidation(queryClient, ask.id);
     }
   }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
-  const edits = threadQuery.data?.edits ?? [];
-  const answers = threadQuery.data?.answers ?? [];
+  const edits = threadQuery.data?.thread.edits ?? [];
+  const answers = threadQuery.data?.thread.answers ?? [];
   // What a press does to the card goes to the press's own ask. Its callbacks run with the newest
   // render's values (`useKeyedWrite`), and a host may draw this form for one ask after another,
   // so the state they set - the answer the card shows, the form it closes, the choice it clears -
@@ -468,13 +467,16 @@ export function useAskAnswerForm({
           const changedAnswer = updatedAsk.answer;
           // Over any read of the thread still out, which was asked before the change and would
           // put back the answer it replaced (`replaceQueryData`).
-          replaceQueryData<AskRead>(queryClient, ["ask-thread", press.ask.id], (current) =>
+          replaceQueryData<AskWithThread>(queryClient, ["ask-thread", press.ask.id], (current) =>
             current === undefined
               ? undefined
               : {
                   ...current,
-                  answers: [...(current.answers ?? []), changedAnswer],
-                  ask: updatedAsk,
+                  ...updatedAsk,
+                  thread: {
+                    ...current.thread,
+                    answers: [...(current.thread.answers ?? []), changedAnswer],
+                  },
                 }
           );
         }
@@ -518,7 +520,7 @@ export function useAskAnswerForm({
   // The thread read is the truth once the question changed under the draft, and once the ask
   // was answered or resolved elsewhere while this card still holds its open row (an Inbox row
   // kept in place while the reader is on it): the card then shows the recorded outcome.
-  const threadAsk = threadQuery.data?.ask;
+  const threadAsk = threadQuery.data;
   const displayedAsk =
     threadAsk !== undefined && (askChanged || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));

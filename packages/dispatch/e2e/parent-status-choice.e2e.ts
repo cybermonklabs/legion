@@ -1,4 +1,6 @@
-import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
+import type { StatusChangeInput } from "@legion/contracts";
+
+import type { StatusChangeEntry } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
 import {

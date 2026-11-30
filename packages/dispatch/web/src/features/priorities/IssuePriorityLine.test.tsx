@@ -10,8 +10,8 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
-import type { Issue, Priorities, PriorityRow } from "../../api/types";
+import { ApiError, api, NetworkError, type WholeList } from "../../api/client";
+import type { Issue, PriorityRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
@@ -51,13 +51,16 @@ function priority(id: string, title: string): PriorityRow {
 }
 
 /** The read's answer, in rank order: the line's order ("#2") is a row's place in this list. */
-const body: Priorities = {
-  priorities: [
+const body: WholeList<"/api/v2/priorities"> = {
+  items: [
     priority("evals-now", "Evals collecting data now"),
     priority("rocq-lean", "Rocq and Lean speed work restarted"),
     priority("oss-verify", "OSS Verify: curl, TLS and Rustls"),
   ],
+  limit: 50,
+  offset: 0,
   priority_work_parked: { by_priority: {}, count: 0, issues: [] },
+  total: 3,
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
@@ -68,7 +71,11 @@ const REVISION = 41;
 // document, and a sibling file's un-unmounted render would otherwise leak its links into a
 // `screen`-wide query. The picker's list is portalled to the body, so it is found there by its
 // own name, which no other surface carries, and read within itself.
-function renderLine(advances: Issue["advances"], closed = false, read: Priorities = body) {
+function renderLine(
+  advances: Issue["advances"],
+  closed = false,
+  read: WholeList<"/api/v2/priorities"> = body
+) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(read);
   const patchIssue = answerIssuePatches();
   patchIssue.mockResolvedValue({} as never);
@@ -382,12 +389,10 @@ test("a close writes the revision the draft was drawn from, though the issue was
 
 test("a tick past the most priorities an issue advances is refused in the picker and written nowhere", async () => {
   const user = userEvent.setup();
-  const many: Priorities = {
-    ...body,
-    priorities: Array.from({ length: MAX_ISSUE_ADVANCES + 1 }, (_, index) =>
-      priority(`p-${index + 1}`, `Priority ${index + 1}`)
-    ),
-  };
+  const items = Array.from({ length: MAX_ISSUE_ADVANCES + 1 }, (_, index) =>
+    priority(`p-${index + 1}`, `Priority ${index + 1}`)
+  );
+  const many: WholeList<"/api/v2/priorities"> = { ...body, items, total: items.length };
   const own = Array.from({ length: MAX_ISSUE_ADVANCES }, (_, index) => ({
     id: `p-${index + 1}`,
     inherited: false,
@@ -416,7 +421,7 @@ test("a write the reader stopped says it may have been saved, not that it failed
   const user = userEvent.setup();
   const view = renderLine([{ id: "evals-now", inherited: false }]);
   view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-9", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-9", new TypeError("Failed to fetch"))
   );
   try {
     // A remove is an untick in the picker, written as it closes.

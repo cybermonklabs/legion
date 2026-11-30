@@ -12,7 +12,9 @@ import {
 } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types";
+import { marksOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
@@ -356,13 +358,9 @@ describe("a handoff's values are drawn as lists and keys", () => {
     await warmMarkdownRenderer();
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
     // The bodies cite issues by their addresses, which the renderer names by each one's title.
-    summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-      documents: [],
-      key,
-      project: "ACME",
-      status: "in_progress",
-      title: "An issue",
-    }));
+    summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      issueSummary({ key, project: "ACME", status: "in_progress", title: "An issue" })
+    );
     for (const captured of capturedBodies) {
       const body: Record<string, unknown> = JSON.parse(captured.body);
       const drawn = await drawBody(body);
@@ -499,7 +497,9 @@ function HistoryWithHandoff(): ReactNode {
       issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
       item={undefined}
       open
-      state={{ [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }}
+      state={marksOf("issue", {
+        [KEY]: { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 },
+      })}
       visitMark={0}
     />
   );
@@ -513,7 +513,7 @@ function drawHistoryWithHandoff(): () => void {
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([LISTED]),
   ];
   const queryClient = new QueryClient({

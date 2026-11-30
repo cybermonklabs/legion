@@ -18,7 +18,7 @@ import { documentWord } from "./node-row-chip";
  *
  * A row names every reference in its words by the one rule every plain line names one by
  * (`refs/plain-text.tsx`'s `useReferenceNames`): from the page's one batched read of what the
- * tree's references point at (`GET /api/v1/reference-targets`, `useIssueTree.ts`), which the
+ * tree's references point at (`GET /api/v2/reference-targets`, `useIssueTree.ts`), which the
  * page publishes (`refs/reference-names.tsx`) - an issue by its key and its title, anything else
  * by its target's own words, as every other surface of Dispatch draws a reference - and a party,
  * which that read is never asked for, by its own read. It asks the server nothing for a

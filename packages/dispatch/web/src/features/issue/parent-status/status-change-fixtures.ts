@@ -4,7 +4,8 @@ import { join } from "node:path";
 
 import { answerRoute } from "../../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../../api/client";
-import type { StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { StatusChangeAnswer } from "../../../api/types";
+import type { StatusChangeInput } from "./useParentStatusMove";
 
 /** One answer of `POST /api/v1/issues/{key}/status-change` as the real server wrote it: its status
  *  and its body. */

@@ -314,7 +314,8 @@ export function RepoControl({
   const defaultRepo = useQuery({
     ...projectsQuery(),
     ...projectsFreshness,
-    select: (projects) => projects.find((candidate) => candidate.key === project)?.default_repo,
+    select: (projects) =>
+      projects.find((candidate) => candidate.key === project)?.default_repository,
   }).data;
   const descriptionId = useId();
   const suggestionsId = useId();

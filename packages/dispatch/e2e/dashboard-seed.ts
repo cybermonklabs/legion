@@ -583,7 +583,7 @@ async function awaitCheckStates(key: string): Promise<void> {
   );
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const checks = (await getIssueResults(key)).checks ?? [];
+    const checks = (await getIssueResults(key)).items;
     const seen = new Map(checks.map((check) => [check.block_id, checkStanding(check).state]));
     if (
       [...wanted].every(([id, state]) => state === undefined || seen.get(id) === state) &&
@@ -1101,7 +1101,7 @@ async function writeSecondDecision(
 async function awaitUnread(key: string, threads: readonly string[]): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const rows = (await listMyReplies({ issue: key, state: "unread" })).rows ?? [];
+    const rows = (await listMyReplies({ issue: key, state: "unread" })).items ?? [];
     if (threads.every((thread) => rows.some((row) => row.thread_id === thread))) return;
     if (Date.now() > deadline) {
       throw new Error(

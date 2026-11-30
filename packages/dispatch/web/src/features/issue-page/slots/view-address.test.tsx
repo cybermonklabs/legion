@@ -4,7 +4,7 @@ import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, AskV2, Comment, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
@@ -110,8 +110,11 @@ function answerVerificationReads(): void {
   });
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => [...(BLOCKS[id] ?? [])]);
   spyOn(api, "getIssueResults").mockResolvedValue({
-    checks: [check({ block_id: CHECK })],
     issue: KEY,
+    items: [check({ block_id: CHECK })],
+    limit: 50,
+    offset: 0,
+    total: 1,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,
   });
   spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS]);
@@ -373,8 +376,11 @@ test("the plan's blocks refused, a plan task named on the Verification view's ad
 test("the results read holding no check and the Verification document's blocks refused, a check named on the Verification view's address draws the outline in its place, with the blocks' line and the focus on its Retry", async () => {
   answerVerificationReads();
   spyOn(api, "getIssueResults").mockResolvedValue({
-    checks: [],
     issue: KEY,
+    items: [],
+    limit: 50,
+    offset: 0,
+    total: 0,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,
   });
   spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => {
@@ -427,8 +433,11 @@ test("with a chip pressed, a check the chip leaves out, named on a new address u
     ...(id === VERIFICATION_DOCUMENT.id ? [typedBlock(LOOSE_CHECK, "check")] : []),
   ]);
   spyOn(api, "getIssueResults").mockResolvedValue({
-    checks: [check({ block_id: CHECK }), check({ block_id: LOOSE_CHECK })],
     issue: KEY,
+    items: [check({ block_id: CHECK }), check({ block_id: LOOSE_CHECK })],
+    limit: 50,
+    offset: 0,
+    total: 2,
     verification_artifact_id: VERIFICATION_DOCUMENT.id,
   });
   const verification = presetPath(KEY, "verification");
@@ -599,7 +608,7 @@ const SECOND_STATEMENT = "r2";
 /** An open approval request on the issue's spec, as the asks read answers it: an ask of the issue
  *  that names the document it asks about (`artifact_id`) and no block of it, and no node of the
  *  tree (`tree-drafts.ts`'s `addAsks`). */
-const APPROVAL: Ask & { readonly last_reply: null } = {
+const APPROVAL: AskV2 & { readonly last_reply: null } = {
   anchor: null,
   answer: null,
   artifact_id: "artifact-spec",
@@ -609,15 +618,19 @@ const APPROVAL: Ask & { readonly last_reply: null } = {
   author: { id: "session-1", kind: "session" },
   block_id: null,
   created_at: "2026-11-20T09:00:00Z",
+  document: null,
   edited_at: null,
   id: "6a3e1f0c-2b7d-4c5e-9f18-3d4b5a6c7e80",
+  issue: null,
   issue_key: KEY,
   kind: "approval",
   last_reply: null,
   multiple: false,
   opened_event_id: 1,
   options: [],
+  priority: null,
   question: "Approve spec.md (version 1)?",
+  ref: `dispatch://${KEY}/ask/6a3e1f0c-2b7d-4c5e-9f18-3d4b5a6c7e80`,
   state: "open",
   urgency: "med",
   waiting_on: "human",

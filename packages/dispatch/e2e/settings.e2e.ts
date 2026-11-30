@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import type { PageOfProjectV2 } from "@legion/contracts/dispatch-api-v2";
+
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import {
   baseUrl,
@@ -198,14 +200,18 @@ test("a late answer to a default repository save does not undo a default another
     await savedOnServer.promise;
     // The page hears the other browser's write: it reads the project list again, and the read
     // answers acme/widgets. The box still shows the pick whose save is out.
-    const heard = page.waitForResponse(
-      async (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/projects" &&
-        ((await response.json()) as { default_repo?: string; key: string }[]).some(
-          (project) => project.key === "CORE" && project.default_repo === "acme/widgets"
-        )
-    );
+    const heard = page.waitForResponse(async (response) => {
+      if (
+        response.request().method() !== "GET" ||
+        new URL(response.url()).pathname !== "/api/v2/projects"
+      ) {
+        return false;
+      }
+      const projects: PageOfProjectV2 = await response.json();
+      return (projects.items ?? []).some(
+        (project) => project.key === "CORE" && project.default_repository === "acme/widgets"
+      );
+    });
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await heard;
     await expect(box).toHaveValue("acme/gadgets");
@@ -217,7 +223,7 @@ test("a late answer to a default repository save does not undo a default another
       page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
-          new URL(response.url()).pathname === "/api/v1/projects"
+          new URL(response.url()).pathname === "/api/v2/projects"
       )
     );
     held.resolve();
@@ -288,7 +294,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/Legion/Arch") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-sources/Legion/Arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();
@@ -310,18 +316,22 @@ test("an architecture source saves after the GitHub App access check, fails inli
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "main" })).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "no-such-branch" })).toHaveCount(0);
-    await page.getByLabel("Branch", { exact: true }).fill("main");
 
-    // The App gets uninstalled; re-saving fails its access check inline and the
-    // stored source survives.
+    // The App gets uninstalled; a save that moves the source to another branch fails its access
+    // check inline and the stored source survives on its own branch. A save of the branch the
+    // source already has changes nothing, which /api/v2 answers with the source as it stands and
+    // no access check (the no-op rule of PUT), so this save names another branch.
     await seedFakeGithub({});
     await pick(page, "Source project", "CORE · Core");
     await page.getByLabel("Source repository").fill("legion/arch");
+    await page.getByLabel("Branch", { exact: true }).fill("release");
     await page.getByRole("button", { name: "Add source" }).click();
     await expect(
       page.getByRole("alert").filter({ hasText: "the GitHub App is not installed on legion/arch" })
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "legion/arch" })).toBeVisible();
+    await expect(page.getByRole("cell", { exact: true, name: "main" })).toBeVisible();
+    await expect(page.getByRole("cell", { exact: true, name: "release" })).toHaveCount(0);
     await page.screenshot({
       path: testInfo.outputPath("architecture-source-settings.png"),
       fullPage: true,
@@ -359,7 +369,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-sources/legion/arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();
@@ -368,7 +378,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
     const synced = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch/sync") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-syncs") &&
         response.ok()
     );
     await page
@@ -394,7 +404,7 @@ test("Refresh imports the architecture model and a rejected model keeps the prev
     const rejected = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch/sync") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-syncs") &&
         response.ok()
     );
     await page
@@ -473,8 +483,8 @@ test("a person sets and changes a project's default assignee, and no write clear
 
     const saved = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === "/api/v1/projects/CORE/default-assignee"
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === "/api/v2/projects/CORE"
     );
     await listOf(page, "Default assignee of CORE")
       .getByRole("option", { exact: true, name: "bob" })
@@ -490,8 +500,8 @@ test("a person sets and changes a project's default assignee, and no write clear
 
     const changed = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === "/api/v1/projects/CORE/default-assignee"
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === "/api/v2/projects/CORE"
     );
     await core.focus();
     await pick(page, "Default assignee of CORE", "alice");
@@ -501,21 +511,21 @@ test("a person sets and changes a project's default assignee, and no write clear
     await expect(ops).toBeEnabled();
     await expect(ops).toHaveText("bob");
 
-    // The clearing the page no longer offers is refused at the route as well: the body the old
-    // Unassigned option sent is a 400, and the project still names its person. The call is made
-    // here rather than through `putProjectDefaultAssignee`, whose body the route table now types
-    // as a person's email and which cannot express this one.
-    const refused = await fetch(new URL("/api/v1/projects/CORE/default-assignee", baseUrl), {
-      body: JSON.stringify({ assignee: null }),
+    // The clearing the page no longer offers is refused at the route as well: a blank default,
+    // the one body that could name nobody, is a 400 (a `null` one leaves the default as it
+    // stands), and the project still names its person. The call is made here rather than through
+    // `putProjectDefaultAssignee`, which throws on a refusal where this row reads its code.
+    const refused = await fetch(new URL("/api/v2/projects/CORE", baseUrl), {
+      body: JSON.stringify({ default_assignee: "" }),
       headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
-      method: "PUT",
+      method: "PATCH",
     });
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ code: "INVALID_PROJECT" });
     await page.reload();
     await expect(core).toHaveText("alice");
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
-    expect(defaults.map((row) => [row.project, row.assignee]).sort()).toEqual([
+    expect(defaults.map((row) => [row.key, row.default_assignee]).sort()).toEqual([
       ["CORE", "alice"],
       ["OPS", "bob"],
     ]);
@@ -534,13 +544,16 @@ test("a default assignee picked while the last pick is saving waits its turn, an
   const page = await context.newPage();
 
   try {
-    // The first PUT waits until the test lets it through, so the second pick lands while it is
-    // still on the wire. `wire` records each PUT as it reaches the network and the first's answer.
+    // The first PATCH waits until the test lets it through, so the second pick lands while it is
+    // still on the wire. `wire` records each PATCH as it reaches the network and the first's
+    // answer.
     const held = Promise.withResolvers<void>();
     const wire: string[] = [];
-    await page.route("**/api/v1/projects/CORE/default-assignee", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
-      const { assignee } = route.request().postDataJSON() as { assignee: string | null };
+    await page.route("**/api/v2/projects/CORE", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const { default_assignee: assignee } = route.request().postDataJSON() as {
+        default_assignee: string | null;
+      };
       const first = wire.length === 0;
       wire.push(`sent ${assignee}`);
       if (!first) return route.fallback();
@@ -571,9 +584,9 @@ test("a default assignee picked while the last pick is saving waits its turn, an
 
     const second = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === "/api/v1/projects/CORE/default-assignee" &&
-        response.request().postDataJSON()?.assignee === "alice"
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === "/api/v2/projects/CORE" &&
+        response.request().postDataJSON()?.default_assignee === "alice"
     );
     held.resolve();
     expect((await second).ok()).toBe(true);
@@ -584,9 +597,9 @@ test("a default assignee picked while the last pick is saving waits its turn, an
     await expect(core).toHaveText("alice");
     // Every project is listed now, so CORE's own row is the one this reads.
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
-    expect(defaults.filter((row) => row.project === "CORE")).toEqual([
-      { assignee: "alice", project: "CORE" },
-    ]);
+    expect(defaults.filter((row) => row.key === "CORE").map((row) => row.default_assignee)).toEqual(
+      ["alice"]
+    );
   } finally {
     await context.close();
   }
@@ -607,13 +620,15 @@ test("default assignee picks made when Settings is left and reopened supersede t
   const page = await context.newPage();
 
   try {
-    // The first PUT waits until the test lets it through. `wire` records each PUT as it reaches
-    // the network and as its answer comes back.
+    // The first PATCH waits until the test lets it through. `wire` records each PATCH as it
+    // reaches the network and as its answer comes back.
     const held = Promise.withResolvers<void>();
     const wire: string[] = [];
-    await page.route("**/api/v1/projects/CORE/default-assignee", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
-      const { assignee } = route.request().postDataJSON() as { assignee: string | null };
+    await page.route("**/api/v2/projects/CORE", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const { default_assignee: assignee } = route.request().postDataJSON() as {
+        default_assignee: string | null;
+      };
       const first = wire.length === 0;
       wire.push(`sent ${assignee}`);
       if (first) await held.promise;
@@ -662,9 +677,9 @@ test("default assignee picks made when Settings is left and reopened supersede t
     await page.reload();
     await expect(core).toHaveText("alice");
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
-    expect(defaults.filter((row) => row.project === "CORE")).toEqual([
-      { assignee: "alice", project: "CORE" },
-    ]);
+    expect(defaults.filter((row) => row.key === "CORE").map((row) => row.default_assignee)).toEqual(
+      ["alice"]
+    );
     expect(wire).toEqual(["sent bob", "answered bob", "sent alice", "answered alice"]);
   } finally {
     await context.close();
@@ -689,9 +704,11 @@ test("default assignee picks made while a save is out are superseded by the newe
   try {
     const held = Promise.withResolvers<void>();
     const wire: string[] = [];
-    await page.route("**/api/v1/projects/CORE/default-assignee", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
-      const { assignee } = route.request().postDataJSON() as { assignee: string | null };
+    await page.route("**/api/v2/projects/CORE", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      const { default_assignee: assignee } = route.request().postDataJSON() as {
+        default_assignee: string | null;
+      };
       const first = wire.length === 0;
       wire.push(`sent ${assignee}`);
       if (first) await held.promise;
@@ -718,14 +735,14 @@ test("default assignee picks made while a save is out are superseded by the newe
     }
 
     held.resolve();
-    // Wait for the newest pick's answer, then read every PUT that left the browser before it.
+    // Wait for the newest pick's answer, then read every PATCH that left the browser before it.
     await expect.poll(() => wire.includes("answered alice")).toBe(true);
     await expect(core).toHaveText("alice");
     expect(wire).toEqual(["sent bob", "answered bob", "sent alice", "answered alice"]);
     const defaults = await listProjectDefaultAssignees({ as: "user", login: "alice" });
-    expect(defaults.filter((row) => row.project === "CORE")).toEqual([
-      { assignee: "alice", project: "CORE" },
-    ]);
+    expect(defaults.filter((row) => row.key === "CORE").map((row) => row.default_assignee)).toEqual(
+      ["alice"]
+    );
   } finally {
     await context.close();
   }
@@ -739,15 +756,15 @@ test("a default assignee save refused while Settings is left says so when Settin
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Ops" }, { login: "bob" });
-  await putProjectDefaultAssignee("CORE", { assignee: "alice" });
+  await putProjectDefaultAssignee("CORE", "alice");
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
   try {
     const held = Promise.withResolvers<void>();
     let answered = false;
-    await page.route("**/api/v1/projects/CORE/default-assignee", async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
+    await page.route("**/api/v2/projects/CORE", async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
       await held.promise;
       answered = true;
       // Dispatch's verdict, a 4xx: a 5xx is tried again under the save's key, not refused.
@@ -787,7 +804,7 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  await putProjectDefaultAssignee("CORE", { assignee: "alice" });
+  await putProjectDefaultAssignee("CORE", "alice");
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
@@ -796,17 +813,22 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
     // lets it go, refused, or passed through to the server.
     let read: "hold" | "fail" | "pass" = "hold";
     const held = Promise.withResolvers<void>();
-    await page.route("**/api/v1/settings/project-default-assignees", async (route) => {
-      if (read === "hold") {
-        await held.promise;
-        // The page this read was for may be gone by now.
-        return route.abort().catch(() => {});
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v2/projects" &&
+        url.searchParams.getAll("include").includes("default_assignee"),
+      async (route) => {
+        if (read === "hold") {
+          await held.promise;
+          // The page this read was for may be gone by now.
+          return route.abort().catch(() => {});
+        }
+        if (read === "fail") {
+          return route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
+        }
+        return route.fallback();
       }
-      if (read === "fail") {
-        return route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
-      }
-      return route.fallback();
-    });
+    );
     // The refused read below is retried twice, `QUERY_RETRY_DELAY_MS` apart, before the page
     // calls it failed: page timers, which the page's own clock fires.
     await page.clock.install();

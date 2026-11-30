@@ -1,4 +1,4 @@
-import type { Agent, IssueCollaboratorAgent } from "../../api/types";
+import type { Agent, CollaboratorV2 } from "../../api/types";
 import type { AgentText } from "./AgentName";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
 import { recordedRoles, roleHolders } from "./role-holders";
@@ -100,7 +100,7 @@ export function mentionOptions(
  */
 export function stoppedRoleOptions(
   live: readonly Agent[],
-  collaborators: readonly IssueCollaboratorAgent[],
+  collaborators: readonly CollaboratorV2[],
   text: Pick<AgentText, "sessionText">,
   notRunning: RefPickerWords["stoppedRole"] = REF_PICKER_DEFAULT_WORDS.stoppedRole
 ): MentionOption[] {

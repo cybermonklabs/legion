@@ -477,7 +477,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
     const specB = b.primary_artifact_id;
     const writes: Record<EventClass, (round: number) => Promise<readonly ExpectedEvent[]>> = {
       a_block_ask_answer: async (round) => {
-        const { ask } = await getAsk(answered.id);
+        const ask = await getAsk(answered.id);
         await answerAsk(
           answered.id,
           {

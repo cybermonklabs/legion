@@ -140,7 +140,7 @@ async function seedPriorities(): Promise<Seeded> {
   ]);
 
   // Created one after another, because a priority takes the last place of the one order as it
-  // is written (`POST /api/v1/priorities`), and these three are read as #1, #2 and #3.
+  // is written (`POST /api/v2/priorities`), and these three are read as #1, #2 and #3.
   const first = await createPriority({
     description: FIRST_DESCRIPTION,
     owner: "alice",
@@ -938,7 +938,7 @@ test("with no priority the page reads the server's sentence, and writes the firs
 
     // The store's, not the page's: read back from the server, and from a page loaded again.
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).items.map((row) => row.title))
       .toEqual([added]);
     await page.reload();
     await expectRowOrder(section(page, "Priorities"), [`#1 ${added}`]);
@@ -983,7 +983,7 @@ test("a long title through the New priority form lands under its cut id", async 
     const body = await refused.json();
     expect(body.code).toBe("PRIORITY_INPUT");
     expect(body.error).toContain(String(PRIORITY_ID_MAX));
-    expect((await listPriorities()).priorities?.map((stored) => stored.id)).toEqual([LONG_CASE.id]);
+    expect((await listPriorities()).items.map((stored) => stored.id)).toEqual([LONG_CASE.id]);
   } finally {
     await context.close();
   }
@@ -1092,7 +1092,7 @@ test("a priority row opens its description, its title its page, and what is writ
     // Each is the store's now, not the page's: read back from the server, and then from a page
     // that was loaded again, on the rows of the list.
     const stored = async (id: string) =>
-      (await listPriorities()).priorities?.find((row) => row.id === id);
+      (await listPriorities()).items.find((row) => row.id === id);
     await expect
       .poll(async () => {
         const second = await stored(seed.ids[1]);
@@ -1184,7 +1184,7 @@ test("a priority added through the form and a row dragged write the order, which
     // Both are the store's now, not the page's: read back from the server, and then from a page
     // that was loaded again.
     await expect
-      .poll(async () => (await listPriorities()).priorities?.map((row) => row.title))
+      .poll(async () => (await listPriorities()).items.map((row) => row.title))
       .toEqual([seed.titles[0], seed.titles[2], seed.titles[1], added]);
     await page.reload();
     await expectRowOrder(priorities, [
@@ -1429,7 +1429,7 @@ test("a priority's own page writes its title and description and lists only its 
       "# Why\n\n* Every machine runs the daemon\n* Nothing waits on the old build\n" +
       "* The **roll-back** is written down\n";
     const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+      (await listPriorities()).items.find((one) => one.id === seed.ids[0]);
     await expect.poll(async () => (await stored())?.description ?? "").toContain("written down");
     await page.reload();
     await expect(titleHeading(page)).toHaveText(retitled);
@@ -2881,7 +2881,7 @@ test("what a reader types into a priority survives a reload made before the typi
     await page.clock.install();
     await page.goto(`/priorities/${seed.ids[0]}`);
     const stored = async () =>
-      (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0]);
+      (await listPriorities()).items.find((one) => one.id === seed.ids[0]);
 
     // The title, typed and the page reloaded at once: inside the half second a write waits for
     // the typing to rest. Leaving by a reload or by closing the tab is leaving the field as much
@@ -2974,7 +2974,7 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
   const held = await createPriority({ description: withHtml, owner: "alice", title: "Holds HTML" });
   const kept = await createPriority({ description: plain, owner: "alice", title: "Plain plan" });
   const stored = async (id: string) =>
-    (await listPriorities()).priorities?.find((row) => row.id === id)?.description;
+    (await listPriorities()).items.find((row) => row.id === id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -3051,7 +3051,7 @@ test("another person's description the editor cannot keep whole, landing while t
   const withHtml = "## Plan\n\n<div>held as HTML</div>\n\n- first host\n- second host";
   const raced = await createPriority({ description: plain, owner: "alice", title: "Raced plan" });
   const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === raced.id)?.description;
+    (await listPriorities()).items.find((row) => row.id === raced.id)?.description;
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -3105,7 +3105,7 @@ test("what a reader types into a priority's description is written as the tab cl
     await expect
       .poll(
         async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.description ??
+          (await listPriorities()).items.find((one) => one.id === seed.ids[0])?.description ??
           ""
       )
       .toContain("Typed before the tab closed.");
@@ -3169,7 +3169,7 @@ test("a priority write another person's change refused leaves no 'Not saved' lin
     await expect
       .poll(
         async () =>
-          (await listPriorities()).priorities?.find((one) => one.id === seed.ids[0])?.title
+          (await listPriorities()).items.find((one) => one.id === seed.ids[0])?.title
       )
       .toBe(`${seed.titles[0]} first`);
     // The page has taken Dispatch's answer to that write once the shell's line of pending
@@ -3752,7 +3752,7 @@ async function typeAndLeave(cell: TableCell, suffix: string, editor?: Locator): 
 }
 
 async function tableStored(cell: TableCell): Promise<string> {
-  const row = (await listPriorities()).priorities?.find((one) => one.id === cell.id);
+  const row = (await listPriorities()).items.find((one) => one.id === cell.id);
   return (cell.field === "title" ? row?.title : row?.description) ?? "";
 }
 
@@ -4465,7 +4465,7 @@ const tableCells: {
       await expect
         .poll(
           async () =>
-            (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.description ??
+            (await listPriorities()).items.find((one) => one.id === cell.id)?.description ??
             "",
           { message: "her description landed", timeout: 15_000 }
         )
@@ -4484,7 +4484,7 @@ const tableCells: {
     slow: true,
     run: async (cell) => {
       await cell.page.goto(PRIORITIES_PATH);
-      const title = (await listPriorities()).priorities?.find((one) => one.id === cell.id)?.title;
+      const title = (await listPriorities()).items.find((one) => one.id === cell.id)?.title;
       const named = (verb: string) =>
         cell.page.getByRole("button", {
           name: new RegExp(`^${verb} #\\d+ ${escapedForRegExp(title ?? "")}$`),

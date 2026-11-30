@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,19 +10,50 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, type WholeList } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Artifact,
-  ArtifactUploadResponse,
-  DisplayTree,
-  IssueReferences,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
+import type { ArtifactUploadV2, ArtifactV2, DisplayTree, ReferenceRowV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import { buildIssuePath } from "../refs/routes";
 import { ArtifactsTab } from "./ArtifactsTab";
+import { type DocumentFixture, documentRead } from "./artifact-fixture";
+
+/** One relation of the issue's references as the tab reads it, every page. */
+type References = WholeList<"/api/v2/issues/{key}/references">;
+
+/** One row of the issue's references as a test writes it: the document a row of `links` names
+ *  (`artifact`) is left out where the test has no use for it, since the tab draws a row from its
+ *  node and its name alone. */
+type ReferenceRow = Omit<ReferenceRowV2, "artifact"> & {
+  readonly artifact?: ReferenceRowV2["artifact"];
+};
+
+/** The issue's references as Dispatch holds them: the rows `relation=links` answers, each node
+ *  the issue's own content links to, and the rows `relation=linked_from` answers, each node that
+ *  links to the issue or to its own content. */
+interface ReferenceLists {
+  readonly links: readonly ReferenceRow[];
+  readonly linked_from: readonly ReferenceRow[];
+}
+
+/** One relation's rows as `GET /api/v2/issues/{key}/references` answers them, one page holding
+ *  them all: a row a test names no document of names none. */
+function referencesPage(rows: readonly ReferenceRow[]): References {
+  const items = rows.map((row) => ({ artifact: null, ...row }));
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
+/** Answers the tab's two reads of the issue's references from `lists`, each by the relation it
+ *  names. */
+function answerReferences(
+  getIssueReferences: Mock<typeof api.getIssueReferences>,
+  lists: ReferenceLists
+): void {
+  getIssueReferences.mockImplementation(async (_key, query) =>
+    referencesPage(query?.relation === "linked_from" ? lists.linked_from : lists.links)
+  );
+}
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -42,6 +73,7 @@ const artifact = {
   ref_key: "CORE-1/diagram-png",
   session_id: null,
   slug: "diagram-png",
+  unsettled: null,
   versions: [
     {
       authors: [{ id: "alice", kind: "user" }],
@@ -66,14 +98,9 @@ const artifact = {
   ],
   // `satisfies`, not an annotation: the tests below slice `artifact.versions`, which the route
   // table's `Version[] | null` would not let them.
-} satisfies Artifact;
+} satisfies DocumentFixture;
 
-const noReferences: IssueReferences = {
-  linked_from: [],
-  links: [],
-  members: [],
-  truncated: false,
-};
+const noReferences: ReferenceLists = { linked_from: [], links: [] };
 
 /** The tab's own address: its path, and its query, which is where its filter lives. */
 function Location() {
@@ -87,8 +114,8 @@ function Location() {
 }
 
 function renderTab(
-  artifacts: Artifact[],
-  references: IssueReferencesAnswer | Error = noReferences,
+  artifacts: DocumentFixture[],
+  references: ReferenceLists | Error = noReferences,
   {
     isClosed = false,
     queryClient = new QueryClient({
@@ -103,12 +130,12 @@ function renderTab(
     readonly search?: string;
   } = {}
 ) {
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts.map(documentRead));
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
   } else {
-    getIssueReferences.mockResolvedValue(references);
+    answerReferences(getIssueReferences, references);
   }
   const view = render(
     <MemoryRouter
@@ -124,7 +151,7 @@ function renderTab(
 }
 
 test("renders one row per artifact with no compare controls", async () => {
-  const notes: Artifact = {
+  const notes: DocumentFixture = {
     ...artifact,
     id: "artifact-notes",
     kind: "doc",
@@ -200,14 +227,14 @@ const madeDocument = {
   ref_key: "CORE-1/design-notes",
   slug: "design-notes",
   versions: artifact.versions.slice(0, 1),
-} satisfies Artifact;
+} satisfies DocumentFixture;
 
 function madeResponse() {
   const [version] = madeDocument.versions;
   if (version === undefined) {
     throw new Error("the made document fixture requires a version");
   }
-  return { artifact: madeDocument, version };
+  return { artifact: documentRead(madeDocument), version };
 }
 
 // The control sends the title alone, so the new document holds nothing, and the person is taken
@@ -324,7 +351,7 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
 test("New document leaves the focus where the reader moved it while Create was out", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
-  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const answer = Promise.withResolvers<ArtifactUploadV2>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
 
   try {
@@ -357,7 +384,7 @@ test("New document leaves the focus where the reader moved it while Create was o
 // A row names how big its latest version is stored, a document's markdown as a file's bytes, so a
 // person finds a document near the size cap from the list without opening it.
 test("a row names its latest version's stored size", async () => {
-  const spec: Artifact = {
+  const spec: DocumentFixture = {
     ...artifact,
     id: "artifact-spec",
     kind: "doc",
@@ -378,6 +405,7 @@ test("a row names its latest version's stored size", async () => {
 
   try {
     const document = await screen.findByTestId("artifact-near-cap-md");
+    // The count and the size are the row's own: its newest version's, and how many it holds.
     expect(document.querySelector("p")?.textContent).toContain("doc · 1 version · 1023.9 KB ·");
     expect(screen.getByTestId("artifact-diagram-png").querySelector("p")?.textContent).toContain(
       "image · 2 versions · 20 B ·"
@@ -390,7 +418,7 @@ test("a row names its latest version's stored size", async () => {
 });
 
 test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
+  const artifacts: DocumentFixture[] = [
     {
       ...artifact,
       id: "artifact-spec",
@@ -426,13 +454,13 @@ test("artifacts tab renders no make-primary control", async () => {
 });
 
 test("a primary artifact sorts first regardless of upload order", async () => {
-  const older: Artifact = {
+  const older: DocumentFixture = {
     ...artifact,
     id: "artifact-older",
     name: "older.png",
     slug: "older-png",
   };
-  const primary: Artifact = {
+  const primary: DocumentFixture = {
     ...artifact,
     id: "artifact-primary",
     name: "primary.png",
@@ -455,7 +483,7 @@ test("a primary artifact sorts first regardless of upload order", async () => {
 
 test("artifacts saved in the same second list newest first by time, not by the timestamp strings", async () => {
   // As text `…00.12Z` sorts after `…00.123456Z`, the later time.
-  const savedAt = (id: string, createdAt: string): Artifact => ({
+  const savedAt = (id: string, createdAt: string): DocumentFixture => ({
     ...artifact,
     id: `artifact-${id}`,
     name: `${id}.png`,
@@ -484,7 +512,7 @@ test("artifacts saved in the same second list newest first by time, not by the t
 
 test("the filter input narrows rows by name and kind", async () => {
   const user = userEvent.setup();
-  const notes: Artifact = {
+  const notes: DocumentFixture = {
     ...artifact,
     id: "artifact-notes",
     kind: "doc",
@@ -517,7 +545,7 @@ test("the filter input narrows rows by name and kind", async () => {
 // back to it finds the same narrowed list rather than the whole one.
 test("the filter rides in the address: absent until set, and found again after a reload", async () => {
   const user = userEvent.setup();
-  const notes: Artifact = {
+  const notes: DocumentFixture = {
     ...artifact,
     id: "artifact-notes",
     kind: "doc",
@@ -560,58 +588,13 @@ test("the filter rides in the address: absent until set, and found again after a
   }
 });
 
-// An answer without `links` and `linked_from`, as a Dispatch from before INFRA-4704 gives: the tab
-// draws its members as it always did, with their depth and the line for a walk cut at 8 hops.
-test("From an answer without links, References lists closure members with chip, via, and depth, names truncation, and renders an artifact source without an issue key, collapsed by default", async () => {
-  const referencedDocument: Artifact = {
-    ...artifact,
-    id: "artifact-notes",
-    issue_key: null,
-    kind: "doc",
-    name: "Design notes",
-    primary: false,
-    slug: "design-notes",
-  };
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [
-      {
-        artifact: referencedDocument,
-        depth: 1,
-        via: { id: "comment-1", kind: "comment" },
-      },
-    ],
-    truncated: true,
-  });
-
-  try {
-    const summary = await screen.findByText("References (1)");
-    const details = summary.closest("details");
-    expect(details).toBeInstanceOf(HTMLDetailsElement);
-    expect((details as HTMLDetailsElement).open).toBe(false);
-
-    const references = within(view.container).getByRole("region", { name: "References" });
-    expect(within(references).getByRole("link", { name: "Design notes" })).toHaveAttribute(
-      "href",
-      "/projects/CORE/documents/design-notes"
-    );
-    expect(references).toHaveTextContent("CORE");
-    expect(references).toHaveTextContent("via comment");
-    expect(references).toHaveTextContent("depth 1");
-    expect(references).toHaveTextContent("more references beyond 8 hops");
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-// dispatch://INFRA-4704: from an answer with `links`, References lists each node the issue's own
-// content links to, one hop out, and Referenced by under it each node that links to the issue or
-// to its own content, one hop in. A node of both is drawn once, in References, marked as linking
-// back. A one-hop read reaches no 8th hop, so no row draws a depth and no line says the read was
-// cut, though the answer says `truncated`. Each row's node and name come in the answer, so the tab
-// reads nothing to draw them: its two reads, which the test answers above the network, are the
-// only requests it makes, and no request reaches `fetch`.
+// dispatch://INFRA-4704: References lists each node the issue's own content links to, one hop out
+// (`relation=links`), and Referenced by under it each node that links to the issue or to its own
+// content, one hop in (`relation=linked_from`). A node of both is drawn once, in References,
+// marked as linking back. A one-hop read reaches no 8th hop, so no row draws a depth and no line
+// says the read was cut. Each row's node and name come in the answer, so the tab reads nothing to
+// draw them: its two reads, which the test answers above the network, are the only requests it
+// makes, and no request reaches `fetch`.
 test("References lists the issue's links and Referenced by the nodes that link to it, each node once, with no depth and no read beyond the references route", async () => {
   const comment = "cccccccc-0000-4000-8000-000000000009";
   const message = "eeeeeeee-0000-4000-8000-000000000007";
@@ -629,10 +612,12 @@ test("References lists the issue's links and Referenced by the nodes that link t
     project: "CORE",
     ref: "dispatch://CORE-7/artifact/c-md",
   });
-  const answer: IssueReferences = {
-    members: [
+  // A row of `links` whose node is a document carries that document (`artifact`), as the members
+  // of the issue's references are those rows.
+  const answer: ReferenceLists = {
+    links: [
       {
-        artifact: {
+        artifact: documentRead({
           ...artifact,
           id: "artifact-a",
           issue_key: null,
@@ -640,12 +625,14 @@ test("References lists the issue's links and Referenced by the nodes that link t
           name: "a.md",
           ref_key: "CORE/a-md",
           slug: "a-md",
-        },
-        depth: 1,
+        }),
+        kinds: ["mentions"],
+        name: "a.md",
+        node: projectDocument,
         via: viaComment,
       },
       {
-        artifact: {
+        artifact: documentRead({
           ...artifact,
           id: "artifact-c",
           issue_key: "CORE-7",
@@ -653,15 +640,12 @@ test("References lists the issue's links and Referenced by the nodes that link t
           name: "c.md",
           ref_key: "CORE-7/c-md",
           slug: "c-md",
-        },
-        depth: 1,
+        }),
+        kinds: ["mentions"],
+        name: "c.md",
+        node: issueDocument,
         via: viaComment,
       },
-    ],
-    truncated: true,
-    links: [
-      { kinds: ["mentions"], name: "a.md", node: projectDocument, via: viaComment },
-      { kinds: ["mentions"], name: "c.md", node: issueDocument, via: viaComment },
       {
         kinds: ["mentions"],
         name: "Ship the parser",
@@ -778,8 +762,10 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(referencedBy).not.toHaveTextContent("depth");
     expect(view.container).not.toHaveTextContent("more references beyond 8 hops");
 
-    expect(getIssueReferences).toHaveBeenCalledTimes(1);
-    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1");
+    expect(getIssueReferences.mock.calls).toEqual([
+      ["CORE-1", { relation: "links" }],
+      ["CORE-1", { relation: "linked_from" }],
+    ]);
     expect(
       fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
     ).toEqual([]);
@@ -797,7 +783,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
 // the read gave hides them: nothing on the closed section says that a node links to the issue.
 test("an issue only other nodes link to shows Referenced by (1) before the section is opened", async () => {
   const comment = "dddddddd-0000-4000-8000-000000000003";
-  const answer: IssueReferences = {
+  const answer: ReferenceLists = {
     links: [],
     linked_from: [
       {
@@ -813,19 +799,13 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
         via: { id: "CORE-1", kind: "issue" },
       },
     ],
-    members: [],
-    truncated: false,
   };
   // The row's name is drawn as its plain-text projection, which reads the bare key in it, CORE-1,
   // by CORE-1's summary: the read is answered here, and the row waits for the name it gives, so no
   // read is left out when the row ends.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the parser",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-1", status: "in_progress", title: "Ship the parser" })
+  );
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
@@ -863,7 +843,7 @@ function addressedAnswer(
   nameTree: DisplayTree | undefined,
   kind: "ask" | "comment" | "message" = "comment",
   id = addressedComment
-): IssueReferences {
+): ReferenceLists {
   return {
     links: [
       {
@@ -881,24 +861,18 @@ function addressedAnswer(
       },
     ],
     linked_from: [],
-    members: [],
-    truncated: false,
   };
 }
 
 /** Draws `answer`'s tab with CORE-2's summary answering its read, and hands the row's link, found
  *  by the name the row should read, to `check`. */
 async function withAddressedRow(
-  answer: IssueReferences,
+  answer: ReferenceLists,
   check: (link: HTMLElement) => void
 ): Promise<void> {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-2", status: "in_progress", title: "Cut the release" })
+  );
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
   try {
     check(
@@ -982,8 +956,6 @@ test("a references row named by a document's name draws it as the characters it 
       },
     ],
     linked_from: [],
-    members: [],
-    truncated: false,
   });
   try {
     expect(await screen.findByRole("link", { hidden: true, name: documentName })).toBeDefined();
@@ -996,7 +968,7 @@ test("a references row named by a document's name draws it as the characters it 
 
 /** Renders the tab over a references answer whose list `list` holds `row` alone, with `drawnRow`,
  *  which answers that row's item once its disclosure is drawn. */
-function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
+function renderReferenceRow(list: "links" | "linked_from", row: ReferenceRow) {
   const rendered = renderTab([artifact], {
     ...noReferences,
     linked_from: list === "linked_from" ? [row] : [],
@@ -1140,10 +1112,16 @@ test("a references read cut at its bound says References unavailable with a Retr
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(`References unavailable: ${refusal}`);
     expect(screen.queryByText(/^References \(/)).toBeNull();
-    getIssueReferences.mockResolvedValueOnce(noReferences);
+    answerReferences(getIssueReferences, noReferences);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    expect(getIssueReferences).toHaveBeenCalledTimes(2);
+    // The first read's two relations, then the Retry's.
+    expect(getIssueReferences.mock.calls.map(([, query]) => query?.relation)).toEqual([
+      "links",
+      "linked_from",
+      "links",
+      "linked_from",
+    ]);
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1152,9 +1130,9 @@ test("a references read cut at its bound says References unavailable with a Retr
 });
 
 // A conversation's picture is owned by the agent whose conversation holds it: the References row
-// names that agent through `AgentName`, a link to its live conversation. The answer has no
-// `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
-test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
+// names that agent through `AgentName`, a link to its live conversation, from the session its node
+// hangs under.
+test("References names the agent that owns a conversation's artifact", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([
     {
       capabilities: [],
@@ -1170,8 +1148,8 @@ test("From an answer without links, References names the agent that owns a conve
       title: "Planner",
     },
   ]);
-  const picture: Artifact = {
-    ...artifact,
+  const picture: ArtifactV2 = {
+    ...documentRead(artifact),
     id: "artifact-shot",
     issue_key: null,
     name: "shot.png",
@@ -1180,15 +1158,28 @@ test("From an answer without links, References names the agent that owns a conve
     slug: "shot-png",
   };
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], {
-    members: [{ artifact: picture, depth: 1, via: { id: "comment-1", kind: "comment" } }],
-    truncated: false,
+    linked_from: [],
+    links: [
+      {
+        artifact: picture,
+        kinds: ["mentions"],
+        name: "shot.png",
+        node: graphNode({
+          id: "artifact-shot",
+          kind: "artifact",
+          parent: { id: "planner-session", kind: "session" },
+          ref: "dispatch://agent/planner-session/artifact/shot-png",
+        }),
+        via: { id: "comment-1", kind: "comment" },
+      },
+    ],
   });
 
   try {
     const references = await screen.findByRole("region", { name: "References", hidden: true });
     const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
     expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
-    expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
+    expect(references).toHaveTextContent("agent Planner · artifact · via comment");
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1201,7 +1192,7 @@ test("From an answer without links, References names the agent that owns a conve
 // the press goes straight out and the row the person pressed on goes with it.
 test("Remove on a document's row sends the delete and the row goes", async () => {
   const user = userEvent.setup();
-  const notes: Artifact = {
+  const notes: DocumentFixture = {
     ...madeDocument,
     versions: artifact.versions.slice(0, 1),
   };
@@ -1232,7 +1223,7 @@ test("Remove on a document's row sends the delete and the row goes", async () =>
 // document stays.
 test("a refused removal shows the server's sentence on the row", async () => {
   const user = userEvent.setup();
-  const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
+  const notes: DocumentFixture = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([notes]);
   const refusal =
     "Design notes is not untouched: it holds writing; a document is removed only while it holds nothing";
@@ -1262,7 +1253,7 @@ test("a refused removal shows the server's sentence on the row", async () => {
 // returns, the list is read and the row goes.
 test("offline, a row's Remove whose removal landed is free again at the request deadline, and the row says why", async () => {
   const online = onlineManager.isOnline();
-  const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
+  const notes: DocumentFixture = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1327,7 +1318,7 @@ test("offline, a row's Remove whose removal landed is free again at the request 
 // A file artifact is refused by the same test a document that holds writing is refused by, so
 // its row offers no press that is always refused; a closed issue says why before the press.
 test("a file's row offers no removal, and a closed issue refuses the document's", async () => {
-  const notes: Artifact = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
+  const notes: DocumentFixture = { ...madeDocument, versions: artifact.versions.slice(0, 1) };
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact, notes], noReferences, {
     isClosed: true,
   });

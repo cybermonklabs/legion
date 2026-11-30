@@ -1,17 +1,19 @@
 import { expect, test } from "bun:test";
 
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
-import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
+import { documentRow, issueSummary } from "../features/refs/reference-fixture";
+import type { ArtifactVersionText, DispatchEvent, Version } from "./types";
 
 // The architect's ruling of 2026-11-20 09:18Z on dispatch://INFRA-1523: an accept names the
 // document version it makes after the comment's body, and the comment's delete renames that
 // version on the server (`renameAcceptedVersion` in `api/comment_delete.go`). Every cached answer
-// that lists the document's versions draws that name - the issue's details (`["issue", key]`), the
-// document's own read (`["artifact", id]`) and a project document's read by its slug
-// (`["artifact-ref", …]`) - and so does each read of that version alone; none shows an error when
-// its refetch fails, so each kept the comment's words as the version's name. The delete's event
-// names the version and the name it took (`renamed_version`), and the feed writes that name into
-// each (`markCorrectedPost`).
+// that holds the version's name draws it - the document's list of versions
+// (`["artifact", id, "versions"]`) and each read of that version alone - and none shows an error
+// when its refetch fails, so each kept the comment's words as the version's name. The delete's
+// event names the version and the name it took (`renamed_version`), and the feed writes that name
+// into each (`markCorrectedPost`). A document's own read, a project document's read by its slug
+// and the issue's details carry no version's name on `/api/v2`, so the feed leaves them as they
+// are.
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const DOCUMENT = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
@@ -21,33 +23,19 @@ const NAMED_AFTER_THE_BODY = `Say it slower, ${WORDS}.`;
 /** The name the delete gave version 2: the accepted suggestion's quote and replacement. */
 const RENAMED = 'Accepted suggestion: "quick" → "slow"';
 
-/** The document as a read lists it before the delete: version 2, the accept's, named after the
- *  comment's body. */
-function documentRead(more: Partial<Artifact> = {}): Artifact {
-  return {
-    created_at: "2026-11-19T00:00:00Z",
-    created_by: { id: "alice", kind: "user" },
-    id: DOCUMENT,
-    issue_key: "CORE-1",
-    kind: "doc",
-    name: "spec.md",
-    primary: true,
-    project: "CORE",
-    ref_key: "CORE-1/spec",
-    session_id: null,
-    slug: "spec",
-    versions: [
-      { authors: [], created_at: "2026-11-19T00:00:00Z", named: false, number: 1, summary: null },
-      {
-        authors: [],
-        created_at: "2026-11-19T01:00:00Z",
-        named: true,
-        number: 2,
-        summary: NAMED_AFTER_THE_BODY,
-      },
-    ],
-    ...more,
-  } as Artifact;
+/** The document's versions as the list answers them before the delete: version 2, the accept's,
+ *  named after the comment's body. */
+function versionList(): Version[] {
+  return [
+    { authors: [], created_at: "2026-11-19T00:00:00Z", named: false, number: 1, summary: null },
+    {
+      authors: [],
+      created_at: "2026-11-19T01:00:00Z",
+      named: true,
+      number: 2,
+      summary: NAMED_AFTER_THE_BODY,
+    },
+  ];
 }
 
 /** The comment's delete as the feed carries it: the comment anchored on the document, and the
@@ -67,32 +55,12 @@ function deleteEvent(payload: Record<string, unknown> = {}): DispatchEvent {
   });
 }
 
-/** The name of each version `document` lists, in its order. */
-const versionNames = (document: Pick<Artifact, "versions"> | undefined) =>
-  document?.versions?.map((version) => version.summary);
-
-test("a version a comment's delete renamed takes its new name in the issue's details, whose refetch fails", async () => {
-  const issue = {
-    artifacts: [documentRead()],
-    key: "CORE-1",
-    updated_at: "2026-11-19T01:00:00Z",
-  } as unknown as IssueDetails;
-  const read = await readAroundAFailedRefetch(["issue", "CORE-1"], issue, deleteEvent(), (cached) =>
-    versionNames(cached?.artifacts?.[0])
-  );
-  expect({ after: read.after, before: read.before }).toEqual({
-    after: [null, RENAMED],
-    before: [null, NAMED_AFTER_THE_BODY],
-  });
-  expect(read.kept).not.toContain(WORDS);
-});
-
-test("a version a comment's delete renamed takes its new name in the document's own read, whose refetch fails", async () => {
+test("a version a comment's delete renamed takes its new name in the document's list of versions, whose refetch fails", async () => {
   const read = await readAroundAFailedRefetch(
-    ["artifact", DOCUMENT],
-    documentRead(),
+    ["artifact", DOCUMENT, "versions"],
+    versionList(),
     deleteEvent(),
-    versionNames
+    (cached) => cached?.map((version) => version.summary)
   );
   expect({ after: read.after, before: read.before }).toEqual({
     after: [null, RENAMED],
@@ -101,31 +69,43 @@ test("a version a comment's delete renamed takes its new name in the document's 
   expect(read.kept).not.toContain(WORDS);
 });
 
-// A project document is read by its project and slug, and its comment's events belong to no
-// issue: the event names the document instead (`artifact_id`).
-test("a version a comment's delete renamed takes its new name in a project document's read by its slug, whose refetch fails", async () => {
-  const project = documentRead({
-    issue_key: null,
+// The reads that list no version - the document's own, a project document's by its slug, and the
+// issue's details with its documents - carry the newest version's number and no name, so a delete
+// that renamed a version has nothing to write into them, and a refetch that fails leaves each as
+// the read answered it.
+test("a version a comment's delete renamed leaves the reads that list no version as they were, whose refetch fails", async () => {
+  const document = documentRow({
+    id: DOCUMENT,
+    issue_key: "CORE-1",
+    name: "spec.md",
+    primary: true,
+    ref_key: "CORE-1/spec",
+    slug: "spec",
+    version_count: 2,
+  });
+  const project = documentRow({
+    id: DOCUMENT,
     name: "notes.md",
     ref_key: "CORE/notes",
     slug: "notes",
+    version_count: 2,
   });
-  const event = {
+  const issue = issueSummary({ artifacts: [document], key: "CORE-1", title: "Core" });
+  const projectEvent = {
     ...deleteEvent({ artifact_id: DOCUMENT, issue_key: null }),
     artifact_id: DOCUMENT,
     issue_key: null,
   } as unknown as DispatchEvent;
-  const read = await readAroundAFailedRefetch(
-    ["artifact-ref", "CORE/notes"],
-    project,
-    event,
-    versionNames
-  );
-  expect({ after: read.after, before: read.before }).toEqual({
-    after: [null, RENAMED],
-    before: [null, NAMED_AFTER_THE_BODY],
-  });
-  expect(read.kept).not.toContain(WORDS);
+  const reads: [readonly unknown[], unknown, DispatchEvent][] = [
+    [["artifact", DOCUMENT], document, deleteEvent()],
+    [["artifact-ref", "CORE/notes"], project, projectEvent],
+    [["issue", "CORE-1"], issue, deleteEvent()],
+  ];
+  for (const [queryKey, answer, event] of reads) {
+    const read = await readAroundAFailedRefetch(queryKey, answer, event, (cached) => cached);
+    expect({ after: read.after, queryKey }).toEqual({ after: answer, queryKey });
+    expect(read.kept).not.toContain(WORDS);
+  }
 });
 
 // A read of one version - the version view's and the compare's (`["artifact", id, "version", n]`),

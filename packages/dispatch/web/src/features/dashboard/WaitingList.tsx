@@ -1,7 +1,7 @@
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { AskV2, Decision, IssueDetails } from "../../api/types";
 import {
   pageHairBorder,
   pageInkText,
@@ -57,7 +57,7 @@ function AskItem({
   issueKey,
   page,
 }: {
-  ask: IssueAskRow;
+  ask: AskV2;
   issueKey: string;
   page: DashboardPage;
 }): ReactNode {

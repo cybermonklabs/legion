@@ -2,19 +2,21 @@
 
 Each file here is an answer a real server gave, saved with the command that read it.
 The unit tables of `features/dashboard/` read these files and never a body written by hand.
+The `-v2` in a name is the version of the route that answered: every read is `/api/v2`, as the web client sends it, and no `/api/v1` capture of these reads is kept.
 
-## `handoffs.json`
+## `handoffs-v2.json`
 
-The handoffs list of `GET /api/v1/issues/{key}/handoffs`, which `round-counts.ts` reads.
-Read from production on INFRA-4097 at 2026-11-25T13:07Z:
+The handoffs list of `GET /api/v2/issues/{key}/handoffs`, which `api.listHandoffs` reads whole (every page, `items`), which `round-counts.test.ts` counts by phase and which `issue-page/waiting-walk.test.tsx` answers that read with.
+Read from production on INFRA-4097 at 2026-11-30T20:22Z, both pages of the list (`limit` 50):
 
 ```sh
-printf 'Authorization: Bearer %s' "$(cat "$DISPATCH_TOKEN_FILE")" |
-  curl -sS -H @- "$DISPATCH_URL/api/v1/issues/INFRA-4097/handoffs" -o handoffs-raw.json
+auth() { printf 'Authorization: Bearer %s' "$(cat "$DISPATCH_TOKEN_FILE")"; }
+auth | curl -sS -f -H @- "$DISPATCH_URL/api/v2/issues/INFRA-4097/handoffs" -o handoffs-raw-v2.json
+auth | curl -sS -f -H @- "$DISPATCH_URL/api/v2/issues/INFRA-4097/handoffs?offset=50" -o handoffs-raw-v2-2.json
 ```
 
-The answer held 44 rows: `implement` 27, `plan` 2, `review` 4 and `test` 11.
-This file keeps ten of them, in the answer's order, so that each phase is present: both `plan` rows, the first three `implement` rows, the first three `test` rows and the first two `review` rows.
+The two pages held 76 rows (`total` 76): `implement` 39, `plan` 2, `review` 13 and `test` 22.
+This file is the `items` of both pages, in the answer's order, keeping ten of them so that each phase is present: both `plan` rows, the first three `implement` rows, the first three `test` rows and the first two `review` rows.
 Each row's `author.origin` is left out, because it names the deployment's machine and its paths; every other member is as the server wrote it.
 
 ## `serves-forms.txt`
@@ -34,6 +36,7 @@ Every reference is a full `dispatch://<KEY>/spec#b-<id>`, of the issue's own spe
 ## `legion-issue/`
 
 The body of `GET /api/v1/issues/{key}/legion` for each case of the plan's phase table, which `phase-track.test.ts` and `role-words.test.ts` read.
+The route is still `/api/v1`: `api.getIssueLegion` reads it there until its move.
 Production does not serve the route yet, so each body is the answer of the server at this branch's head: the end-to-end harness's stack, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, which builds the Go server of `packages/envoy` at that head and runs it on a Postgres of its own.
 Captured at 2026-11-25T14:04:59Z.
 
@@ -66,40 +69,43 @@ Every `read.ok` is true: no read of the sampler's own, which fails against the a
 
 ## The reads of one Dashboard seed
 
-`issue.json`, `asks-open.json`, `decisions.json`, `changes.json`, `coverage.json`, `results.json` and `my-replies.json` are reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the server at this branch's head answered the person the seed signs in as, `alice`.
-`tiles.test.ts` and `waiting-items.test.ts` read them.
-The stack is the end-to-end harness's, started as for `legion-issue/` above, at 2026-11-25T22:21Z.
+`issue-v2.json`, `asks-open-v2.json`, `decisions-v2.json`, `coverage-v2.json`, `results-v2.json`, `my-replies-v2.json` and `changes-v2.json` are the reads Dashboard makes (R8), of the one issue that `seedDashboard` (`e2e/dashboard-seed.ts`) seeds, as the web client sends them to `/api/v2` and the server at this branch's working copy (INFRA-4771, on `87fb020d`) answered the person the seed signs in as, `alice`.
+`tiles.test.ts`, `waiting-items.test.ts`, `waiting-timing.test.tsx`, `WaitingList.test.tsx`, `ThreadItem.test.tsx`, `draft-matrix.thread-item.test.tsx` and `issue-page/waiting-walk.test.tsx` read them.
+The stack is the end-to-end harness's, started with `bun e2e/harness-up.ts` from `packages/dispatch` with `DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin`, as for `legion-issue/` above.
 
-The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/seed.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-25T22:24:55Z.
+The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/seed.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-30T20:21:08Z.
 The seed made the issue `ACME-1` on the path of a `main` without INFRA-1150 and INFRA-1253.
+`mainHolds()` answered `decisionsAreNodes: false` and `treeRead: false`, so the decisions document is `decisions.md`.
 
-The reads, at 2026-11-25T22:25:12Z, each with `Dispatch-Trees: 1`, which the web client sends on every read (`api/client.ts`), so each body carries the display trees the page reads:
+The reads, at 2026-11-30T20:21:13Z, each with `Dispatch-Trees: 1`, which the web client sends on every read (`api/client.ts`), so each body carries the display trees the page reads:
 
 ```sh
 COOKIE=$(mktemp)
 BASE="http://127.0.0.1:$DISPATCH_E2E_PORT"
 curl -sS -c "$COOKIE" -o /dev/null "$BASE/auth/_dev/signin?login=alice"
 get() { curl -sS -b "$COOKIE" -H 'Dispatch-Trees: 1' "$BASE$1"; }
-get /api/v1/issues/ACME-1 > issue.json
-get '/api/v1/issues/ACME-1/asks?state=open' > asks-open.json
-get /api/v1/issues/ACME-1/decisions > decisions.json
-get /api/v1/issues/ACME-1/coverage > coverage.json
-get /api/v1/issues/ACME-1/results > results.json
-get '/api/v1/me/replies?issue=ACME-1&state=unread' > my-replies.json
+get '/api/v2/issues/ACME-1?include=open_asks&include=children&include=progress&include=design_gates&include=reach&include=referenced_by_count' > issue-v2.json
+get '/api/v2/issues/ACME-1/asks?state=open' > asks-open-v2.json
+get '/api/v2/issues/ACME-1/decisions?include=open_questions' > decisions-v2.json
+get /api/v2/issues/ACME-1/coverage > coverage-v2.json
+get /api/v2/issues/ACME-1/checks > results-v2.json
+get '/api/v2/me/threads?issue=ACME-1&state=unread' > my-replies-v2.json
 ```
 
-`changes.json` is the comments of the decisions document, the read Dashboard finds a Change in, after one Change.
-At 2026-11-25T22:25:12Z that read answered `[]`.
-At 2026-11-25T22:25:24Z the reader wrote a comment anchored on the second decision's words, as the decision card's Change writes one, and the read was made again:
+`changes-v2.json` is the comments of the decisions document, the read Dashboard finds a Change in, after one Change.
+At 2026-11-30T20:21:13Z that read answered no comment.
+The reader then wrote a comment anchored on the second decision's words, as the decision card's Change writes one, and the read was made again:
 
 ```sh
 DOC=<the decisions document's id: the seed's decisionsDocumentId>
-curl -sS -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
+curl -sS -f -b "$COOKIE" -H "Origin: $BASE" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
   --data "{\"anchor\":{\"artifact\":\"$DOC\",\"quote\":\"Chosen so the count and the list agree.\"},\"body\":\"Count the threads apart.\"}" \
-  "$BASE/api/v1/issues/ACME-1/comments"
-get "/api/v1/issues/ACME-1/comments?artifact=$DOC" > changes.json
+  "$BASE/api/v2/issues/ACME-1/comments"
+get "/api/v2/issues/ACME-1/comments?artifact=$DOC" > changes-v2.json
 ```
 
 Each file is the answer as the server wrote it, formatted by `bunx biome format --write`.
+Each list answered one page, its `total` rows within its `limit`, so each is the whole list `api` reads.
 Where a row of the item table needs a case the seed does not hold (an approval by another person, a request on a plan), `waiting-items.test.ts` changes one member of a captured body.
 Rows V1 and V2 give node states in the shape of dispatch://INFRA-1253's tree read (a node's `id`, `block_id` and `state`), which no server of this `main` answers.

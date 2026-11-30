@@ -18,7 +18,7 @@ export function AskBlockLink({ ask }: { ask: OwnedAsk }): ReactNode {
       : buildIssuePath({ key: ask.issue_key, kind: "artifact", slug: ask.block_artifact.slug });
     return <Link to={`${route}${fragment}`}>{ASK_LINK_WORDS.open_in_document}</Link>;
   }
-  if (ask.document !== undefined) {
+  if (ask.document !== null) {
     return (
       <Link
         to={`${buildProjectPath({ kind: "document", project: ask.document.project, slug: ask.document.slug })}${fragment}`}

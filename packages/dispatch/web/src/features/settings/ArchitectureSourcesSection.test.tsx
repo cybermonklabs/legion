@@ -11,7 +11,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArchitectureSource, Project } from "../../api/types";
+import type { ArchitectureSource, ProjectV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
@@ -35,7 +35,7 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/arch",
 };
 
-const core: Project = {
+const core: ProjectV2 = {
   created_at: "2026-09-01T00:00:00Z",
   gated_steps: [],
   key: "CORE",
@@ -493,11 +493,13 @@ async function sourcesOf(
 /** A fetch that failed, which the write is tried again after: it goes late, for the reader to
  *  stop. */
 const dropped = () =>
-  Promise.reject(new NetworkError("/api/v1/projects/CORE", new TypeError("Failed to fetch")));
+  Promise.reject(
+    new NetworkError("/api/v2/projects/CORE/architecture-sources", new TypeError("Failed to fetch"))
+  );
 
 // A save or a removal the reader stopped may have been made: the section says so, and that its
-// Retry sends the same change again - a `PUT` or a `DELETE` sends no key - rather than that it
-// failed.
+// Retry asks again under the same key - every write goes under its key, a `PUT` or a `DELETE`
+// too - rather than that it failed.
 test("a source save the reader stopped says Retry sends it again, not that it failed", async () => {
   const server = sourceServer([]);
   const page = await sourcesOf(server.list, dropped, server.remove);

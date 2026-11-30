@@ -1,5 +1,5 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { ArtifactV2, IssueDetails } from "../../api/types";
 import {
   DECISIONS_DOCUMENT_SLUG,
   type IssueRoute,
@@ -24,7 +24,7 @@ export interface IssueDocuments {
    *  issue's document of that role, the Decisions tab its `decisions.md`, and the Artifacts tab the
    *  document the route names by slug, which is none on the list of the artifacts and on the
    *  spec's own slug (the Spec tab draws it there). */
-  drawn: Record<DocumentTab, Artifact | undefined>;
+  drawn: Record<DocumentTab, ArtifactV2 | undefined>;
 }
 
 /** The one choice of which document the issue page draws on each tab: `IssuePage.tsx` draws each

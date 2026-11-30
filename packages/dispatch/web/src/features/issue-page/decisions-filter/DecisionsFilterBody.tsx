@@ -12,7 +12,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { Artifact, IssueDetails } from "../../../api/types";
+import type { ArtifactV2, IssueDetails } from "../../../api/types";
 import {
   focusVisibleRing,
   pageInkText,
@@ -152,7 +152,7 @@ export function DecisionsFilterBody({
 }: {
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, ArtifactV2>;
   /** What the page says where the issue holds no ask and no decision the filter draws, once
    *  the reads that say which asks and decisions there are hold their answers. */
   emptyLine: string;

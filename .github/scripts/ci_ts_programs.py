@@ -125,13 +125,15 @@ LISTED = [
     # loads are its bundle's, which BUNDLES pairs with dispatch_two_builds_go, so the block is
     # the union of the two sets: a module only the command loads is one the suite loads too.
     # Its jobs' `Build contracts for dispatch e2e` step runs packages/contracts' `build:dispatch`,
-    # which bundles the five entries the dashboard imports: the four vite aliases (`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`,
+    # which bundles the six entries the dashboard imports: the four vite aliases (`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`,
     # `packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`, `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"`
-    # and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias the same four) and ./legion-api, whose types the
+    # and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias the same four), ./legion-api, whose types the
     # SPA's sources import and whose `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
-    # value, read from dist/legion-api.js by Playwright's Node run; the dashboard's tsc program compiles it, and so the build
-    # compiles nothing outside dispatch_ui's set. A change that breaks the package's full `build` fails the contracts
-    # job's own `Build contracts` step, whose filter takes the whole tree.
+    # value, read from dist/legion-api.js by Playwright's Node run, and ./dispatch-api-v2, the `/api/v2` types entry, which
+    # the dashboard (packages/dispatch/web/src/api/paths.ts, web/src/api/types.ts) and the e2e helpers (e2e/api.ts) import
+    # as types alone, so its bundle is one no row loads. The dashboard's tsc program compiles both, and the generated module
+    # the second re-exports, and so the build compiles nothing outside dispatch_ui's set. A change that breaks the
+    # package's full `build` fails the contracts job's own `Build contracts` step, whose filter takes the whole tree.
     ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
      "the browser suite runs the SPA built from packages/dispatch and the Playwright config and e2e helpers of "
      "packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its rows spawn "

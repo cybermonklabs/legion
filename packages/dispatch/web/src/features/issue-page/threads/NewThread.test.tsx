@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -8,7 +7,7 @@ import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CollaboratorV2, Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
@@ -31,7 +30,7 @@ const STOPPED_ROLE = `role:${REVIEWER_TOKEN}`;
 
 /** The reviewer as the issue's collaborators record it: a Legion session of the issue whose role
  *  no live session holds now. */
-const REVIEWER: IssueCollaboratorAgent = {
+const REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -79,20 +78,22 @@ function drawWithParties() {
   const sent = answerThreads();
   const collaborators = { reads: 0 };
   answerRequests(
-    http.get("/api/v1/issues/:key/collaborators", () => {
+    http.get("/api/v2/issues/:key/collaborators", () => {
       collaborators.reads += 1;
-      return Response.json(issueCollaborators({ agents: [REVIEWER], issue_key: KEY }));
+      return Response.json(issueCollaborators({ issue_key: KEY, items: [REVIEWER] }));
     })
   );
   const reads: string[] = [];
   let recording = false;
   // Answered last, so it runs first: it notes the read and answers nothing, and the read goes on
   // to the handler that answers it.
-  answerRequests(
-    http.get("/api/v1/*", ({ request }) => {
-      if (recording) reads.push(new URL(request.url).pathname);
-    })
-  );
+  for (const version of ["v1", "v2"]) {
+    answerRequests(
+      http.get(`/api/${version}/*`, ({ request }) => {
+        if (recording) reads.push(new URL(request.url).pathname);
+      })
+    );
+  }
   const drawn = drawThreads(threadsAt());
   const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   return {
@@ -144,7 +145,7 @@ describe("New thread (R10, R11, R15)", () => {
       );
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
-        `/api/v1/issues/${KEY}/collaborators`,
+        `/api/v2/issues/${KEY}/collaborators`,
       ]);
       expect(at.sent, "New thread read a page of the list again").toEqual(before);
     } finally {

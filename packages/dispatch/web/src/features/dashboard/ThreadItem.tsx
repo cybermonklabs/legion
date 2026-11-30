@@ -5,11 +5,11 @@ import { Link } from "react-router-dom";
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
-  AskRead,
-  CommentRead,
+  AskWithThread,
+  CommentReadV2,
   CommentWithTrees,
   DisplayTree,
-  MessageRead,
+  MessageReadV2,
   MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
@@ -54,9 +54,9 @@ function threadTexts(
   return [root, ...(replies ?? []).map((reply) => reply.body)];
 }
 
-const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies);
-const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
-const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
+const askTexts = (read: AskWithThread) => threadTexts(read.question, read.thread.replies);
+const commentTexts = (read: CommentReadV2) => threadTexts(read.body, read.replies);
+const messageTexts = (read: MessageReadV2) => threadTexts(read.body, read.replies);
 
 /** The read of a thread's own route, the one this item draws from, answering its texts
  *  (`threadTexts`) from that kind's own read, by the row's kind: Dashboard waits on it before it
@@ -263,7 +263,7 @@ function CommentThread({
 }): ReactNode {
   const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
-  const root = read.comment;
+  const root = read;
   return (
     <ReplyThread
       closed={closed}
@@ -292,7 +292,7 @@ function MessageThread({
 }): ReactNode {
   const read = useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
-  const root = read.message;
+  const root = read;
   const all = read.replies ?? [];
   // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
   // the Inbox's thread addresses one.
@@ -335,8 +335,8 @@ function AskThreadItem({
   // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
   const read = useQuery(askThreadQuery(row.thread_id)).data;
   if (read === undefined) return null;
-  const ask = read.ask;
-  const replies = unreadEntries(row, read.replies ?? [], viewer);
+  const ask = read;
+  const replies = unreadEntries(row, read.thread.replies ?? [], viewer);
   return (
     // As `ReplyThread`'s: the ask body and the entries mark their own words.
     <div className="space-y-2" {...authorText}>

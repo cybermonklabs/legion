@@ -622,20 +622,20 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   if (ask === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
-  const options = (ask.ask.options ?? []).length;
+  const options = (ask.options ?? []).length;
   return (
     <>
       <Heading>
         <MarkdownPreview
           lines={2}
-          markdown={ask.ask.question}
-          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
+          markdown={ask.question}
+          source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="reference-hover-card-ask"
-          tree={ask.ask.question_tree}
+          tree={ask.question_tree}
         />
       </Heading>
       <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>
-        {ask.ask.state}
+        {ask.state}
         {options === 0 ? null : ` · ${options} ${options === 1 ? "option" : "options"}`}
       </span>
     </>
@@ -650,14 +650,14 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
   return (
     <>
       <Heading>
-        <AgentName actor={comment.comment.author} kind="static" />
-        <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
+        <AgentName actor={comment.author} kind="static" />
+        <HeadingEdited at={comment.edited_at} deleted={postDeletion(comment)} />
       </Heading>
       <Body
-        deleted={postDeletion(comment.comment)}
-        markdown={comment.comment.body}
-        source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
-        tree={comment.comment.body_tree}
+        deleted={postDeletion(comment)}
+        markdown={comment.body}
+        source={textSourceOf("comment", comment.id, comment.issue_key)}
+        tree={comment.body_tree}
       />
     </>
   );
@@ -671,14 +671,14 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
   return (
     <>
       <Heading>
-        <AgentName actor={message.message.author} kind="static" />
-        <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
+        <AgentName actor={message.author} kind="static" />
+        <HeadingEdited at={message.edited_at} deleted={postDeletion(message)} />
       </Heading>
       <Body
-        deleted={postDeletion(message.message)}
-        markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
-        tree={message.message.body_tree}
+        deleted={postDeletion(message)}
+        markdown={message.body}
+        source={textSourceOf("message", message.id, message.issue_key)}
+        tree={message.body_tree}
       />
     </>
   );

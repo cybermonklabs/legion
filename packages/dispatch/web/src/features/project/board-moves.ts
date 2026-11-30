@@ -2,8 +2,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
+import type { IssuePatchAnswer } from "../../api/issue-cache";
 import { boardMoveMutationKey } from "../../api/queries";
-import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
+import type { IssueSummary, PatchIssueV2Input, StatusChangeAnswer } from "../../api/types";
 import {
   cardHasParentOrOpenChild,
   isParentStatusConflict,
@@ -22,7 +23,7 @@ const everyIssue = () => true;
 
 /** What one board move sends: the issue (`key`) and its change (`input`). */
 export interface BoardMoveVariables {
-  readonly input: UpdateIssueInput;
+  readonly input: PatchIssueV2Input;
   readonly key: string;
 }
 
@@ -30,10 +31,10 @@ export interface BoardMoveVariables {
  *  change the PATCH sends; undefined when the card is unknown or would not move. */
 type MovePlan = (
   issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: UpdateIssueInput } | undefined;
+) => { issues: IssueSummary[]; input: PatchIssueV2Input } | undefined;
 
 /** One PATCH of a move, made by a keyed write of the board's. */
-type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
+type MoveWrite = (variables: BoardMoveVariables) => Promise<IssuePatchAnswer | null>;
 
 /** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
  *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for

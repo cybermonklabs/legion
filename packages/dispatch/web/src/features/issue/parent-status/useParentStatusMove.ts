@@ -16,7 +16,6 @@ import type {
   ParentStatusConflictIssue,
   StatusChangeAnswer,
   StatusChangeEntry,
-  StatusChangeInput,
 } from "../../../api/types";
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
@@ -60,6 +59,10 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
   const children = issue.progress.children;
   return children !== null && children.done < children.total;
 }
+
+/** What a status change carries (`statusChangeRequest`): the status, and what happens to the
+ *  issues under it or above it (`include_children`, `unlink_children`, `include_parent`). */
+export type StatusChangeInput = Parameters<typeof statusChangeRequest>[1];
 
 /**
  * The dry run of a status change: what `input` would change, or the refusal it would get, with

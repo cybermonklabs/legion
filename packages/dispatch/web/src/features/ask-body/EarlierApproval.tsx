@@ -2,11 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, artifactVersionPath } from "../../api/client";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
-import { dangerText, pageFailedText, pageQuietText, textMutedOnSurface } from "../../theme/classes";
+import {
+  dangerText,
+  linkText,
+  pageFailedText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/classes";
+import { formatArtifactBytes } from "../artifacts/ArtifactHeader";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
@@ -20,8 +28,8 @@ import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
  *  quiet grey, as the ask body's own line of who asked and when is, and a diff that could not
  *  be read the failed red. */
 const TONES = {
-  main: { failed: dangerText, quiet: textMutedOnSurface },
-  page: { failed: pageFailedText, quiet: pageQuietText },
+  main: { failed: dangerText, link: linkText, quiet: textMutedOnSurface },
+  page: { failed: pageFailedText, link: pageMutedText, quiet: pageQuietText },
 } as const;
 
 /**
@@ -72,6 +80,37 @@ function ApprovedChangeView({
       <p className={`text-sm ${tones.failed}`} {...marks?.pageChrome}>
         {ASK_APPROVAL_WORDS.diff_failed}
       </p>
+    );
+  }
+  // A version stored as a file - the bytes a plan, a Verification document or a decisions
+  // document was uploaded as before a Markdown upload made it a document - answers those bytes
+  // and no text, so there is nothing to compare it with: each such version is named with its
+  // type and size and the link that downloads it, where the comparison would wait for ever.
+  const files = [before.data, after.data].flatMap((content) =>
+    content === undefined || isText(content) ? [] : [content]
+  );
+  if (files.length > 0) {
+    const words = ASK_APPROVAL_WORDS.diff_file;
+    const filled = (template: string, file: (typeof files)[number]) =>
+      template
+        .replace("{version}", String(file.version))
+        .replace("{type}", file.mime)
+        .replace("{size}", formatArtifactBytes(file.blob.size));
+    return (
+      <div className="space-y-1">
+        {files.map((file) => (
+          <p className={`text-sm ${tones.quiet}`} key={file.version} {...marks?.pageChrome}>
+            {`${filled(words.file, file)} `}
+            <a
+              className={`font-medium ${tones.link}`}
+              download=""
+              href={artifactVersionPath(artifactId, file.version, { download: true })}
+            >
+              {filled(words.download, file)}
+            </a>
+          </p>
+        ))}
+      </div>
     );
   }
   if (cut !== undefined) {

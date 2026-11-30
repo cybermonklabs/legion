@@ -9,7 +9,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
-import type { IssueDetails, UserState } from "../../api/types";
+import type { IssueDetails, Marks } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
 import { dateKey } from "../activity/activity-model";
@@ -137,7 +137,7 @@ export function IssueHistory({
    *  drawer, wherever it is drawn. The runs are read and the handoffs' bodies are read only while
    *  it is. */
   open: boolean;
-  state: UserState | undefined;
+  state: Marks | undefined;
   /** The reader's read mark for this visit (`DetailsHistory`), where the line that says what is
    *  new is drawn. */
   visitMark: number;
@@ -154,8 +154,8 @@ export function IssueHistory({
       api.getIssueEvents(
         issueKey,
         pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
+          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, sort: "-seq" }
+          : { before: String(pageParam), exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
       ),
     // A page can hold more than the server's 200 once a read of this key's own log sits above a
     // full response (mergeEventPages); it is still a full page with older events beneath it.
@@ -255,7 +255,7 @@ export function IssueHistory({
     return buildHistory({
       artifacts: issue.artifacts ?? [],
       asks: everyAsk,
-      blocks: answered ? historyBlocks(issueKey, everyAsk, results.data?.checks ?? []) : undefined,
+      blocks: answered ? historyBlocks(issueKey, everyAsk, results.data?.items ?? []) : undefined,
       comments: comments.data,
       events,
       handoffs: handoffs.data,
@@ -824,7 +824,7 @@ export function IssueHistory({
                         item={item?.id}
                         key={drawnId}
                         onPin={togglePin}
-                        pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
+                        pinned={(id) => isPinnedEvent(issueState.pinned_items, id)}
                       />
                     );
                   })}

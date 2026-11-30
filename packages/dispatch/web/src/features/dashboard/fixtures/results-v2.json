@@ -1,0 +1,736 @@
+{
+  "items": [
+    {
+      "block_id": "c1",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c1",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The list holds each seeded item once.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "The list holds each seeded item once." }]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r1"],
+      "version": 1,
+      "sha256": "df2e6e2bd3afb2c96aa17d873a99a8f3bd04db2727842963231f5c51f1620133",
+      "results": [
+        {
+          "id": "c9465f94-acb3-49f3-836f-918dae4d8082",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c1",
+          "check_version": 1,
+          "check_sha256": "df2e6e2bd3afb2c96aa17d873a99a8f3bd04db2727842963231f5c51f1620133",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 passed",
+          "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.193712Z",
+          "event_seq": 36,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 passed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "no_role": true,
+            "results": ["c9465f94-acb3-49f3-836f-918dae4d8082"]
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c2",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c2",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "Each item takes its act in place.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "Each item takes its act in place." }]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r2"],
+      "version": 1,
+      "sha256": "75a3fdfdd219a6d825c962dfb81401009473eabdee63c11eaede94480a86f1c2",
+      "results": [
+        {
+          "id": "9794722f-b7be-4a4e-87ba-781bfe009568",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c2",
+          "check_version": 1,
+          "check_sha256": "75a3fdfdd219a6d825c962dfb81401009473eabdee63c11eaede94480a86f1c2",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 failed",
+          "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 1,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "fail",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.210624Z",
+          "event_seq": 38,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 failed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "fail",
+            "results": ["9794722f-b7be-4a4e-87ba-781bfe009568"]
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c3",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c3",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The count reads the number of items.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "The count reads the number of items." }]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r4"],
+      "version": 1,
+      "sha256": "e7310b82a5c438c2da936c6331e9d8f8582a1c4a06616e3917853792ff86f37f",
+      "results": [
+        {
+          "id": "c7fde80f-06bb-40f5-889a-0544aa7ab6ef",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c3",
+          "check_version": 1,
+          "check_sha256": "e7310b82a5c438c2da936c6331e9d8f8582a1c4a06616e3917853792ff86f37f",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 passed",
+          "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.223318Z",
+          "event_seq": 39,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 passed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "no_role": true,
+            "results": ["c7fde80f-06bb-40f5-889a-0544aa7ab6ef"]
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c4",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c4",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The list draws five and then the next.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "The list draws five and then the next." }]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r3"],
+      "version": 1,
+      "sha256": "836213477c9659ef0424bb4e2fca8a1305a367004f5de2cde993f10d649aaaaa",
+      "results": [],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c5",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c5",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The newest item stands first and is counted.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "The newest item stands first and is counted." }]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r4"],
+      "version": 1,
+      "sha256": "9abd541cae9615bd692a685cbe3668176faf357bd0fb74b917e5d1c8d34dd5ea",
+      "results": [
+        {
+          "id": "0761b624-57a5-494a-bce9-30101f4507d7",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c5",
+          "check_version": 1,
+          "check_sha256": "9abd541cae9615bd692a685cbe3668176faf357bd0fb74b917e5d1c8d34dd5ea",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 passed",
+          "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.235033Z",
+          "event_seq": 40,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 passed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "no_role": true,
+            "results": ["0761b624-57a5-494a-bce9-30101f4507d7"]
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c6",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c6",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The passed tile counts the checks that passed at the named commit.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The passed tile counts the checks that passed at the named commit."
+              }
+            ]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r5"],
+      "version": 1,
+      "sha256": "af4171091693ca8d039edd284d9c5fb7d2a57e96bce68c328059cbfaca2c3c69",
+      "results": [
+        {
+          "id": "9c9d2e4e-36b3-42a8-ad02-23fec75587b4",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c6",
+          "check_version": 1,
+          "check_sha256": "af4171091693ca8d039edd284d9c5fb7d2a57e96bce68c328059cbfaca2c3c69",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 passed",
+          "commit_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.165966Z",
+          "event_seq": 34,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 passed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "no_role": true,
+            "results": ["9c9d2e4e-36b3-42a8-ad02-23fec75587b4"]
+          }
+        ]
+      }
+    },
+    {
+      "block_id": "c7",
+      "ref": "dispatch://ACME-1/artifact/verification-md#b-c7",
+      "issue_key": "ACME-1",
+      "artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+      "text": "The met tile counts the statements met at the named commit.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The met tile counts the statements met at the named commit."
+              }
+            ]
+          }
+        ]
+      },
+      "when": "before_merge",
+      "surface": "browser",
+      "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+      "negative_control": "Draw no Dashboard and the row fails.",
+      "serves": ["dispatch://ACME-1/spec#b-r5"],
+      "version": 1,
+      "sha256": "46464699e9e25793873b24678067b3f35795aab6ead4f2ace2b8fb973d75f2a4",
+      "results": [
+        {
+          "id": "f41cb65f-0c71-48a0-99aa-9dbed7ea69e5",
+          "issue_key": "ACME-1",
+          "check_issue_key": "ACME-1",
+          "check_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd",
+          "check_block_id": "c7",
+          "check_version": 1,
+          "check_sha256": "46464699e9e25793873b24678067b3f35795aab6ead4f2ace2b8fb973d75f2a4",
+          "role": "",
+          "surface": "browser",
+          "run": "bun run e2e -- e2e/issue-dashboard-today.e2e.ts",
+          "observed": "1 passed",
+          "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+          "negative_control": "Drew no Dashboard and the row failed.",
+          "failed": 0,
+          "skipped": 0,
+          "excluded": 0,
+          "verdict": "pass",
+          "screenshots": [],
+          "session": "dashboard-tester",
+          "actor": {
+            "kind": "session",
+            "id": "dashboard-tester",
+            "origin": { "session_title": "Tester (dashboard)" }
+          },
+          "created_at": "2026-11-30T20:21:13.2499Z",
+          "event_seq": 41,
+          "observed_tree": {
+            "type": "doc",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "1 passed" }] }
+            ]
+          },
+          "commit_stands": {
+            "answer": "at_basis",
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            }
+          },
+          "check_words_moved": false
+        }
+      ],
+      "compared_with": [
+        {
+          "kind": "pull_request",
+          "commit": "dddddddddddddddddddddddddddddddddddddddd",
+          "pull_request": 7,
+          "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+        },
+        {
+          "kind": "pull_request",
+          "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "pull_request": 8,
+          "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+        }
+      ],
+      "pass_stands": {
+        "answer": "no",
+        "subjects": [
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "dddddddddddddddddddddddddddddddddddddddd",
+              "pull_request": 7,
+              "learned_at": { "at": "2026-11-30T20:21:13.198643Z", "kind": "read_at" }
+            },
+            "answer": "yes",
+            "no_role": true,
+            "results": ["f41cb65f-0c71-48a0-99aa-9dbed7ea69e5"]
+          },
+          {
+            "basis": {
+              "kind": "pull_request",
+              "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "pull_request": 8,
+              "learned_at": { "at": "2026-11-30T20:21:13.173507Z", "kind": "read_at" }
+            },
+            "answer": "no",
+            "reason": "no_result"
+          }
+        ]
+      }
+    }
+  ],
+  "total": 7,
+  "limit": 50,
+  "offset": 0,
+  "issue": "ACME-1",
+  "verification_artifact_id": "1097beb1-36dc-4301-b7b7-8ac0ffe3febd"
+}

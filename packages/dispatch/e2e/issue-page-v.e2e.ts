@@ -136,7 +136,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       `dispatch://${seeded.key}/artifact/${seeded.documents.image}`,
     ]);
     const recorded = await getIssueResults(seeded.key);
-    const withdrawing = (recorded.checks ?? []).find(
+    const withdrawing = recorded.items.find(
       (check) => check.block_id === seeded.checks.uncontrolled
     );
     expect(withdrawing?.results ?? [], "the seed recorded no result to withdraw").not.toEqual([]);
@@ -813,7 +813,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       blockNodeId(verificationSlug, seeded.checks.all[index - 1] ?? "");
     const statements = coverage.requirements ?? [];
     const command =
-      (results.checks ?? []).find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
+      results.items.find((one) => one.block_id === seeded.checks.passed)?.run ?? "";
     expect(command, "check 1 holds no command").not.toBe("");
 
     // From the issue's own address, with the focus on the page, `t k` turns the view on, leaves

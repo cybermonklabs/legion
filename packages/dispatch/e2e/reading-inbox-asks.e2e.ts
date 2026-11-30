@@ -223,7 +223,7 @@ test("resolved-ask: a resolved ask's question and reason draw every form of a st
   // thread as a Reply row.
   await createComment(world.host.key, { ask_id: ask.id, body: "Does the order matter here?" });
   await createComment(world.host.key, { ask_id: ask.id, body: "Settled elsewhere." }, asker);
-  await resolveAsk(ask.id, { kind: "resolved", reason: readingText(world) }, asker);
+  await resolveAsk(ask.id, { reason: readingText(world) }, asker);
 
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));

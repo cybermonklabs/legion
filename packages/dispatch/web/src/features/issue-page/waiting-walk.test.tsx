@@ -14,26 +14,17 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { api } from "../../api/client";
+import { api, type WholeList } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
-import type {
-  Comment,
-  GraphReferences,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  IssueReferences,
-  MyRepliesResponse,
-} from "../../api/types";
-import asksOpenBody from "../dashboard/fixtures/asks-open.json";
-import changesBody from "../dashboard/fixtures/changes.json";
-import coverageBody from "../dashboard/fixtures/coverage.json";
-import decisionsBody from "../dashboard/fixtures/decisions.json";
-import handoffsBody from "../dashboard/fixtures/handoffs.json";
-import issueBody from "../dashboard/fixtures/issue.json";
-import myRepliesBody from "../dashboard/fixtures/my-replies.json";
+import type { AskV2, Comment, IssueCoverage, IssueDetails } from "../../api/types";
+import asksOpenBody from "../dashboard/fixtures/asks-open-v2.json";
+import changesBody from "../dashboard/fixtures/changes-v2.json";
+import coverageBody from "../dashboard/fixtures/coverage-v2.json";
+import decisionsBody from "../dashboard/fixtures/decisions-v2.json";
+import handoffsBody from "../dashboard/fixtures/handoffs-v2.json";
+import issueBody from "../dashboard/fixtures/issue-v2.json";
+import myRepliesBody from "../dashboard/fixtures/my-replies-v2.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -63,21 +54,24 @@ const READER = "alice";
 
 interface Store {
   issue: IssueDetails;
-  asks: IssueAskRow[];
-  decisions: IssueDecisions;
+  asks: AskV2[];
+  decisions: WholeList<"/api/v2/issues/{key}/decisions">;
   changes: Comment[];
   coverage: IssueCoverage;
-  replies: MyRepliesResponse;
+  replies: WholeList<"/api/v2/me/threads">;
 }
 
+/** The captured `/api/v2` reads, as the client answers them: each list read whole, and the
+ *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). */
 function fixtures(): Store {
   return structuredClone({
-    asks: asksOpenBody as unknown as IssueAskRow[],
-    changes: changesBody as unknown as Comment[],
+    asks: (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items,
+    changes: (changesBody as unknown as WholeList<"/api/v2/issues/{key}/comments">)
+      .items as unknown as Comment[],
     coverage: coverageBody as unknown as IssueCoverage,
-    decisions: decisionsBody as unknown as IssueDecisions,
+    decisions: decisionsBody as unknown as WholeList<"/api/v2/issues/{key}/decisions">,
     issue: issueBody as unknown as IssueDetails,
-    replies: myRepliesBody as unknown as MyRepliesResponse,
+    replies: myRepliesBody as unknown as WholeList<"/api/v2/me/threads">,
   });
 }
 
@@ -104,7 +98,7 @@ function keysOf(store: Store): string[] {
  *  reader waits on: six items. */
 function six(): Store {
   const store = fixtures();
-  const mine = (ask: IssueAskRow) =>
+  const mine = (ask: AskV2) =>
     ask.kind === "question" && ask.waiting_on === "human" && ask.waiting_on_person === READER;
   const kept = store.asks.find(mine);
   store.asks = store.asks.filter((ask) => !mine(ask) || ask.id === kept?.id);
@@ -113,7 +107,7 @@ function six(): Store {
   );
   store.decisions = {
     ...store.decisions,
-    decisions: (store.decisions.decisions ?? []).filter(
+    items: store.decisions.items.filter(
       (decision) => !reviewed.slice(1).includes(decision.block_id)
     ),
   };
@@ -133,8 +127,8 @@ function six(): Store {
 function nothing(): Store {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.decisions = { ...store.decisions, items: [] };
+  store.replies = { ...store.replies, items: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -172,15 +166,14 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "listEveryMyThread").mockImplementation(async () => store.replies),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "The document",
-      token: "sha256:document",
-      version: null,
-      unsettled: false,
+    spyOn(api, "getArtifactText").mockImplementation(async (id) => {
+      const record = store.issue.artifacts?.find((each) => each.id === id);
+      if (record === undefined) throw new Error(`the captured issue holds no document ${id}`);
+      return { ...record, markdown: "The document", token: "sha256:document", unsettled: false };
     }),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
@@ -191,23 +184,20 @@ function serve(store: Store): void {
   );
   answerRequests(
     artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
+    http.get("/api/v2/issues/:key/references", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
     ),
-    http.get("/api/v1/references", ({ request }) =>
+    http.get("/api/v2/references", ({ request }) =>
       Response.json({
-        edges: [],
+        items: [],
+        limit: 50,
         node: graphNode({
           id: new URL(request.url).searchParams.get("to") ?? "",
           kind: "artifact",
         }),
-      } satisfies GraphReferences)
+        offset: 0,
+        total: 0,
+      })
     ),
     ...decisionsAndReadMarkHandlers()
   );
@@ -361,15 +351,13 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "decision":
       store.decisions = {
         ...store.decisions,
-        decisions: (store.decisions.decisions ?? []).filter(
-          (decision) => decision.block_id !== item.id
-        ),
+        items: store.decisions.items.filter((decision) => decision.block_id !== item.id),
       };
       return refresh(client, ["decisions", KEY]);
     case "thread":
       store.replies = {
         ...store.replies,
-        rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== item.id),
+        items: store.replies.items.filter((row) => row.thread_id !== item.id),
       };
       return refresh(client, myRepliesKey);
     case "stale":
@@ -517,7 +505,7 @@ test("Dashboard's list still loading: a press opens Dashboard, and the focus lan
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<IssueAskRow[]>();
+  const asks = Promise.withResolvers<AskV2[]>();
   const view = drawPage(CONVERSATION, store, () => {
     restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
   });
@@ -546,7 +534,7 @@ test("a press whose list is still loading does not land after the address has le
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<IssueAskRow[]>();
+  const asks = Promise.withResolvers<AskV2[]>();
   const view = drawPage(CONVERSATION, store, () => {
     restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
   });
@@ -576,7 +564,7 @@ test("a press whose list is still loading does not land after the reader's next 
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<IssueAskRow[]>();
+  const asks = Promise.withResolvers<AskV2[]>();
   const view = drawPage(CONVERSATION, store, () => {
     restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
   });

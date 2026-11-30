@@ -7,7 +7,7 @@ import {
   getInbox,
   getIssue,
   patchIssue,
-  resolveAsk,
+  retractAsk,
 } from "./api";
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
@@ -230,9 +230,9 @@ test("a question the server withdraws leaves the list at once and the next row i
 
     // The server takes the selected question away. The reader has typed nothing into it: the
     // Inbox selected its row for them when the page opened.
-    await resolveAsk(
+    await retractAsk(
       seed.decisionAskId,
-      { kind: "retracted", reason: "A newer question supersedes this one." },
+      { reason: "A newer question supersedes this one." },
       session
     );
 
@@ -267,11 +267,7 @@ test("a withdrawn question the reader was answering keeps its text in the column
 
     // The reader is writing an answer to this question when the server takes it away.
     await card.locator("[data-ask-answer]").fill(typed);
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "Answered on another issue." },
-      session
-    );
+    await retractAsk(seed.anchoredAskId, { reason: "Answered on another issue." }, session);
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
@@ -309,7 +305,8 @@ test("an options-only answer the server refuses keeps its question in the column
 
     // The server refuses this one answer, in the words of its own route, and refuses it for a
     // reason the same answer may get past: the card offers Retry rather than closing its form.
-    await page.route(`**/api/v1/asks/${seed.decisionAskId}/answer`, (route) =>
+    // An answer is the ask's state write (`PUT /api/v2/asks/{id}/state`).
+    await page.route(`**/api/v2/asks/${seed.decisionAskId}/state`, (route) =>
       route.fulfill({
         body: JSON.stringify({
           code: "ASK_REVISION_REQUIRED",
@@ -457,7 +454,7 @@ test("Open page opens the document of the question, at its section, for each kin
   // sends for a decision block in an issue's second document, and its Inbox row names no project
   // document; items 1 to 7 each wait on alice, question 6 because it was handed to her. The seed
   // waits until item 8 is her Reply thread.
-  const first = (await getAsk(seed.talkDecision)).ask;
+  const first = await getAsk(seed.talkDecision);
   expect(
     {
       anchor: first.anchor,
@@ -498,7 +495,7 @@ test("Open page opens the document of the question, at its section, for each kin
     }),
     "items 1 to 7 each wait on alice"
   ).toEqual(questions.map((id) => ({ id, waiting_on: "human", waiting_on_person: "alice" })));
-  expect((await getAsk(seed.runbookDecision)).ask.asked_of, "question 6 is handed to alice").toBe(
+  expect((await getAsk(seed.runbookDecision)).asked_of, "question 6 is handed to alice").toBe(
     "alice"
   );
 
@@ -675,7 +672,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.plainAskId);
     await handTo(pane.locator(`select[data-ask-hand-on="${seed.plainAskId}"]`), "bob");
     await expect
-      .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
+      .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).waiting_on_person)
       .toBe("bob");
     await assertPageFits(page);
   } finally {

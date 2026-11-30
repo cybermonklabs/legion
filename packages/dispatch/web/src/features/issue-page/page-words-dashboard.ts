@@ -112,7 +112,7 @@ export const ROLE_STATE_WORDS = freeze({
 // that changed or closed under their answer. The rest of each table is what its part draws
 // wherever it is drawn.
 const { unsent_answer, ...cardWords } = ASK_CARD_WORDS;
-const { diff_failed, diff_loading, ...approvalWords } = ASK_APPROVAL_WORDS;
+const { diff_failed, diff_file, diff_loading, ...approvalWords } = ASK_APPROVAL_WORDS;
 const {
   answering,
   changed,
@@ -154,7 +154,7 @@ export const ASK_BODY_WORDS = freeze({
 
 /** The ask body's words that answer the reader's own act, and that it never draws on load. */
 export const ASK_BODY_ANSWERS = freeze({
-  approval: { diff_failed, diff_loading },
+  approval: { diff_failed, diff_file, diff_loading },
   card: { unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
   form: { answering, changed, clarification_failed, saving, sending, stopped: answerStopped },

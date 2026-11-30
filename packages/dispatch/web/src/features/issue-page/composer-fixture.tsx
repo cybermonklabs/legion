@@ -15,7 +15,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
+import type { Actor, AskV2, CommentWithTrees } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -74,12 +74,12 @@ export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" }
  *  test's own, and what the stubs of `answerBoxReads` answer when a write makes the page read one
  *  again. A test may change them as it goes. */
 export interface BoxReads {
-  asks: IssueAskRow[];
+  asks: AskV2[];
   comments: CommentWithTrees[];
 }
 
 /** Question `id` as the issue's asks read sends it. */
-export function askRecord(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
+export function askRecord(id: string, fields: Partial<AskV2> = {}): AskV2 {
   return {
     anchor: null,
     answer: null,
@@ -90,15 +90,19 @@ export function askRecord(id: string, fields: Partial<IssueAskRow> = {}): IssueA
     author: { id: "carol", kind: "user" },
     block_id: null,
     created_at: "2026-11-05T00:00:00Z",
+    document: null,
     edited_at: null,
     id,
+    issue: null,
     issue_key: KEY,
     kind: "question",
     last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [{ label: "Yes" }, { label: "No" }],
+    priority: null,
     question: `Question ${id}?`,
+    ref: `dispatch://${KEY}/ask/${id}`,
     state: "open",
     urgency: "med",
     ...fields,

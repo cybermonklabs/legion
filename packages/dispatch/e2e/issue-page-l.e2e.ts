@@ -754,7 +754,7 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
  *  root's read lists among its replies with `in_reply_to` naming the turn it answers. */
 async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
+    ((await getMessage(turn)).replies ?? []).find(
       (one) => one.body === words && one.in_reply_to === turn
     )?.id;
   await expect
@@ -1520,7 +1520,7 @@ test("the end of the outline on screen for a second marks the issue read", async
     const shortWrites = stateWrites(seeded.short);
     const specWrites = stateWrites(seeded.spec);
     const newest = async (key: string) =>
-      (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
+      (await getIssueEvents(key, { limit: 1, sort: "-seq" }))[0]?.seq ?? 0;
     const mark = async (key: string) => (await getMyState())[key]?.last_read_seq ?? 0;
 
     // The forty comments: the end off screen, then under the box, then on screen.
@@ -1644,7 +1644,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
   await phase(browser, seedPastFifty, async (page, seeded) => {
     const { key } = seeded;
     const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
-    const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
+    const head = (await getIssueEvents(key, { limit: 1, sort: "-seq" }))[0]?.seq ?? 0;
     const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
     expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);
     await gotoIssue(page, `/issues/${key}/conversation`);

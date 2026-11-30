@@ -26,6 +26,7 @@ import { actorLabelText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { documentRow, issueSummary } from "../refs/reference-fixture";
 import {
   NOTHING_PUBLISHED,
   PublishedReferenceNames,
@@ -970,7 +971,8 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
   );
   // The link to the block, which reads the block itself, as every rendered body's does.
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    items: [],
+    limit: 50,
     node: {
       ...graphNodeFields(),
       block_id: "r1",
@@ -983,14 +985,12 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
       text,
       text_tree: readingOf(text),
     },
+    offset: 0,
+    total: 0,
   });
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-2",
-    project: "CORE",
-    status: "in_progress",
-    title: "Drain the queue",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-2", status: "in_progress", title: "Drain the queue" })
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
     <QueryClientProvider client={queryClient}>
@@ -1063,20 +1063,16 @@ test("a whole document reads alike in a plain line and a link, and by the page's
     }
   );
   // The links, which read the issue's summary, as every rendered body's do.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [notesFile, decisionsFile].map((file) => ({
-      id: file.id,
-      kind: "doc",
-      latest_version: 1,
-      name: file.name,
-      primary: false,
-      slug: file.slug,
-    })),
-    key: KEY,
-    project: "CORE",
-    status: "todo",
-    title,
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({
+      artifacts: [notesFile, decisionsFile].map((file) =>
+        documentRow({ id: file.id, latest_version: 1, name: file.name, slug: file.slug })
+      ),
+      key: KEY,
+      status: "todo",
+      title,
+    })
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const body = render(
     <QueryClientProvider client={queryClient}>
@@ -1138,8 +1134,11 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     spec_artifact_id: "",
   });
   reads.setQueryData(["issue", KEY, "results"], {
-    checks: [],
     issue: KEY,
+    items: [],
+    limit: 50,
+    offset: 0,
+    total: 0,
     verification_artifact_id: "",
   });
   reads.setQueryData(["decisions", KEY], decisionsRead([made]));
@@ -1152,22 +1151,17 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
   }
   for (const id of treeDocumentIds(issue)) reads.setQueryData(["artifact", id, "blocks"], []);
   // The names read names the spec by its file name and the issue by its title.
-  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
-    async (refs) => ({
-      targets: refs.flatMap((ref): ReferenceTarget[] => {
-        if (ref === spec) return [{ gone: false, kind: "artifact", name: "spec.md", ref }];
-        return ref === other ? [{ gone: false, kind: "issue", name: title, ref }] : [];
-      }),
-    })
-  );
-  // The link and a line's own read, which read the other issue's summary.
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-9",
-    project: "CORE",
-    status: "todo",
-    title,
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+    const items = refs.flatMap((ref): ReferenceTarget[] => {
+      if (ref === spec) return [{ gone: false, kind: "artifact", name: "spec.md", ref }];
+      return ref === other ? [{ gone: false, kind: "issue", name: title, ref }] : [];
+    });
+    return { items, limit: 50, offset: 0, total: items.length };
   });
+  // The link and a line's own read, which read the other issue's summary.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-9", status: "todo", title })
+  );
   const page = renderHook(() => useIssueTree(issue), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={reads}>{children}</QueryClientProvider>

@@ -6,8 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
-import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
+import { api, type WholeList } from "../../api/client";
+import type { Agent, CollaboratorV2 } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
@@ -29,7 +29,7 @@ function legionAgent(
   role: LegionStepRole,
   startedAt: string,
   replacedBy: string | null = null
-): IssueCollaboratorAgent {
+): CollaboratorV2 {
   return {
     kind: "session",
     last_at: null,
@@ -46,14 +46,40 @@ function legionAgent(
   };
 }
 
-function otherAgent(sessionId: string, lastAt: string | null): IssueCollaboratorAgent {
+function otherAgent(sessionId: string, lastAt: string | null): CollaboratorV2 {
   return {
     kind: "session",
     last_at: lastAt,
-    legion: null,
     reasons: ["posted"],
     session_id: sessionId,
     title: sessionId,
+  };
+}
+
+/** A person who worked the issue, for the reasons `reasons`. */
+function person(
+  login: string,
+  lastAt: string | null,
+  reasons: CollaboratorV2["reasons"]
+): CollaboratorV2 {
+  return { kind: "user", last_at: lastAt, login, reasons };
+}
+
+type CollaboratorsRead = WholeList<"/api/v2/issues/{key}/collaborators">;
+
+/** The issue's collaborators as the route answers them, every page: agents and people in one
+ *  list, in the server's order, each naming its `kind`, with whether Legion's registry answered. */
+function collaboratorsRead(
+  items: CollaboratorV2[],
+  legionRegistry: CollaboratorsRead["legion_registry"] = "ok"
+): CollaboratorsRead {
+  return {
+    issue_key: "CORE-1",
+    items,
+    legion_registry: legionRegistry,
+    limit: 50,
+    offset: 0,
+    total: items.length,
   };
 }
 
@@ -76,7 +102,7 @@ function live(sessionId: string): Agent {
 /** The list under the control that opens it, as Details' People section draws the two. Its
  *  first read fails with `firstFailure` where one is given. */
 function renderCollaborators(
-  collaborators: IssueCollaborators,
+  collaborators: CollaboratorsRead,
   agents: readonly Agent[] = [],
   firstFailure?: Error
 ) {
@@ -142,24 +168,18 @@ function failRefreshThenFirstRead(list: {
 // other agent; then people with their reasons.
 test("the collaborators split Legion agents into role sections and keep the server's order", async () => {
   const tab = renderCollaborators(
-    {
-      agents: [
-        legionAgent("planner", "planner", "2026-10-26T00:00:00Z"),
-        legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
-        legionAgent("new-reviewer", "reviewer", "2026-10-26T05:00:00Z"),
-        legionAgent("old-reviewer", "reviewer", "2026-10-26T01:00:00Z", "new-reviewer"),
-        legionAgent("checker", "checker", "2026-10-26T04:00:00Z"),
-        otherAgent("newer", "2026-10-26T02:00:00Z"),
-        otherAgent("older", "2026-10-26T01:00:00Z"),
-        otherAgent("quiet", null),
-      ],
-      issue_key: "CORE-1",
-      legion_registry: "ok",
-      people: [
-        { kind: "user", last_at: "2026-10-26T02:00:00Z", login: "bob", reasons: ["posted"] },
-        { kind: "user", last_at: null, login: "alice", reasons: ["assignee", "claimed"] },
-      ],
-    },
+    collaboratorsRead([
+      legionAgent("planner", "planner", "2026-10-26T00:00:00Z"),
+      legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
+      legionAgent("new-reviewer", "reviewer", "2026-10-26T05:00:00Z"),
+      legionAgent("old-reviewer", "reviewer", "2026-10-26T01:00:00Z", "new-reviewer"),
+      legionAgent("checker", "checker", "2026-10-26T04:00:00Z"),
+      otherAgent("newer", "2026-10-26T02:00:00Z"),
+      otherAgent("older", "2026-10-26T01:00:00Z"),
+      otherAgent("quiet", null),
+      person("bob", "2026-10-26T02:00:00Z", ["posted"]),
+      person("alice", null, ["assignee", "claimed"]),
+    ]),
     [live("tester")]
   );
 
@@ -214,12 +234,9 @@ test("the collaborators split Legion agents into role sections and keep the serv
 });
 
 test("the collaborators say when Legion's record could not be read, and when nobody worked the issue", async () => {
-  const unavailable = renderCollaborators({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "unavailable",
-    people: [],
-  });
+  const unavailable = renderCollaborators(
+    collaboratorsRead([otherAgent("writer", "2026-10-26T01:00:00Z")], "unavailable")
+  );
   try {
     await screen.findByText(STATE_LINES.legion_record_unreadable);
     expect(screen.queryByRole("region", { name: CONTROL_LABELS.collaborators_legion })).toBeNull();
@@ -244,12 +261,7 @@ test("the collaborators say when Legion's record could not be read, and when nob
     unavailable.restore();
   }
 
-  const empty = renderCollaborators({
-    agents: [],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  const empty = renderCollaborators(collaboratorsRead([]));
   try {
     await screen.findByText(EMPTY_STATE_LINES.no_collaborators);
     expect(screen.queryByText(STATE_LINES.legion_record_unreadable)).toBeNull();
@@ -264,12 +276,9 @@ test("the collaborators say when Legion's record could not be read, and when nob
 // disabled then: Chromium would drop its focus to the page (`chromium-focus-fixup.ts`), and a read
 // that failed again would leave it there.
 test("a refresh that fails over the collaborators held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
-  const list = renderCollaborators({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  const list = renderCollaborators(
+    collaboratorsRead([otherAgent("writer", "2026-10-26T01:00:00Z")])
+  );
   const restoreFocus = emulateChromiumFocusFixup();
   const key = ["issue", "CORE-1", "collaborators"];
   try {
@@ -277,7 +286,7 @@ test("a refresh that fails over the collaborators held draws no line, and their 
     await failRefreshThenFirstRead(list);
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
     // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<IssueCollaborators>();
+    const again = Promise.withResolvers<CollaboratorsRead>();
     list.read.mockImplementationOnce(() => again.promise);
 
     retry.focus();
@@ -309,12 +318,9 @@ test("a refresh that fails over the collaborators held draws no line, and their 
 // button. A refresh that fails over the list held draws no line, so the Retry is a first read's
 // that failed.
 test("the collaborators' Retry reads busy while its read is out, and a read that fails again is said again", async () => {
-  const list = renderCollaborators({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  const list = renderCollaborators(
+    collaboratorsRead([otherAgent("writer", "2026-10-26T01:00:00Z")])
+  );
   const restoreFocus = emulateChromiumFocusFixup();
   try {
     await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
@@ -322,7 +328,7 @@ test("the collaborators' Retry reads busy while its read is out, and a read that
     const failed = await screen.findByRole("alert");
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<IssueCollaborators>();
+    const again = Promise.withResolvers<CollaboratorsRead>();
     list.read.mockImplementationOnce(() => again.promise);
 
     act(() => retry.focus());
@@ -365,19 +371,14 @@ test("the collaborators' Retry reads busy while its read is out, and a read that
 // A refresh that fails over the list held draws no line, so the Retry is a first read's that
 // failed.
 test("two presses of the collaborators' Retry before a render send one read", async () => {
-  const collaborators: IssueCollaborators = {
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  };
+  const collaborators = collaboratorsRead([otherAgent("writer", "2026-10-26T01:00:00Z")]);
   const list = renderCollaborators(collaborators);
   try {
     await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
     await failRefreshThenFirstRead(list);
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
     // Every read sent from here is held out until the case lets it land.
-    const again = Promise.withResolvers<IssueCollaborators>();
+    const again = Promise.withResolvers<CollaboratorsRead>();
     list.read.mockImplementation(() => again.promise);
 
     // Both presses in one task inside one `act`, so React draws nothing between them.
@@ -405,12 +406,7 @@ test("two presses of the collaborators' Retry before a render send one read", as
 // line stays, its Retry busy and holding the focus, through a read that fails again, and once a
 // read answers the focus goes to the control that opens the list.
 test("a first read of the collaborators that failed keeps its line and its Retry, with the focus, while Retry reads again", async () => {
-  const collaborators: IssueCollaborators = {
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  };
+  const collaborators = collaboratorsRead([otherAgent("writer", "2026-10-26T01:00:00Z")]);
   const list = renderCollaborators(collaborators, [], new Error("the collaborators' read failed"));
   const restoreFocus = emulateChromiumFocusFixup();
   try {
@@ -418,7 +414,7 @@ test("a first read of the collaborators that failed keeps its line and its Retry
     expect(failed.textContent).toBe(ANSWER_LINES.collaborators_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<IssueCollaborators>();
+    const again = Promise.withResolvers<CollaboratorsRead>();
     list.read.mockImplementationOnce(() => again.promise);
 
     act(() => retry.focus());
@@ -481,12 +477,9 @@ test("a collaborator's reasons are the page's words, never their tokens", async 
   const words = CONTROL_LABELS.collaborator_reasons;
   // A word that is its own token would let a list that draws the token pass this case.
   expect([words.claimed, words.posted]).not.toEqual(["claimed", "posted"]);
-  const list = renderCollaborators({
-    agents: [otherAgent("writer", null)],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [{ kind: "user", last_at: null, login: "carol", reasons: ["claimed", "posted"] }],
-  });
+  const list = renderCollaborators(
+    collaboratorsRead([otherAgent("writer", null), person("carol", null, ["claimed", "posted"])])
+  );
   /** The line under each row's name that says how that one worked the issue. */
   const reasonsIn = (region: HTMLElement) =>
     [...region.querySelectorAll("[data-collaborator]")].map(
@@ -514,21 +507,14 @@ test("each list of collaborators draws 20 at a time, Legion's agents as one list
     Array.from({ length: count }, (_, index) => `${stem}-${index + 1}`);
   const implementers = numbered("implementer", 15);
   const reviewers = numbered("reviewer", 10);
-  const list = renderCollaborators({
-    agents: [
+  const list = renderCollaborators(
+    collaboratorsRead([
       ...implementers.map((id) => legionAgent(id, "implementer", "2026-10-26T00:00:00Z")),
       ...reviewers.map((id) => legionAgent(id, "reviewer", "2026-10-26T01:00:00Z")),
       ...numbered("other", 25).map((id) => otherAgent(id, null)),
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: numbered("person", 25).map((login) => ({
-      kind: "user" as const,
-      last_at: null,
-      login,
-      reasons: ["posted" as const],
-    })),
-  });
+      ...numbered("person", 25).map((login) => person(login, null, ["posted"])),
+    ])
+  );
   try {
     const legion = await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_legion });
     expect(
@@ -562,18 +548,16 @@ test("each list of collaborators draws 20 at a time, Legion's agents as one list
 // The grouping itself, without a DOM: each section holds the server's list in the order it sent
 // it, and a role nobody worked has no section at all.
 test("collaboratorSections groups the server's list into the three sections the panel draws", () => {
-  const sections = collaboratorSections({
-    agents: [
+  const sections = collaboratorSections(
+    collaboratorsRead([
       legionAgent("new-planner", "planner", "2026-10-26T02:00:00Z"),
       legionAgent("old-planner", "planner", "2026-10-26T00:00:00Z", "new-planner"),
       legionAgent("tester", "tester", "2026-10-26T03:00:00Z"),
       otherAgent("loud", "2026-10-26T04:00:00Z"),
       otherAgent("quiet", null),
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [{ kind: "user", last_at: null, login: "alice", reasons: ["assignee"] }],
-  });
+      person("alice", null, ["assignee"]),
+    ])
+  );
 
   expect(
     sections.legion.map(({ agents, role }) => [role, agents.map((agent) => agent.session_id)])
@@ -600,17 +584,14 @@ test("collaboratorSections keeps an agent whose role or timestamps it cannot rea
       started_at: "2026-10-26T00:00:00Z",
     },
   };
-  const sections = collaboratorSections({
-    agents: [
+  const sections = collaboratorSections(
+    collaboratorsRead([
       skewed,
       legionAgent("early", "tester", "2026-10-26T01:00:00Z"),
       { ...legionAgent("unreadable", "tester", "yesterday"), last_at: null },
       legionAgent("archivist", "archivist", "2026-10-26T02:00:00Z"),
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+    ])
+  );
 
   // The role outside the grammar is listed rather than dropped, and the session whose start this
   // build cannot read keeps the place the server gave it.

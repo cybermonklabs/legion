@@ -12,7 +12,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
+import type { Issue, IssueDetails, IssueSummary, ProjectV2 } from "../../api/types";
 import { RepoControl } from "./RepoControl";
 
 const issue: Issue = {
@@ -80,10 +80,10 @@ const summary: IssueSummary = {
 };
 
 /** CORE's default repository is acme/widgets, and OTHER's is other/thing. */
-const projects: Project[] = [
+const projects: ProjectV2[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "acme/widgets",
+    default_repository: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",
@@ -92,7 +92,7 @@ const projects: Project[] = [
   },
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repo: "other/thing",
+    default_repository: "other/thing",
     gated_steps: [],
     key: "OTHER",
     name: "Other",
@@ -102,9 +102,9 @@ const projects: Project[] = [
 ];
 
 /** The projects with CORE holding no default repository: a project with none carries no
- *  `default_repo`. */
-const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
-  project.key === "CORE" ? project : { ...project, default_repo }
+ *  `default_repository`. */
+const noCoreDefault: ProjectV2[] = projects.map(({ default_repository, ...project }) =>
+  project.key === "CORE" ? project : { ...project, default_repository }
 );
 
 const detailKey = ["issue", issue.key] as const;
@@ -135,7 +135,7 @@ function CachedControl({ commits }: { commits: Commits<string | null> }): ReactN
 
 function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
-  listed: Project[] = projects
+  listed: ProjectV2[] = projects
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
   const queryClient = new QueryClient({
@@ -145,12 +145,14 @@ function renderControl(
     ...issue,
     repo: own.repo,
     resolved_repo: own.resolvedRepo,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    holder_state: null,
-    last_seen: null,
-    takeable_at: null,
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     artifacts: [],
     children: [],
     design_gates: [],
@@ -570,7 +572,7 @@ test("RepoControl shows the item for an issue whose project has no default repos
     // The project list is read at once; once it is in and React has rendered it, the control has
     // decided.
     await waitFor(() =>
-      expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
+      expect(queryClient.getQueryData<ProjectV2[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
     expect(screen.getByLabelText("Repository of CORE-1")).toBeTruthy();

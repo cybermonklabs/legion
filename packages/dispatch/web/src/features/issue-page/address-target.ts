@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
-import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
+import type { Ask, Comment, IssueDetails, MessageThreadV2 } from "../../api/types";
 import {
   type ItemLanding,
   type ItemRoute,
@@ -120,14 +120,14 @@ function agentsOnlyAncestor(
   root: TreeNode,
   id: string,
   comments: readonly Pick<Comment, "answers" | "ask_id" | "id" | "reply_to">[] | undefined,
-  messages: readonly MessageRead[] | undefined
+  messages: readonly MessageThreadV2[] | undefined
 ): readonly TreeNode[] {
   const under = new Map<string, string | null>();
   for (const comment of comments ?? []) {
     under.set(comment.id, comment.answers ?? comment.reply_to ?? comment.ask_id);
   }
   for (const thread of messages ?? []) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
+    for (const message of [thread, ...(thread.replies ?? [])]) {
       under.set(message.id, message.in_reply_to);
     }
   }
@@ -196,7 +196,7 @@ export interface ConversationReads {
   readonly comments:
     | readonly Pick<Comment, "anchor" | "answers" | "ask_id" | "author" | "id" | "reply_to">[]
     | undefined;
-  readonly messages: readonly MessageRead[] | undefined;
+  readonly messages: readonly MessageThreadV2[] | undefined;
 }
 
 /**

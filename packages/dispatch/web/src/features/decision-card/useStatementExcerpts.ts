@@ -26,7 +26,7 @@ export interface StatementExcerpts {
 
 /**
  * The words of each statement `decisions` shaped that their read holds none for, by its
- * reference: one batched read of the names of them all (`GET /api/v1/reference-targets`), which
+ * reference: one batched read of the names of them all (`GET /api/v2/reference-targets`), which
  * a list of decision cards makes once, so no card reads a statement of its own
  * (`withStatementTexts`). A statement's words are its stored excerpt, a typed block's directive
  * left out (`blockWords`), with the server's reading of its text where the read sent one. The

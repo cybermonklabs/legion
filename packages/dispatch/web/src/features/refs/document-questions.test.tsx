@@ -4,15 +4,15 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
-import type { AskRead, ReferenceQuestions } from "../../api/types";
+import { ApiError, api, type WholeList } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { askRow, askWithThread, questionsRead } from "./reference-fixture";
 import type { TextSource } from "./text-references";
 
 /**
  * A `#id` resolves against the question map the server answers for the text's own source
- * (`GET /api/v1/references/questions`), which is the map the reference graph stores its edges
+ * (`GET /api/v2/asks?source=<kind>:<id>`), which is the map the reference graph stores its edges
  * from: `refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap` for the
  * questions that document's latest version declares. The three tests below are the three ways
  * the dashboard's own map used to read `#id` differently from the server's - a copied block, a
@@ -33,39 +33,8 @@ afterEach(() => {
 });
 
 /** The ask a resolved `#id` names, which the reference reads to draw its title. */
-function askRead(id: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question: "Which way round?",
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
+function askRead(id: string) {
+  return askWithThread({ id });
 }
 
 beforeEach(() => {
@@ -74,7 +43,7 @@ beforeEach(() => {
 });
 
 /** The route spied, answering `questions` for every source, as the server answers it. */
-function spyQuestions(questions: ReferenceQuestions) {
+function spyQuestions(questions: WholeList<"/api/v2/asks">) {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(questions);
   restore = () => getReferenceQuestions.mockRestore();
   return getReferenceQuestions;
@@ -104,10 +73,11 @@ test("a `#id` naming a copied question block names the ask it was copied from", 
   // The server's map: `q2` is declared by this document as a copy, and the ask it carries is
   // the one it was copied from, which lives on another issue. The dashboard's own map had no
   // `copied_from` case, so it left this `#id` as plain text.
-  spyQuestions({
-    document: "doc-1",
-    questions: [{ ask: "ask-9", block_id: "q2", reference: "dispatch://CORE-7/ask/ask-9" }],
-  });
+  spyQuestions(
+    questionsRead([
+      askRow({ id: "ask-9", question_block_id: "q2", ref: "dispatch://CORE-7/ask/ask-9" }),
+    ])
+  );
   const view = render(
     withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={documentText} />)
   );
@@ -123,10 +93,11 @@ test("a `#id` whose block the document's latest version no longer declares stays
   // The ask still carries `block_id: q2`, so the dashboard's own map linked it; the server
   // reads the blocks the latest version declares, which no longer holds q2, so it answers the
   // one block that is still declared and the `#id` names nothing.
-  spyQuestions({
-    document: "doc-1",
-    questions: [{ ask: "ask-3", block_id: "q5", reference: "dispatch://CORE-1/ask/ask-3" }],
-  });
+  spyQuestions(
+    questionsRead([
+      askRow({ id: "ask-3", question_block_id: "q5", ref: "dispatch://CORE-1/ask/ask-3" }),
+    ])
+  );
   const view = render(
     withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={documentText} />)
   );
@@ -143,12 +114,18 @@ test("a comment's `#id` resolves against the document it is anchored to, not its
   // The comment is anchored to `design.md`, so `refs.ScopeOf` scopes its text to that document
   // and `#q2` names the ask of that document's question block. The dashboard's own map chose
   // the issue's spec (`block_artifact.primary`) and named the spec's ask instead.
-  const getReferenceQuestions = spyQuestions({
-    document: "design-1",
-    questions: [
-      { ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" },
-    ],
-  });
+  const getReferenceQuestions = spyQuestions(
+    questionsRead(
+      [
+        askRow({
+          id: "ask-design",
+          question_block_id: "q2",
+          ref: "dispatch://CORE-1/ask/ask-design",
+        }),
+      ],
+      "design-1"
+    )
+  );
   const source: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
   const view = render(
     withQueries(<MarkdownBody markdown="Holding on #q2 for now." source={source} />)
@@ -165,10 +142,11 @@ test("a comment's `#id` resolves against the document it is anchored to, not its
 });
 
 test("two texts of one source read the question map once", async () => {
-  const getReferenceQuestions = spyQuestions({
-    document: "doc-1",
-    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-  });
+  const getReferenceQuestions = spyQuestions(
+    questionsRead([
+      askRow({ id: "ask-2", question_block_id: "q2", ref: "dispatch://CORE-1/ask/ask-2" }),
+    ])
+  );
   const view = render(
     withQueries(
       <>
@@ -192,7 +170,7 @@ test("two texts of one source read the question map once", async () => {
 });
 
 test("a body that writes no `#id` reads no question map", async () => {
-  const getReferenceQuestions = spyQuestions({ document: "doc-1", questions: [] });
+  const getReferenceQuestions = spyQuestions(questionsRead([]));
   const view = render(
     withQueries(<MarkdownBody markdown="The rollout starts on Monday." source={documentText} />)
   );

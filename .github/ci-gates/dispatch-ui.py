@@ -36,8 +36,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/internal/dispatch/text/testdata/head-refs.json", f"`packages/dispatch/web/src/features/refs/head-refs.test.ts#HEAD_ROWS` reads it at a new URL: the head table the Go text package's HeadRefs is held to as well, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),
     (f"{ENVOY}/internal/dispatch/api/testdata/visual-shot-reads.json", f"read at module load by packages/dispatch/e2e/visual-guard.ts, the new URL of SHOT_READS_FILE, which e2e/__tests__/visual-guard.test.ts, a test {DISPATCH_UI_HARNESS} runs, imports: the routes a visual row's page may read"),
     (f"{ENVOY}/scripts/fixtures/shell-quote.json", "`packages/dispatch/e2e/__tests__/local-instance-support.test.ts#quoteCases` reads it at a new URL"),
-    ("packages/contracts/schemas/dispatch-openapi.json",
-     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#documentPath` reads it at a new URL: the generated API "
+    ("packages/contracts/schemas/dispatch-openapi-v2.json",
+     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#documentPath` reads it at a new URL: the generated /api/v2 "
      f"document every committed recording's body is held to, which {DISPATCH_UI_HARNESS} runs"),
     (f"{ENVOY}/internal/dispatch/api/testdata/status-change/*.json", "`packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#recorded` reads each of them under `packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#FIXTURES`: the answers of POST /api/v1/issues/{key}/status-change that packages/envoy/internal/dispatch/api's TestStatusChangeAnswersMatchTheirFixtures writes, which the parent-status question's unit tests and the board's answer with"),
     (f"{ENVOY}/going/testdata/**", "`packages/proof-editor/tests/going-answer-no-link.test.ts#fixturePath`"),

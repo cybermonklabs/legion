@@ -59,6 +59,7 @@ import {
   putStep,
   requestApproval,
   resolveAsk,
+  retractAsk,
   resolveComment,
   reviewArtifact,
   setGatedSteps,
@@ -219,15 +220,16 @@ async function reader(browser: Browser, login: string): Promise<BrowserContext> 
 /** Every event of `key`'s log, newest first, read 200 at a time as the history pages it. */
 async function allEvents(key: string): Promise<DispatchEvent[]> {
   const all: DispatchEvent[] = [];
-  let before: number | undefined;
+  let before: string | undefined;
   for (;;) {
     const page = await getIssueEvents(
       key,
-      before === undefined ? { limit: 200, order: "desc" } : { before, limit: 200 }
+      before === undefined ? { limit: 200, sort: "-seq" } : { before, limit: 200, sort: "-seq" }
     );
     all.push(...page);
     if (page.length < 200) return all;
-    before = page.at(-1)?.seq;
+    const last = page.at(-1);
+    before = last === undefined ? undefined : String(last.seq);
   }
 }
 
@@ -425,7 +427,7 @@ test("the conversation is the outline and the history is in the panel", async ({
       { question: "Is a resolved question left out of the history?" },
       asPlanner
     );
-    await resolveAsk(asked.id, { kind: "resolved", reason: "It is." }, asPlanner);
+    await resolveAsk(asked.id, { reason: "It is." }, asPlanner);
 
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await expect(
@@ -597,7 +599,7 @@ test("the history lists the events and the agents' threads the outline does not 
   );
   await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"] }, { login: "bob" });
   const retracted = await createAsk(issue.key, { question: "Withdrawn question?" }, activityAgent);
-  await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, activityAgent);
+  await retractAsk(retracted.id, { reason: "Superseded." }, activityAgent);
   const resolved = await createComment(issue.key, { body: "A resolved thread." }, activityAgent);
   await resolveComment(resolved.id);
   const open = await createComment(issue.key, { body: "An open thread." }, activityAgent);
@@ -1628,7 +1630,7 @@ async function seedRunAcrossPage(
     });
   for (let index = 0; index < 8; index += 1) await upload(index);
   await writeStatusMoves(key, between);
-  const [newestBetween] = await getIssueEvents(key, { limit: 1, order: "desc" });
+  const [newestBetween] = await getIssueEvents(key, { limit: 1, sort: "-seq" });
   if (newestBetween === undefined)
     throw new Error(`${key} holds no status move between the uploads`);
   for (let index = 8; index < 10; index += 1) await upload(index);
@@ -3110,7 +3112,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 4. The facts in Details name who it is asked of, who handed it on and when - the moment
     // the server stored - with no reload.
-    const handedOn = (await getAsk(moved.id, { login: "alice" })).ask;
+    const handedOn = await getAsk(moved.id, { login: "alice" });
     expect(handedOn.asked_of).toBe("bob");
     expect(handedOn.asked_of_by).toBe("alice");
     expect(handedOn.waiting_on_person).toBe("bob");
@@ -3170,9 +3172,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await handTo(paneControl, "alice");
     await handsOff(bobPage);
     await expect
-      .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
+      .poll(async () => (await getAsk(moved.id, { login: "alice" })).asked_of ?? null)
       .toBeNull();
-    expect((await getAsk(moved.id, { login: "alice" })).ask.waiting_on_person).toBe("alice");
+    expect((await getAsk(moved.id, { login: "alice" })).waiting_on_person).toBe("alice");
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(inboxRow(bobReplies, replyRowId(moved.id))).toBeVisible();
@@ -3187,7 +3189,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await handTo(issueControl, "alice");
     await expect
-      .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
+      .poll(async () => (await getAsk(moved.id, { login: "alice" })).asked_of ?? null)
       .toBeNull();
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
@@ -3204,7 +3206,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await bobCard.getByRole("button", { name: "Answer", exact: true }).click();
     await handsOff(bobPage);
     await expect
-      .poll(async () => (await getAsk(moved.id, { login: "bob" })).ask.state)
+      .poll(async () => (await getAsk(moved.id, { login: "bob" })).state)
       .toBe("answered");
     await expect(aliceCard).toHaveAttribute("data-focused-node", moved.id);
     await expect(
@@ -3344,7 +3346,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     await handTo(handOnControl(card, issueAsk), "bob");
     await expect(card).toContainText("Asked of bob");
     await expect
-      .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)
+      .poll(async () => (await getAsk(issueAsk, { login: "bob" })).asked_of)
       .toBe("bob");
 
     // 4. The same author session's listing names him from then on, with nothing else moved.
@@ -3693,9 +3695,12 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(keys).toBeHidden();
 
     // The turn is pinned, so Pinned links its address (`IssuePins.tsx`).
-    const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
+    const pinnedItems = (await getMyState("alice"))[seeded.key]?.pinned_items ?? [];
     await putIssueState(seeded.key, {
-      dismissed: [...dismissed, pinnedItemMarker(conversationItemId("message", seeded.message))],
+      pinned_items: [
+        ...pinnedItems,
+        pinnedItemMarker(conversationItemId("message", seeded.message)),
+      ],
     });
 
     // The turn's own address, on a fresh load, opens Details there: the history drawn down to the

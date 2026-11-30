@@ -11,7 +11,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
+import type { IssueDetails, Marks } from "../../api/types";
 import { pageInkText, pageRowBorder } from "../../theme/classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
@@ -46,7 +46,7 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
  *  and the reader's own state of every issue. */
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
-  readonly state: UserState | undefined;
+  readonly state: Marks | undefined;
 }
 
 /** The history in Details (`IssueHistory.tsx`), which `t v` puts the focus in. */

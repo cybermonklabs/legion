@@ -30,7 +30,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type WholeList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
@@ -41,16 +41,14 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
-  GraphEdge,
-  GraphReferences,
+  GraphEdgeWithTrees,
   Issue,
   IssueDetails,
+  Marks,
   MessageWithTrees,
-  Priorities,
-  ReferenceTargets,
-  UserState,
 } from "../../api/types";
 import { linkText, pageFailedText, pageHeaderControl, pageInkText } from "../../theme/classes";
+import { marksOf } from "../agents/marks-fixture";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
@@ -65,6 +63,7 @@ import {
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { askRow } from "../refs/reference-fixture";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference, buildIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -138,9 +137,20 @@ function withNotes(count: number): IssueDetails {
   return { ...issue, artifacts: [specArtifact, ...notes] };
 }
 
+/** The graph read of a reference, every page (`api.getReferences`). */
+type GraphReferences = WholeList<"/api/v2/references">;
+
+/** The names read's answer, every page (`api.getReferenceTargets`). */
+type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
+
+/** A list route's whole answer holding `items`, every row of it on the one page. */
+function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 /** What references CORE-1, the answer of Referenced by's list: nothing. */
 const NOTHING_REFERENCES: GraphReferences = {
-  edges: [],
+  ...pageOf<GraphEdgeWithTrees>([]),
   node: graphNode({
     id: "CORE-1",
     issue_key: "CORE-1",
@@ -152,14 +162,14 @@ const NOTHING_REFERENCES: GraphReferences = {
 /** What references CORE-1 once another issue waits on it: one source, which the list links. */
 const WAITER_REFERENCES: GraphReferences = {
   ...NOTHING_REFERENCES,
-  edges: [waitingEdge("CORE-5", "Ship the release")],
+  ...pageOf([waitingEdge("CORE-5", "Ship the release")]),
 };
 
 /** What references CORE-1 once another session changes which issue waits on it: CORE-6 in place
  *  of CORE-5. */
 const OTHER_WAITER_REFERENCES: GraphReferences = {
   ...NOTHING_REFERENCES,
-  edges: [waitingEdge("CORE-6", "Write the notes")],
+  ...pageOf([waitingEdge("CORE-6", "Write the notes")]),
 };
 
 /** Reads what waits on CORE-1 again, the Blocks row's read, as an event of its references reads
@@ -271,14 +281,14 @@ function renderDetails(
 function CachedIssue({
   children,
 }: {
-  children: (issue: IssueDetails, state: UserState | undefined) => ReactNode;
+  children: (issue: IssueDetails, state: Marks | undefined) => ReactNode;
 }): ReactNode {
   const details = useQuery(issueQuery("CORE-1")).data;
   const state = useQuery(userStateQuery()).data;
   return details === undefined ? null : children(details, state);
 }
 
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
+function Details({ issue, state }: { issue: IssueDetails; state: Marks | undefined }) {
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   const [editingField, setEditingField] = useState<IssueField | null>(null);
   return (
@@ -392,17 +402,17 @@ function issueNames(
   refs: readonly string[],
   titles: Readonly<Record<string, string>>
 ): ReferenceTargets {
-  return {
-    targets: Object.entries(titles).flatMap(([key, name]) => {
+  return pageOf(
+    Object.entries(titles).flatMap(([key, name]) => {
       const ref = buildDispatchReference({ key, kind: "issue" });
       return refs.includes(ref) ? [{ gone: false, kind: "issue", name, ref }] : [];
-    }),
-  };
+    })
+  );
 }
 
 /** The edge by which the issue `key` waits on CORE-1, as the Blocks row's read answers it
  *  (`getReferences` of kind `blocked_by`): `excerpt` is the title the edge carries. */
-function waitingEdge(key: string, excerpt: string): GraphEdge {
+function waitingEdge(key: string, excerpt: string): GraphEdgeWithTrees {
   return {
     created_at: "2026-10-26T00:00:00Z",
     direction: "in",
@@ -517,7 +527,7 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderDetails();
 
@@ -891,10 +901,10 @@ test("Details open with Development closed reads no GitHub link, title or Blocks
   );
   // The titles of the issues this one waits on, and what waits on it.
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
-  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const kept = userPreferenceStorageKey("alice", "issue.margin-sections");
@@ -1282,9 +1292,9 @@ test("Details' Blocks is read again when another issue starts waiting on this on
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const node = graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference });
-  let edges: GraphReferences["edges"] = [];
+  let edges: GraphEdgeWithTrees[] = [];
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
-    edges,
+    ...pageOf(edges),
     node,
   }));
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
@@ -1338,7 +1348,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
   // CORE-1, and the name the names read gives its address.
   let title = "Ship the release";
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
-    edges: [waitingEdge("CORE-5", title)],
+    ...pageOf([waitingEdge("CORE-5", title)]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
   const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
@@ -1384,9 +1394,9 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-5", kind: "issue" });
   const newcomer = buildDispatchReference({ key: "CORE-6", kind: "issue" });
-  let edges: GraphReferences["edges"] = [waitingEdge("CORE-5", "Ship the release")];
+  let edges: GraphEdgeWithTrees[] = [waitingEdge("CORE-5", "Ship the release")];
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
-    edges,
+    ...pageOf(edges),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
   const held = Promise.withResolvers<ReferenceTargets>();
@@ -1469,7 +1479,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const added = buildDispatchReference({ key: "CORE-4", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const held = Promise.withResolvers<ReferenceTargets>();
@@ -1527,7 +1537,7 @@ test("Details' Blocks says nothing while its read is out, and None once it answe
     ).not.toHaveTextContent(CONTROL_LABELS.none);
 
     answer.resolve({
-      edges: [],
+      ...pageOf<GraphEdgeWithTrees>([]),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     });
     await waitFor(() =>
@@ -1619,7 +1629,7 @@ test("a read that fails again in the same words is said again, while Retry keeps
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(readFailure());
@@ -1712,7 +1722,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
       document.activeElement,
       "Retry lost the focus while the titles it read again are out"
     ).toBe(titlesRetry);
-    await act(async () => titlesHeld.resolve({ targets: [] }));
+    await act(async () => titlesHeld.resolve(pageOf([])));
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
@@ -1745,7 +1755,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
     );
     await act(async () =>
       blocksHeld.resolve({
-        edges: [waitingEdge("CORE-5", "Ship the release")],
+        ...pageOf([waitingEdge("CORE-5", "Ship the release")]),
         node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
       })
     );
@@ -1771,7 +1781,7 @@ test("Blocks hands the focus of its Retry to its None when the read answers with
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences")
     .mockResolvedValue({
-      edges: [],
+      ...pageOf<GraphEdgeWithTrees>([]),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     })
     .mockRejectedValueOnce(new ApiError(500, { code: "INTERNAL", error: "read failed" }));
@@ -1805,7 +1815,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-5", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [waitingEdge("CORE-5", "Ship the release")],
+    ...pageOf([waitingEdge("CORE-5", "Ship the release")]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
@@ -1863,7 +1873,7 @@ test("Blocks says a read that fails again in the same words again, while its Ret
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences")
     .mockResolvedValue({
-      edges: [],
+      ...pageOf<GraphEdgeWithTrees>([]),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     })
     .mockRejectedValueOnce(new ApiError(500, { code: "INTERNAL", error: "read failed" }));
@@ -1919,7 +1929,7 @@ test("Blocks read again on an event, not by its Retry, leaves the focus its Retr
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences")
     .mockResolvedValue({
-      edges: [waitingEdge("CORE-5", "Ship the release")],
+      ...pageOf([waitingEdge("CORE-5", "Ship the release")]),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     })
     .mockRejectedValueOnce(new ApiError(500, { code: "INTERNAL", error: "read failed" }));
@@ -2015,7 +2025,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
@@ -2036,7 +2046,7 @@ test("while the Blocked by editor is open, the titles' Retry hands its focus to 
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(2));
-    await act(async () => answered.resolve({ targets: [] }));
+    await act(async () => answered.resolve(pageOf([])));
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
@@ -2063,7 +2073,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
   getIssue.mockResolvedValue({ ...closedIssue, blocked_by: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
@@ -2086,7 +2096,7 @@ test("on a closed issue, the titles' Retry hands its focus to the first issue th
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(titles).toHaveBeenCalledTimes(2));
-    await act(async () => answered.resolve({ targets: [] }));
+    await act(async () => answered.resolve(pageOf([])));
     await waitFor(() =>
       expect(
         blockedBy().queryByRole("alert"),
@@ -2175,7 +2185,7 @@ test("while the Blocked by editor is open, a write elsewhere that leaves the iss
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets").mockRejectedValueOnce(
@@ -2224,7 +2234,7 @@ test("the titles' Retry whose read failed again leaves its focus on the page's b
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const titles = spyOn(api, "getReferenceTargets")
@@ -2801,7 +2811,7 @@ function stubManyEntries(): () => void {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const stubs = [
     spyOn(api, "getReferences").mockResolvedValue({
-      edges: keysFrom2(MANY).map((key) => waitingEdge(key, `Waits for ${key}`)),
+      ...pageOf(keysFrom2(MANY).map((key) => waitingEdge(key, `Waits for ${key}`))),
       node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
     }),
     // A reference with no head, so a pull request's read reads no checks after it.
@@ -2929,7 +2939,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
@@ -3416,7 +3426,7 @@ test("closing References or Details takes an open Referenced by list, and its re
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
@@ -3480,12 +3490,12 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
   getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], referenced_by_count: 3 });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
-  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const titles = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   // Blocks is answered with one issue that waits on this one, whose title Blocks then reads, and
   // the Referenced by list with nothing.
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (_to, options) => ({
-    edges: options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : [],
+    ...pageOf(options?.kind === "blocked_by" ? [waitingEdge("CORE-12", "Wire the release")] : []),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   }));
   // The Referenced by list's read, which names no kind of reference (`referencesQuery`).
@@ -3609,17 +3619,15 @@ test("the add menu opened by the keyboard takes the focus, walks by the arrows a
 });
 
 /** No priority is live: the read the Advances row makes, answered empty. */
-const noLivePriorities = {
-  empty: "No priority is live now, so the list is empty.",
-  priorities: [],
+const noLivePriorities: WholeList<"/api/v2/priorities"> = {
+  ...pageOf([]),
   priority_work_parked: { by_priority: {}, count: 0, issues: [] },
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
 /** One priority is live, which the picker of an issue that advances none offers. */
-const oneLivePriority: Priorities = {
-  empty: "",
-  priorities: [
+const oneLivePriority: WholeList<"/api/v2/priorities"> = {
+  ...pageOf([
     {
       description: "",
       id: "evals-now",
@@ -3637,7 +3645,7 @@ const oneLivePriority: Priorities = {
         open_asks: 0,
       },
     },
-  ],
+  ]),
   priority_work_parked: { by_priority: {}, count: 0, issues: [] },
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
@@ -5040,7 +5048,7 @@ test("Add's Assignee closes an open Details, then puts the focus on the header's
   // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   getIssue.mockResolvedValue(assigneeOnly);
@@ -5081,7 +5089,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
   // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   // The control reads the project list as it is drawn; the read never answers here, and the
@@ -5162,7 +5170,7 @@ test("Add lists Repository on a row that inherits its repository and presses its
   // Open, Details reads what waits on the issue.
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    ...pageOf<GraphEdgeWithTrees>([]),
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   // A value for every property Add lists but the repository, which the issue inherits: the API
@@ -5439,7 +5447,7 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderDetails();
 
@@ -6412,7 +6420,7 @@ test("a stopped parent save says it can be saved anew while the issue is open, a
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderDetails();
 
@@ -6506,7 +6514,7 @@ test("a route save the reader stopped says in its row that it may have been save
   const { getIssue, patchIssue, restore } = stubIssueApi();
   const route = "role:legion-controller-core";
   patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
   );
   const { queryClient, unmount } = renderDetails();
 
@@ -7075,7 +7083,7 @@ test("with no pin, Pinned reads None and sends no request", async () => {
 // once it answers with no pin it says None.
 test("Pinned says no None until the reader's state has answered, and None once it holds no pin", async () => {
   const { getMyState, restore } = stubIssueApi();
-  const state = Promise.withResolvers<UserState>();
+  const state = Promise.withResolvers<Marks>();
   getMyState.mockImplementation(() => state.promise);
   const { unmount } = renderDetails();
 
@@ -7086,7 +7094,11 @@ test("Pinned says no None until the reader's state has answered, and None once i
       CONTROL_LABELS.none
     );
     await act(async () =>
-      state.resolve({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } })
+      state.resolve(
+        marksOf("issue", {
+          "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 },
+        })
+      )
     );
     await waitFor(() =>
       expect(
@@ -7139,11 +7151,11 @@ test("with a pin, a window focus past 30 s reads none of Pinned's questions, com
 });
 
 /** The reader's state with each conversation `id` (`conversationItemId`'s `<kind>:<id>`) of
- *  CORE-1 pinned, as `pins.ts` writes a pin into `dismissed`. */
-function pinnedState(...ids: string[]): UserState {
-  return {
-    "CORE-1": { dismissed: ids.map(pinnedItemMarker), last_read_seq: 0, pinned: false, seq: 0 },
-  };
+ *  CORE-1 pinned, as `pins.ts` writes a pin into `pinned_items`. */
+function pinnedState(...ids: string[]): Marks {
+  return marksOf("issue", {
+    "CORE-1": { last_read_seq: 0, pinned: false, pinned_items: ids.map(pinnedItemMarker), seq: 0 },
+  });
 }
 
 /** A comment of CORE-1 as the comments read answers it, with the server's reading of its body
@@ -7353,7 +7365,7 @@ test("a pinned comment and a pinned message their authors edited say edited afte
   ]);
   pinReads.messages.mockResolvedValue([
     {
-      message: messageOf(message, "Hold the deploy. Until Friday.", { edited_at: PIN_EDITED_AT }),
+      ...messageOf(message, "Hold the deploy. Until Friday.", { edited_at: PIN_EDITED_AT }),
       replies: [],
     },
   ]);
@@ -7402,7 +7414,7 @@ test("a pinned comment and a pinned message their authors deleted are drawn as t
     { ...commentOf(comment, "Ship the fix tonight."), ...deletion },
   ]);
   pinReads.messages.mockResolvedValue([
-    { message: messageOf(message, "Hold the deploy.", deletion), replies: [] },
+    { ...messageOf(message, "Hold the deploy.", deletion), replies: [] },
   ]);
   const { unmount } = renderDetails();
 
@@ -7527,7 +7539,7 @@ test("a pinned history line of an edited post's event says edited after the line
     expect(
       readByIds,
       "Pinned did not read its two pinned events by their ids"
-    ).toHaveBeenCalledWith("CORE-1", { ids: "21,22" });
+    ).toHaveBeenCalledWith("CORE-1", { ids: [21, 22] });
   } finally {
     unmount();
     readByIds.mockRestore();
@@ -7545,16 +7557,9 @@ test("Unpin gives the focus to the next pin, else the one before, else the Pinne
     "2e5a1b7f-4c3d-4f9e-8b6a-6d7c2f3e4a51",
     "3f6b2c8a-5d4e-4a0f-9c7b-7e8d3a4f5b62",
   ] as const;
-  getMyState.mockResolvedValue({
-    "CORE-1": {
-      dismissed: [first, second, third].map((id) =>
-        pinnedItemMarker(conversationItemId("comment", id))
-      ),
-      last_read_seq: 0,
-      pinned: false,
-      seq: 0,
-    },
-  });
+  getMyState.mockResolvedValue(
+    pinnedState(...[first, second, third].map((id) => conversationItemId("comment", id)))
+  );
   pinReads.comments.mockResolvedValue([
     commentOf(first, "First pin."),
     commentOf(second, "Second pin."),
@@ -8131,7 +8136,7 @@ test.each(TAKEN_AWAY)(
         ...(held.pins ?? []).map((id) => conversationItemId("comment", id))
       );
       const blocking: GraphReferences = {
-        edges: (held.waiting ?? []).map((key) => waitingEdge(key, `Waits for ${key}`)),
+        ...pageOf((held.waiting ?? []).map((key) => waitingEdge(key, `Waits for ${key}`))),
         node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
       };
       getIssue.mockResolvedValue(details);
@@ -8224,29 +8229,16 @@ test("a stale approval moves no approval control", async () => {
     pinReads.asks.mockImplementation(async (_key, state) =>
       state === "open"
         ? [
-            {
-              anchor: null,
-              answer: null,
+            askRow({
               artifact_id: specArtifact.id,
-              asked_of: null,
-              asked_of_at: null,
-              asked_of_by: null,
               author: { id: "session-1", kind: "session" },
-              block_id: null,
               created_at: "2026-09-11T00:00:00Z",
-              edited_at: null,
               id: "ask-approval",
-              issue_key: "CORE-1",
               kind: "approval",
-              last_reply: null,
-              multiple: false,
-              options: [],
               question: "Approve the spec?",
-              state: "open",
-              urgency: "med",
               waiting_on: "human",
               waiting_on_person: "alice",
-            },
+            }),
           ]
         : []
     );

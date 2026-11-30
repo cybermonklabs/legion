@@ -19,7 +19,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../../__tests__/scroll-box";
-import { api } from "../../../api/client";
+import { api, type WholeList } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueCoverageQuery,
@@ -28,12 +28,10 @@ import {
 } from "../../../api/queries";
 import type {
   Actor,
-  CheckBlock,
+  CheckV2,
   Decision,
   DecisionLink,
-  IssueCheckResults,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
 import { pageFocusedRow } from "../../../theme/classes";
@@ -182,10 +180,20 @@ interface Reads {
   readonly mockRestore: () => void;
 }
 
-/** The results read over `checks`, as the page's read answers it. */
-function resultsOf(checks: readonly CheckBlock[]): IssueCheckResults {
-  return { checks: [...checks], issue: KEY, verification_artifact_id: "" };
+/** The results read over `checks`, every page, as the page's read answers it. */
+function resultsOf(checks: readonly CheckV2[]): WholeList<"/api/v2/issues/{key}/checks"> {
+  return {
+    issue: KEY,
+    items: [...checks],
+    limit: 50,
+    offset: 0,
+    total: checks.length,
+    verification_artifact_id: "",
+  };
 }
+
+/** A list route's page holding no row, as `/api/v2` answers one. */
+const NO_ROWS = { items: [], limit: 50, offset: 0, total: 0 };
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -236,7 +244,7 @@ function drawBody(
   }: {
     asks?: ReadState;
     blocks?: ReadState;
-    checks?: readonly CheckBlock[];
+    checks?: readonly CheckV2[];
     context?: Set<string>;
     counts?: BriefCounts;
     coverage?: ReadState;
@@ -1084,7 +1092,7 @@ function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
-    decisions: [],
+    ...NO_ROWS,
     document: null,
     open_questions: [],
   });
@@ -1121,7 +1129,7 @@ test("a failed names read says so in its own line, after the view's own, and its
       STATE_LINES.issue_decisions_unreadable,
       STATE_LINES.names_unreadable,
     ]);
-    names.mockResolvedValue({ targets: [] } as never);
+    names.mockResolvedValue(NO_ROWS);
     const asked = names.mock.calls.length;
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
@@ -1158,7 +1166,7 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
     kind: "user",
     login: READER,
   });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = drawStage("", { client, issue, preset: "spec" });
   try {
     await waitFor(() =>
@@ -1199,7 +1207,7 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
     await answered.promise;
     return [];
   });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = drawStage("#b-r2", { client, issue: issueDetails(), preset: "spec" });
   try {
     await waitFor(() =>
@@ -1259,7 +1267,7 @@ test("the Spec view opened at a statement after a press on the outline gives tha
   for (const id of treeDocumentIds(issue)) {
     client.setQueryData(artifactBlocksQuery(id).queryKey, []);
   }
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const held: { navigate?: NavigateFunction } = {};
   const view = drawStage("", { client, held, issue, preset: "conversation" });
   try {
@@ -1308,7 +1316,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
   });
   holdTreeReads(client);
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   names.mockRejectedValueOnce(new Error("offline"));
   const view = drawStage("", { client, issue, preset: "spec" });
   try {
@@ -2834,7 +2842,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
   });
   try {
     const line = await waitFor(() => alertSaying(view, STATE_LINES.issue_decisions_unreadable));
-    const answer = Promise.withResolvers<IssueDecisions>();
+    const answer = Promise.withResolvers<WholeList<"/api/v2/issues/{key}/decisions">>();
     read.decisions.mockReturnValue(answer.promise);
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     expect(alertSaying(view, STATE_LINES.issue_decisions_unreadable)).toBe(line);

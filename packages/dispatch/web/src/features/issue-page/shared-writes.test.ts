@@ -28,12 +28,12 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureSource,
-  ArtifactApproval,
+  ArtifactApprovalWithTrees,
   Issue,
   IssueComponents,
   IssueDetails,
-  UserIssueState,
-  UserState,
+  Marks,
+  MarkV2,
 } from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
@@ -46,7 +46,7 @@ import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels, labelsControlName } from "../issue/IssueLabels";
-import { stateForIssue } from "../issue/pins";
+import { type IssueState, stateForIssue } from "../issue/pins";
 import { RepoControl, repoControlName } from "../issue/RepoControl";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -79,7 +79,7 @@ beforeAll(async () => {
 /** The issue both callers write: the margin fixture's issue, at a later event and admitted. */
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const state: IssueState = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
 
 /** The header and the Details panel of one issue page: two callers of the hook on one client. */
 function useBothCallers() {
@@ -221,7 +221,7 @@ test("a parent save the reader stopped says it may have been saved, not that it 
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
   const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError(`/api/v1/issues/${issue.key}`, new TypeError("Failed to fetch"))
+    new NetworkError(`/api/v2/issues/${issue.key}`, new TypeError("Failed to fetch"))
   );
   jest.useFakeTimers();
   const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
@@ -620,17 +620,25 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
   }
 });
 
-/** The viewer's state as Dispatch holds it before the pin: the issue unpinned. */
-const unpinned: UserState = { [issue.key]: state };
+/** The viewer's marks as Dispatch holds them before the pin: the issue unpinned. */
+const unpinned: Marks = {
+  [issue.key]: { id: issue.key, kind: "issue", last_read_seq: 0, pinned: false, seq: 0 },
+};
 
-/** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
-const pinnedState: UserIssueState = { ...state, pinned: true, seq: 1 };
+/** The pin's PUT's answer: Dispatch's mark of the issue once it took the pin. */
+const pinnedState: MarkV2 = {
+  id: issue.key,
+  kind: "issue",
+  last_read_seq: 0,
+  pinned: true,
+  seq: 1,
+};
 
 /** Every read of the viewer's state (`getMyState`), each held until the test answers it. */
 function holdStateReads() {
-  const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
+  const reads: ReturnType<typeof Promise.withResolvers<Marks>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
-    const read = Promise.withResolvers<UserState>();
+    const read = Promise.withResolvers<Marks>();
     reads.push(read);
     return read.promise;
   });
@@ -665,7 +673,7 @@ test("a read of the state asked while the pin is out does not put back the unpin
   });
   const wrapper = signedInWrapper(client);
   const { getMyState, reads } = holdStateReads();
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
   try {
@@ -693,9 +701,7 @@ test("a read of the state asked while the pin is out does not put back the unpin
       reads[1]?.resolve(unpinned);
       await settle();
     });
-    expect(client.getQueryData<UserState>(userStateQuery().queryKey)?.[issue.key]).toEqual(
-      pinnedState
-    );
+    expect(client.getQueryData<Marks>(userStateQuery().queryKey)?.[issue.key]).toEqual(pinnedState);
   } finally {
     hook.unmount();
     getMyState.mockRestore();
@@ -720,19 +726,19 @@ test("a read of the state asked while the pin is out waits for its answer, and t
   });
   const wrapper = signedInWrapper(client);
   const { getMyState, reads } = holdStateReads();
-  const pinSave = Promise.withResolvers<UserIssueState>();
+  const pinSave = Promise.withResolvers<MarkV2>();
   const putIssueState = spyOn(api, "putIssueState").mockReturnValue(pinSave.promise);
   const { asked, stop } = readsAsked(client, userStateQuery().queryKey);
   const hook = renderHook(usePagePin, { wrapper });
   // Dispatch's state once it took the pin, with a read the reader made elsewhere since.
-  const after: UserIssueState = { ...pinnedState, last_read_seq: 7 };
+  const after: MarkV2 = { ...pinnedState, last_read_seq: 7 };
   try {
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(1));
     await act(async () => {
       reads[0]?.resolve(unpinned);
     });
     await waitFor(() =>
-      expect(client.getQueryData<UserState>(userStateQuery().queryKey)).toEqual(unpinned)
+      expect(client.getQueryData<Marks>(userStateQuery().queryKey)).toEqual(unpinned)
     );
 
     act(() => {
@@ -758,7 +764,9 @@ test("a read of the state asked while the pin is out waits for its answer, and t
     await act(async () => {
       reads[1]?.resolve({ [issue.key]: after });
     });
-    await waitFor(() => expect(hook.result.current.shown).toEqual(after));
+    await waitFor(() =>
+      expect(hook.result.current.shown).toEqual(stateForIssue({ [issue.key]: after }, issue.key))
+    );
     await waitFor(() => expect(hook.result.current.writes.pin.isSuccess).toBe(true));
   } finally {
     hook.unmount();
@@ -916,8 +924,12 @@ test("ApprovalSteps draws Approve and Request changes on each entry of actionsOn
 // approval's Approve draws its version, and its name says the version of the document. Naming
 // one document, each action is named by its words alone, as on `main`.
 test("ApprovalSteps names each document's actions when actionsOn holds two documents", async () => {
-  const awaiting: ArtifactApproval = { latest_version: 1, state: "awaiting", waiting_on: "human" };
-  const stepsWith = (specApproval: ArtifactApproval): StepEntry[] => [
+  const awaiting: ArtifactApprovalWithTrees = {
+    latest_version: 1,
+    state: "awaiting",
+    waiting_on: "human",
+  };
+  const stepsWith = (specApproval: ArtifactApprovalWithTrees): StepEntry[] => [
     { document: doc(SPEC_ID, "spec.md", specApproval), label: "Spec", step: "spec" },
     {
       document: doc(VERIFICATION_ID, "verification.md", awaiting),

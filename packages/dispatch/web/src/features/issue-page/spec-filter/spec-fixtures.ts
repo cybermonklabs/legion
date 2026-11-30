@@ -1,10 +1,11 @@
+import type { WholeList } from "../../../api/client";
 import type {
   Actor,
-  Artifact,
+  ArtifactV2,
+  AskV2,
   Decision,
   DecisionLink,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
 import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
@@ -15,7 +16,7 @@ import {
   READER_ACTOR,
   SPEC_SLUG,
 } from "../decisions-filter/decisions-fixtures";
-import type { TreeAsk, TreeNode } from "../issue-tree";
+import type { TreeNode } from "../issue-tree";
 
 /**
  * What the Spec filter's two unit tests are given: one issue, one tree and one decisions read,
@@ -41,7 +42,7 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
 
 /** The issue, with its spec and its decisions document, which is all the addressing rule reads
  *  of it. Its `artifacts` is typed as present, so a case can add a document to the list. */
-export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
+export function issueDetails(): IssueDetails & { artifacts: ArtifactV2[] } {
   return {
     advances: [],
     advances_revision: 0,
@@ -60,10 +61,8 @@ export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
     decisions_artifact_id: "artifact-dec",
     design_gates: [],
     external_links: [],
-    holder_state: null,
     key: KEY,
     labels: [],
-    last_seen: null,
     last_seq: 1,
     number: 1,
     open_asks: [],
@@ -75,16 +74,20 @@ export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     referenced_by_count: 0,
     repo: null,
     resolved_priority: null,
     resolved_repo: null,
     route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
     status: "todo",
-    takeable_at: null,
     title: "The issue page draws one ordered body",
     updated_at: "2026-11-05T00:00:00Z",
     verification_artifact_id: "",
@@ -134,8 +137,17 @@ export function decision(
 }
 
 /** The decisions read over `made`. */
-export function decisionsRead(made: readonly Decision[]): IssueDecisions {
-  return { decisions: [...made], document: "artifact-dec", open_questions: [] };
+export function decisionsRead(
+  made: readonly Decision[]
+): WholeList<"/api/v2/issues/{key}/decisions"> {
+  return {
+    document: "artifact-dec",
+    items: [...made],
+    limit: 50,
+    offset: 0,
+    open_questions: [],
+    total: made.length,
+  };
 }
 
 /** The address of one statement, which is one block of the issue's spec. */
@@ -196,7 +208,7 @@ export function decisionNode(block: string, partial: Partial<TreeNode> = {}): Tr
 
 /** A question asked of the issue, as the asks read answers it, which the reader answered with
  *  `text`: what the page's model builds the answered question's node from. */
-export function askRead(id: string, text: string): TreeAsk {
+export function askRead(id: string, text: string): AskV2 {
   return {
     anchor: null,
     answer: { at: "2026-11-14T09:00:00Z", selected: [], text, user: READER },
@@ -207,13 +219,19 @@ export function askRead(id: string, text: string): TreeAsk {
     author: { id: "session-architect", kind: "agent" },
     block_id: null,
     created_at: "2026-11-14T08:00:00Z",
+    document: null,
     edited_at: null,
     id,
+    issue: null,
     issue_key: KEY,
     kind: "question",
+    last_reply: null,
     multiple: false,
+    opened_event_id: 1,
     options: [],
+    priority: null,
     question: "Does the built page work for you?",
+    ref: `dispatch://${KEY}/ask/${id}`,
     state: "answered",
     urgency: "med",
   };

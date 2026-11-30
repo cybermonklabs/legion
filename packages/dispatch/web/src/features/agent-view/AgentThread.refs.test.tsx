@@ -4,7 +4,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand } from "@legion/contracts";
+import type { AgentStreamCommand, ArtifactWithTrees } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, and Safari's key code 229, which user-event has no form for
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -15,11 +15,12 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type { SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_INSTRUCTION, REF_PICKER_PARTS_WORDS } from "../refs/ref-picker";
 import { settleRefPickerSearch, refPickerTest as test } from "../refs/ref-picker-fixture";
+import { referencesRead } from "../refs/reference-fixture";
 import { AgentThread } from "./AgentThread";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -64,21 +65,19 @@ const hitRows: SearchResult[] = [
 ];
 
 /** The message's one block, as its `part_of` backlinks answer it. */
-const messageBlocks: GraphReferences = {
-  edges: [
-    {
-      created_at: "2026-11-01T00:00:00Z",
-      direction: "in",
-      excerpt: { text: "Retry the relay once" },
-      kind: "part_of",
-      node: graphNode({ block_id: "block-1", id: "message-1", kind: "block" }),
-      source_seq: null,
-    },
-  ],
-  node: graphNode({ id: "message-1", kind: "message" }),
-};
+const messageBlocks = referencesRead(graphNode({ id: "message-1", kind: "message" }), [
+  {
+    created_at: "2026-11-01T00:00:00Z",
+    direction: "in",
+    excerpt: { text: "Retry the relay once" },
+    kind: "part_of",
+    node: graphNode({ block_id: "block-1", id: "message-1", kind: "block" }),
+    source_seq: null,
+  },
+]);
 
-/** The one file the planner's conversation holds. */
+/** The one file the planner's conversation holds, as `GET /api/v1/agents/{session_id}/artifacts`
+ *  lists it. */
 const shot: ArtifactWithTrees = {
   created_at: "2026-11-01T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },

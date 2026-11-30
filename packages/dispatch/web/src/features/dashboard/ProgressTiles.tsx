@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import type { AskV2, IssueChecksV2, IssueCoverage, IssueDetails } from "../../api/types";
 import {
   pageHairBorder,
   pageInkText,
@@ -52,10 +52,10 @@ export function tileViews({
   results,
   viewer,
 }: {
-  asks: readonly IssueAskRow[] | undefined;
+  asks: readonly AskV2[] | undefined;
   coverage: IssueCoverage | undefined;
   issue: IssueDetails;
-  results: IssueCheckResults | undefined;
+  results: IssueChecksV2 | undefined;
   viewer: string | undefined;
 }): readonly TileView[] {
   const met = metTile(issue, coverage, results);

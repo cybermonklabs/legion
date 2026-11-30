@@ -3,9 +3,9 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api, isSourceNotFound } from "../../api/client";
+import { api, isSourceNotFound, type WholeList } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery } from "../../api/queries";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type { ArtifactV2, SearchResult } from "../../api/types";
 import { useSettled } from "../../hooks/useSettled";
 import { useAgents } from "../conversation/useAgents";
 import { searchResultKind, stepActive } from "../search/search-model";
@@ -218,7 +218,12 @@ function partyRow(
  *  `document` row like an issue's or a project's, named by its file name and written as its own
  *  `dispatch://agent/<session>/artifact/<slug>` address. A file holds no blocks, so its row opens
  *  nothing. */
-function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
+function documentRows(
+  artifacts: readonly Pick<
+    ArtifactV2,
+    "id" | "issue_key" | "kind" | "name" | "primary" | "project" | "session_id" | "slug"
+  >[]
+): RefPickerRow[] {
   return artifacts.map((artifact) => {
     const route = documentRoute(artifact);
     return {
@@ -248,12 +253,12 @@ function blockKindOf(kind: RefPickerKind): RefPickerKind {
 function blockRows(
   holder: string,
   kind: RefPickerKind,
-  references: GraphReferences
+  references: WholeList<"/api/v2/references">
 ): RefPickerRow[] {
   const route = parseNodeReference(holder);
   if (route === undefined) return [];
-  // A node nothing points at is answered with `edges` null, which is the empty list: no blocks.
-  return (references.edges ?? []).flatMap((edge) => {
+  // A node nothing points at is answered with `items` null, which is the empty list: no blocks.
+  return (references.items ?? []).flatMap((edge) => {
     const blockId = edge.node.block_id;
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];
     const blockRoute = withBlock(route, blockId);
@@ -375,7 +380,7 @@ export function useRefPicker({
     const stopped = live.current
       ? stoppedRoleOptions(
           live.agents,
-          collaborators.data?.agents ?? [],
+          collaborators.data?.items ?? [],
           agentText,
           words.stoppedRole
         )
@@ -394,7 +399,9 @@ export function useRefPicker({
     const logins =
       issueKey === undefined
         ? (users.data ?? []).map((user) => user.login)
-        : (collaborators.data?.people ?? []).map((person) => person.login);
+        : (collaborators.data?.items ?? []).flatMap((person) =>
+            person.kind === "user" && person.login !== undefined ? [person.login] : []
+          );
     // A person's reference costs no read to draw: their login is inside the address.
     const people = logins.map(
       (login): RefPickerRow => ({
@@ -441,7 +448,7 @@ export function useRefPicker({
       open
         ? [
             ...listed.filter((row) => matchesQuery(row, query)),
-            ...searchRows(search.data?.results ?? []),
+            ...searchRows(search.data?.items ?? []),
           ]
         : [],
     [listed, open, query, search.data]

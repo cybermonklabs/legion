@@ -223,7 +223,7 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
   const pinned = events[0];
   if (pinned === undefined) throw new Error(`${seeded.key} recorded no event to pin`);
   await putIssueState(seeded.key, {
-    dismissed: [pinnedItemMarker(eventItemId(pinned))],
+    pinned_items: [pinnedItemMarker(eventItemId(pinned))],
     pinned: true,
     seq: 1,
   });
@@ -454,7 +454,7 @@ export async function seedReplyNesting(): Promise<ReplyNestingSeed> {
     { question: "Was the resolved question still worth a reply?" },
     NESTING_ASKER
   );
-  await resolveAsk(resolved.id, { kind: "resolved", reason: "Settled elsewhere." }, NESTING_ASKER);
+  await resolveAsk(resolved.id, { reason: "Settled elsewhere." }, NESTING_ASKER);
   const open = await createAsk(
     issue.key,
     {

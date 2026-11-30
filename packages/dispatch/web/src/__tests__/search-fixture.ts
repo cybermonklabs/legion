@@ -1,33 +1,28 @@
-import type {
-  Agent,
-  ArchitectureTree,
-  IssueCollaborators,
-  SearchResponse,
-  SearchResult,
-} from "../api/types";
+import type { WholeList } from "../api/client";
+import type { Agent, ArchitectureTree, SearchResult, SearchResultsV2 } from "../api/types";
 
 /**
- * What `GET /api/v1/search` answers for `hits`: one whole page holding all of them, which is
- * what a fixture that writes out its own hits stands for - `total` and `reachable` are the hits
- * themselves, the page starts at the first, and `limit` is the route's own default (20). Name
- * `took_ms`, `degraded` or a paging field on top for a test about paging, about a degraded
+ * What `GET /api/v2/search-results` answers for `hits`: one whole page holding all of them, which
+ * is what a fixture that writes out its own hits stands for - `total` and `reachable` are the
+ * hits themselves, the page starts at the first, and `limit` is the route's own default (20).
+ * Name `took_ms`, `degraded` or a paging field on top for a test about paging, about a degraded
  * search, or about how long the search took.
  */
 export function searchResponse(
   hits: readonly SearchResult[],
-  fields: Partial<SearchResponse> = {}
-): SearchResponse {
+  fields: Partial<SearchResultsV2> = {}
+): SearchResultsV2 {
   return {
-    // The route echoes the four filters it narrowed by on every answer; a fixture narrows by
-    // none, so it echoes none.
-    filters: {},
+    // The route echoes the filters it narrowed by on every answer: the projects, `[]` for every
+    // project, and none of the rest, which a fixture narrows by none of.
+    filters: { project: [] },
+    items: [...hits],
     limit: 20,
     offset: 0,
     // Every answer names the forms the query was read as and whether the fallback is what
     // answered; a fixture's query holds no operator and broadened nothing.
     query: { broadened: false, operators: [] },
     reachable: hits.length,
-    results: [...hits],
     took_ms: 1,
     total: hits.length,
     ...fields,
@@ -60,16 +55,20 @@ export function architectureTree(overrides: Partial<ArchitectureTree> = {}): Arc
   };
 }
 
-/** CORE-1's collaborators, the registry answering and no agent on the issue. */
+/** CORE-1's collaborators, every page, the registry answering: `overrides.items` the people and
+ *  sessions on the issue, none by default, and `total` how many it names. */
 export function issueCollaborators(
-  overrides: Partial<IssueCollaborators> = {}
-): IssueCollaborators {
+  overrides: Partial<WholeList<"/api/v2/issues/{key}/collaborators">> = {}
+): WholeList<"/api/v2/issues/{key}/collaborators"> {
+  const items = overrides.items ?? [];
   return {
-    agents: [],
     issue_key: "CORE-1",
     legion_registry: "ok",
-    people: [],
+    limit: 50,
+    offset: 0,
+    total: items.length,
     ...overrides,
+    items,
   };
 }
 

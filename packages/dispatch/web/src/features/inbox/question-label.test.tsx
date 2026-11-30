@@ -8,8 +8,8 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, askWithThread, issueSummary, referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
@@ -26,13 +26,7 @@ import type { OwnedAsk } from "./ask-name";
 const QUESTION = "**Ship** it? dispatch://CORE-2";
 const PROJECTED = "Ship it? CORE-2 Cut the release";
 
-const summary: IssueReferenceSummary = {
-  documents: [],
-  key: "CORE-2",
-  project: "CORE",
-  status: "in_progress",
-  title: "Cut the release",
-};
+const summary = issueSummary({ key: "CORE-2", status: "in_progress", title: "Cut the release" });
 
 let whoAmI: Mock<typeof api.whoAmI>;
 let getReferences: Mock<typeof api.getReferences>;
@@ -48,10 +42,9 @@ beforeEach(() => {
     kind: "user",
     login: "alice",
   });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
+  getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
+  );
   getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
 });
 
@@ -63,48 +56,15 @@ afterEach(() => {
 
 /** An open question on CORE-1 whose words are `QUESTION`, carrying the reading the server sends
  *  beside them, as an Inbox read does. */
-function openAsk(
-  overrides: Partial<OwnedAsk> = {}
-): OwnedAsk & Pick<AskWithTrees, "question_tree"> {
-  return {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+function openAsk(overrides: Partial<OwnedAsk> = {}): OwnedAsk {
+  return askRow({
     author: { id: "session-1", kind: "session" },
-    block_id: null,
-    created_at: "2026-10-08T00:00:00Z",
-    edited_at: null,
     id: "ask-1",
-    issue_key: "CORE-1",
-    kind: "question",
-    multiple: false,
-    opened_event_id: 1,
-    options: [],
     question: QUESTION,
     question_tree: displayTree(QUESTION),
-    state: "open",
-    urgency: "med",
     waiting_on: "human",
     ...overrides,
-  };
-}
-
-function thread(ask: OwnedAsk): AskRead {
-  return {
-    answers: [],
-    ask,
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-  };
+  });
 }
 
 /** `node` over a client signed in as alice that already holds CORE-2's summary, under the key
@@ -138,7 +98,7 @@ test("an answer's label reads the question's plain-text projection", async () =>
   const user = userEvent.setup();
   const ask = openAsk();
   const { client, view } = draw(
-    <AskCard answerAsk={neverAnswered} ask={ask} initialThread={thread(ask)} />
+    <AskCard answerAsk={neverAnswered} ask={ask} initialThread={askWithThread(ask)} />
   );
   const card = within(view.container);
   try {
@@ -156,7 +116,7 @@ test("a question back's label reads the question's plain-text projection", async
   const user = userEvent.setup();
   const ask = openAsk();
   const { client, view } = draw(
-    <AskCard createReply={neverAnswered} ask={ask} initialThread={thread(ask)} />
+    <AskCard createReply={neverAnswered} ask={ask} initialThread={askWithThread(ask)} />
   );
   const card = within(view.container);
   try {
@@ -193,7 +153,7 @@ test("a decline's label reads the question's plain-text projection", async () =>
   const user = userEvent.setup();
   const ask = openAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const { client, view } = draw(
-    <AskCard ask={ask} declineAsk={neverAnswered} initialThread={thread(ask)} />
+    <AskCard ask={ask} declineAsk={neverAnswered} initialThread={askWithThread(ask)} />
   );
   const card = within(view.container);
   try {

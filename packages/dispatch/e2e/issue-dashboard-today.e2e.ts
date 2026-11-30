@@ -349,7 +349,7 @@ test("what waits on the person lists each item once, newest first, five at a tim
   // daemon's thread beside the other two and leaves out the open ask the questions part holds;
   // the spec's approval waits on a request, and the Verification document's is stale, by the
   // reader.
-  const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? []).map(
+  const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).items ?? []).map(
     (row) => row.thread_id
   );
   expect(unread).toEqual(
@@ -486,7 +486,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   await gone(byOption);
   await expect
     .poll(async () => {
-      const { ask } = await getAsk(seed.asks.byOption.id);
+      const ask = await getAsk(seed.asks.byOption.id);
       return [ask.state, ask.answer?.selected];
     })
     .toEqual(["answered", [seed.asks.byOption.option]]);
@@ -498,7 +498,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   await gone(inWords);
   await expect
     .poll(async () => {
-      const { ask } = await getAsk(seed.asks.inWords);
+      const ask = await getAsk(seed.asks.inWords);
       return [ask.state, ask.answer?.text];
     })
     .toEqual(["answered", "Nothing waits on you."]);
@@ -511,7 +511,7 @@ test("each item is acted on in place and leaves the list and the count", async (
   await expect
     .poll(async () => {
       const replies = (await getComment(seed.threads.comment)).replies ?? [];
-      const unread = (await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? [];
+      const unread = (await listMyReplies({ issue: seed.key, state: "unread" })).items ?? [];
       return [
         replies.some((reply) => reply.body === "Thank you." && reply.author.id === READER),
         unread.some((row) => row.thread_id === seed.threads.comment),
@@ -537,7 +537,7 @@ async function countedTiles(key: string): Promise<Record<keyof typeof TILES, Til
     listIssueAsks(key),
   ]);
   const statements = (coverage.requirements ?? []).map((requirement) => requirement.block_id);
-  const checks = results.checks ?? [];
+  const checks = results.items;
   const serves = (check: object): readonly unknown[] =>
     "serves" in check && Array.isArray(check.serves) ? check.serves : [];
   const commit = namedCommit(checks);
@@ -618,7 +618,7 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
   // on its own row, and Out of date at the commit the page names, the newer check's: the statement
   // counts in no Met tile, and that check in no passed tile.
   const { newer, older, statement } = seed.twoCommits;
-  const olderCheck = ((await getIssueResults(seed.key)).checks ?? []).find(
+  const olderCheck = (await getIssueResults(seed.key)).items.find(
     (check) => check.block_id === older
   );
   expect(
@@ -766,7 +766,7 @@ async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
     getIssueCoverage(seed.key),
     listMyReplies({ issue: seed.key, state: "unread" }),
     getComment(seed.threads.comment),
-    getMessage(seed.key, seed.threads.message),
+    getMessage(seed.threads.message),
     getIssueLegion(seed.key),
     ...asks,
   ]);

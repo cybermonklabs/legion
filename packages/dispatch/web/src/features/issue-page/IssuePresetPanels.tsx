@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { ArtifactV2, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/routes";
 import { StagedDocument } from "./StagedDocument";
@@ -78,13 +78,13 @@ export function IssuePresetPanels({
   onVersionChange,
 }: {
   /** The document a row of the outline is being edited in. */
-  editedDocument: Artifact | undefined;
+  editedDocument: ArtifactV2 | undefined;
   isClosed: boolean;
   issueKey: string;
   /** Takes that document's live editor for the row, as the editor is made and torn down. */
   onEditor?: OnEditor;
   onToolbarSink: (artifactId: string) => (next: DocumentToolbar | undefined) => void;
-  onVersionChange: (artifact: Artifact, version: number | null) => void;
+  onVersionChange: (artifact: ArtifactV2, version: number | null) => void;
 }): ReactNode {
   // One editor per document, so the row takes this one onto its own stage. It rests nowhere
   // while no row holds it.

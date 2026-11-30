@@ -959,7 +959,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       "the seed holds no decision the server reads as a person's"
     ).toBe(true);
     const answered = await getAsk(seeded.answeredAskId);
-    const answer = answered.ask.answer?.text ?? "";
+    const answer = answered.answer?.text ?? "";
     expect(answer, "the seeded ask holds no answer to quote").not.toBe("");
     const quote = firstLineOf(answer).line;
     // An agent's decision is quoted by its first block's line, as every one-line place cuts a
@@ -1000,7 +1000,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     ).toEqual([statement(3), statement(4), statement(5)]);
     expect(mine[0]?.text).toContain(SPEC_WORDS.said_you);
     expect(mine[0]?.text).toContain(`“${quote}”`);
-    expect(mine[0]?.text).toContain(answered.ask.question);
+    expect(mine[0]?.text).toContain(answered.question);
     expect(mine[0]?.text).toContain("alice");
     await expect(
       yours.locator("[data-spec-whole]"),
@@ -1022,7 +1022,7 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     // statement a second decision shaped names it after the first. The person's decision answers
     // a question, so its line gives that question's first sentence after "because:", then the
     // quote: the seeded question is one sentence, so its first sentence is the whole of it.
-    const question = answered.ask.question;
+    const question = answered.question;
     expect(question, "the seeded question is not one sentence").toMatch(/^[^.!?]+[.!?]$/u);
     // The lines are read again until every one of them holds what follows: a line is drawn from
     // the tree as well as from the decisions and asks reads, and a quote or a question names a

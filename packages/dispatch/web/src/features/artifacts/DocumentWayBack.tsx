@@ -10,7 +10,7 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -34,7 +34,7 @@ export const CLOSED_ISSUE_REMOVE_REFUSAL =
 export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
 
 /** Who holds `artifact`: its issue, its project, or the agent whose conversation holds it. */
-function artifactOwner(artifact: Artifact): ArtifactOwner {
+function artifactOwner(artifact: ArtifactV2): ArtifactOwner {
   if (artifact.session_id !== null) {
     return { session: artifact.session_id };
   }
@@ -55,7 +55,7 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
  * (`api/event-refresh.ts`), which is how one reader's correction reaches another's page; this is
  * what makes the writer's own page move whether or not that stream is up.
  */
-function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<void> {
+function refreshArtifact(queryClient: QueryClient, artifact: ArtifactV2): Promise<void> {
   const list = refreshOwnerArtifacts(queryClient, artifactOwner(artifact));
   void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
   void queryClient.invalidateQueries({
@@ -93,7 +93,7 @@ export function CorrectTitle({
   artifact,
   refusal = null,
 }: {
-  readonly artifact: Artifact;
+  readonly artifact: ArtifactV2;
   readonly refusal?: string | null;
 }): ReactNode {
   const [correcting, setCorrecting] = useState(false);
@@ -105,7 +105,7 @@ export function CorrectTitle({
     // The press carries the document it corrects: the indicator names it, the route takes its
     // id, and the reads made again are its own, from the press rather than from the render the
     // write runs under.
-    label: ({ artifact: corrected, name }: { artifact: Artifact; name: string }) =>
+    label: ({ artifact: corrected, name }: { artifact: ArtifactV2; name: string }) =>
       `Rename ${corrected.name} to ${name}`,
     method: "PATCH",
     write: ({ artifact: corrected, name }, bounds) =>
@@ -180,7 +180,7 @@ export function CorrectTitle({
  * Verification document because it plays a role (`artifactIsUntouched`). A press that is always
  * refused is offered nowhere, so both hosts of the control read this.
  */
-export function removalIsOffered(artifact: Artifact): boolean {
+export function removalIsOffered(artifact: ArtifactV2): boolean {
   return (
     artifact.kind === "doc" &&
     artifact.issue_key !== null &&
@@ -197,7 +197,7 @@ export function removalIsOffered(artifact: Artifact): boolean {
  * document and a project document are both corrected, so neither is read here. A press that is
  * always refused is offered nowhere, so the header reads this before it renders `CorrectTitle`.
  */
-export function correctionIsOffered(artifact: Artifact): boolean {
+export function correctionIsOffered(artifact: ArtifactV2): boolean {
   return artifact.kind === "doc" && !(artifact.primary && artifact.issue_key !== null);
 }
 
@@ -228,8 +228,8 @@ export function RemoveDocument({
   onRemoved,
   refusal = null,
 }: {
-  readonly artifact: Artifact;
-  readonly onRemoved?: (removed: Artifact) => void;
+  readonly artifact: ArtifactV2;
+  readonly onRemoved?: (removed: ArtifactV2) => void;
   readonly refusal?: string | null;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -239,7 +239,7 @@ export function RemoveDocument({
     inline: true,
     // The press carries the document it removes: the indicator names it, and the route takes its
     // id from the press rather than from the render the write runs under.
-    label: ({ name }: Artifact) => `Remove ${name}`,
+    label: ({ name }: ArtifactV2) => `Remove ${name}`,
     // A removal made again after one that landed finds no document (`404 ARTIFACT_NOT_FOUND`),
     // which is the removal done (`removedEvenIfGone`): it lands as a `204` does (`onSuccess`), and
     // no refusal is shown.

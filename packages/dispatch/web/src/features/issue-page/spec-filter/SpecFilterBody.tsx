@@ -334,7 +334,7 @@ export function SpecFilterBody({
     () =>
       specDecidedBy({
         asksHeld,
-        checks: resultsRead.data?.checks ?? [],
+        checks: resultsRead.data?.items ?? [],
         decisions: decisionsRead.data,
         lineNames,
         nodeIdOf,

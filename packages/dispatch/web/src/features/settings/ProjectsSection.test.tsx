@@ -14,13 +14,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectDefaultAssigneesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  AuthenticatedUser,
-  DispatchUser,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectDefaultRepository,
-} from "../../api/types";
+import type { AuthenticatedUser, DispatchUser, ProjectV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
@@ -31,7 +25,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const core: Project = {
+const core: ProjectV2 = {
   created_at: "2026-09-01T00:00:00Z",
   key: "CORE",
   name: "Core",
@@ -152,7 +146,7 @@ function renderSection({
   readUsers?: () => Promise<DispatchUser[]>;
   whoAmI?: () => Promise<AuthenticatedUser>;
 } = {}) {
-  let defaults = [{ assignee: "alice", project: "CORE" }];
+  let defaults: ProjectV2[] = [{ ...core, default_assignee: "alice" }];
   const stubs = {
     createProject: spyOn(api, "createProject").mockImplementation(async (input) => ({
       ...core,
@@ -166,9 +160,10 @@ function renderSection({
     listProjects: spyOn(api, "listProjects").mockResolvedValue([core]),
     listUsers: spyOn(api, "listUsers").mockImplementation(readUsers),
     putDefault: spyOn(api, "putProjectDefaultAssignee").mockImplementation(
-      async (project, { assignee }) => {
-        defaults = [...defaults.filter((row) => row.project !== project), { assignee, project }];
-        return { assignee, project };
+      async (project, assignee) => {
+        const saved = { ...core, default_assignee: assignee, key: project };
+        defaults = [...defaults.filter((row) => row.key !== project), saved];
+        return saved;
       }
     ),
     whoAmI: spyOn(api, "whoAmI").mockImplementation(whoAmI),
@@ -267,9 +262,7 @@ test("a project's Default assignee list holds a text box that narrows the people
     await user.keyboard("{Enter}");
     expect(trigger).toHaveFocus();
     await waitFor(() => expect(trigger).toHaveTextContent("bob"));
-    await waitFor(() =>
-      expect(view.putDefault).toHaveBeenCalledWith("CORE", { assignee: "bob" }, keyedAttempt)
-    );
+    await waitFor(() => expect(view.putDefault).toHaveBeenCalledWith("CORE", "bob", keyedAttempt));
     expect(view.putDefault).toHaveBeenCalledTimes(1);
   } finally {
     view.done();
@@ -320,13 +313,13 @@ test("with no default assignee picked, New project files nothing", async () => {
 
 /** The project routes' server state as the section reaches it: `list` answers what the default
  *  repository writes have left, and `put` stores the name in lower case, as the server does. A
- *  project with no default carries no `default_repo`. */
+ *  project with no default carries no `default_repository`. */
 interface ProjectServer {
-  list: () => Promise<Project[]>;
-  put: (project: string, input: { repo: string | null }) => Promise<ProjectDefaultRepository>;
+  list: () => Promise<ProjectV2[]>;
+  put: typeof api.putProjectDefaultRepository;
 }
 
-function projectServer(initial: Project[]): ProjectServer {
+function projectServer(initial: ProjectV2[]): ProjectServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
     list: async () => rows.map((row) => ({ ...row })),
@@ -336,8 +329,8 @@ function projectServer(initial: Project[]): ProjectServer {
         if (row.key !== project) {
           return row;
         }
-        const { default_repo: _previous, ...rest } = row;
-        return stored === null ? rest : { ...rest, default_repo: stored };
+        const { default_repository: _previous, ...rest } = row;
+        return stored === null ? rest : { ...rest, default_repository: stored };
       });
       return { project, repo: stored };
     },
@@ -368,8 +361,8 @@ function renderOverServer(server: ProjectServer) {
 }
 
 /** CORE with a default repository, and OPS with none. */
-const withDefault: Project[] = [
-  { ...core, default_repo: "acme/widgets" },
+const withDefault: ProjectV2[] = [
+  { ...core, default_repository: "acme/widgets" },
   { ...core, key: "OPS", name: "Operations" },
 ];
 
@@ -545,11 +538,11 @@ test("a default repository the server refuses shows the server's reason under th
 // behind the read out rather than cancelling it, so no refetch drops that read's answer either.
 test("a defaults read asked while a pick saved does not put back the assignee the pick replaced", async () => {
   const user = userEvent.setup();
-  const alice: ProjectDefaultAssignee[] = [{ assignee: "alice", project: "CORE" }];
-  const bob: ProjectDefaultAssignee[] = [{ assignee: "bob", project: "CORE" }];
-  const staleRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
-  const freshRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
-  const saved = Promise.withResolvers<ProjectDefaultAssignee>();
+  const alice: ProjectV2[] = [{ ...core, default_assignee: "alice" }];
+  const bob: ProjectV2[] = [{ ...core, default_assignee: "bob" }];
+  const staleRead = Promise.withResolvers<ProjectV2[]>();
+  const freshRead = Promise.withResolvers<ProjectV2[]>();
+  const saved = Promise.withResolvers<ProjectV2>();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees")
     .mockResolvedValueOnce(alice)
@@ -583,9 +576,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
       expect(within(panelOf(control)).getByRole("option", { name: "bob" })).toBeDefined()
     );
     await user.click(within(panelOf(control)).getByRole("option", { name: "bob" }));
-    await waitFor(() =>
-      expect(putDefault).toHaveBeenCalledWith("CORE", { assignee: "bob" }, keyedAttempt)
-    );
+    await waitFor(() => expect(putDefault).toHaveBeenCalledWith("CORE", "bob", keyedAttempt));
 
     // Asked while the save is out, as another surface's refresh would ask it.
     await act(async () => {
@@ -594,7 +585,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     expect(listDefaults).toHaveBeenCalledTimes(2);
     // The save's answer gives that read up and asks for the defaults again, after the save.
     await act(async () => {
-      saved.resolve({ assignee: "bob", project: "CORE" });
+      saved.resolve({ ...core, default_assignee: "bob" });
     });
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(control).toHaveTextContent("bob");
@@ -615,9 +606,9 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     await waitFor(() => expect(listDefaults).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(control).toHaveTextContent("bob");
-    expect(
-      queryClient.getQueryData<ProjectDefaultAssignee[]>(projectDefaultAssigneesQuery().queryKey)
-    ).toEqual(bob);
+    expect(queryClient.getQueryData<ProjectV2[]>(projectDefaultAssigneesQuery().queryKey)).toEqual(
+      bob
+    );
   } finally {
     cleanup();
     queryClient.clear();
@@ -630,22 +621,20 @@ test("a defaults read asked while a pick saved does not put back the assignee th
 });
 
 // A row's Retry is of the project's newest save. Here the reader stopped a save of alice, picked
-// alice again and stopped that save too, so the two picks read alike. A default assignee is a
-// `PUT`, which sends no key, so Dispatch could not tell the two apart and keeps nothing under
-// either: the key each call is handed is the page's own, a key of its own for each press, and
-// what it shows here is which press the Retry made again - the newer save, the one the refusal
-// on screen is about, and never the older one.
+// alice again and stopped that save too, so the two picks read alike. Each save goes under the
+// key of its own press, as every write does, and what this shows is which press the Retry made
+// again - the newer save, the one the refusal on screen is about, and never the older one.
 test("Retry after two stopped saves of the same default assignee makes the newer save again", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   // Every project names a person (#3707), so the control is read from a stored default.
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-    { assignee: "bob@example.com", project: "CORE" },
+    { ...core, default_assignee: "bob@example.com" },
   ]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
   const putDefault = spyOn(api, "putProjectDefaultAssignee").mockRejectedValue(
-    new NetworkError("/api/v1/projects/CORE/default-assignee", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -661,8 +650,8 @@ test("Retry after two stopped saves of the same default assignee makes the newer
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
     await stopTheLateWrite(queryClient);
-    // A `PUT` carries no `Idempotency-Key`: the key a call is handed in its bounds is the page's
-    // own name for the press the call is of, and what these lines compare is which press it is.
+    // The key a call is handed in its bounds names the press the call is of, and what these lines
+    // compare is which press it is.
     const firstPress = putDefault.mock.calls[0]?.[2]?.key;
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
@@ -674,7 +663,7 @@ test("Retry after two stopped saves of the same default assignee makes the newer
     // The Retry is a write of its own: the last call is otherwise the stopped save's own attempt,
     // which carries the newer key too, so a Retry that sent nothing would read as one that did.
     const sentBeforeRetry = putDefault.mock.calls.length;
-    putDefault.mockResolvedValueOnce({ assignee: "alice@example.com", project: "CORE" });
+    putDefault.mockResolvedValueOnce({ ...core, default_assignee: "alice@example.com" });
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(putDefault).toHaveBeenCalledTimes(sentBeforeRetry + 1);
@@ -699,7 +688,7 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
   const createProject = spyOn(api, "createProject").mockRejectedValue(
-    new NetworkError("/api/v1/projects", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/projects", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -744,11 +733,11 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   // Every project names a person (#3707), so the control is read from a stored default.
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-    { assignee: "bob@example.com", project: "CORE" },
+    { ...core, default_assignee: "bob@example.com" },
   ]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
   const putDefault = spyOn(api, "putProjectDefaultAssignee").mockRejectedValue(
-    new NetworkError("/api/v1/projects/CORE/default-assignee", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

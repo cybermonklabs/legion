@@ -3,12 +3,12 @@
 // change that daemon publishes (dispatch://INFRA-3931), reading its `GET /legion/v1/state` whole
 // only where the changes cannot carry the state, and removing one stops the recording while
 // everything already recorded stays. No page draws what Dispatch records: nothing in the dashboard
-// reads the board it feeds (`GET /api/v1/projects/{key}/legion/board`).
+// reads the board it feeds (`GET /api/v2/projects/{key}/legion/board`).
 //
 // No route lists every project's daemon, so the section reads each project's
-// `GET /api/v1/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
+// `GET /api/v2/projects/{key}/legion/daemon` (`useLegionDaemons`), and a write changes the one
 // entry of the project it names. The two writes are `PUT` and
-// `DELETE /api/v1/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
+// `DELETE /api/v2/projects/{key}/legion/daemon`, classed `scopeDeployment` beside a project's
 // default repository and the Delivery settings: pointing Dispatch at a host is the deployment's
 // business, not one project's. A credential naming one project is refused by the server, which is
 // the only role Dispatch has, so the controls are offered to any signed-in person (`useIsHuman`)

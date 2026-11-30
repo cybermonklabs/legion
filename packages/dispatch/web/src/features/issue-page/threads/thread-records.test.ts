@@ -8,7 +8,7 @@ import type {
   MessageThreadRow,
 } from "@legion/contracts";
 
-import type { AskRead, CommentRead } from "../../../api/types";
+import type { AskWithThread, CommentReadV2 } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
@@ -164,9 +164,9 @@ test("a deleted entry stays in its record, and its time counts toward the record
   const [record] = threadRecords(row);
   expect(record?.replies.map((reply) => reply.id)).toContain(deleted?.id ?? "");
   expect(record?.lastActivity).toBe(deleted?.created_at ?? "");
-  // Read as one thread by its id, which carries no `last_activity_at`, the record finds the same
-  // time from its own writes.
-  const { last_activity_at: _, ...read } = row;
+  // Read as one thread by its id (`getComment`: the comment's own members, beside its replies),
+  // which carries no `last_activity_at`, the record finds the same time from its own writes.
+  const read: CommentReadV2 = { ...row.comment, replies: row.replies };
   expect(threadRecords(read)[0]?.lastActivity).toBe(deleted?.created_at ?? "");
 });
 
@@ -191,7 +191,7 @@ test("each record of an open ask's thread names the person the ask waits on", ()
 });
 
 test("the read of one ask by its id gives the record its page row gives", () => {
-  const fromRead = threadRecords(askBody as unknown as AskRead);
+  const fromRead = threadRecords(askBody as unknown as AskWithThread);
   const fromPage = threadRecords(askRow("4b7efdcf"));
   expect(shape(fromRead)).toEqual(shape(fromPage));
   expect(fromRead[0]?.writes).toEqual(fromPage[0]?.writes ?? []);
@@ -199,7 +199,7 @@ test("the read of one ask by its id gives the record its page row gives", () => 
 });
 
 test("the read of a post by its id gives the records its page row gives", () => {
-  const fromRead = threadRecords(commentReplyToBody as unknown as CommentRead);
+  const fromRead = threadRecords(commentReplyToBody as unknown as CommentReadV2);
   expect(shape(fromRead)).toEqual(shape(threadRecords(commentRow("18ddeb81"))));
 });
 

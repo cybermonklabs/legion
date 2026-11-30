@@ -4,7 +4,7 @@ import { act, cleanup, type RenderResult, render, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { api, type WholeList } from "../../../api/client";
 import {
   artifactBlocksQuery,
   issueCoverageQuery,
@@ -13,7 +13,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
+import type { AskV2, Comment } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -145,7 +145,7 @@ test("a comment the tree holds, named beside the Decisions view, keeps the view,
 
 /** The issue's asks as the asks read answers them, with no reply under either: a question still
  *  open, and one the reader answered. */
-const ASKED: readonly IssueAskRow[] = [
+const ASKED: readonly AskV2[] = [
   answeredAsk({ id: "ask-open", answer: null, question: "Which flag?", state: "open" }),
   answeredAsk({ id: "ask-answered" }),
 ].map((asked) => ({ ...asked, last_reply: null }));
@@ -196,7 +196,7 @@ test("a person's write-up of an answered question, named on the Decisions view's
 // the list draws it as one, under the reader's decisions. The address waits for the asks rather
 // than land on that row, which leaves the list once they answer and would take the focus with it.
 test("a write-up's address waits for the asks read, which answers after the decisions read, and lands on the question's row", async () => {
-  const asksOut = Promise.withResolvers<IssueAskRow[]>();
+  const asksOut = Promise.withResolvers<AskV2[]>();
   const asks = spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
   try {
@@ -348,7 +348,7 @@ test("`j` on a row of the Decisions view, before it draws the outline's line for
 // does where the reader pressed nothing: its line that the issue holds no such comment takes the
 // focus.
 test("Enter on the Retry of the Decisions view's refused decisions read, before it draws the outline's line for a comment the issue holds none of in its place, leaves the focus on that line", async () => {
-  const decisionsOut = Promise.withResolvers<IssueDecisions>();
+  const decisionsOut = Promise.withResolvers<WholeList<"/api/v2/issues/{key}/decisions">>();
   spyOn(api, "getIssueDecisions")
     .mockRejectedValueOnce(REFUSED)
     .mockReturnValueOnce(decisionsOut.promise);
@@ -374,7 +374,13 @@ test("Enter on the Retry of the Decisions view's refused decisions read, before 
 });
 
 /** The reader's unread set on the issue as its read answers it: nothing unread. */
-const NOTHING_UNREAD = { as_of: "2026-11-05T02:00:00Z", limit: 200, offset: 0, rows: [], total: 0 };
+const NOTHING_UNREAD = {
+  as_of: "2026-11-05T02:00:00Z",
+  items: [],
+  limit: 200,
+  offset: 0,
+  total: 0,
+};
 
 // The page's reads are refreshed by events, never by their age, and the stage draws the outline
 // anew as the reader comes back to Conversation from a view. Under the app's `staleTime` a read is
@@ -404,7 +410,7 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
   );
   client.setQueryData(
     issueResultsQuery(KEY).queryKey,
-    { checks: [], issue: KEY, verification_artifact_id: "" },
+    { issue: KEY, items: [], limit: 50, offset: 0, total: 0, verification_artifact_id: "" },
     answered
   );
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]), answered);
@@ -510,7 +516,7 @@ test("a thread's read mark drawn after the app's staleTime asks the unread set n
   // Answers that never come, so no read updates what is drawn after `requestsOf` has counted the
   // requests. Who is reading is the stub `stubReads` set, which `spyOn` hands back.
   spyOn(api, "whoAmI").mockReturnValue(Promise.withResolvers<never>().promise);
-  const replies = spyOn(api, "listMyReplies").mockReturnValue(
+  const replies = spyOn(api, "listMyThreads").mockReturnValue(
     Promise.withResolvers<never>().promise
   );
   const mark: ThreadMark = { at: "2026-11-05T01:04:00Z", issueKey: KEY, threadId: "head-b" };
@@ -536,7 +542,7 @@ test("a thread's read mark drawn after the app's staleTime asks the unread set n
 test("under the Decisions view and words, a fragment the browser changes under one key from a decision to a write-up the list draws no row for draws the outline, with the focus on the write-up's row", async () => {
   spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   spyOn(api, "getIssueDecisions").mockResolvedValue(
-    decisionsRead([decision("d1"), ...(WRITE_UP.decisions ?? [])])
+    decisionsRead([decision("d1"), ...WRITE_UP.items])
   );
   // The decisions read the view's entries come from reads the comments, so the messages read is
   // the one held: it answers last, and with it every read the tree is built from is held.

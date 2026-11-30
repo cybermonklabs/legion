@@ -1,4 +1,4 @@
-import type { Ask, Comment, MessageRead } from "../../api/types";
+import type { AskV2, Comment, MessageThreadV2 } from "../../api/types";
 
 /** What the rule reads of a comment. */
 type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
@@ -8,10 +8,10 @@ type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_
  *  prefix. */
 const DAEMON_SESSION = "legion-daemon:";
 
-/** Whether the Legion daemon wrote the root message of `thread`: its author is the session
- *  `legion-daemon:<PROJECT>`. */
-function daemonBegan({ message }: MessageRead): boolean {
-  return message.author.kind === "session" && message.author.id.startsWith(DAEMON_SESSION);
+/** Whether the Legion daemon wrote the root message of `thread`, which is that root message's
+ *  own fields with the replies under it: its author is the session `legion-daemon:<PROJECT>`. */
+function daemonBegan({ author }: MessageThreadV2): boolean {
+  return author.kind === "session" && author.id.startsWith(DAEMON_SESSION);
 }
 
 /**
@@ -51,8 +51,8 @@ function daemonBegan({ message }: MessageRead): boolean {
  */
 export function historyIds(
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
+  messages: readonly MessageThreadV2[] | undefined,
+  asks: readonly Pick<AskV2, "id" | "kind">[] | undefined
 ): ReadonlySet<string> {
   const questions =
     asks === undefined
@@ -89,7 +89,8 @@ export function historyIds(
   }
   for (const thread of messages ?? []) {
     if (!daemonBegan(thread)) continue;
-    for (const one of [thread.message, ...(thread.replies ?? [])]) ids.add(one.id);
+    // A thread is its root message's own fields with the replies under it.
+    for (const one of [thread, ...(thread.replies ?? [])]) ids.add(one.id);
   }
   return ids;
 }
@@ -106,9 +107,9 @@ export function historyIds(
  * in Threads), and so does the outline, which draws no node for its root or any reply
  * (`issue-tree.ts`'s `buildIssueTree`). The history's rule is `historyIds` beside it.
  */
-export function isThreadsOnly(thread: MessageRead): boolean {
+export function isThreadsOnly(thread: MessageThreadV2): boolean {
   if (daemonBegan(thread)) return false;
-  return [thread.message, ...(thread.replies ?? [])].every((one) => one.author.kind !== "user");
+  return [thread, ...(thread.replies ?? [])].every((one) => one.author.kind !== "user");
 }
 
 /** The id a person's reply is read under before the server has stored it: no id the server
@@ -134,8 +135,8 @@ const PERSON = { id: "", kind: "user" } as const;
 export function historyHoldsReply(
   under: { readonly id: string; readonly kind: string },
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
+  messages: readonly MessageThreadV2[] | undefined,
+  asks: readonly Pick<AskV2, "id" | "kind">[] | undefined
 ): boolean {
   const answered =
     under.kind === "comment" ? comments?.find((one) => one.id === under.id) : undefined;

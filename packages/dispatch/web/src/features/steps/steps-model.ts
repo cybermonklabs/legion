@@ -1,9 +1,16 @@
 import { answeredText, setModelText } from "@legion/contracts";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { Result } from "../../api/paths";
+import type { StepRecord } from "../../api/types";
+
+/** One task of the issue's workflow as `GET /api/v2/issues/{key}/step-tasks` answers it: its
+ *  needs, its planned steps and the runs of its steps. */
+export type StepTask = NonNullable<
+  Result<"/api/v2/issues/{key}/step-tasks", "get">["items"]
+>[number];
 
 /** One planned step as the server answers it. */
-type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
+type AnsweredStep = NonNullable<StepTask["planned"]>[number];
 
 /** Where the server says a step of the plan stands: the enum of the contract's planned step states
  *  (`PLANNED_STEP_STATES`), `not started`, `running`, or the result its newest run ended with. */
@@ -147,8 +154,8 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
  *  steps and its runs in the order of the read: by generation, then start, a run with no start
  *  first. The generated shape lets either list be null, which reads as empty; a server older than
  *  the plan's tasks sends no `needs` or `planned`, which read as needs not recorded and no step. */
-export function stepTasks(steps: IssueSteps): StepTaskRows[] {
-  return (steps.tasks ?? []).map((task) => ({
+export function stepTasks(tasks: readonly StepTask[]): StepTaskRows[] {
+  return tasks.map((task) => ({
     needs: task.needs ?? null,
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map(stepRow),
@@ -160,8 +167,8 @@ export function stepTasks(steps: IssueSteps): StepTaskRows[] {
  *  newest run, its highest generation, name them: `Experiment <experiment>: variant <variant>`,
  *  or null where none of those records names one. A Dispatch older than the two fields answers a
  *  record without them, which names none either. */
-export function stepVariant(steps: IssueSteps): string | null {
-  const records = (steps.tasks ?? []).flatMap((task) => task.steps ?? []);
+export function stepVariant(tasks: readonly StepTask[]): string | null {
+  const records = tasks.flatMap((task) => task.steps ?? []);
   const newest = Math.max(...records.map((record) => record.generation));
   const named = records.find(
     (record) => record.generation === newest && record.experiment != null && record.variant != null

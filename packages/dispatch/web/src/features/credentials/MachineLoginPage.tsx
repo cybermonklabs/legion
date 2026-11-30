@@ -1,9 +1,9 @@
-import { signInScopes } from "@legion/contracts";
+import { type DecisionResponse, signInScopes } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
-import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
+import type { RecordResponse } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   dangerText,
@@ -161,10 +161,10 @@ export function MachineLoginPage(): ReactNode {
         scopes: askedScopes === null ? null : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
-  const deny = useKeyedWrite<StateResponse>({
+  const deny = useKeyedWrite<RecordResponse>({
     method: "POST",
     write: (_variables, bounds) =>
-      api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
+      api.denyCredentialRecord(record?.record_id ?? "", lookedUpCode, bounds),
     inline: true,
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
@@ -185,26 +185,22 @@ export function MachineLoginPage(): ReactNode {
     });
   };
   // What a decision made on this page left: an approval names the launcher credential it minted,
-  // and a denial names none, which is the broker's own split between the two answers.
+  // and a denial answers the record as it left it, decided with none.
   const approved = approve.data ?? undefined;
   const denied = deny.data ?? undefined;
-  const madeHere =
-    approved !== undefined
-      ? { credential_id: approved.credential_id, state: approved.state }
-      : denied === undefined
-        ? undefined
-        : { credential_id: null, state: denied.state };
   // The looked-up record and its decision as the page now knows them: a decision made here leaves
   // the record decided, with the credential an approval minted.
   const view =
     record === undefined
       ? undefined
-      : madeHere === undefined
-        ? { decided: record.decided, record }
-        : {
-            decided: { credential_id: madeHere.credential_id, event: madeHere.state },
-            record: { ...record, state: madeHere.state },
-          };
+      : approved !== undefined
+        ? {
+            decided: { credential_id: approved.credential_id, event: approved.state },
+            record: { ...record, state: approved.state },
+          }
+        : denied !== undefined
+          ? { decided: denied.decided, record: denied }
+          : { decided: record.decided, record };
 
   return (
     // The page is as wide as the Settings page (`max-w-4xl`), which holds the machine logins list's

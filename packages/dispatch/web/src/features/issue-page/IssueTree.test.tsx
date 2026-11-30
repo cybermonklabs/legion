@@ -37,14 +37,14 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import { issueCoverageQuery, issueResultsQuery, referenceTargetsQuery } from "../../api/queries";
 import type {
-  Artifact,
+  ArtifactV2,
   Comment,
   Decision,
   DisplayTree,
   IDCandidate,
-  IssueDecisions,
+  IssueDecisionsV2,
   IssueDetails,
-  MessageRead,
+  MessageThreadV2,
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
@@ -52,6 +52,7 @@ import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import {
   type PublishedReferences,
   ReferenceNamesProvider,
@@ -130,22 +131,32 @@ import { overflowing } from "./words-scroll-fixtures";
 
 const KEY = "CORE-1";
 
-const decisionsDocument: Artifact = {
+const decisionsDocument: ArtifactV2 = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-decisions",
   issue_key: KEY,
   kind: "doc",
+  latest_version: null,
+  latest_version_at: null,
+  latest_version_size: null,
   name: "Decisions",
   primary: false,
   project: "CORE",
   ref_key: "artifact:artifact-decisions",
   session_id: null,
   slug: "decisions",
-  versions: [],
+  unsettled: null,
+  version_count: 0,
 };
 
-const specDocument: Artifact = {
+/** A list route's whole answer holding `items`, every row of it on the one page, as `/api/v2`
+ *  answers one. */
+function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
+const specDocument: ArtifactV2 = {
   ...decisionsDocument,
   id: "artifact-spec",
   name: "Spec",
@@ -354,8 +365,8 @@ function renderTree(
     readsSettled = true,
     reveal,
   }: {
-    artifacts?: Artifact[];
-    decisions?: IssueDecisions;
+    artifacts?: ArtifactV2[];
+    decisions?: IssueDecisionsV2;
     editor?: StandInEditor;
     emptyLine?: string;
     isClosed?: boolean;
@@ -515,7 +526,7 @@ function renderPageTree(
   {
     comments = [],
     messages = [],
-  }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
+  }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageThreadV2[] } = {}
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -733,7 +744,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
   });
   const view = renderTree(root, {
     artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    decisions: { ...pageOf([decision]), document: null, open_questions: [] },
   });
   try {
     const [row] = rowsFor(view.container, "decisions#b-d1");
@@ -786,7 +797,7 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
   });
   const view = renderTree(root, {
     artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    decisions: { ...pageOf([decision]), document: null, open_questions: [] },
   });
   try {
     const [row] = rowsFor(view.container, "decisions#b-d1");
@@ -824,9 +835,9 @@ function decisionTree(): TreeNode {
  *  quote's places over (`DecisionActions.tsx`). */
 function readDecisionsText() {
   return spyOn(api, "getArtifactText").mockResolvedValue({
+    ...decisionsDocument,
     markdown: decision.text,
     token: "sha256:decisions-text",
-    version: null,
     unsettled: true,
   });
 }
@@ -843,7 +854,7 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
   const kept = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
   const view = renderTree(decisionTree(), {
     artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    decisions: { ...pageOf([decision]), document: null, open_questions: [] },
   });
   try {
     const [row] = rowsFor(view.container, "decisions#b-d1");
@@ -875,7 +886,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
   const read = readDecisionsText();
   const view = renderTree(decisionTree(), {
     artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    decisions: { ...pageOf([decision]), document: null, open_questions: [] },
   });
   try {
     const [row] = rowsFor(view.container, "decisions#b-d1");
@@ -920,7 +931,7 @@ test("a Change the reader typed in comes back with its decision's body", async (
   });
   const view = renderTree(root, {
     artifacts: [decisionsDocument],
-    decisions: { decisions: [decision], document: null, open_questions: [] },
+    decisions: { ...pageOf([decision]), document: null, open_questions: [] },
   });
   const [row] = rowsFor(view.container, "decisions#b-d1");
   if (row === undefined) throw new Error("the decision has no row");
@@ -1284,13 +1295,9 @@ test("f steps through a row's chips, links and then the controls no key presses"
   setViewport(1440);
   const user = userEvent.setup();
   const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-7",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the flag",
-  });
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-7", status: "in_progress", title: "Ship the flag" })
+  );
   const original = navigator.clipboard;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const reference = buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" });
@@ -1594,7 +1601,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
 test("a statement's and a check's rows carry data-editable, a comment's, a result's and a child's do not, and no row of a closed issue does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const artifacts: Artifact[] = [
+  const artifacts: ArtifactV2[] = [
     specDocument,
     {
       ...decisionsDocument,
@@ -1663,7 +1670,7 @@ test("a statement's and a check's rows carry data-editable, a comment's, a resul
 // later admission to write puts the mark back.
 test("the rows of a document its room admitted read-only carry no data-editable, another document's still do, and an admission to write puts it back", async () => {
   setViewport(1440);
-  const artifacts: Artifact[] = [
+  const artifacts: ArtifactV2[] = [
     specDocument,
     {
       ...decisionsDocument,
@@ -8738,21 +8745,19 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
 // new row once a read draws it.
 test("a landing under a turn of the history is left to the history, and one under a row of the outline is still the outline's", async () => {
   setViewport(1440);
-  const daemon: MessageRead = {
-    message: {
-      author: { id: "legion-daemon:CORE", kind: "session" },
-      body: "The planner's session was replaced; its claim moves to the new one.",
-      broadcast_id: null,
-      created_at: "2026-11-16T08:00:00Z",
-      deliveries: [],
-      ...messageCorrectionFields(),
-      id: "m-daemon",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: null,
-    },
+  const daemon: MessageThreadV2 = {
+    author: { id: "legion-daemon:CORE", kind: "session" },
+    body: "The planner's session was replaced; its claim moves to the new one.",
+    broadcast_id: null,
+    created_at: "2026-11-16T08:00:00Z",
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id: "m-daemon",
+    in_reply_to: null,
+    issue_key: KEY,
     replies: [],
+    reply_block: null,
+    target: null,
   };
   const thread = (replies: TreeNode[]) =>
     node({
@@ -9267,8 +9272,12 @@ function seedBodyReads(
 ): void {
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   client.setQueryData(issueCoverageQuery(KEY).queryKey, { requirements: [] } as never);
-  client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(issueResultsQuery(KEY).queryKey, {
+    ...pageOf([]),
+    issue: KEY,
+    verification_artifact_id: "",
+  });
+  client.setQueryData(["decisions", KEY], { ...pageOf([]), document: null, open_questions: [] });
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
@@ -9291,7 +9300,7 @@ test("the outline says the issue holds nothing only once the reads its nodes com
   // The comments' read, held out until the case answers it.
   const held = Promise.withResolvers<never[]>();
   const comments = spyOn(api, "listComments").mockReturnValue(held.promise as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const view = render(
       <MemoryRouter>
@@ -9384,11 +9393,11 @@ test("under a words filter the outline does not say nothing holds the words whil
     ).not.toContain(EMPTY_STATE_LINES.no_match);
 
     await act(async () =>
-      held.resolve({
-        targets: [
+      held.resolve(
+        pageOf([
           { gone: false, kind: "block", name: "Hang the lanterns first.", ref: SPEC_BLOCK },
-        ],
-      } as never)
+        ]) as never
+      )
     );
     await waitFor(() =>
       expect(
@@ -9426,9 +9435,11 @@ test("under a words filter the outline says nothing holds the words once the nam
     ).not.toContain(EMPTY_STATE_LINES.no_match);
 
     await act(async () =>
-      held.resolve({
-        targets: [{ gone: false, kind: "block", name: "Sweep the hall first.", ref: SPEC_BLOCK }],
-      } as never)
+      held.resolve(
+        pageOf([
+          { gone: false, kind: "block", name: "Sweep the hall first.", ref: SPEC_BLOCK },
+        ]) as never
+      )
     );
     await waitFor(() =>
       expect(
@@ -9513,11 +9524,15 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   const reads = [
     spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
+      ...pageOf([]),
       document: null,
       open_questions: [],
-    } as never),
-    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    }),
+    spyOn(api, "getIssueResults").mockResolvedValue({
+      ...pageOf([]),
+      issue: KEY,
+      verification_artifact_id: "",
+    }),
     spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
     spyOn(api, "listComments").mockResolvedValue([] as never),
     spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
@@ -9527,7 +9542,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   // neither reaches the network.
   const others = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([])),
   ];
   const draw = (shown: boolean) => (
     <MemoryRouter>
@@ -9651,7 +9666,7 @@ function renderAddressedBody(
 test("Back to an address after a fold on its path draws its node again", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
     const { container } = body.view;
@@ -9684,7 +9699,7 @@ test("Back to an address after a fold on its path draws its node again", async (
 test("a comment's address followed while the reader is zoomed into another branch leaves the zoom and lands on the comment's row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
     const { container } = body.view;
@@ -9716,7 +9731,7 @@ test("a comment's address followed while the reader is zoomed into another branc
 test("the same address followed twice lands both times, and a redraw of it after the reader moved lands no more", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const address = buildIssuePath({ id: "reply-b", key: KEY, kind: "comment" });
   try {
     const body = renderAddressedBody(address, TWO_THREADS);
@@ -9766,7 +9781,7 @@ function serverDown(): ApiError {
 // outline would be, with the focus on that line.
 test("an address naming an item no node holds draws the item's failure once the reads are held, with the focus on its line", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
   try {
     const body = renderAddressedBody(
@@ -9797,7 +9812,7 @@ test("an address naming an item no node holds draws the item's failure once the 
 // while the reads are out again: the line stays drawn, with the focus on it and the same alert.
 test("an item's failed line stays drawn, with the focus on it and the same alert, while a document added to the issue has its blocks read", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(serverDown());
   const blocksOut = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
@@ -9852,7 +9867,7 @@ test("an item's failed line stays drawn, with the focus on it and the same alert
 test("an address naming a turn of a thread the history holds lands on its nearest drawn ancestor and says there the thread is in the history", async () => {
   setViewport(1440);
   const agent = { id: "session-1", kind: "session" } as const;
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment");
   try {
     const body = renderAddressedBody(
@@ -9907,7 +9922,7 @@ test("an agents-only turn's landing on the issue, kept while a document added to
   setViewport(1440);
   const user = userEvent.setup();
   const agent = { id: "session-1", kind: "session" } as const;
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const blocksOut = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
   try {
@@ -9968,7 +9983,7 @@ test("an item's failure drawn after the reader pressed a key leaves the focus wh
   setViewport(1440);
   const user = userEvent.setup();
   const address = buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" });
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never>();
   const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
   const outside = controlOutside();
@@ -10009,7 +10024,7 @@ test("an item's failure drawn after the reader pressed a key leaves the focus wh
 test("an item's failure drawn after the reader left the focus on the page's body leaves it there", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment");
   const outside = controlOutside();
   // Something outside the outline that takes no focus.
@@ -10078,7 +10093,7 @@ async function moveOnFromFirstRow(user: UserEvent, container: HTMLElement): Prom
 test("an item's failure drawn in place of the outline after the reader moved to a row takes the focus", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never>();
   const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
   try {
@@ -10117,7 +10132,7 @@ test("an item's failure drawn in place of the outline after the reader moved to 
 test("a line drawn after the reader's row left the outline and they pressed a control outside it leaves the focus on that control", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never>();
   const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
   const outside = controlOutside();
@@ -10167,7 +10182,7 @@ test("a line drawn after the reader's row left the outline and they pressed a co
 test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, takes the focus", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never[]>();
   const messages = spyOn(api, "listIssueMessages").mockReturnValue(answer.promise as never);
   try {
@@ -10206,7 +10221,7 @@ test("the line that names no row of a block, drawn in place of the outline after
 test("a line drawn after the focus left a portal inside the outline's box for a control outside it takes no focus", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never>();
   const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
   const outside = controlOutside();
@@ -10260,7 +10275,7 @@ test("a line drawn after the focus left a portal inside the outline's box for a 
 test("a line drawn in place of the outline takes the focus though taking out the focused row fires focusout, as Chromium does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const answer = Promise.withResolvers<never>();
   const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
   const removeChild = Node.prototype.removeChild;
@@ -10315,7 +10330,7 @@ test("a line drawn in place of the outline takes the focus though taking out the
 test("an item whose read failed draws a Retry that is busy while it reads again, and says a second failure again", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   try {
     const body = renderAddressedBody(
@@ -10365,13 +10380,19 @@ const WAITING_QUESTION = {
   author: { id: "planner", kind: "session" },
   block_id: null,
   created_at: "2026-11-05T00:00:00Z",
+  document: null,
   edited_at: null,
   id: "ask-waiting",
+  issue: null,
   issue_key: KEY,
   kind: "question",
+  last_reply: null,
   multiple: false,
+  opened_event_id: 1,
   options: [],
+  priority: null,
   question: "Which flag?",
+  ref: `dispatch://${KEY}/ask/ask-waiting`,
   state: "open",
   urgency: "med",
   waiting_on: "human",
@@ -10449,7 +10470,7 @@ async function focusOnTabStopRow(container: HTMLElement, read: string): Promise<
 test("a failed names read draws its line over the tree with every row drawn, and its Retry reads the names again", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   names.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
@@ -10491,7 +10512,7 @@ test("a failed names read draws its line over the tree with every row drawn, and
 // line stands again, its words and its Retry drawn with no live role.
 test("a names line that stands again for a failure it counted is drawn without speaking", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   names.mockRejectedValueOnce(serverDown());
   const out = Promise.withResolvers<never>();
   try {
@@ -10516,7 +10537,7 @@ test("a names line that stands again for a failure it counted is drawn without s
     ).not.toHaveAttribute("role");
     expect(body.view.queryByRole("alert"), "a line standing again spoke").toBeNull();
   } finally {
-    await act(async () => out.resolve({ targets: [] } as never));
+    await act(async () => out.resolve(pageOf([]) as never));
     names.mockRestore();
   }
 });
@@ -10530,7 +10551,7 @@ test("a names line that stands again for a failure it counted is drawn without s
 test("a failed asks read draws its line over the tree and opens the page on its Retry, which draws the question", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
@@ -10582,7 +10603,7 @@ test("a failed asks read draws its line over the tree and opens the page on its 
 async function namesLineOverView(preset: "plan" | "verification", view: string): Promise<void> {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   names.mockRejectedValueOnce(serverDown());
   try {
     const body = renderAddressedBody(presetPath(KEY, preset), TWO_THREADS, StageSlot);
@@ -10654,7 +10675,7 @@ function onRetryOf(message: string): string {
 test("a failed read's line stays drawn, busy, with the focus on its Retry while its read is out again, and goes once the read answers", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   asks.mockRejectedValueOnce(serverDown());
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
@@ -10750,7 +10771,7 @@ test("a failed read's line stays drawn, busy, with the focus on its Retry while 
 // draws no line, and the page opens on the question.
 test("a read whose refresh failed while it holds its answer draws no line, and a page opened after that opens on the question", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([] as never);
   try {
@@ -10825,7 +10846,7 @@ function failedLineSaying(container: HTMLElement, message: string): HTMLElement 
 // opening whatever reads failed, and the results' line is drawn over the tree all the same.
 test("a failed results read draws its line over the tree, and the page opens on the question that waits", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([WAITING_QUESTION] as never);
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   try {
@@ -10870,7 +10891,7 @@ test("a failed results read draws its line over the tree, and the page opens on 
 // no question.
 test("with the asks and the results reads failed, the page opens on the asks' Retry", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   try {
@@ -10914,7 +10935,7 @@ test("with the asks and the results reads failed, the page opens on the asks' Re
 // same: the page opens on it, and not on the asks' Retry, whose line is drawn over the tree.
 test("with the asks read failed, the page opens on a question that waits on the reader from the issue's own read, not on the asks' Retry", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
   const issue: IssueDetails = {
     ...issueDetails(),
@@ -10958,7 +10979,7 @@ test("with the asks read failed, the page opens on a question that waits on the 
 // the rule the reads settled by, and opens on the question.
 test("a failed asks read that answers with a question that waits before its Retry's frame hands the opening on to the question, not to another failed read's Retry", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const asks = spyOn(api, "listIssueAsks").mockRejectedValue(serverDown());
   const results = spyOn(api, "getIssueResults").mockRejectedValue(serverDown());
   const frames = framesByHand();
@@ -11014,7 +11035,7 @@ test("a failed asks read that answers with a question that waits before its Retr
 // not on that question's row, the outline's first.
 test("a failed comments read opens the page on its Retry where no question waits on the reader", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const elsewhere = { ...WAITING_QUESTION, waiting_on_person: "bob" };
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([elsewhere] as never);
   const comments = spyOn(api, "listComments").mockRejectedValue(serverDown());
@@ -11064,7 +11085,7 @@ test("a failed comments read opens the page on its Retry where no question waits
 // read runs: its line stays drawn, as it was, with the focus on its Retry.
 test("a failed names read's line stays drawn, with the focus on its Retry, while the failed asks read runs again", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   names.mockRejectedValueOnce(serverDown());
   const asks = spyOn(api, "listIssueAsks").mockRejectedValueOnce(serverDown());
   const out = Promise.withResolvers<never>();
@@ -11210,7 +11231,7 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
       "the names' alert was drawn again, which says a failure again that came only once"
     ).toBe(alert);
   } finally {
-    await act(async () => namesOut.resolve({ targets: [] } as never));
+    await act(async () => namesOut.resolve(pageOf([]) as never));
     asks.mockRestore();
     names.mockRestore();
   }
@@ -11236,8 +11257,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     // words cite.
     if (!refs.includes(SPEC_BLOCK)) return (more ?? Promise.reject(serverDown())) as never;
     const text = { content: [{ text: words, type: "text" }], type: "paragraph" };
-    return Promise.resolve({
-      targets: [
+    return Promise.resolve(
+      pageOf([
         {
           gone: false,
           kind: "block",
@@ -11245,8 +11266,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
           ref: SPEC_BLOCK,
           text_tree: { content: [text], type: "doc" },
         },
-      ],
-    }) as never;
+      ])
+    ) as never;
   });
   try {
     const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails());
@@ -11299,7 +11320,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
       "the names' Retry does not read busy while the one more read runs under the new addresses"
     ).toBe("true");
   } finally {
-    await act(async () => moreOut.resolve({ targets: [] } as never));
+    await act(async () => moreOut.resolve(pageOf([]) as never));
     blocks.mockRestore();
     names.mockRestore();
   }
@@ -11309,17 +11330,15 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
  *  `words` as its words. */
 function stepNamed(words: string) {
   const text = { content: [{ text: words, type: "text" }], type: "paragraph" };
-  return {
-    targets: [
-      {
-        gone: false,
-        kind: "block",
-        name: words,
-        ref: SPEC_BLOCK,
-        text_tree: { content: [text], type: "doc" },
-      },
-    ],
-  };
+  return pageOf([
+    {
+      gone: false,
+      kind: "block",
+      name: words,
+      ref: SPEC_BLOCK,
+      text_tree: { content: [text], type: "doc" },
+    },
+  ]);
 }
 
 // The class search of #4205's 2fffbc34, on the class of the tester's names-line finding: the one
@@ -11393,7 +11412,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
       "the names' Retry does not read busy while the batched read is out"
     ).toBe("true");
   } finally {
-    await act(async () => batchedOut.resolve({ targets: [] } as never));
+    await act(async () => batchedOut.resolve(pageOf([]) as never));
     blocks.mockRestore();
     names.mockRestore();
   }
@@ -11499,9 +11518,7 @@ test("a names line both names reads stand failed by keeps its alert and the focu
   const blocks = spyOnSpecBlock("plan_task");
   const names = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
     if (!refs.includes(SPEC_BLOCK)) {
-      return (
-        moreAnswers ? Promise.resolve({ targets: [] }) : Promise.reject(serverDown())
-      ) as never;
+      return (moreAnswers ? Promise.resolve(pageOf([])) : Promise.reject(serverDown())) as never;
     }
     if (batchedFails) return Promise.reject(serverDown()) as never;
     return Promise.resolve(stepNamed(`Hang the lanterns as ${cited} asks.`)) as never;
@@ -11611,7 +11628,7 @@ function standInViews(container: HTMLElement): (string | null)[] {
 // stand-in, so the case reads the stage's rule whichever views their parts have filled.
 test("under a view whose slot is not filled, an item's address beside the view's draws the body: it lands on the item's row, or says the issue holds none", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
   try {
     for (const preset of VIEW_PRESETS) {
@@ -11658,7 +11675,7 @@ test("under a view whose slot is not filled, an item's address beside the view's
 // (`data-issue-body`), not by a tree, since in place of the outline it can draw a line.
 test("under a view whose slot is filled, an item's address beside the view's draws the view and no body", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     for (const preset of VIEW_PRESETS) {
       const body = renderStage(`${presetPath(KEY, preset)}?comment=reply-b`, preset, true);
@@ -11690,7 +11707,7 @@ test("under a view whose slot is filled, an item's address beside the view's dra
 // the focus on it, as an item the issue holds none of does.
 test("a block or the children an address names that the tree holds none of draw a line saying so, with the focus on it", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     for (const [path, heading, line] of [
       [
@@ -11735,7 +11752,7 @@ test("a block or the children an address names that the tree holds none of draw 
 // focus again. The line stays drawn while the reads are out, with the focus on it.
 test("the line that the issue has no children stays drawn, with the focus on it, while a document added to the issue has its blocks read", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const blocksOut = Promise.withResolvers<never[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(blocksOut.promise as never);
   try {
@@ -11787,7 +11804,7 @@ const GONE_MESSAGE = "9a4e6c1b-2d73-4f58-b0e9-6c3a1d7f2e84";
 // outline stays, and nothing reads the comment as the old page's landing would.
 test("a comment the address landed on that leaves the tree leaves the outline drawn, and no line says it is not found", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
   try {
     const body = renderAddressedBody(
@@ -11882,7 +11899,7 @@ async function expectDropLeavesBody(
   readerAct?: (user: UserEvent, client: QueryClient) => Promise<void>
 ): Promise<void> {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const scrolls = [
     spyOn(window, "scrollBy").mockImplementation(() => {}),
     spyOn(window, "scrollTo").mockImplementation(() => {}),
@@ -11945,9 +11962,11 @@ test.each([
 test("a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing", async () => {
   const states = spyOn(api, "getMyState").mockResolvedValue({});
   const pinned = spyOn(api, "putIssueState").mockResolvedValue({
-    dismissed: [],
+    id: "OTHER-9",
+    kind: "issue",
     last_read_seq: 0,
     pinned: false,
+    pinned_items: [],
     seq: 1,
   });
   try {
@@ -11979,7 +11998,7 @@ test("a read that drops the focused row after a pin of another issue landed leav
 test("a press on the fold control over the focused row, the tree's last, drops the focused row and hands the focus to the row before it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderAddressedBody(`/issues/${KEY}`, TWO_THREADS);
     const { container } = body.view;
@@ -12039,7 +12058,7 @@ test("the cycle key that drops the focused row from the view hands the focus to 
 test("an address followed that drops the focused row, the words filter turned off, hands the focus to the row now in its place", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderAddressedBody(`/issues/${KEY}?q=reply-b`, TWO_THREADS);
     const { container } = body.view;
@@ -12154,7 +12173,7 @@ test.each([
       });
     const view = renderTree(issue(true), {
       artifacts: [decisionsDocument],
-      decisions: { decisions: [decision], document: null, open_questions: [] },
+      decisions: { ...pageOf([decision]), document: null, open_questions: [] },
     });
     try {
       await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
@@ -12709,7 +12728,7 @@ test("the reader's key taken back, Escape and later reads leave a read that then
 test("the read that draws the reader's edit of a statement holding a link and a reference spends the edit's note", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const room = liveRoom();
     const stored = `A statement of the spec, see the guide and dispatch://${KEY}.`;
@@ -12886,7 +12905,7 @@ test("a read that takes the row being edited out during a press ends the editing
 // not drawn for a later one while that one's read is out - each follows its own address.
 test("each following decides its own fallback: what the one before it found or drew is none of its own", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
   const otherGone = "5d2f8a17-4c6e-4b39-a0d1-7e9b3c5f2a68";
   try {
@@ -12927,7 +12946,7 @@ test("each following decides its own fallback: what the one before it found or d
 // read runs again the following keeps drawing the landing it last settled on.
 test("an item found missing keeps its line while window focus reads it again", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValue(noSuchComment());
   const body = renderAddressedBody(
     buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
@@ -12974,7 +12993,7 @@ test("an item found missing keeps its line while window focus reads it again", a
 // out, whatever reads before it failed.
 test("an item followed again after its read failed draws no failure while its read runs again, nor once it answers", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   const address = buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" });
   try {
@@ -13009,7 +13028,7 @@ test("an item followed again after its read failed draws no failure while its re
 test("an item's failed line drawn for the same address followed again stays drawn, busy, while its Retry reads again", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   const address = buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" });
   try {
@@ -13047,7 +13066,7 @@ test("an item's failed line drawn for the same address followed again stays draw
 test("a Retry whose read answers that the item is gone leaves the focus on the line that says so", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   try {
     const body = renderAddressedBody(
@@ -13085,7 +13104,7 @@ test("a Retry whose read answers that the item is gone leaves the focus on the l
 test("a Retry whose read answers that the id names several items leaves the focus on their list", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const read = spyOn(api, "getReferences").mockRejectedValueOnce(serverDown());
   const short = GONE_COMMENT.slice(0, 8);
   const match = (id: string, first_line: string): IDCandidate => ({
@@ -13148,7 +13167,7 @@ test("a Retry whose read answers that the id names several items leaves the focu
 // up, writes its mark into the refusal that puts back, and holds it beside the read it asks again.
 test("a match deleted after the list of an id's matches was drawn is drawn deleted while the list's read runs again", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const short = GONE_COMMENT.slice(0, 8);
   const other = `${short}-0000-4000-8000-000000000002`;
   const third = `${short}-0000-4000-8000-000000000003`;
@@ -13222,7 +13241,7 @@ test("a match deleted after the list of an id's matches was drawn is drawn delet
 test("a comment's row drawn after the reader acted since following its address moves neither the focus nor the page", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const comments = spyOn(api, "listComments");
   const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
@@ -13296,7 +13315,7 @@ test("a comment's row drawn after the reader acted since following its address m
 // there of a block it draws no row for, and draws as it stands.
 test("a block an address names beside the document it opens draws no line in the outline's place", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderAddressedBody(
       `${buildIssuePath({ key: KEY, kind: "artifact", slug: "notes" })}#b-no-such-block`,
@@ -13320,7 +13339,7 @@ test("a block an address names beside the document it opens draws no line in the
 test("a failed read of an id written short, of an ask and of a message draws a Retry that is busy while it reads again", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const reads = [
     {
       name: "a comment's id written short",
@@ -13378,7 +13397,7 @@ test("a failed read of an id written short, of an ask and of a message draws a R
 // (`issueAddress`), among a block, `?mark=` and a pinned version beside each view's own address.
 test("under a view whose slot is not filled, the view's own address and an address of it that opens a document draw the view, not the body", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   const issue = issueDetails();
   const specSlug = primarySpec(issue)?.slug;
   // The addresses read here that open a document, across every view.
@@ -13422,7 +13441,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
 // It names the spec on purpose: the one view whose address can open a document (`routeDocument`).
 test("a block of the spec on the Spec view's address draws the Spec view and no body while its slot is not filled", async () => {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
   try {
     const body = renderStage(`/issues/${KEY}/spec#b-r1`, "spec", false, issueDetails());
     await nextFrame();

@@ -2,7 +2,7 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { apiErrorMessage } from "../../api/client";
-import type { StateResponse } from "../../api/types";
+import type { RecordResponse } from "../../api/types";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   dangerText,
@@ -26,7 +26,7 @@ export interface ApprovalButton {
 
 /**
  * The Approve/Deny button pair `MachineLoginPage` renders for a pending machine login: that page
- * builds its own `approve`/`deny` mutations, whose POST bodies carry the code the operator typed,
+ * builds its own `approve`/`deny` mutations, whose state writes carry the code the operator typed,
  * then hands them here for the shared disabled-guard, click-wiring, and verbatim broker-error
  * rendering. With no `approve`, only Deny shows: a record nobody may approve any more, such as a
  * service's machine login from before services logged in with their tokens.
@@ -37,7 +37,7 @@ export function CredentialDecisionButtons({
   submitGuard,
 }: {
   approve?: ApprovalButton;
-  deny: UseMutationResult<StateResponse | null, Error, void>;
+  deny: UseMutationResult<RecordResponse | null, Error, void>;
   submitGuard: SubmitGuard;
 }): ReactNode {
   const deciding = approve?.isPending === true || deny.isPending;

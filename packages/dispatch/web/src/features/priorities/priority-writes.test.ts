@@ -5,10 +5,10 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type WholeList } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { PatchPriorityInput, Priorities, Priority } from "../../api/types";
+import type { PatchPriorityInput, Priority } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ofKind, type Write, writesOf } from "../writes/write-store";
 import type { WriteAnswer } from "./field-arrival";
@@ -88,10 +88,16 @@ test("a write that ends any way but landing leaves the chain", () => {
   expect(press(settledText(second.chain, first.press), "Three", "Old").expected).toBe("Old");
 });
 
-const BODY: Priorities = {
-  priorities: [],
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
+/** `GET /api/v2/priorities` read whole, as `api.listPriorities` answers it. */
+type PrioritiesRead = WholeList<"/api/v2/priorities">;
+
+const BODY: PrioritiesRead = {
+  items: [],
+  limit: 50,
+  offset: 0,
+  priority_work_parked: { count: 0 },
+  total: 0,
+  work_under_no_priority: { count: 0 },
 };
 
 const SAVED: Priority = {
@@ -106,7 +112,7 @@ const SAVED: Priority = {
 };
 
 /** A read of the priorities where the server holds `title` as `p1`'s title. */
-function showing(title: string): Priorities {
+function showing(title: string): PrioritiesRead {
   const work = {
     by_status: null,
     claimed: 0,
@@ -114,7 +120,7 @@ function showing(title: string): Priorities {
     newest_event_at: null,
     open_asks: 0,
   };
-  return { ...BODY, priorities: [{ ...SAVED, title, work }] };
+  return { ...BODY, items: [{ ...SAVED, title, work }], total: 1 };
 }
 
 const restores: (() => void)[] = [];
@@ -136,9 +142,9 @@ afterEach(() => {
 function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = QueryClient) {
   const whoami = { event_head: "0", kind: "user" as const, login: "alice" };
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
-  const reads: { resolve: (body: Priorities) => void }[] = [];
+  const reads: { resolve: (body: PrioritiesRead) => void }[] = [];
   const listing = spyOn(api, "listPriorities").mockImplementation(() => {
-    const read = Promise.withResolvers<Priorities>();
+    const read = Promise.withResolvers<PrioritiesRead>();
     reads.push(read);
     return read.promise;
   });

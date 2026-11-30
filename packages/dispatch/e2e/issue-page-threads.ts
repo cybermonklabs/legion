@@ -19,7 +19,6 @@ import type {
   AskThreadPage,
   CommentThreadPage,
   DispatchEvent,
-  IssueCollaborators,
   MessageThreadPage,
 } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -29,6 +28,7 @@ import type {
   Actor,
   Agent,
   CommentWithTrees,
+  IssueCollaboratorsV2,
   MessageWithTrees,
   MyReplyRow,
 } from "../web/src/api/types";
@@ -841,7 +841,7 @@ export async function seedThreads(
   // The planner resolves that question after the remark's newest reply: `me/replies` places it
   // by its own newest reply, below the remark, and its resolution makes its last activity newer.
   if (resolved !== null) {
-    await resolveAsk(resolved, { kind: "resolved", reason: "Settled in the remark." }, as(PLANNER));
+    await resolveAsk(resolved, { reason: "Settled in the remark." }, as(PLANNER));
   }
 
   // The second message thread: the reader wrote last, after the first thread's last reply.
@@ -1352,7 +1352,7 @@ export async function waitingPages(
   project: string
 ): Promise<{ readonly rows: readonly MyReplyRow[]; readonly pages: readonly ChoicePage[] }> {
   const threads = await allThreads(key);
-  const rows = ((await listMyReplies({ issue: key, state: "unread" })).rows ?? []).filter(
+  const rows = ((await listMyReplies({ issue: key, state: "unread" })).items ?? []).filter(
     (row) => !isDaemon(row.root_author, project)
   );
   const pages: ChoicePage[] = [];
@@ -1380,13 +1380,13 @@ export async function markReads(key: string, reader: string = READER): Promise<M
   const [replies, state, events] = await Promise.all([
     listMyReplies({ issue: key, state: "unread" }),
     getMyState(reader),
-    getIssueEvents(key, { limit: 200, order: "desc" }),
+    getIssueEvents(key, { limit: 200, sort: "-seq" }),
   ]);
   return {
     events,
     lastReadSeq: state[key]?.last_read_seq ?? 0,
     reader,
-    replies: replies.rows ?? [],
+    replies: replies.items ?? [],
   };
 }
 
@@ -1526,13 +1526,14 @@ export async function chooserParties(key: string): Promise<
   }[]
 > {
   const agents: Agent[] = await listAgents();
-  const collaborators = await readAs<IssueCollaborators>(
-    routeUrl("/api/v1/issues/{key}/collaborators", { key })
+  // One page at the route's largest limit holds every collaborator a seeded issue has.
+  const collaborators = await readAs<IssueCollaboratorsV2>(
+    routeUrl("/api/v2/issues/{key}/collaborators", { key }, { limit: 200 })
   );
   const text = { sessionText: (id: string, title: string | undefined) => title ?? id };
   return [
     ...mentionOptions(agents, text),
-    ...stoppedRoleOptions(agents, collaborators.agents ?? [], text),
+    ...stoppedRoleOptions(agents, collaborators.items ?? [], text),
   ].map((option) => ({
     capabilities: option.capabilities,
     target: option.target,

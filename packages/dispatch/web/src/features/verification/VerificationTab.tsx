@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 
 import { issueResultsQuery } from "../../api/queries";
 import type {
-  Artifact,
+  ArtifactV2,
   CheckBasis,
-  CheckBlock,
   CheckResult,
+  CheckV2,
   ResultCommitStands,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -34,7 +34,7 @@ import { Timestamp } from "../refs/Timestamp";
  * result: a pass and a fail at one head of a `before_merge` check leave that head `unknown`, and
  * a check compared with a branch takes its newest result that counts.
  */
-const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
+const PASS_STANDS_LABELS: Record<CheckV2["pass_stands"]["answer"], string> = {
   no: "No pass stands",
   unknown: "Dispatch cannot say whether a pass stands",
   yes: "A pass stands",
@@ -43,26 +43,29 @@ const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = 
 /** The pill sits on `surfaceMutedBg`, so its muted answer takes the token written for that
  *  background: `textMutedOnSurface` is slate-500, which is 4.34:1 on slate-100 and under
  *  WCAG AA's 4.5:1 for text this size (axe's `color-contrast`, serious). */
-const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
+const PASS_STANDS_TEXT: Record<CheckV2["pass_stands"]["answer"], string> = {
   no: dangerText,
   unknown: textMutedOnSurfaceMuted,
   yes: successText,
 };
 
 /** Why a check compared its results with nothing at all, and why one result's commit could not
- *  be placed. A check takes all three and a result all but no_pull_request_or_branch, so the
- *  check's set types this map and answers both. Each takes the repository the answer is about
- *  where the server names one (`repo`): a result whose commit is taken to be of a repository the
- *  issue links a pull request in is decided by that repository, and "the repository" would read
- *  as the issue's own. Keyed by `compared_nothing`'s reasons, so a reason the contract adds to
- *  that union is a type error until it has words here; one it adds to `ResultCommitStands.reason`
- *  alone is not, and `reasonWords` shows it by its code, as it shows any reason this build has no
- *  words for. */
+ *  be placed. A check takes every one and a result all but no_pull_request, no_repository and
+ *  not_merged, so the check's set types this map and answers both. Each takes the repository the
+ *  answer is about where the server names one (`repo`): a result whose commit is taken to be of a
+ *  repository the issue links a pull request in is decided by that repository, and "the
+ *  repository" would read as the issue's own. Keyed by `compared_nothing`'s reasons, so a reason
+ *  the contract adds to that union is a type error until it has words here; one it adds to
+ *  `ResultCommitStands.reason` alone is not, and `reasonWords` shows it by its code, as it shows
+ *  any reason this build has no words for. `not_merged` is keyed beside the union: `/api/v2`
+ *  passes it on as `/api/v1` answers it (`comparedNothingV2`), and the route's description names
+ *  it, though the document's enum of the member leaves it out. */
 const REASON_WORDS: Record<
-  NonNullable<CheckBlock["compared_nothing"]>,
+  NonNullable<CheckV2["compared_nothing"]> | "not_merged",
   (repo: string | undefined) => string
 > = {
-  no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
+  no_pull_request: () => "This issue holds no pull request.",
+  no_repository: () => "This issue maps to no repository.",
   not_merged: () => "The work has no merge that Dispatch knows.",
   read_failed: (repo) =>
     repo === undefined
@@ -288,7 +291,7 @@ function Result({
 
 /** What the server compared this check's results with, in the order it asked about them, or
  *  the reason it compared them with nothing. */
-function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
+function ComparedWith({ check }: { check: CheckV2 }): ReactNode {
   const bases = check.compared_with ?? [];
   if (bases.length === 0) {
     // compared_nothing is the server's to give: where it holds none, the fact shows its dash.
@@ -307,7 +310,7 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
  *  where the server says the pass of one stands), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
-function Check({ check }: { check: CheckBlock }): ReactNode {
+function Check({ check }: { check: CheckV2 }): ReactNode {
   const stands = check.pass_stands.answer;
   const from = [
     ...(check.pass_stands.roles ?? []),
@@ -379,7 +382,7 @@ function CheckResults({
   check,
   results,
 }: {
-  check: CheckBlock;
+  check: CheckV2;
   results: readonly CheckResult[];
 }): ReactNode {
   if (results.length === 0) {
@@ -423,7 +426,7 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
       </p>
     );
   }
-  if ((results.data.checks ?? []).length === 0) {
+  if (results.data.items.length === 0) {
     return (
       <div data-testid="verification-no-checks">
         <EmptyState
@@ -436,7 +439,7 @@ function Checks({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
-      {(results.data.checks ?? []).map((check) => (
+      {results.data.items.map((check) => (
         <Check check={check} key={check.block_id} />
       ))}
     </ul>
@@ -454,7 +457,7 @@ export function VerificationTab({
   children,
   issueKey,
 }: {
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   children?: ReactNode;
   issueKey: string;
 }): ReactNode {

@@ -388,7 +388,7 @@ async function expectCommentsWritten(copy: WrittenCopy): Promise<void> {
   // The check above proved the events' seqs run on from `before` with no gap, and a seq is the
   // issue's own, so each page's `after` is known before any page answers.
   const pages = await tenAtATime(Math.ceil(comments.length / EVENT_PAGE), (page) =>
-    getIssueEvents(key, { after: before + page * EVENT_PAGE, limit: EVENT_PAGE })
+    getIssueEvents(key, { after: String(before + page * EVENT_PAGE), limit: EVENT_PAGE })
   );
   const events = pages.flat().map((event) => {
     const payload: unknown = event.payload;

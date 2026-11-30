@@ -561,7 +561,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
   }
   for (const comment of await listComments(seeded.key)) add(comment.id, comment.body);
   for (const thread of await listIssueMessages(seeded.key)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
+    for (const message of [thread, ...(thread.replies ?? [])]) {
       add(message.id, message.body);
     }
   }
@@ -575,7 +575,7 @@ async function seededOutline(seeded: WholeIssueSeed): Promise<SeededOutline> {
     add(id, decision.text);
     if (decision.waiting_review) frontier.add(id);
   }
-  for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+  for (const check of (await getIssueResults(seeded.key)).items) {
     const id = blockNodeId(slug(check.artifact_id), check.block_id);
     add(id, check.text);
     if (checkStanding(check).state !== "passed") frontier.add(id);
@@ -811,7 +811,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 
     // An ask's answer is drawn in the ask's own row, by who answered and in their words, and is
     // no row of its own.
-    const stored = (await getAsk(seeded.answeredAskId)).ask.answer;
+    const stored = (await getAsk(seeded.answeredAskId)).answer;
     const words = stored?.text ?? "";
     expect(words, "the seed's answered ask holds no answer").not.toBe("");
     const asked = rowOf(whole, seeded.answeredAskId);
@@ -958,7 +958,7 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     const specSlug = await primarySlug(seeded.key);
     const nodeId = blockNodeId(specSlug, requirementBlockId(1));
     const questionId = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
-    const question = (await getAsk(seeded.openQuestion.askId)).ask.question;
+    const question = (await getAsk(seeded.openQuestion.askId)).question;
     for (const width of ONE_LINE_WIDTHS) {
       await page.setViewportSize({ height: PHONE.height, width });
       // Every read of the load settles before the rows are measured: the comments and messages
@@ -1199,7 +1199,7 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     ).toBe(seeded.answeredAskId);
 
     // Each check under the requirement its `serves` names, and each result under its check.
-    for (const check of (await getIssueResults(seeded.key)).checks ?? []) {
+    for (const check of (await getIssueResults(seeded.key)).items) {
       const id = blockNodeId(verificationSlug, check.block_id);
       const index = Number(check.block_id.slice(1));
       expect(parentOf(id), `${check.block_id} is not under the requirement it serves`).toBe(
@@ -2684,7 +2684,7 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     );
     // The route's own default is the caller's unread threads alone.
     const unread = async () =>
-      ((await listMyReplies({ issue: seeded.key }, { login: "alice" })).rows ?? []).some(
+      ((await listMyReplies({ issue: seeded.key }, { login: "alice" })).items ?? []).some(
         (row) => row.thread_id === seeded.head
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
@@ -3914,7 +3914,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
     const informed = blockNodeId(specSlug, requirementBlockId(1));
     const decision = blockNodeId(decisionsSlug, seeded.decisions[0] ?? "");
     const check = blockNodeId(verificationSlug, seeded.checks.passed);
-    const results = (await getIssueResults(seeded.key)).checks ?? [];
+    const results = (await getIssueResults(seeded.key)).items;
     const latest = results.find((one) => one.block_id === seeded.checks.passed)?.results?.[0];
     expect(latest, "the seed recorded no result against the check that serves r1").toBeDefined();
 
@@ -3937,7 +3937,7 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
       }
     }
     wanted.set(blockNodeId(planSlug, planTaskBlockId(seeded.planTasks.length)), ["nobody_asked"]);
-    const uncontrolled = (await getIssueResults(seeded.key)).checks?.find(
+    const uncontrolled = (await getIssueResults(seeded.key)).items.find(
       (one) => one.block_id === seeded.checks.uncontrolled
     );
     expect(

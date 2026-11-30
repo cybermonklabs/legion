@@ -20,17 +20,16 @@ import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
+import type { IssuePatchAnswer } from "../../../api/issue-cache";
 import type {
-  Issue,
   IssueChild,
   IssueCoverage,
   IssueDetails,
   IssueSummary,
+  PatchIssueV2Input,
   StatusChangeAnswer,
-  StatusChangeInput,
-  UpdateIssueInput,
-  UserIssueState,
 } from "../../../api/types";
+import { marksOf } from "../../agents/marks-fixture";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
@@ -40,8 +39,10 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { IssueHeader } from "../IssueHeader";
 import { issuePriority } from "../issue-priority";
+import type { IssueState } from "../pins";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
+import type { StatusChangeInput } from "./useParentStatusMove";
 
 // The inventory of every control of the page that writes an issue's status (INFRA-4731's plan,
 // "Lists named before code"): each one, moving an issue with a parent or an open child, sends the
@@ -59,12 +60,6 @@ const openChild: IssueChild = {
 };
 
 const issue: IssueDetails = {
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  holder_state: null,
-  last_seen: null,
-  takeable_at: null,
   advances: [],
   advances_revision: 0,
   artifacts: [],
@@ -80,6 +75,14 @@ const issue: IssueDetails = {
   number: 1,
   open_asks: [],
   progress: { tasks: null, children: { done: 0, total: 1 } },
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   parent: null,
   blocked_by: [],
   assignee: null,
@@ -113,7 +116,7 @@ const closedChild: IssueDetails = {
   status: "done",
 };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const state: IssueState = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
 
 function signedIn(): QueryClient {
   const client = new QueryClient({
@@ -126,7 +129,7 @@ function signedIn(): QueryClient {
 /** The writes a case may send: the route's requests, and the issue's PATCH. */
 interface Writes {
   readonly patches: Mock<
-    (key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>
+    (key: string, input: PatchIssueV2Input, bounds: WriteBounds) => Promise<IssuePatchAnswer>
   >;
   readonly statusChanges: Mock<StatusChangeAnswerer>;
 }
@@ -206,13 +209,15 @@ function IssueScope(): null {
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(shown),
-    spyOn(api, "getMyState").mockResolvedValue({ [shown.key]: state }),
+    spyOn(api, "getMyState").mockResolvedValue(
+      marksOf("issue", { [shown.key]: { ...state, pinned_items: [...state.pinned_items] } })
+    ),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
   answerRequests(
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
         has_plan: false,
@@ -254,14 +259,19 @@ function card(overrides: Partial<IssueSummary>): IssueSummary {
     artifacts: _artifacts,
     children: _children,
     design_gates: _gates,
-    holder_state: _holder,
-    last_seen: _seen,
+    reach,
     open_asks: _asks,
     referenced_by_count: _references,
-    takeable_at: _takeable,
     ...fields
   } = issue;
-  return { ...fields, open_asks: 0, ...overrides };
+  return {
+    ...fields,
+    open_asks: 0,
+    route_holder: reach.route_holder ?? null,
+    route_status: reach.route_status ?? null,
+    route_status_reason: reach.route_status_reason ?? null,
+    ...overrides,
+  };
 }
 
 /** The project board over `list`, with the reads it makes answered. */

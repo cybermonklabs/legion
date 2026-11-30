@@ -122,7 +122,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
           : []
       ),
       ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
-      ...(results.data?.checks ?? []).map((check) => check.ref),
+      ...(results.data?.items ?? []).map((check) => check.ref),
       ...(issue.data?.children ?? []).map((child) =>
         buildDispatchReference({ key: child.key, kind: "issue" })
       ),

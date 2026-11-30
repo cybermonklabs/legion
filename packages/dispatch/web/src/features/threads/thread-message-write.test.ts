@@ -58,7 +58,7 @@ test("a message of a box of Threads a reload interrupted is made again once, und
           {
             body: { body: "Under the root.", in_reply_to: "m-0" },
             method: "POST",
-            path: "/api/v1/issues/ACME-1/messages",
+            path: "/api/v2/issues/ACME-1/messages",
           },
           key,
         ],

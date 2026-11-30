@@ -11,7 +11,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, DisplayTree } from "../../api/types";
+import type { ArtifactV2, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -154,7 +154,7 @@ export function IssueTree({
   addressKey?: string;
   /** Each artifact of the issue by its slug, which is how a node names the document it is or
    *  belongs to (`issue-artifacts.ts`). */
-  artifacts: ReadonlyMap<string, Artifact>;
+  artifacts: ReadonlyMap<string, ArtifactV2>;
   /** The ids of the rows the view draws as context, faint and marked. */
   context: ReadonlySet<string>;
   /** What the page says where the preset's query matched nothing under the issue, drawn only

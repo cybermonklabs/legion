@@ -1,7 +1,7 @@
 import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
-import type { UserState } from "../../api/types";
+import type { Marks } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -74,7 +74,7 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
  *  it groups by, how wide it starts and how narrow it may go — comes from `COLUMNS` in the
  *  model, so the two never disagree. A row's own checkbox tells `onMark` the row it marks. */
 const renderings = (
-  userState: UserState | undefined,
+  userState: Marks | undefined,
   onMark: (key: string) => void,
   wrapTitles: boolean
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
@@ -515,7 +515,7 @@ export function issueTableLayout(
  *  `onMark` is told the row a row's own checkbox marks; it is a dependency of the columns, so a
  *  caller hands a stable one. */
 export function useIssueTableColumns(
-  userState: UserState | undefined,
+  userState: Marks | undefined,
   compact: boolean,
   onMark: (key: string) => void,
   /** The table's layout (`issueTableLayout`): which listing columns it has, and the narrowest

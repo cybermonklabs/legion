@@ -14,10 +14,10 @@ import {
   createComment,
   createIssue,
   createProject,
-  getArtifact,
   getArtifactText,
   getArtifactVersion,
   getIssue,
+  listArtifactVersions,
 } from "./api";
 import {
   ADDED_TYPE,
@@ -97,7 +97,7 @@ function writeThroughTheTab(
  *  quiescing the documents would cancel a settlement still pending rather than run it, so a
  *  caller polls this read until the settlement it waits for has written. */
 async function newestStoredMarkdown(artifact: string): Promise<string> {
-  const newest = ((await getArtifact(artifact)).versions ?? []).at(-1);
+  const newest = (await listArtifactVersions(artifact)).at(-1);
   if (newest === undefined) {
     throw new Error(`the document ${artifact} has no settled version`);
   }

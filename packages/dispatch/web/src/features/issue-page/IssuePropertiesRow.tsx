@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { projectsQuery } from "../../api/queries";
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import type { ArtifactV2, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import {
   bgTransparent,
@@ -26,7 +26,7 @@ import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries, isProjectRoot } from "../issue/gated-steps";
 import { PriorityEditor } from "../issue/PriorityControl";
-import { UnreachableRouteMarker } from "../issue/RouteReach";
+import { routedIssue, UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -57,7 +57,7 @@ export function IssuePropertiesRow({
   priorityWrite,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: ArtifactV2 | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   /** Opens Details at its Labels row, which lists every label with its control. */
@@ -229,7 +229,7 @@ export function IssuePropertiesRow({
       {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
           the route itself, are Details'. It speaks for the saved route only. */}
       {writes.drafts.route === (issue.route ?? "") ? (
-        <UnreachableRouteMarker issue={issue} showRoute />
+        <UnreachableRouteMarker issue={routedIssue(issue)} showRoute />
       ) : null}
       <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
     </div>

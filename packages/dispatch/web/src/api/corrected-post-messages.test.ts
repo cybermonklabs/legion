@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { correction, DELETION, EDITED_AT } from "../__tests__/correction-feed";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { markCorrectedPost } from "./corrected-post";
-import type { MessageRead, MessageWithTrees } from "./types";
+import type { MessageReadV2, MessageWithTrees } from "./types";
 
 // R2 and R3 of dispatch://INFRA-1523, and the architect's ruling 4 of 2026-11-19 22:21Z: a read a
 // correction refreshes keeps its answer when the refetch fails, so the feed writes the correction's
@@ -38,16 +38,15 @@ const PINNED = ["issue-messages", "CORE-1", "margin-pinned", [MESSAGE]];
 /** A page's cache holding the message in the issue's list and in the margin's pinned copy. */
 function cached(): QueryClient {
   const client = new QueryClient();
-  const read = { message, replies: [] } as unknown as MessageRead;
+  const read: MessageReadV2 = { ...message, replies: [] };
   client.setQueryData(LIST, [read]);
   client.setQueryData(PINNED, [read]);
   return client;
 }
 
 function messageIn(client: QueryClient, key: readonly unknown[]) {
-  const reads = client.getQueryData<MessageRead[]>(key);
-  const read = reads?.[0] as unknown as { message: MessageWithTrees } | undefined;
-  const { body, deleted_at, edited_at } = read?.message ?? {};
+  const read = client.getQueryData<MessageReadV2[]>(key)?.[0];
+  const { body, deleted_at, edited_at } = read ?? {};
   return { body, deleted_at, edited_at };
 }
 
@@ -77,7 +76,7 @@ const AGENT = ["agents", "019a1c01-0d7b-7a2a-8e93-000000000a01", "messages"];
 
 test("a message's delete writes its mark into the Agents page's copy of the session's messages", () => {
   const client = cached();
-  client.setQueryData(AGENT, [{ message, replies: [] } as unknown as MessageRead]);
+  client.setQueryData(AGENT, [{ ...message, replies: [] } satisfies MessageReadV2]);
   markCorrectedPost(client, correction("message", MESSAGE, false));
   expect({ agent: messageIn(client, AGENT), pinned: messageIn(client, PINNED) }).toEqual({
     agent: { body: "", deleted_at: DELETION.deleted_at, edited_at: null },

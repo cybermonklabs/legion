@@ -5,9 +5,10 @@ import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentWithTrees,
   DispatchEvent,
+  Marks,
+  MarkV2,
   MessageWithTrees,
-  MyRepliesResponse,
-  UserState,
+  MyThreadsV2,
 } from "../../../api/types";
 import commentsInBody from "./fixtures/comments-in.json";
 import eventsBody from "./fixtures/events.json";
@@ -19,14 +20,30 @@ import { fixtureRecord as record } from "./thread-fixtures";
 import { type MarkedRecord, type MarkReads, recordMark } from "./thread-marks";
 import { threadRecords } from "./thread-records";
 
-// The answers the server gave the reader, alice, at the stack base (fixtures/README.md).
+/** A page of `GET /api/v2/issues/{key}/events`: the issue's events, newest first. */
+interface EventsPage {
+  readonly items: DispatchEvent[];
+}
+
+/** A page of `GET /api/v2/me/marks?kind=issue`: the reader's mark of each issue. */
+interface MarksPage {
+  readonly items: readonly MarkV2[] | null;
+}
+
+/** The reader's marks as the page holds them (`api.getMyState`): each page row by its id. */
+function marksById(page: MarksPage): Marks {
+  return Object.fromEntries((page.items ?? []).map((mark) => [mark.id, mark]));
+}
+
+// The answers the server gave the reader, alice, at the stack base (fixtures/README.md), each as
+// the page of its `/api/v2` route.
 const KEY = "PDFD720CB-1";
 const SECOND_KEY = "PDFD720CB-2";
-const EVENTS = eventsBody as unknown as DispatchEvent[];
-const EVENTS_PAST_200 = eventsPast200Body as unknown as DispatchEvent[];
-const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
-const STATE = meStateBody as unknown as UserState;
-const FRESH_STATE = meStateFreshBody as unknown as UserState;
+const EVENTS = (eventsBody as unknown as EventsPage).items;
+const EVENTS_PAST_200 = (eventsPast200Body as unknown as EventsPage).items;
+const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
+const STATE = marksById(meStateBody as unknown as MarksPage);
+const FRESH_STATE = marksById(meStateFreshBody as unknown as MarksPage);
 
 function page(events: readonly DispatchEvent[]): EventPages {
   return { pageParams: [null], pages: [[...events]] };
@@ -46,7 +63,7 @@ function reads(change: Partial<MarkReads> = {}): MarkReads {
 }
 
 /** A copy of the reader's state with the seeded issue's last read moved to `seq`. */
-function lastReadAt(seq: number): UserState {
+function lastReadAt(seq: number): Marks {
   const issue = STATE[KEY];
   if (issue === undefined) throw new Error("The state read holds no state for the seeded issue.");
   return { ...STATE, [KEY]: { ...issue, last_read_seq: seq } };
@@ -54,10 +71,10 @@ function lastReadAt(seq: number): UserState {
 
 /** A copy of the reader's unread threads with the `read_through` of `thread`'s row moved to
  *  `at`. */
-function readThrough(thread: string, at: string): MyRepliesResponse {
+function readThrough(thread: string, at: string): MyThreadsV2 {
   return {
     ...REPLIES,
-    rows: (REPLIES.rows ?? []).map((row) =>
+    items: (REPLIES.items ?? []).map((row) =>
       row.thread_id === thread ? { ...row, read_through: at } : row
     ),
   };

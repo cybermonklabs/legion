@@ -1,21 +1,21 @@
 import { describe, expect, test } from "bun:test";
 
 import type {
+  AskV2,
   Comment,
   Decision,
-  IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
-  MyRepliesResponse,
+  IssueDecisionsV2,
   MyReplyRow,
+  MyThreadsV2,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import asksOpenBody from "./fixtures/asks-open.json";
-import changesBody from "./fixtures/changes.json";
-import coverageBody from "./fixtures/coverage.json";
-import decisionsBody from "./fixtures/decisions.json";
-import issueBody from "./fixtures/issue.json";
-import myRepliesBody from "./fixtures/my-replies.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import changesBody from "./fixtures/changes-v2.json";
+import coverageBody from "./fixtures/coverage-v2.json";
+import decisionsBody from "./fixtures/decisions-v2.json";
+import issueBody from "./fixtures/issue-v2.json";
+import myRepliesBody from "./fixtures/my-replies-v2.json";
 import {
   type NodeStateRead,
   requestedDocument,
@@ -25,41 +25,36 @@ import {
 } from "./useWaitingItems";
 
 // The reads of one Dashboard seed (`e2e/dashboard-seed.ts`'s `seedDashboard`), as the server at
-// this branch's head answered them to the reader (`fixtures/README.md`): the issue, its open asks,
-// its decisions, the decisions document's comments after one Change, its coverage and the
-// reader's unread threads of the issue.
+// this branch's head answered them to the reader on `/api/v2` (`fixtures/README.md`): the issue,
+// its open asks, its decisions, the decisions document's comments after one Change, its coverage
+// and the reader's unread threads of the issue.
 const READER = "alice";
 const ISSUE: WaitingIssue = issueBody;
-const ASKS: readonly IssueAskRow[] = asksOpenBody;
-const DECISIONS: IssueDecisions = decisionsBody;
-const CHANGES: readonly Comment[] = changesBody;
+const ASKS: readonly AskV2[] = asksOpenBody.items;
+const DECISIONS: IssueDecisionsV2 = decisionsBody;
+const CHANGES: readonly Comment[] = changesBody.items;
 const COVERAGE: IssueCoverage = coverageBody;
-// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
-// reads as an issue that inherits none, which no row of this file reads.
-const REPLIES: MyRepliesResponse = {
-  ...myRepliesBody,
-  rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
-};
+const REPLIES: MyThreadsV2 = myRepliesBody;
 
-function askOf(question: string): IssueAskRow {
+function askOf(question: string): AskV2 {
   const found = ASKS.find((ask) => ask.question === question);
   if (found === undefined) throw new Error(`the captured asks hold no "${question}"`);
   return found;
 }
 
 function decisionOf(heading: string): Decision {
-  const found = (DECISIONS.decisions ?? []).find((decision) => decision.heading === heading);
+  const found = (DECISIONS.items ?? []).find((decision) => decision.heading === heading);
   if (found === undefined) throw new Error(`the captured decisions hold no "${heading}"`);
   return found;
 }
 
 function rowOf(subject: string): MyReplyRow {
-  const found = (REPLIES.rows ?? []).find((row) => row.subject === subject);
+  const found = (REPLIES.items ?? []).find((row) => row.subject === subject);
   if (found === undefined) throw new Error(`the captured threads hold no "${subject}"`);
   return found;
 }
 
-function approvalRequest(): IssueAskRow {
+function approvalRequest(): AskV2 {
   const found = ASKS.find((ask) => ask.kind === "approval");
   if (found === undefined) throw new Error("the captured asks hold no approval request");
   return found;
@@ -93,9 +88,7 @@ function issueWithVerification(
 }
 
 /** The captured approval request, covering the documents `documents` names. */
-function requestOn(
-  documents: NonNullable<NonNullable<IssueAskRow["approval"]>["documents"]>
-): IssueAskRow {
+function requestOn(documents: NonNullable<NonNullable<AskV2["approval"]>["documents"]>): AskV2 {
   const approval = APPROVAL.approval;
   if (approval === undefined) throw new Error("the captured approval request names no document");
   const [first] = documents;
@@ -129,9 +122,9 @@ const ISSUE_WITHOUT_APPROVALS: WaitingIssue = {
   artifacts: (ISSUE.artifacts ?? []).map(({ approval: _approval, ...artifact }) => artifact),
 };
 
-/** The captured replies read holding `rows` alone, its `total` saying `total`. */
-function repliesOf(rows: readonly MyReplyRow[], total = rows.length): MyRepliesResponse {
-  return { ...REPLIES, rows: [...rows], total };
+/** The captured replies read holding `items` alone, its `total` saying `total`. */
+function repliesOf(items: readonly MyReplyRow[], total = items.length): MyThreadsV2 {
+  return { ...REPLIES, items: [...items], total };
 }
 
 /** Reads in which nothing waits: each read answered, and holding nothing that waits. */
@@ -139,7 +132,7 @@ const NOTHING: WaitingReads = {
   asks: [],
   changes: [],
   coverage: COVERAGE,
-  decisions: { ...DECISIONS, decisions: [] },
+  decisions: { ...DECISIONS, items: [] },
   issue: ISSUE_WITHOUT_APPROVALS,
   replies: repliesOf([]),
   viewer: READER,
@@ -179,18 +172,18 @@ describe("the item table", () => {
   });
 
   test("D1: a decision in the review list is one decision", () => {
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual([
+    expect(drawn({ decisions: { ...DECISIONS, items: [FIRST] } })).toEqual([
       `decision-${FIRST.block_id}`,
     ]);
   });
 
   test("D2: a kept decision is none", () => {
     expect([KEPT.kept?.kept_by, KEPT.waiting_review]).toEqual([READER, false]);
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [KEPT] } })).toEqual([]);
+    expect(drawn({ decisions: { ...DECISIONS, items: [KEPT] } })).toEqual([]);
   });
 
   test("D3: a decision with a person's Change newer than its words, matched by the anchor of a comments?artifact= row, is none", () => {
-    const second = { ...DECISIONS, decisions: [SECOND] };
+    const second = { ...DECISIONS, items: [SECOND] };
     // The captured Change: the reader's comment anchored on the second decision's words.
     expect(CHANGES.map((comment) => [comment.author.id, comment.anchor?.quote])).toEqual([
       [READER, "Chosen so the count and the list agree."],
@@ -209,9 +202,7 @@ describe("the item table", () => {
       ),
     };
     expect(untied.requirements?.length).toBeGreaterThan(0);
-    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual(
-      []
-    );
+    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, items: [FIRST] } })).toEqual([]);
   });
 
   test("A1: an approval request on the spec waiting on the reader is one item naming the spec and its version", () => {
@@ -321,7 +312,7 @@ describe("the item table", () => {
       id: "7d0e3c1a-2b4f-4e6d-9a8b-1c2d3e4f5a6b",
       state,
     });
-    const first = { ...DECISIONS, decisions: [FIRST] };
+    const first = { ...DECISIONS, items: [FIRST] };
     expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
     expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
       `decision-${FIRST.block_id}`,
@@ -360,7 +351,7 @@ describe("the item table", () => {
 });
 
 /** The captured approval request, its ask on `artifactId` and its approval naming `slug`. */
-function requestNaming(artifactId: string | null, slug: string): IssueAskRow {
+function requestNaming(artifactId: string | null, slug: string): AskV2 {
   const named = APPROVAL.approval_artifact;
   if (named === undefined) throw new Error("the captured approval request names no slug");
   return { ...APPROVAL, approval_artifact: { ...named, slug }, artifact_id: artifactId };
@@ -395,7 +386,5 @@ test("nothing waits on a reader whose login has not resolved", () => {
 });
 
 test("no decision is drawn until the Changes read answers, so none drawn leaves on its answer", () => {
-  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, decisions: [SECOND] } })).toEqual(
-    []
-  );
+  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, items: [SECOND] } })).toEqual([]);
 });

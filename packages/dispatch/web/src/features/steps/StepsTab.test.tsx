@@ -7,12 +7,12 @@ import { renderWithQueries } from "../../__tests__/query-provider";
 import { installResizeObserver, layOutScrollBox } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import type { IssueSteps } from "../../api/types";
 import { scrollFadeTrailing } from "../../theme/classes";
 import { StepsTab } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
+import type { StepTask } from "./steps-model";
 
-function renderTab(read: () => Promise<IssueSteps>) {
+function renderTab(read: () => Promise<StepTask[]>) {
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
   const view = renderWithQueries(<StepsTab active issueKey="CORE-1" />);
   return {
@@ -41,21 +41,18 @@ function bodyRows(table: HTMLElement): string[][] {
 // review that failed says where it sent the task back to, a run that has not ended says it runs,
 // and a field the record does not hold reads as a dash rather than as an empty cell.
 test("the Steps tab draws each task's runs as a table, a running run as running", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          defaultRuns.implement1,
-          defaultRuns.review1,
-          defaultRuns.implement2,
-          defaultRuns.merge1,
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        defaultRuns.implement1,
+        defaultRuns.review1,
+        defaultRuns.implement2,
+        defaultRuns.merge1,
+      ],
+      task: "default",
+    },
+  ]);
 
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
@@ -106,31 +103,28 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
 // and the answers, and the model X, one still running, and three set to the model A, with no
 // counts, with 41 calls of A and 3 of B, and with no call.
 test("the Steps tab names each run's last model, its set model and the models that answered", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({ id: "last-model-only", model: "X" }),
-          record({ ended_at: null, id: "running", model: "", result: "" }),
-          record({ attempt: 2, id: "no-counts", model: "A", set_model: "A" }),
-          record({
-            answers: [
-              { calls: 41, model: "A" },
-              { calls: 3, model: "B" },
-            ],
-            attempt: 3,
-            id: "counts",
-            model: "A",
-            set_model: "A",
-          }),
-          record({ answers: [], attempt: 4, id: "no-call", model: "", set_model: "A" }),
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({ id: "last-model-only", model: "X" }),
+        record({ ended_at: null, id: "running", model: "", result: "" }),
+        record({ attempt: 2, id: "no-counts", model: "A", set_model: "A" }),
+        record({
+          answers: [
+            { calls: 41, model: "A" },
+            { calls: 3, model: "B" },
+          ],
+          attempt: 3,
+          id: "counts",
+          model: "A",
+          set_model: "A",
+        }),
+        record({ answers: [], attempt: 4, id: "no-call", model: "", set_model: "A" }),
+      ],
+      task: "default",
+    },
+  ]);
 
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
@@ -150,25 +144,22 @@ test("the Steps tab names each run's last model, its set model and the models th
 // The cell names each model with its calls and its share whole, and a narrow column breaks the
 // list only after a comma, as a model id breaks only at its hyphens and before its slash.
 test("the Steps tab breaks the models that answered only after a comma", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({
-            answers: [
-              { calls: 41, model: "anthropic/claude-opus-5-5" },
-              { calls: 3, model: "anthropic/claude-opus-5" },
-            ],
-            id: "implement-1",
-            set_model: "anthropic/claude-opus-5-5",
-          }),
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({
+          answers: [
+            { calls: 41, model: "anthropic/claude-opus-5-5" },
+            { calls: 3, model: "anthropic/claude-opus-5" },
+          ],
+          id: "implement-1",
+          set_model: "anthropic/claude-opus-5-5",
+        }),
+      ],
+      task: "default",
+    },
+  ]);
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
     const answered = within(table).getAllByRole("cell")[10];
@@ -188,32 +179,29 @@ test("the Steps tab breaks the models that answered only after a comma", async (
 // Two tasks are two tables under two headings, in the server's order, and each table holds its own
 // task's runs and none of the other's.
 test("the Steps tab draws each of two tasks as its own table, with its own runs", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({ id: "docs-implement-1", task: "docs" }),
-          record({
-            attempt: 2,
-            id: "docs-review-1",
-            result: "stopped",
-            role: "reviewer",
-            step: 3,
-            task: "docs",
-            type: "review",
-          }),
-        ],
-        task: "docs",
-      },
-      {
-        needs: null,
-        steps: [record({ id: "default-plan-1", role: "planner", step: 1, type: "plan" })],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({ id: "docs-implement-1", task: "docs" }),
+        record({
+          attempt: 2,
+          id: "docs-review-1",
+          result: "stopped",
+          role: "reviewer",
+          step: 3,
+          task: "docs",
+          type: "review",
+        }),
+      ],
+      task: "docs",
+    },
+    {
+      needs: null,
+      steps: [record({ id: "default-plan-1", role: "planner", step: 1, type: "plan" })],
+      task: "default",
+    },
+  ]);
 
   try {
     const tables = await screen.findAllByRole("table");
@@ -245,25 +233,22 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
 // An issue a draw put in an experiment shows the experiment and the variant its records name, once,
 // above its tasks; an issue whose records name none shows no such line.
 test("the Steps tab shows the variant of the issue above its tasks, and none where none is named", async () => {
-  const drawn = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({ experiment: "planning", id: "implement-1", variant: "b" }),
-          record({
-            experiment: "planning",
-            id: "review-1",
-            role: "reviewer",
-            step: 3,
-            variant: "b",
-          }),
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const drawn = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({ experiment: "planning", id: "implement-1", variant: "b" }),
+        record({
+          experiment: "planning",
+          id: "review-1",
+          role: "reviewer",
+          step: 3,
+          variant: "b",
+        }),
+      ],
+      task: "default",
+    },
+  ]);
   try {
     const line = await screen.findByText("Experiment planning: variant b");
     const table = screen.getByRole("table");
@@ -273,10 +258,9 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
     drawn.restore();
   }
 
-  const plain = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
-  }));
+  const plain = renderTab(async () => [
+    { needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+  ]);
   try {
     await screen.findByRole("table");
     expect(screen.queryByText(/^Experiment /)).toBeNull();
@@ -290,22 +274,19 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
 // components, so the hour and minute each cell must show hold in any time zone, and differ in day
 // and time, so a cell that shows one fixed instant, or the other cell's, cannot pass.
 test("the Steps tab shows each run's own start and end, as a clock and calendar read them", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({
-            ended_at: new Date(2026, 10, 17, 14, 40).toISOString(),
-            id: "implement-1",
-            started_at: new Date(2026, 10, 16, 9, 5).toISOString(),
-          }),
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({
+          ended_at: new Date(2026, 10, 17, 14, 40).toISOString(),
+          id: "implement-1",
+          started_at: new Date(2026, 10, 16, 9, 5).toISOString(),
+        }),
+      ],
+      task: "default",
+    },
+  ]);
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
     const [cells] = bodyRows(table);
@@ -320,16 +301,13 @@ test("the Steps tab shows each run's own start and end, as a clock and calendar 
 // between its words, and the last break must not fall inside the phrase: at 390 px it left the
 // number alone on the last line.
 test("the Steps tab keeps the step a run returned to whole, with its number", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [record({ id: "docs-1", result: "stopped", returned_to: 1, step: 1 })],
-        task: "docs",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [record({ id: "docs-1", result: "stopped", returned_to: 1, step: 1 })],
+      task: "docs",
+    },
+  ]);
   try {
     const table = await screen.findByRole("table", { name: "Steps of task docs" });
     expect(bodyRows(table)[0]?.[8]).toBe("stopped, returned to step 1");
@@ -343,22 +321,19 @@ test("the Steps tab keeps the step a run returned to whole, with its number", as
 // single letter stays with the part before it: at 1440 px with the margin open, the Agent column
 // put "2-" of `legion-core-core-2-implementer` on a line alone and tore the key `core-2` in two.
 test("the Steps tab never leaves a number or a single letter of an id on a line alone", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: null,
-        steps: [
-          record({
-            agent: "legion-core-core-2-implementer-with-a-long-name",
-            id: "implement-1",
-            model: "openai/gpt-6.1-sol",
-          }),
-        ],
-        task: "default",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: null,
+      steps: [
+        record({
+          agent: "legion-core-core-2-implementer-with-a-long-name",
+          id: "implement-1",
+          model: "openai/gpt-6.1-sol",
+        }),
+      ],
+      task: "default",
+    },
+  ]);
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
     const cells = bodyRows(table)[0];
@@ -380,32 +355,29 @@ test("the Steps tab never leaves a number or a single letter of an id on a line 
 // fault is a task of the plan, or a step or the needs of one, that a person cannot see; the control
 // is the tab that draws the runs alone, under which task b has no section and step 2 of a no line.
 test("the Steps tab draws each step of the plan with its state, and each task's needs", async () => {
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [
-      {
-        needs: [],
-        planned: [
-          { name: "implementer", state: "running", step: 1 },
-          { name: "reviewer", state: "not started", step: 2 },
-        ],
-        steps: [record({ ended_at: null, id: "a-1", result: "", step: 1, task: "a" })],
-        task: "a",
-      },
-      {
-        needs: ["a"],
-        planned: [{ name: "tester", state: "not started", step: 1 }],
-        steps: [],
-        task: "b",
-      },
-      {
-        needs: null,
-        planned: [{ name: "tester", state: "not started", step: 1 }],
-        steps: [],
-        task: "c",
-      },
-    ],
-  }));
+  const tab = renderTab(async () => [
+    {
+      needs: [],
+      planned: [
+        { name: "implementer", state: "running", step: 1 },
+        { name: "reviewer", state: "not started", step: 2 },
+      ],
+      steps: [record({ ended_at: null, id: "a-1", result: "", step: 1, task: "a" })],
+      task: "a",
+    },
+    {
+      needs: ["a"],
+      planned: [{ name: "tester", state: "not started", step: 1 }],
+      steps: [],
+      task: "b",
+    },
+    {
+      needs: null,
+      planned: [{ name: "tester", state: "not started", step: 1 }],
+      steps: [],
+      task: "c",
+    },
+  ]);
   try {
     const planned = await screen.findByRole("list", { name: "Planned steps of task a" });
     expect(
@@ -440,10 +412,9 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
 // past the edge, not where the table fits, and not at the end of the scroll.
 test("a Steps table wider than its box wears the trailing fade, and one that fits or is scrolled to its end does not", async () => {
   const sizes = installResizeObserver();
-  const tab = renderTab(async () => ({
-    issue: "CORE-1",
-    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
-  }));
+  const tab = renderTab(async () => [
+    { needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+  ]);
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
     const scroller = table.parentElement;
@@ -482,7 +453,7 @@ test("a Steps table wider than its box wears the trailing fade, and one that fit
 // An issue with no plan and no run - or one that ran before the release that records steps - has
 // no task.
 test("the Steps tab says so when the issue has no plan and no step of it has run in Legion", async () => {
-  const tab = renderTab(async () => ({ issue: "CORE-1", tasks: [] }));
+  const tab = renderTab(async () => []);
   try {
     const empty = await screen.findByRole("region", { name: "Steps empty state" });
     expect(empty.textContent).toBe("No step of this issue has run in Legion.");
@@ -498,7 +469,7 @@ test("the Steps tab says so when the issue has no plan and no step of it has run
 test("the Steps tab says what failed when the read fails, and reads again on Retry", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
-    let answer: () => Promise<IssueSteps> = async () => {
+    let answer: () => Promise<StepTask[]> = async () => {
       throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
     };
     const tab = renderTab(() => answer());
@@ -510,10 +481,9 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
       );
       expect(screen.queryByRole("region", { name: "Steps empty state" })).toBeNull();
 
-      answer = async () => ({
-        issue: "CORE-1",
-        tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
-      });
+      answer = async () => [
+        { needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+      ];
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
       await tick(0);
       expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();

@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import type { Actor, CheckBlock } from "../../../api/types";
+import type { Actor, CheckV2 } from "../../../api/types";
 import {
   focusVisibleRing,
   pageFailedText,
@@ -198,8 +198,8 @@ export function VerificationFilterBody({
    *  it draws changes, once all three reads have answered (`slots/view-verification.tsx`). */
   addressed?: { readonly named: ReadonlySet<string>; readonly tell: (drawn: boolean) => void };
   /** The issue's checks with the results recorded against them, as the results read answers
-   *  them (`GET /api/v1/issues/{key}/results`), which the page has already read for its tree. */
-  checks: readonly CheckBlock[];
+   *  them (`GET /api/v2/issues/{key}/checks`), which the page has already read for its tree. */
+  checks: readonly CheckV2[];
   /** The ids of the rows the filter draws as context, which under Verification is every
    *  statement (`presets.ts`). */
   context: ReadonlySet<string>;

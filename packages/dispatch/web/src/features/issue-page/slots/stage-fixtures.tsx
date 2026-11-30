@@ -251,6 +251,11 @@ export function commentGone(): Mock<typeof api.getComment> {
   );
 }
 
+/** A list route's whole answer holding no row. */
+function emptyPage() {
+  return { items: [], limit: 50, offset: 0, total: 0 };
+}
+
 /** Every read the page's tree is built from, answered with nothing, and who is reading. */
 export function stubReads(): { mockRestore(): void }[] {
   return [
@@ -262,21 +267,21 @@ export function stubReads(): { mockRestore(): void }[] {
       spec_artifact_id: "",
     }),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
+      ...emptyPage(),
       document: null,
       open_questions: [],
     }),
     spyOn(api, "getIssueResults").mockResolvedValue({
-      checks: [],
+      ...emptyPage(),
       issue: KEY,
       verification_artifact_id: "",
     }),
-    spyOn(api, "getIssueReferences").mockResolvedValue({ members: [], truncated: false }),
+    spyOn(api, "getIssueReferences").mockResolvedValue(emptyPage()),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
+    spyOn(api, "getReferenceTargets").mockResolvedValue(emptyPage()),
   ];
 }

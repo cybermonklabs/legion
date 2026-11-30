@@ -9,6 +9,7 @@ import {
   editArtifact,
   getArtifact,
   getAsk,
+  listArtifactVersions,
   listIssueAsks,
   patchIssue,
   requestApproval,
@@ -377,7 +378,7 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     await expect(card.getByLabel("Reason (required)")).toHaveValue(changesReason);
 
     await card.getByRole("button", { name: "Answer" }).click();
-    await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
+    await expect.poll(async () => (await getAsk(tree.asks.card)).state).toBe("answered");
     const ref = `dispatch://${tree.card.key}/ask/${tree.asks.card}`;
     const read = await runDispatch(["read", "--ref", ref], home);
     expect(read.code, printed(read)).toBe(0);
@@ -493,7 +494,7 @@ test("spec-form --terms lists only what the person approved: the agent's later v
       },
       agent
     );
-    await expect.poll(async () => ((await getArtifact(terms)).versions ?? []).length).toBe(2);
+    await expect.poll(async () => (await listArtifactVersions(terms)).length).toBe(2);
     const change = await createIssue({
       parent: ROOT,
       project: "STE",
@@ -548,7 +549,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
     await expect(answer).toBeFocused();
 
     await answer.click();
-    await expect.poll(async () => (await getAsk(tree.asks.card)).ask.state).toBe("answered");
+    await expect.poll(async () => (await getAsk(tree.asks.card)).state).toBe("answered");
     const ref = `dispatch://${tree.card.key}/ask/${tree.asks.card}`;
     const read = await runDispatch(["read", "--ref", ref], home);
     expect(read.code, printed(read)).toBe(0);

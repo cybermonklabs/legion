@@ -485,7 +485,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       // A bare address with a words filter opens Conversation narrowed to the nodes whose words
       // hold it: the comment the words are from, and not the message thread.
-      const words = (await getComment(seed.threads.comment)).comment.body;
+      const words = (await getComment(seed.threads.comment)).body;
       await gotoIssue(page, `/issues/${key}?q=${encodeURIComponent(words)}`);
       await expectConversation(page, "the bare address with ?q=");
       await expect(

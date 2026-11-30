@@ -102,7 +102,7 @@ async function awaitApprovalState(
 async function awaitUnreadThreads(key: string, threads: readonly string[]): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const rows = (await listMyReplies({ issue: key, state: "unread" })).rows ?? [];
+    const rows = (await listMyReplies({ issue: key, state: "unread" })).items ?? [];
     if (threads.every((thread) => rows.some((row) => row.thread_id === thread))) return;
     if (Date.now() > deadline) {
       throw new Error(

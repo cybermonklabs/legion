@@ -68,19 +68,21 @@ function claimRow(
   { tooltips = false }: { tooltips?: boolean } = {}
 ): ClaimRowView {
   const details: IssueDetails = {
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    holder_state: null,
-    last_seen: null,
-    takeable_at: null,
     ...issue,
-    ...liveness,
     artifacts: [],
     children: [],
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+      ...liveness,
+    },
     referenced_by_count: 0,
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -265,7 +267,7 @@ test("a release the reader stopped says in Details that it may have been made, n
     runningAgent({ session_id: "session-one", title: "Implementer" }),
   ]);
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/claim", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/claim", new TypeError("Failed to fetch"))
   );
   const view = claimRow({ ...base, claim });
   const stopped = stoppedWriteNote("the release of this claim", "made", {

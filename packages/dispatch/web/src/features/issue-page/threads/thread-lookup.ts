@@ -1,8 +1,8 @@
 /**
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
  * `/threads/<id>` names where no page the view holds has it. The id is read through the three
- * routes that read one thread, `GET /api/v1/asks/{id}`, `GET /api/v1/comments/{id}` and
- * `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
+ * routes that read one thread, `GET /api/v2/asks/{id}?include=thread`, `GET /api/v2/comments/{id}`
+ * and `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
  * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
  * page the view holds has had the record and the pages then answer without it. Only an answer
  * whose `issue_key` is this issue's gives a record of this page.
@@ -131,7 +131,7 @@ export function useThreadLookup(
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const message = useQuery({ ...messageRead, ...lookup });
-  const reply = comment.data?.comment;
+  const reply = comment.data;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
   const head =
@@ -151,7 +151,7 @@ export function useThreadLookup(
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
   const answers: readonly Answer[] = [
-    answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
+    answerOf(ask, askRead.queryKey, ask.data?.issue_key),
     // A reply's own read names it alone, so only a thread's head gives its records here.
     answerOf(
       comment,
@@ -159,12 +159,10 @@ export function useThreadLookup(
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
     answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
-    ...(head === undefined
-      ? []
-      : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),
+    ...(head === undefined ? [] : [answerOf(thread, threadRead.queryKey, thread.data?.issue_key)]),
     ...(replyAsk === undefined
       ? []
-      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
+      : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.issue_key)]),
   ];
   // While a page the view holds has the record, each lookup that failed past its retries with no
   // answer and no refusal is reset to a read not sent yet. Kept, the failure would draw the

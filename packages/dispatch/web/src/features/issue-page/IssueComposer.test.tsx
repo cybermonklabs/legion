@@ -21,10 +21,11 @@ import { ApiError, api } from "../../api/client";
 import type {
   Actor,
   Agent,
+  ArtifactUploadV2,
+  AskV2,
+  CollaboratorV2,
   CommentWithTrees,
-  IssueAskRow,
-  IssueCollaboratorAgent,
-  MessageRead,
+  MessageThreadV2,
   SearchResult,
 } from "../../api/types";
 import {
@@ -34,7 +35,6 @@ import {
   pagePathRingFolded,
   pagePointRing,
 } from "../../theme/classes";
-import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { composerNameOf } from "../conversation/useKeptDrafts";
@@ -133,7 +133,7 @@ const REFUSED_INPUT = COMPOSER_ANSWER_WORDS.refused.INVALID_INPUT;
 let reads: BoxReads;
 
 /** ask-2 as the reads hold it once `user` has answered it at `at` with `text`. */
-function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
+function answeredAsk(at: string, text: string, user = READER): AskV2 {
   return askRecord("ask-2", { answer: { at, selected: ["No"], text, user }, state: "answered" });
 }
 
@@ -1404,7 +1404,7 @@ test("the box's picker names the image of a session nobody titled by the page's 
   const user = userEvent.setup();
   (
     api.getIssueCollaborators as unknown as Mock<typeof api.getIssueCollaborators>
-  ).mockResolvedValue(issueCollaborators({ agents: [UNTITLED_TESTER] }));
+  ).mockResolvedValue(issueCollaborators({ items: [UNTITLED_TESTER] }));
   const { client } = renderPage();
   act(() => client.setQueryData(["agents"], [plannerAgent()]));
   await user.click(writeField());
@@ -2185,7 +2185,7 @@ test("the box draws an upload's lines and a late send's in the page's colours", 
   stub(
     spyOn(api, "uploadArtifact")
       .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
+        const { promise, reject } = Promise.withResolvers<ArtifactUploadV2>();
         refuseUpload = reject;
         return promise;
       })
@@ -2485,10 +2485,11 @@ const PLANNER_SEEN = Date.parse("2026-11-05T09:30:00Z");
  *  offers as not running (`stoppedRoleOptions`), and the issue's collaborators' record of it. */
 const STOPPED_ROLE = {
   role: "reviewer",
+  session: "old-reviewer",
   title: "Old reviewer",
   token: "legion-p-core-1-reviewer",
 } as const;
-const STOPPED_REVIEWER: IssueCollaboratorAgent = {
+const STOPPED_REVIEWER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -2499,7 +2500,7 @@ const STOPPED_REVIEWER: IssueCollaboratorAgent = {
     started_at: "2026-10-26T02:00:00Z",
   },
   reasons: [],
-  session_id: "old-reviewer",
+  session_id: STOPPED_ROLE.session,
   title: STOPPED_ROLE.title,
 };
 
@@ -2514,7 +2515,7 @@ const UNTITLED_ROLE = {
   short: "session:untitled…",
   token: "legion-p-core-1-tester",
 } as const;
-const UNTITLED_TESTER: IssueCollaboratorAgent = {
+const UNTITLED_TESTER: CollaboratorV2 = {
   kind: "session",
   last_at: null,
   legion: {
@@ -2526,7 +2527,6 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   },
   reasons: [],
   session_id: "untitled-tester",
-  title: null,
 };
 
 /** A comment the search answers the `#` door's query with, whose row opens its parts. */
@@ -2679,22 +2679,20 @@ async function drawn(words: string): Promise<void> {
 
 /** The planner's thread as the issue's messages read sends it: bob's message to the session the
  *  registry lists as Planner, so a reply to it goes to that session in its thread's mode. */
-function plannerThread(): MessageRead {
+function plannerThread(): MessageThreadV2 {
   return {
-    message: {
-      ...messageCorrectionFields(),
-      author: BOB,
-      body: "A message",
-      broadcast_id: null,
-      created_at: "2026-11-05T00:00:00Z",
-      deliveries: [],
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: `session:${PLANNER.id}`,
-    },
+    ...messageCorrectionFields(),
+    author: BOB,
+    body: "A message",
+    broadcast_id: null,
+    created_at: "2026-11-05T00:00:00Z",
+    deliveries: [],
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: KEY,
     replies: [],
+    reply_block: null,
+    target: `session:${PLANNER.id}`,
   };
 }
 
@@ -2714,7 +2712,7 @@ const BUILDER_MENTION = "[@Builder](dispatch://agent/builder-session)";
 
 /** A session the registry does not list - the reviewer's old one, which has stopped - as the
  *  author of a comment. */
-const STOPPED_AUTHOR: Actor = { id: STOPPED_REVIEWER.session_id, kind: "session" };
+const STOPPED_AUTHOR: Actor = { id: STOPPED_ROLE.session, kind: "session" };
 
 /** The outline with the planner's comment and one of the stopped session's after its others. */
 function agentsOutline(): TreeNode {
@@ -2853,7 +2851,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const planner = plannerAgent({ last_seen: PLANNER_SEEN });
   listAgents.mockResolvedValue([planner]);
   collaborators.mockResolvedValue(
-    issueCollaborators({ agents: [STOPPED_REVIEWER, UNTITLED_TESTER] })
+    issueCollaborators({ items: [STOPPED_REVIEWER, UNTITLED_TESTER] })
   );
   stub(spyOn(api, "listAgentArtifacts").mockResolvedValue([]));
   const relay = nodeRouteFromHref(RELAY_HIT.href);
@@ -3143,7 +3141,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   const uploadArtifact = stub(
     spyOn(api, "uploadArtifact")
       .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
+        const { promise, reject } = Promise.withResolvers<ArtifactUploadV2>();
         refuseUpload = reject;
         return promise;
       })
@@ -3197,7 +3195,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // key, which a Retry cannot. Each attempt tells its request before it fails, as
   // `api.uploadArtifact` does, so the key is known to have carried one.
   uploadArtifact.mockImplementation((_owner, _input, bounds) => {
-    bounds.sent?.({ method: "POST", path: `/api/v1/issues/${KEY}/artifacts` });
+    bounds.sent?.({ method: "POST", path: `/api/v2/issues/${KEY}/artifacts` });
     return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
   });
   const uploadsBefore = uploadArtifact.mock.calls.length;
@@ -3233,7 +3231,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // is known to have carried one.
   const attempts: ((refusal: Error) => void)[] = [];
   createComment.mockImplementation((key, input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
+    bounds.sent?.({ body: input, method: "POST", path: `/api/v2/issues/${key}/comments` });
     const { promise, reject } = Promise.withResolvers<CommentWithTrees>();
     attempts.push(reject);
     return promise;

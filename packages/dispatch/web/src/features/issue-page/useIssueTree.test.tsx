@@ -4,26 +4,27 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
+import { api, REFERENCE_TARGETS_MAX } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { referenceTargetsQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
-  Artifact,
   ArtifactBlock,
+  ArtifactV2,
+  AskV2,
   AuthenticatedUser,
   Comment,
   DispatchEvent,
   DisplayTree,
   EventType,
-  IssueAskRow,
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
+import { askRow } from "../refs/reference-fixture";
 import {
   ReferenceNamesProvider,
   useKnownDeletedReferences,
@@ -67,12 +68,15 @@ const PLAN = "plan-md";
 const TASK_REF = `dispatch://${KEY}/artifact/${PLAN}#b-t1`;
 const TASK_WORDS = "Draw the tree's names from one read.";
 
-const plan: Artifact = {
+const plan: ArtifactV2 = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-plan",
   issue_key: KEY,
   kind: "doc",
+  latest_version: null,
+  latest_version_at: null,
+  latest_version_size: null,
   name: "Plan",
   primary: false,
   project: "CORE",
@@ -80,7 +84,8 @@ const plan: Artifact = {
   role: "plan",
   session_id: null,
   slug: PLAN,
-  versions: [],
+  unsettled: null,
+  version_count: 0,
 };
 
 const task: ArtifactBlock = {
@@ -108,10 +113,8 @@ const issue: IssueDetails = {
   decisions_artifact_id: "",
   design_gates: [],
   external_links: [],
-  holder_state: null,
   key: KEY,
   labels: [],
-  last_seen: null,
   last_seq: 1,
   number: 1,
   open_asks: [],
@@ -124,15 +127,19 @@ const issue: IssueDetails = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
+  reach: {
+    holder_state: null,
+    last_seen: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    takeable_at: null,
+  },
   referenced_by_count: 0,
   repo: null,
   resolved_repo: null,
   route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
   status: "todo",
-  takeable_at: null,
   title: "The issue page draws one ordered body",
   updated_at: "2026-11-05T00:00:00Z",
   verification_artifact_id: "",
@@ -174,8 +181,9 @@ type TreeRead =
   | "results";
 
 /** Every read the hook makes, answered empty but for the plan's one task block, the reader's
- *  login and `comments`. The `held` read stays out until its `until` settles, and then answers
- *  as it would have. */
+ *  login and `comments`. `answerNames` answers the targets one names read asks for, which the
+ *  route answers as one page of its envelope. The `held` read stays out until its `until`
+ *  settles, and then answers as it would have. */
 function stubTreeReads(
   answerNames: (refs: readonly string[]) => Promise<{
     targets: ReferenceTarget[];
@@ -185,7 +193,7 @@ function stubTreeReads(
     comments = [],
     held,
   }: {
-    readonly asks?: readonly IssueAskRow[];
+    readonly asks?: readonly AskV2[];
     readonly comments?: readonly Comment[];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
@@ -199,17 +207,24 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, open_questions: [] };
+      return { document: null, items: [], limit: 50, offset: 0, open_questions: [], total: 0 };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
-      return { checks: [], issue: KEY, verification_artifact_id: "" };
+      return {
+        issue: KEY,
+        items: [],
+        limit: 50,
+        offset: 0,
+        total: 0,
+        verification_artifact_id: "",
+      };
     }),
     spyOn(api, "getIssueReferences").mockResolvedValue({
-      linked_from: [],
-      links: [],
-      members: [],
-      truncated: false,
+      items: [],
+      limit: 50,
+      offset: 0,
+      total: 0,
     }),
     spyOn(api, "listIssueAsks").mockImplementation(async () => {
       await answered("asks");
@@ -231,7 +246,10 @@ function stubTreeReads(
       await answered("login");
       return { event_head: "0", kind: "user", login: "alice" };
     }),
-    spyOn(api, "getReferenceTargets").mockImplementation(answerNames),
+    spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+      const { targets } = await answerNames(refs);
+      return { items: targets, limit: REFERENCE_TARGETS_MAX, offset: 0, total: targets.length };
+    }),
   ];
 }
 
@@ -431,20 +449,24 @@ function namedTargets(refs: readonly string[]): { targets: ReferenceTarget[] } {
 }
 
 /** One document of the issue, with whatever the case gives it: a role, or being the spec. */
-function issueDocument(id: string, slug: string, extra: Partial<Artifact> = {}): Artifact {
+function issueDocument(id: string, slug: string, extra: Partial<ArtifactV2> = {}): ArtifactV2 {
   return {
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id,
     issue_key: KEY,
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name: slug,
     primary: false,
     project: "CORE",
     ref_key: `artifact:${id}`,
     session_id: null,
     slug,
-    versions: [],
+    unsettled: null,
+    version_count: 0,
     ...extra,
   };
 }
@@ -1463,22 +1485,11 @@ test("another issue's spec a comment cites alone is read with its issue and publ
 test("what a declined ask's note cites is asked for in the one names read", async () => {
   const cited = "dispatch://CORE-9";
   const asked: string[][] = [];
-  const declined = {
-    anchor: null,
-    answer: null,
-    artifact_id: null,
-    asked_of: null,
-    asked_of_at: null,
-    asked_of_by: null,
+  const declined = askRow({
     author: { id: "session-1", kind: "session" },
-    block_id: null,
     created_at: "2026-11-10T09:00:00Z",
-    edited_at: null,
     id: "a-declined",
     issue_key: KEY,
-    kind: "question",
-    last_reply: null,
-    multiple: false,
     options: null,
     question: "On a phone, where does the box sit?",
     resolution: {
@@ -1489,7 +1500,7 @@ test("what a declined ask's note cites is asked for in the one names read", asyn
     },
     state: "resolved",
     urgency: "normal",
-  } satisfies IssueAskRow;
+  });
   const stubs = stubTreeReads(
     async (refs) => {
       asked.push([...refs]);

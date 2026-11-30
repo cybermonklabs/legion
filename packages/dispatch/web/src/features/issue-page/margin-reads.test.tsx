@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
@@ -58,9 +58,12 @@ function stubMarginReads(): MarginReads {
  *  spec is shown (`useMarginItems`' `showsDecisions`). */
 function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
     document: null,
+    items: [],
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 0,
   });
   const before = restore;
   restore = () => {
@@ -74,7 +77,7 @@ function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
  *  `useAnsweredAsks`): in the Details drawer where `inDrawer` is given, as the new page's shell
  *  draws the margin, and with no drawer otherwise, as every other page draws it. Where `spec` is
  *  given, the margin is beside that document, shown, and so reads its decisions too. */
-function renderMargin(client: QueryClient, inDrawer: MarginDrawer | undefined, spec?: Artifact) {
+function renderMargin(client: QueryClient, inDrawer: MarginDrawer | undefined, spec?: ArtifactV2) {
   return renderHook(
     () =>
       useMarginItems(OWNER, "comments", spec, NO_PLACEMENTS, NO_PLACEMENTS, undefined, {
@@ -173,8 +176,11 @@ test.each(BESIDE)(
 test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+    items: [],
+    limit: 50,
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+    offset: 0,
+    total: 0,
   });
   restore = () => getReferences.mockRestore();
   const client = appClient();

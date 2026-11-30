@@ -11,7 +11,7 @@ import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
-import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
+import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
@@ -24,6 +24,7 @@ import {
 import {
   issueHasParentOrOpenChild,
   type ParentStatusMove,
+  type StatusChangeInput,
   type StatusMove,
   type StatusMoveEnd,
   useParentStatusMove,

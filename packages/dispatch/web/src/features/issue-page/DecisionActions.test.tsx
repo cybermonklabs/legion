@@ -5,8 +5,8 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { ApiError, api } from "../../api/client";
-import type { Artifact, ArtifactText, Decision, IssueDecisions } from "../../api/types";
+import { ApiError, api, type WholeList } from "../../api/client";
+import type { ArtifactText, ArtifactV2, Decision } from "../../api/types";
 import {
   borderDefault,
   dangerText,
@@ -39,19 +39,23 @@ import { Publisher, publishedNames } from "./projection-fixture";
 const KEY = "CORE-1";
 const REFERENCE = `dispatch://${KEY}/artifact/decisions-md#b-d1`;
 
-const document_: Artifact = {
+const document_: ArtifactV2 = {
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   id: "artifact-decisions",
   issue_key: KEY,
   kind: "doc",
+  latest_version: 1,
+  latest_version_at: "2026-11-05T00:00:00Z",
+  latest_version_size: null,
   name: "decisions.md",
   primary: false,
   project: "CORE",
   ref_key: "artifact:artifact-decisions",
   session_id: null,
   slug: "decisions-md",
-  versions: [],
+  unsettled: null,
+  version_count: 1,
 };
 
 const decision: Decision = {
@@ -73,10 +77,16 @@ const decision: Decision = {
   waiting_review: true,
 };
 
-const read: IssueDecisions = {
-  decisions: [decision],
+/** The decisions read `getIssueDecisions` answers: every decision, and the open questions. */
+type DecisionsRead = WholeList<"/api/v2/issues/{key}/decisions">;
+
+const read: DecisionsRead = {
   document: document_.id,
+  items: [decision],
+  limit: 50,
+  offset: 0,
   open_questions: [],
+  total: 1,
 };
 
 /** The decisions document `read` is the read of: its title, then the one decision. */
@@ -92,11 +102,12 @@ function spyDocumentText(markdown: string | Error): DocumentTextSpy {
   return spyOn(api, "getArtifactText").mockImplementation(async (): Promise<ArtifactText> => {
     if (markdown instanceof Error) throw markdown;
     return {
+      ...document_,
       markdown,
       markdown_tree: displayTree(markdown),
       token: "token",
-      version: 1,
       unsettled: false,
+      version: 1,
     };
   });
 }
@@ -105,7 +116,7 @@ function spyDocumentText(markdown: string | Error): DocumentTextSpy {
  *  by `documentText`; inside the page's `NoTooltips` where `page` says so, as the issue page
  *  draws them. */
 function renderActions(
-  answer: IssueDecisions = read,
+  answer: DecisionsRead = read,
   documentText: string | Error = DOCUMENT_TEXT,
   { page = false }: { page?: boolean } = {}
 ): { text: DocumentTextSpy; unmount: () => void } {
@@ -149,6 +160,39 @@ test("the change form opens with the caret in its field", async () => {
     ).toBe(field);
   } finally {
     unmount();
+  }
+});
+
+// R7: Keep is the issue's write (`PUT /api/v2/issues/{key}/decisions/{block_id}/state`), never
+// the decisions document's: it names the issue the document belongs to, the decision's block and
+// the sum of the words the row drew, and the decision it kept no longer waits for review.
+test("Keep writes the keep on the decision's issue, and the kept decision offers no Keep", async () => {
+  const keepDecision = spyOn(api, "keepDecision").mockResolvedValue({
+    artifact_id: document_.id,
+    block_id: decision.block_id,
+    changed_version: decision.changed_version,
+    kept_at: "2026-11-06T00:00:00Z",
+    kept_by: "alice",
+  });
+  const user = userEvent.setup();
+  const { unmount } = renderActions();
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision }));
+    await waitFor(() => expect(keepDecision).toHaveBeenCalledTimes(1));
+    expect(keepDecision.mock.calls[0]?.slice(0, 3)).toEqual([
+      KEY,
+      decision.block_id,
+      decision.text_sha256,
+    ]);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision }),
+        "the kept decision still offers Keep"
+      ).toBeNull()
+    );
+  } finally {
+    unmount();
+    keepDecision.mockRestore();
   }
 });
 
@@ -419,7 +463,7 @@ test("the Change form is named after the heading's plain words", async () => {
     text_tree: displayTree(text),
   };
   const user = userEvent.setup();
-  const { unmount } = renderActions({ ...read, decisions: [marked] }, DOCUMENT_TEXT, {
+  const { unmount } = renderActions({ ...read, items: [marked] }, DOCUMENT_TEXT, {
     page: true,
   });
   try {
@@ -474,7 +518,7 @@ test("a Change whose document read fails names no place, and its refusal keeps t
   );
   const user = userEvent.setup();
   const { text, unmount } = renderActions(
-    { ...read, decisions: [ABOVE, OWN] },
+    { ...read, items: [ABOVE, OWN] },
     new ApiError(503, { code: "UNAVAILABLE", error: "the store is not reachable" })
   );
   try {
@@ -504,7 +548,7 @@ beforeAll(async () => {
  *  review so its node draws the Change. */
 async function quoteOf(fields: Pick<Decision, "text" | "text_tree">): Promise<string> {
   const user = userEvent.setup();
-  const { unmount } = renderActions({ ...read, decisions: [{ ...decision, ...fields }] });
+  const { unmount } = renderActions({ ...read, items: [{ ...decision, ...fields }] });
   try {
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
     return screen.getByTestId("decision-quote").textContent ?? "";
@@ -548,7 +592,7 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
   const written = "The presets read dispatch://CORE-7 first.";
   const text = `## One tree, five presets\n\n${written}`;
   const cited: Decision = { ...decision, text, text_tree: displayTree(text) };
-  const answer = { ...read, decisions: [cited] };
+  const answer = { ...read, items: [cited] };
   // What the page's batched read publishes for the quote's row: the issue `CORE-7`, named.
   const names = publishedNames(new Map([["dispatch://CORE-7", "Draw the rows"]]));
   const createComment = spyOn(api, "createComment").mockImplementation(

@@ -1,4 +1,4 @@
-import type { Artifact, Decision } from "../../api/types";
+import type { ArtifactV2, Decision } from "../../api/types";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, documentItemPath } from "../refs/routes";
 import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
@@ -8,7 +8,7 @@ import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
 export type StatementWords = Pick<CardLink, "text" | "text_tree">;
 
 /**
- * A decision of the bare `decisions` member of `GET /api/v1/issues/{key}/decisions`
+ * A decision of the `items` of `GET /api/v2/issues/{key}/decisions`
  * (`model.Decision`) as the card draws it (R20): its `unsure` is the level, and the read holds no
  * author, no level and no reason apart from the text. Only a tie to a block is a statement it
  * shaped, as the tab and the margin read the ties on `main`. A Keep names its person by login.
@@ -99,7 +99,7 @@ export function markdownBodyBlocks(text: string): string[] {
  *  the block's fragment on the issue's spec. */
 export function specBlockPath(
   issueKey: string,
-  spec: Artifact | undefined,
+  spec: ArtifactV2 | undefined,
   blockId: string
 ): string {
   return spec === undefined
@@ -109,7 +109,7 @@ export function specBlockPath(
 
 /** Where a card's links go on issue `issueKey`'s surfaces: an ask to its address on the issue,
  *  and a statement it shaped to its block of the spec (`specBlockPath`). */
-export function cardPaths(issueKey: string, spec: Artifact | undefined): CardPaths {
+export function cardPaths(issueKey: string, spec: ArtifactV2 | undefined): CardPaths {
   return {
     ask: (id) => buildIssuePath({ id, key: issueKey, kind: "ask" }),
     statement: (blockId) => specBlockPath(issueKey, spec, blockId),

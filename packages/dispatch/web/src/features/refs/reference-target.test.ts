@@ -19,11 +19,12 @@ import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type { Agent, ReferencesV2 } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { documentRow, issueSummary, referencesRead } from "./reference-fixture";
 import {
   blockQuery,
   documentSummaryQuery,
@@ -54,27 +55,25 @@ afterEach(() => {
 /** Every api read a reference can make, spied so a test sees which ran and none reaches the
  *  network. */
 function spyReads() {
-  const summary: IssueReferenceSummary = {
-    documents: [
-      {
+  const summary = issueSummary({
+    artifacts: [
+      documentRow({
         id: "doc-1",
-        kind: "doc",
         latest_version: 2,
         name: "design.md",
         primary: true,
         slug: "design",
-      },
+      }),
     ],
     key: "CORE-1",
-    project: "CORE",
     status: "in_progress",
     title: "Design decision",
-  };
+  });
   const spies = {
     getArtifactText: spyOn(api, "getArtifactText").mockResolvedValue({
+      ...documentRow({ id: "doc-1", latest_version: null, name: "design.md", slug: "design" }),
       markdown: "Live",
       token: "sha256:live",
-      version: null,
       unsettled: true,
     }),
     getArtifactVersion: spyOn(api, "getArtifactVersion").mockResolvedValue({} as never),
@@ -88,19 +87,12 @@ function spyReads() {
     } as never),
     getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
     getMessage: spyOn(api, "getMessage").mockResolvedValue({} as never),
-    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
-    getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-      id: "doc-9",
-      kind: "doc",
-      latest_version: 4,
-      name: "Runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    }),
-    getReferences: spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
-      node: { id: "CORE-1/spec#intro", kind: "block" },
-    } as never),
+    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue(
+      documentRow({ id: "doc-9", latest_version: 4, name: "Runbook.md", slug: "runbook-md" })
+    ),
+    getReferences: spyOn(api, "getReferences").mockResolvedValue(
+      referencesRead(graphNode({ id: "CORE-1/spec#intro", kind: "block" }))
+    ),
   };
   restore = () => {
     for (const spy of Object.values(spies)) {
@@ -182,7 +174,7 @@ test("a summary or block read that failed is fetched again when the window regai
   await expectFocusRecoversFailedRead(issueSummaryQuery("CORE-1"), reads.getIssueSummary);
   await expectFocusRecoversFailedRead(
     documentSummaryQuery("CORE", "runbook-md"),
-    reads.getProjectDocumentSummary
+    reads.getProjectArtifact
   );
   await expectFocusRecoversFailedRead(
     blockQuery("dispatch://CORE-1/spec#intro"),
@@ -235,13 +227,9 @@ test("a target Dispatch answers does not exist is asked once, however many refer
 // fetch leaves the old data marked stale, which TanStack asks again on every mount
 // (`refetchOnMount`), and `REFERENCE_READ` asks it once.
 test("a target that has gone since it was read is asked once, however many references to it mount", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Fix the thing",
-  });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-1", status: "in_progress", title: "Fix the thing" })
+  );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
@@ -301,13 +289,9 @@ test("a read that failed in a way that can pass is asked again when a reference 
     expect(getIssueSummary).toHaveBeenCalledTimes(oneRun);
     expect(first.result.current.missing).toBe(false);
 
-    getIssueSummary.mockResolvedValue({
-      documents: [],
-      key: "CORE-1",
-      project: "CORE",
-      status: "in_progress",
-      title: "Fix the thing",
-    });
+    getIssueSummary.mockResolvedValue(
+      issueSummary({ key: "CORE-1", status: "in_progress", title: "Fix the thing" })
+    );
     const later = renderTarget(queryClient, route);
     mounted.push(later);
     await waitFor(() => expect(later.result.current.title).toBe("Fix the thing"));
@@ -391,7 +375,7 @@ test("hovering a project document warms its summary and the version it pins", as
     ["doc-summary", "CORE", "runbook-md"],
     ["artifact", "doc-9", 3],
   ]);
-  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
+  expect(reads.getProjectArtifact).toHaveBeenCalledWith("CORE", "runbook-md");
 });
 
 test("hovering an ask, a comment or a message warms its own read and nothing of its issue or document", async () => {
@@ -414,7 +398,7 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
+  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
 });
 
 test("hovering a block of a comment or message warms its graph read alone, no summary of a document", async () => {
@@ -446,7 +430,7 @@ test("hovering a block of a comment or message warms its graph read alone, no su
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
+  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
   expect(reads.getComment).not.toHaveBeenCalled();
   expect(reads.getMessage).not.toHaveBeenCalled();
 });
@@ -454,19 +438,16 @@ test("hovering a block of a comment or message warms its graph read alone, no su
 /** A block's graph read: its current text with the reading the server made of it, and the pin
  *  a pinned reference's read carries, with its own. A reference's title is the tree's plain
  *  words now, so a read with no tree has none. */
-function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["node"]["pin"]>) {
-  return {
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      block_id: "b2",
-      id: "CORE-1/spec#b2",
-      kind: "block",
-      pin,
-      text,
-      text_tree: text === undefined ? undefined : displayTree(text),
-    },
-  } satisfies GraphReferences;
+function blockRead(text: string | undefined, pin?: NonNullable<ReferencesV2["node"]["pin"]>) {
+  return referencesRead({
+    ...graphNodeFields(),
+    block_id: "b2",
+    id: "CORE-1/spec#b2",
+    kind: "block",
+    pin,
+    text,
+    text_tree: text === undefined ? undefined : displayTree(text),
+  });
 }
 
 // A link to a block is titled by the block's text, from its graph read, which an event that can
@@ -573,16 +554,16 @@ test("a reference answers the edit and the deletion of the post it names, or who
     deleted_at: "2026-09-09T03:00:00Z",
     deleted_by: { id: "alice", kind: "user" },
   };
-  reads.getMessage.mockImplementation((_key, id) =>
+  reads.getMessage.mockImplementation((id) =>
     Promise.resolve(
       (id === "m-1"
-        ? { message: { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion } }
-        : { message: { body: "Still here.", deleted_at: null, deleted_by: null } }) as never
+        ? { body: "", edited_at: "2026-09-09T02:30:00Z", ...deletion }
+        : { body: "Still here.", deleted_at: null, deleted_by: null }) as never
     )
   );
   // A read of any comment answers a deleted one, so a hook that read the comment behind a block
   // whose read answers would carry its deletion.
-  reads.getComment.mockResolvedValue({ comment: { body: "", ...deletion }, replies: [] } as never);
+  reads.getComment.mockResolvedValue({ body: "", ...deletion, replies: [] } as never);
   const standing = blockRead("Beta as written.");
   // The edited message `m-1` stands when its block is first read, and the block's node carries
   // the edit. The delete then takes the block, and the next read of it answers 404. TanStack
@@ -659,7 +640,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
       })
     );
     expect(deleted.result.current.edited).toBeNull();
-    expect(reads.getMessage).toHaveBeenCalledWith("CORE-1", "m-1");
+    expect(reads.getMessage).toHaveBeenCalledWith("m-1");
     expect(reads.getComment).not.toHaveBeenCalled();
 
     await waitFor(() =>
@@ -705,7 +686,9 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     failing
       ? refuse()
       : Promise.resolve({
-          comment: { ...commentFixture, body: "Hold the deploy.", id: CITED_COMMENT },
+          ...commentFixture,
+          body: "Hold the deploy.",
+          id: CITED_COMMENT,
           replies: [],
         })
   );
@@ -713,36 +696,35 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
     failing
       ? refuse()
       : Promise.resolve({
-          message: {
-            author: { id: "alice", kind: "user" },
-            body: "Ship on Friday.",
-            broadcast_id: null,
-            created_at: "2026-11-19T00:00:00Z",
-            deliveries: [],
-            id: CITED_MESSAGE,
-            in_reply_to: null,
-            issue_key: "CORE-1",
-            reply_block: null,
-            target: null,
-            ...messageCorrectionFields(),
-          },
+          author: { id: "alice", kind: "user" },
+          body: "Ship on Friday.",
+          broadcast_id: null,
+          created_at: "2026-11-19T00:00:00Z",
+          deliveries: [],
+          id: CITED_MESSAGE,
+          in_reply_to: null,
+          issue_key: "CORE-1",
           replies: [],
+          reply_block: null,
+          target: null,
+          ...messageCorrectionFields(),
         })
   );
   const getReferences = spyOn(api, "getReferences").mockImplementation(() =>
     failing
       ? refuse()
-      : Promise.resolve({
-          edges: [],
-          node: graphNode({
-            block_id: "b2",
-            id: `comment/${CITED_COMMENT}#b2`,
-            kind: "block",
-            parent: { id: CITED_COMMENT, kind: "comment" },
-            text: "Beta as written.",
-            text_tree: displayTree("Beta as written."),
-          }),
-        })
+      : Promise.resolve(
+          referencesRead(
+            graphNode({
+              block_id: "b2",
+              id: `comment/${CITED_COMMENT}#b2`,
+              kind: "block",
+              parent: { id: CITED_COMMENT, kind: "comment" },
+              text: "Beta as written.",
+              text_tree: displayTree("Beta as written."),
+            })
+          )
+        )
   );
   restore = () => {
     getComment.mockRestore();
@@ -822,22 +804,21 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
 
 test("watchPicturePath reports an image's latest version and follows its summary as it changes", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const summary = (kind: "image" | "doc", latest: number): IssueReferenceSummary => ({
-    documents: [
-      {
-        id: "shot",
-        kind,
-        latest_version: latest,
-        name: "shot.png",
-        primary: false,
-        slug: "shot-png",
-      },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
+  const summary = (kind: "image" | "doc", latest: number) =>
+    issueSummary({
+      artifacts: [
+        documentRow({
+          id: "shot",
+          kind,
+          latest_version: latest,
+          name: "shot.png",
+          slug: "shot-png",
+        }),
+      ],
+      key: "CORE-1",
+      status: "in_progress",
+      title: "Core one",
+    });
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 2));
   const reported: (string | undefined)[] = [];
   const stop = watchPicturePath(
@@ -847,12 +828,10 @@ test("watchPicturePath reports an image's latest version and follows its summary
   );
 
   // A summary already read answers at once, so the picture draws with no link before it.
-  expect(reported).toEqual(["/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"]);
+  expect(reported).toEqual(["/api/v2/artifacts/shot/versions/2"]);
   // An event's refresh of the summary - a new version uploaded - reaches the watcher.
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("image", 3));
-  await waitFor(() =>
-    expect(reported.at(-1)).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/3")
-  );
+  await waitFor(() => expect(reported.at(-1)).toBe("/api/v2/artifacts/shot/versions/3"));
   // A document is no picture.
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, summary("doc", 4));
   await waitFor(() => expect(reported.at(-1)).toBeUndefined());
@@ -888,30 +867,24 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 test("an artifact reference finds its document by slug or by its current name, and a file by its slug alone", () => {
   spyReads();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
-    documents: [
-      {
-        id: "notes",
-        kind: "doc",
-        latest_version: 1,
-        name: "launch-notes",
-        primary: false,
-        slug: "notes-md",
-      },
-      {
-        id: "shot",
-        kind: "image",
-        latest_version: 1,
-        name: "shot",
-        primary: false,
-        slug: "shot-png",
-      },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  } satisfies IssueReferenceSummary);
+  queryClient.setQueryData(
+    issueSummaryQuery("CORE-1").queryKey,
+    issueSummary({
+      artifacts: [
+        documentRow({ id: "notes", latest_version: 1, name: "launch-notes", slug: "notes-md" }),
+        documentRow({
+          id: "shot",
+          kind: "image",
+          latest_version: 1,
+          name: "shot",
+          slug: "shot-png",
+        }),
+      ],
+      key: "CORE-1",
+      status: "in_progress",
+      title: "Core one",
+    })
+  );
   const read = (slug: string) => {
     const hook = renderTarget(queryClient, { key: "CORE-1", kind: "artifact", slug });
     const { missing, title } = hook.result.current;

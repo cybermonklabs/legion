@@ -66,7 +66,7 @@ export function NewThread({
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
     const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+      ? stoppedRoleOptions(live.agents, collaborators.data?.items ?? [], text)
       : [];
     return [
       ...mentionOptions(live.agents, text).map((option) => ({

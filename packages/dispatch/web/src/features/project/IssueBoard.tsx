@@ -17,7 +17,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link } from "react-router-dom";
 
 import { projectIssuesQuery, userStateQuery } from "../../api/queries";
-import type { IssueSummary, UserState } from "../../api/types";
+import type { IssueSummary, Marks } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
@@ -226,7 +226,7 @@ const BoardColumnView = memo(function BoardColumnView({
   column: BoardColumn;
   /** The swimlane this column sits inside, when it does; the flat board omits it. */
   lane?: PriorityLane;
-  userState: UserState | undefined;
+  userState: Marks | undefined;
 }): ReactNode {
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
@@ -300,7 +300,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
   boardLane: BoardLane;
   dragging: boolean;
   isCollapsed: (status: IssueStatus) => boolean;
-  userState: UserState | undefined;
+  userState: Marks | undefined;
 }): ReactNode {
   const count = boardLane.columns.reduce((total, column) => total + column.issues.length, 0);
   return (

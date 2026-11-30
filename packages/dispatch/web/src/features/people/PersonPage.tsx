@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
+import type { PersonNodes } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -46,7 +47,10 @@ export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
   const nodes = useInfiniteQuery({
-    getNextPageParam: nextOffsetPage,
+    // The `/api/v1` route answers its page's rows as `rows`, which the `/api/v2` page names
+    // `items`.
+    getNextPageParam: ({ rows, ...page }: PersonNodes) =>
+      nextOffsetPage({ ...page, items: rows ?? null }),
     initialPageParam: 0,
     queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["people", login, "nodes"],

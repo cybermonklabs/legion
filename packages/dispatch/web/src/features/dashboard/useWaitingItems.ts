@@ -5,13 +5,13 @@ import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type {
   AskApproval,
+  AskV2,
   Decision,
-  IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
+  IssueDecisionsV2,
   IssueDetails,
-  MyRepliesResponse,
   MyReplyRow,
+  MyThreadsV2,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
@@ -67,15 +67,15 @@ export interface WaitingReads {
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
   /** The issue's open asks (`asks?state=open`). */
-  readonly asks: readonly IssueAskRow[] | undefined;
-  readonly decisions: IssueDecisions | undefined;
+  readonly asks: readonly AskV2[] | undefined;
+  readonly decisions: IssueDecisionsV2 | undefined;
   /** The comments of the decisions document (`comments?artifact=`), which hold the Changes. No
    *  decision is an item until they answer, where the issue holds a decisions document, so no
    *  item is drawn that leaves as they answer. */
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
-  /** The reader's unread threads of the issue (`me/replies?issue=<KEY>&state=unread`). */
-  readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
+  /** The reader's unread threads of the issue (`me/threads?issue=<KEY>&state=unread`). */
+  readonly replies: Pick<MyThreadsV2, "items"> | undefined;
   /** The node states a read gives (R9), where one does. */
   readonly nodes?: readonly NodeStateRead[];
 }
@@ -96,10 +96,10 @@ interface ItemBase {
 }
 
 export type WaitingItem =
-  | (ItemBase & { readonly kind: "question"; readonly ask: IssueAskRow })
+  | (ItemBase & { readonly kind: "question"; readonly ask: AskV2 })
   | (ItemBase & {
       readonly kind: "approval";
-      readonly ask: IssueAskRow;
+      readonly ask: AskV2;
       readonly documents: readonly ApprovalDocument[];
     })
   | (ItemBase & { readonly kind: "stale"; readonly document: IssueDocument })
@@ -118,7 +118,7 @@ function newest(moments: readonly (string | null | undefined)[]): string {
 
 /** The documents an approval request covers: each of `approval.documents`, or the one document
  *  of a request that lists none. */
-function approvalDocuments(ask: IssueAskRow): readonly ApprovalDocument[] {
+function approvalDocuments(ask: AskV2): readonly ApprovalDocument[] {
   const approval = ask.approval;
   if (approval === undefined) return [];
   const documents = approval.documents ?? [];
@@ -150,7 +150,7 @@ function approvalDocuments(ask: IssueAskRow): readonly ApprovalDocument[] {
  * request whose read carries no `approval`.
  */
 export function requestedDocument(
-  ask: Pick<IssueAskRow, "approval_artifact" | "artifact_id">,
+  ask: Pick<AskV2, "approval_artifact" | "artifact_id">,
   issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id">
 ): string {
   return (
@@ -169,10 +169,7 @@ function isDaemon(author: MyReplyRow["root_author"], project: string): boolean {
  *  that person (`waiting_on_person`) is the reader. While the reader's login has not resolved, no
  *  ask is the reader's turn. Dashboard's list and its tiles read the turn by this one rule, so no
  *  ask counts on both. */
-export function readersTurn(
-  asks: readonly IssueAskRow[],
-  viewer: string | undefined
-): IssueAskRow[] {
+export function readersTurn(asks: readonly AskV2[], viewer: string | undefined): AskV2[] {
   return viewer === undefined
     ? []
     : waitingOnHuman(asks).filter((ask) => ask.waiting_on_person === viewer);
@@ -193,7 +190,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     (reads.asks ?? []).filter((ask) => ask.state === "open" && !overtaken.has(ask.id)),
     viewer
   );
-  const askTime = (ask: IssueAskRow) =>
+  const askTime = (ask: AskV2) =>
     newest([ask.created_at, ask.edited_at, ask.asked_of_at, ask.last_reply?.created_at]);
   const questions: WaitingItem[] = readersAsks
     .filter((ask) => ask.kind !== "approval")
@@ -225,10 +222,13 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ) {
       return [];
     }
-    const latest = document.versions?.find((version) => version.number === approval.latest_version);
+    // The issue read carries each document's newest version and when it was made, which is the
+    // version a stale approval names as the one it is behind.
+    const latestAt =
+      document.latest_version === approval.latest_version ? document.latest_version_at : null;
     return [
       {
-        at: newest([latest?.created_at, approval.at, document.created_at]),
+        at: newest([latestAt, approval.at, document.created_at]),
         document,
         id: document.id,
         kind: "stale",
@@ -241,7 +241,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const changed = decisionChanges(reads.decisions, reads.changes, documents, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
-    ? (reads.decisions?.decisions ?? [])
+    ? (reads.decisions?.items ?? [])
         .filter(
           (decision) =>
             inReviewList(decision, isStatement, changed.has(decision.ref)) &&
@@ -262,7 +262,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const threads: WaitingItem[] =
     issue === undefined
       ? []
-      : (reads.replies?.rows ?? [])
+      : (reads.replies?.items ?? [])
           .filter((row) => !isDaemon(row.root_author, issue.project) && !asked.has(row.thread_id))
           .map((row) => ({ at: row.reply.created_at, id: row.thread_id, kind: "thread", row }));
 
@@ -295,7 +295,7 @@ const decisionChangesQuery = (key: string, artifact: string) =>
 const dashboardRepliesQuery = (key: string) =>
   queryOptions({
     queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+    queryFn: () => api.listEveryMyThread({ issue: key, state: "unread" }),
   });
 
 export { dashboardRepliesQuery, isDaemon };

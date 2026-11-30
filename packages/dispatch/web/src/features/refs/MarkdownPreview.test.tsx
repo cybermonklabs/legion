@@ -6,11 +6,12 @@ import type { ComponentProps, ReactNode } from "react";
 
 import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
-import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
+import type { DisplayTree, IssueReadV2 } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
+import { documentRow, issueSummary } from "./reference-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -45,13 +46,11 @@ function stored(name: string): { markdown: string; snippet: DisplayTree } {
 }
 
 /** CORE-1's summary read, which a reference to it shows. */
-const issue: IssueReferenceSummary = {
-  documents: [],
+const issue: IssueReadV2 = issueSummary({
   key: "CORE-1",
-  project: "CORE",
   status: "in_progress",
   title: "Design decision",
-};
+});
 
 /** A preview's own props, with the shape of the host it is drawn in: whether a reference in it
  *  is a live link is the host's property, never a prop of the preview (`ReferenceHostIs`). */
@@ -211,8 +210,14 @@ test("a hit on a stored autolink's key reads as the reference it links to, its t
 test("a search mark inside a marked link keeps the surface's class", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     ...issue,
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
+    artifacts: [
+      documentRow({
+        id: "spec",
+        issue_key: "CORE-1",
+        name: "Spec.md",
+        primary: true,
+        slug: "spec",
+      }),
     ],
   });
   const link = { attrs: { href: "dispatch://CORE-1/spec" }, type: "link" };
@@ -305,14 +310,25 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
+  // `/api/v2` serves the version's bytes by the document's id, which CORE-1's summary names.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...issue,
+    artifacts: [
+      documentRow({
+        id: "artifact-shot",
+        issue_key: "CORE-1",
+        kind: "image",
+        name: "shot.png",
+        slug: "shot-png",
+      }),
+    ],
+  });
   const markdown = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
   const { preview, rerender, view } = renderPreview({ host: "control", lines: 2, markdown });
   try {
     await waitFor(() => expect(preview().querySelector("img")).not.toBeNull());
     const thumbnail = preview().querySelector("img");
-    expect(thumbnail?.getAttribute("src")).toBe(
-      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-    );
+    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/1");
     expect(thumbnail?.className.split(" ")).toEqual(
       expect.arrayContaining(["h-10", "w-10", "object-cover"])
     );
@@ -330,6 +346,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
     );
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
     testWindow.happyDOM.setURL(pageBefore);
   }
 });

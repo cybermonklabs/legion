@@ -475,7 +475,7 @@ async function main(): Promise<void> {
   const issue = await createIssue({ project, title: "Read by a read-only token" });
   console.log(`seeded ${project}: issue ${issue.key}`);
 
-  const issuePath = `/api/v1/issues/${issue.key}`;
+  const issuePath = `/api/v2/issues/${issue.key}`;
   const comments = `${issuePath}/comments`;
   // One key for every POST, as one client sending the same write again would. A key belongs to its
   // caller (requestKeyLogin, internal/dispatch/api), and a read-only token is refused before the

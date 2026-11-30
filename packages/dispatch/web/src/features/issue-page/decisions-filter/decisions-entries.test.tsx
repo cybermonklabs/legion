@@ -4,8 +4,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
-import { api } from "../../../api/client";
-import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "../../../api/types";
+import { api, type WholeList } from "../../../api/client";
+import type { Actor, ArtifactBlock, Comment, Decision } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";
@@ -44,7 +44,7 @@ const BOB: Actor = { id: "bob", kind: "user" };
  *  `answeredAt` the moment the cache's answers were given, now where it is left out. */
 async function mountEntries(
   children: readonly TreeNode[],
-  decisions: IssueDecisions | null,
+  decisions: WholeList<"/api/v2/issues/{key}/decisions"> | null,
   asks: readonly DecisionsAsk[] | null = [],
   comments: readonly Comment[] | null = [],
   blocks: readonly ArtifactBlock[] | null = [],
@@ -304,7 +304,10 @@ test("an empty decisions member gives the questions alone and no error", async (
   const children = [statement("s1"), openAsk("q-open")];
   // A read with no `decisions` member, which its type does not allow and an answer can still be.
   const { document, open_questions } = decisionsRead([]);
-  const missing = { document, open_questions } as unknown as IssueDecisions;
+  const missing = {
+    document,
+    open_questions,
+  } as unknown as WholeList<"/api/v2/issues/{key}/decisions">;
   for (const [read, decisions] of [
     ["an empty member", decisionsRead([])],
     ["no member", missing],

@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes, Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import type { DisplayTree, GraphEdge, GraphEdgeWithTrees } from "../../api/types";
 import {
   borderDefault,
   linkHoverText,
@@ -199,7 +199,7 @@ function referencePath(reference: string | undefined, block?: string): SourcePat
 }
 
 /** An edge as the references read answers it, with its excerpt's tree (`GraphEdgeWithTrees`). */
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = GraphEdgeWithTrees;
 
 interface SourceGroup {
   readonly edges: ReadEdge[];
@@ -447,7 +447,7 @@ export function ReferencedBy({
 }): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
-  const edges = listedEdges(query.data?.edges, reference, page);
+  const edges = listedEdges(query.data?.items, reference, page);
   const groups = groupBySource(edges ?? []);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
   // With `page` and `pages`, the list's rows are one sequence, each source's rows in the order

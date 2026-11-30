@@ -11,7 +11,7 @@
  *  `@pr` tag because the pull-request lane's real-stack rows are at their budget of 150
  *  (e2e/__tests__/pull-request-lane.test.ts), and a guard that guards no row there has nothing
  *  to answer for on that lane. */
-import { createIssue, createProject, getArtifact, putDocumentRead } from "./api";
+import { createIssue, createProject, listArtifactVersions, putDocumentRead } from "./api";
 import { documentEditor, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -34,7 +34,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
   const readMark = `/api/v1/me/documents/${spec}/read`;
   // The spec's read at the version its tab shows, written before the page opens, as the visual
   // seed writes its own spec's (markWhatTheShotPagesRead): the one mark the guard lets through.
-  const version = Math.max(...((await getArtifact(spec)).versions ?? []).map((v) => v.number));
+  const version = Math.max(...(await listArtifactVersions(spec)).map((v) => v.number));
   await putDocumentRead(spec, version);
   const alice = await asUser(browser, "alice");
   try {

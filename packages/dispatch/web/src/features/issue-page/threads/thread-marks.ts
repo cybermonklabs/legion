@@ -9,7 +9,7 @@
  * against the issue's newest 200 events (the spec's Design, "Which reads give the mark").
  */
 import type { EventPages } from "../../../api/event-feed";
-import type { DispatchEvent, MyRepliesResponse, UserState } from "../../../api/types";
+import type { DispatchEvent, Marks, MyThreadsV2 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { stateForIssue } from "../../issue/pins";
 import { isViewer } from "../../refs/actor";
@@ -28,9 +28,9 @@ export interface MarkReads {
   /** The reader's login. */
   readonly reader: string;
   /** The reader's unread threads of the issue, every one (`dashboardRepliesQuery`, R6). */
-  readonly replies: MyRepliesResponse;
+  readonly replies: Pick<MyThreadsV2, "items">;
   /** The reader's state of each issue (`userStateQuery`). */
-  readonly state: UserState;
+  readonly state: Marks;
   /** The events read (`threadEventsQuery`). */
   readonly events: EventPages;
 }
@@ -74,7 +74,7 @@ export function recordMark(record: MarkedRecord, reads: MarkReads): string | und
   const { reader } = reads;
   const waitsOnReader = reads.issueOpen && record.waitsOn?.toLowerCase() === reader.toLowerCase();
   if (!waitsOnReader && record.threadWriters.some((writer) => isViewer(writer, reader))) {
-    const row = reads.replies.rows?.find((one) => one.thread_id === record.thread);
+    const row = reads.replies.items?.find((one) => one.thread_id === record.thread);
     const through = row?.read_through;
     if (row === undefined || !row.unread || through === undefined) return undefined;
     const count = record.writes.filter(

@@ -14,7 +14,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { CommentWithTrees, DispatchEvent, UserIssueState, UserState } from "../../api/types";
+import type { CommentWithTrees, DispatchEvent, Marks, MarkV2 } from "../../api/types";
 import { IssueReadMark } from "./IssueReadMark";
 
 afterEach(() => {
@@ -35,8 +35,15 @@ function headEvent(seq: number): DispatchEvent {
   } as DispatchEvent;
 }
 
-function issueState(lastReadSeq: number): UserIssueState {
-  return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+function issueState(lastReadSeq: number): MarkV2 {
+  return {
+    id: "CORE-1",
+    kind: "issue",
+    last_read_seq: lastReadSeq,
+    pinned: false,
+    pinned_items: [],
+    seq: 0,
+  };
 }
 
 /** The reads the outline draws the conversation from, under the keys it reads them by
@@ -70,7 +77,7 @@ test("the end on screen for a second writes the mark once, and nothing when it i
   const viewport = installIntersectionObserver();
   let stored = 1;
   const getMyState = spyOn(api, "getMyState").mockImplementation(
-    async (): Promise<UserState> => ({ "CORE-1": issueState(stored) })
+    async (): Promise<Marks> => ({ "CORE-1": issueState(stored) })
   );
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([headEvent(7)]);
   const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
@@ -80,20 +87,16 @@ test("the end on screen for a second writes the mark once, and nothing when it i
     // Under the head: the end on screen for a second reads the issue through it, as the reader.
     const unread = drawMark();
     await waitFor(() =>
-      expect(unread.client.getQueryData<UserState>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(
-        1
-      )
+      expect(unread.client.getQueryData<Marks>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(1)
     );
     await waitFor(() => expect(viewport.observed()).toContain(unread.mark));
-    expect(getIssueEvents).toHaveBeenCalledWith("CORE-1", { limit: 1, order: "desc" });
+    expect(getIssueEvents).toHaveBeenCalledWith("CORE-1", { limit: 1, sort: "-seq" });
     jest.useFakeTimers();
     try {
       await dwellOn(viewport, unread.mark, { height: 1 });
       expect(putIssueState.mock.calls).toEqual([["CORE-1", { last_read_seq: 7 }, keyedAttempt]]);
       expect(putIssueState.mock.calls[0]?.[2]?.login).toBe("alice");
-      expect(unread.client.getQueryData<UserState>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(
-        7
-      );
+      expect(unread.client.getQueryData<Marks>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(7);
       // Once: the end on screen again, and for longer, writes nothing more.
       await dwellOn(viewport, unread.mark, { height: 1 });
       await jump(2_000);
@@ -107,7 +110,7 @@ test("the end on screen for a second writes the mark once, and nothing when it i
     stored = 7;
     const read = drawMark();
     await waitFor(() =>
-      expect(read.client.getQueryData<UserState>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(7)
+      expect(read.client.getQueryData<Marks>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(7)
     );
     await waitFor(() => expect(viewport.observed()).toContain(read.mark));
     jest.useFakeTimers();
@@ -142,7 +145,7 @@ test("the end on screen writes nothing until the outline holds its reads, and th
   try {
     const page = drawMark(["comments"]);
     await waitFor(() =>
-      expect(page.client.getQueryData<UserState>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(1)
+      expect(page.client.getQueryData<Marks>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(1)
     );
     await waitFor(() => expect(getIssueEvents).toHaveBeenCalledTimes(1));
     expect(listComments).toHaveBeenCalledWith("CORE-1");

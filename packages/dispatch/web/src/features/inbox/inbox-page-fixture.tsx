@@ -10,8 +10,8 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
-import { api } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { api, type WholeList } from "../../api/client";
+import type { InboxRow, Issue, IssueDetails, MyReplyRow } from "../../api/types";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { type InboxRoute, parseInboxSearch } from "../refs/routes";
@@ -227,28 +227,30 @@ export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
 
-/** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */
-function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
+/** A read of the reader's threads as `GET /api/v2/me/threads` answers it, every page. */
+function threadsReadOf(rows: readonly MyReplyRow[]): WholeList<"/api/v2/me/threads"> {
   return {
     as_of: "2026-10-12T02:00:00Z",
+    items: [...rows],
     limit: 0,
     offset: 0,
-    rows: [...rows],
     total: rows.length,
   };
 }
 
 /** The Inbox's own thread read (`inboxThreadsQuery`), held until the test lands it: the read the
  *  page makes once the sign-in read has answered, which a reload or a link can see land after
- *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
+ *  the asks'. Every other threads read - an owner's unread set, the unread count - answers at
+ *  once with nothing. */
 export function holdThreadsRead(): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
   restore: () => void;
 } {
-  const held = Promise.withResolvers<MyRepliesResponse>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) =>
-    page.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
+  const held = Promise.withResolvers<WholeList<"/api/v2/me/threads">>();
+  const inbox = spyOn(api, "listEveryMyThread").mockImplementation((query) =>
+    query.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
   );
+  const others = spyOn(api, "listMyThreads").mockResolvedValue(threadsReadOf([]));
   return {
     land: async (rows) => {
       await act(async () => {
@@ -256,6 +258,9 @@ export function holdThreadsRead(): {
         await held.promise;
       });
     },
-    restore: () => read.mockRestore(),
+    restore: () => {
+      inbox.mockRestore();
+      others.mockRestore();
+    },
   };
 }

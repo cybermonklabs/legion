@@ -62,11 +62,11 @@ interface Lookups {
 function answerLookups(): Lookups {
   const sent: Lookups = { asks: 0, comments: 0, messages: 0 };
   answerRequests(
-    http.get("/api/v1/asks/:id", () => {
+    http.get("/api/v2/asks/:id", () => {
       sent.asks += 1;
       return Response.json(ask404Body, { status: 404 });
     }),
-    http.get("/api/v1/comments/:id", () => {
+    http.get("/api/v2/comments/:id", () => {
       sent.comments += 1;
       return Response.json(comment404Body, { status: 404 });
     }),

@@ -138,7 +138,7 @@ function inboxLook(rows: readonly InboxRow[]): Look | undefined {
   const { issue, priority, priority_from, resolved_priority } = row;
   const priorities = { priority, priority_from, resolved_priority };
   return {
-    fields: issue === undefined ? priorities : { ...priorities, assignee: issue.assignee },
+    fields: issue === null ? priorities : { ...priorities, assignee: issue.assignee },
     waiting: waitingOf(rows),
   };
 }
@@ -266,7 +266,7 @@ function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | unde
       : { ...row, priority, priority_from, resolved_priority };
   }
   const { assignee } = fields;
-  if (showing.field !== "assignee" || assignee === undefined || row.issue === undefined) return row;
+  if (showing.field !== "assignee" || assignee === undefined || row.issue === null) return row;
   const moved =
     row.issue.assignee === assignee ? row : { ...row, issue: { ...row.issue, assignee } };
   if (row.asked_of !== null && row.asked_of !== undefined) return moved;
@@ -293,7 +293,7 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
   const project = issueProject(issueKey);
   return client
     .getQueryData(projectDefaultAssigneesQuery().queryKey)
-    ?.find((entry) => entry.project === project)?.assignee;
+    ?.find((entry) => entry.key === project)?.default_assignee;
 }
 
 /** Which of the caches a pick shows on the query under `queryKey` is: an issue's detail, a list

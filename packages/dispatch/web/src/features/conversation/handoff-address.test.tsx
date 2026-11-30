@@ -15,6 +15,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
@@ -52,7 +53,12 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     handoff(ADDRESSED, 1, "First pass", "2026-09-10T09:00:00Z"),
   ];
   const listed: HandoffSummary[] = handoffs.map(({ body: _body, ...summary }) => summary);
-  const state = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+  const state = markOf("issue", issue.key, {
+    last_read_seq: 0,
+    pinned: false,
+    pinned_items: [],
+    seq: 0,
+  });
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({ [issue.key]: state }),
@@ -74,7 +80,9 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   });
   // The header's own reads, each answered with the API's empty shape.
   answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
+    http.get("/api/v2/projects/:project/architecture-sources", () =>
+      Response.json({ items: [], limit: 50, offset: 0, total: 0 })
+    )
   );
   // Each element the page brings into view, as the browser would scroll to it.
   const landed: Element[] = [];

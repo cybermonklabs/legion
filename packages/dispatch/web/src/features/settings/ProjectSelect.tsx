@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 
-import type { Project } from "../../api/types";
+import type { ProjectV2 } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { dangerText } from "../../theme/classes";
 import { settingsFieldLabel, settingsListText, settingsListTrigger } from "./classes";
@@ -21,7 +21,7 @@ export function ProjectSelect({
   disabled?: boolean;
   label: string;
   onChange: (project: string) => void;
-  projects: readonly Project[];
+  projects: readonly ProjectV2[];
   value: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);

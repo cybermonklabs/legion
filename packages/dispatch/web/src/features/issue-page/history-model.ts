@@ -1,16 +1,15 @@
 import type {
   Actor,
-  Artifact,
-  Ask,
-  AskWithTrees,
-  CheckBlock,
+  ArtifactV2,
+  AskV2,
+  CheckV2,
   Comment,
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
   HandoffSummary,
-  IssueSteps,
-  MessageRead,
+  MessageThreadV2,
+  MessageWithTrees,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
@@ -24,7 +23,7 @@ import {
   sessionOfAddress,
 } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import type { StepRow } from "../steps/steps-model";
+import type { StepRow, StepTask } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
@@ -112,7 +111,7 @@ export type HistoryEntry =
       readonly seq: number;
     }
   | {
-      /** One run of one step of the issue (`IssueSteps`), at the place `runsOf` gives it, with
+      /** One run of one step of the issue (`StepTask`), at the place `runsOf` gives it, with
        *  its task and its fields as the steps model reads them (`StepRow`), and the handoff its
        *  `report` names where the list of handoffs holds it and no newer run reports it too. */
       readonly kind: "run";
@@ -171,11 +170,11 @@ export interface NamedBlock {
 }
 
 export interface HistoryInput {
-  readonly artifacts: readonly Artifact[];
+  readonly artifacts: readonly ArtifactV2[];
   /** The issue's asks, which tell a reply under a question, the outline's, from one under an
    *  approval request (`agents-only.ts`): the outline's own input, the issue's open asks and the
    *  asks read (`tree-drafts.ts`). */
-  readonly asks: readonly Pick<Ask, "id" | "kind">[];
+  readonly asks: readonly Pick<AskV2, "id" | "kind">[];
   /** The blocks the issue's nodes carry, by block id (`historyBlocks`), or undefined while a read
    *  they come from has not answered. A line that names a block by a UUID names it by its node's
    *  words instead; where no node here carries that block, by the page's words for a block that
@@ -195,12 +194,13 @@ export interface HistoryInput {
    *  event the log read never holds (`HISTORY_EXCLUDED_TYPES`), is new where that turn was made at
    *  that time or later, as the Conversation tab says a post is new (`conversation-model.ts`). */
   readonly unreadFrom?: string;
-  readonly messages: readonly MessageRead[] | undefined;
+  readonly messages: readonly MessageThreadV2[] | undefined;
   /** Local YYYY-MM-DD. */
   readonly today: string;
-  /** The runs of the issue's steps (`GET /issues/{key}/steps`), or undefined while that read
-   *  holds no answer: each run is one entry, which holds the handoff it reports (`runsOf`). */
-  readonly runs: IssueSteps | undefined;
+  /** The tasks of the issue's steps with their runs (`GET /api/v2/issues/{key}/step-tasks`), or
+   *  undefined while that read holds no answer: each run is one entry, which holds the handoff
+   *  it reports (`runsOf`). */
+  readonly runs: readonly StepTask[] | undefined;
   /** Every handoff of the issue as its list answers it, with no body
    *  (`GET /issues/{key}/handoffs`), or undefined while that read holds no answer. A handoff is
    *  drawn from its entry here, never from its event: in the entry of the run that reports it,
@@ -233,9 +233,8 @@ const UUID_BLOCK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  */
 export function historyBlocks(
   issueKey: string,
-  asks: readonly (Pick<Ask, "block_id" | "id" | "question"> &
-    Partial<Pick<AskWithTrees, "question_tree">>)[],
-  checks: readonly Pick<CheckBlock, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
+  asks: readonly Pick<AskV2, "block_id" | "id" | "question" | "question_tree">[],
+  checks: readonly Pick<CheckV2, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
 ): ReadonlyMap<string, HistoryBlock> {
   const blocks = new Map<string, HistoryBlock>();
   for (const check of checks) {
@@ -608,8 +607,8 @@ function threadsOf(input: HistoryInput, ids: ReadonlySet<string>): Dated[] {
     threads.push(threadEntry(commentTurn(root), replies.map(commentTurn)));
   }
   for (const thread of input.messages ?? []) {
-    if (!ids.has(thread.message.id)) continue;
-    threads.push(threadEntry(messageTurn(thread.message), (thread.replies ?? []).map(messageTurn)));
+    if (!ids.has(thread.id)) continue;
+    threads.push(threadEntry(messageTurn(thread), (thread.replies ?? []).map(messageTurn)));
   }
   // A thread stands at its first turn's time (`threadEntry`), so one whose first turn is older
   // than every event read so far is left out whole, its replies too however recent, until the
@@ -798,7 +797,7 @@ function commentTurn(comment: Comment & Pick<CommentWithTrees, "body_tree">): Hi
   };
 }
 
-function messageTurn(message: MessageRead["message"]): HistoryTurn {
+function messageTurn(message: MessageWithTrees): HistoryTurn {
   return {
     at: message.created_at,
     author: message.author,
@@ -860,7 +859,7 @@ function ofOutlineRow(
 /** Whether `event` writes a version of a document: a version, never an upload. */
 function isDocumentVersion(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, ArtifactV2>
 ): boolean {
   if (event.type === "artifact.human_edited") return true;
   return (
@@ -871,7 +870,7 @@ function isDocumentVersion(
 /** The file `event` uploaded, where it uploaded one that is no document. */
 function uploadOf(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, ArtifactV2>
 ): UploadedFile | undefined {
   if (event.type === "artifact.created") {
     const artifact = event.payload.artifact;

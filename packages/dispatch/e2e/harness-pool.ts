@@ -27,6 +27,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stackLogDir, stackLogDirVariable } from "./harness-logs";
 import {
   pgBinVariable,
   pgImageVariable,
@@ -41,7 +42,8 @@ import { armsStopListener } from "./signal-ignores";
 const named = "e2e/harness-pool.ts";
 
 /** One started stack as its callers read it: the index a worker selects it by, and every variable
- *  it carries - its ports, its `DATABASE_URL`, its file-store bucket. */
+ *  it carries - its ports, its `DATABASE_URL`, its file-store bucket, its log directory
+ *  (`stackLogDirVariable`) and how many stacks share the machine. */
 export interface Stack {
   readonly index: number;
   readonly env: Readonly<Record<string, string>>;
@@ -60,9 +62,11 @@ export interface StackPoolOptions {
 interface Running extends Stack {
   readonly database: StackDatabase | undefined;
   readonly harness: Harness;
-  /** Where its processes write their output, unset for a run of one stack, which writes to this
-   *  process's stderr as it always has. */
-  readonly logDir: string | undefined;
+  /** Where its processes write their output (`e2e/harness-logs.ts`), which is where a row reads
+   *  its own server's access log. A run of one stack copies the same output to this process's
+   *  stderr, where its reader - a person's terminal, a CI job's log - looks for it; a run of more
+   *  leaves stderr to the stack lines below rather than mixing every stack's servers there. */
+  readonly logDir: string;
 }
 
 const stacks: Running[] = [];
@@ -148,14 +152,14 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // server that is still up. The wait is bounded, so a start that never settles still ends.
   if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
   // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
-  // the run ended: the log directories of a run of more than one stack (a run of one stack, such
-  // as e2e/harness-up.ts's, has none, and `clearRunDir` removes its directory either way). No
-  // container's log is printed for them: a SIGTERM is how e2e/visual-run.sh ends harness-up after
-  // every run, passed or failed, and printing there would put a whole Postgres log in every visual
-  // job's output. A signal that lands while stacks are still starting ends that start: the log of
-  // each stack's container that had come up is printed as the start stops it, and a container
-  // still waiting to answer is removed unread; a start that has not settled within
-  // `terminateGraceMs` is left, and the stacks that are up are stopped here, printing nothing.
+  // the run ended: each stack's log directory, a run of one stack's included, such as
+  // e2e/harness-up.ts's (`clearRunDir`). No container's log is printed for them: a SIGTERM is how
+  // e2e/visual-run.sh ends harness-up after every run, passed or failed, and printing there would
+  // put a whole Postgres log in every visual job's output. A signal that lands while stacks are
+  // still starting ends that start: the log of each stack's container that had come up is printed
+  // as the start stops it, and a container still waiting to answer is removed unread; a start that
+  // has not settled within `terminateGraceMs` is left, and the stacks that are up are stopped here,
+  // printing nothing.
   await stopStacks(true, false);
   process.kill(process.pid, signal);
 }
@@ -236,7 +240,7 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep = keepLogs && stacks.length > 0;
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
@@ -296,7 +300,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       );
     }
     const startStack = async (index: number): Promise<void> => {
-      const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
+      const logDir = stackLogDir(runDir, index);
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them — the
@@ -312,8 +316,19 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         if (url !== "") own.DATABASE_URL = url;
         const bucket = await stackBucket(index, count, env);
         if (bucket !== undefined) own.DISPATCH_E2E_FILE_STORE_BUCKET = bucket;
-        const harness = await startHarness({ env: own, logDir, signal: stopping.signal });
-        stacks.push({ database, env: { ...own, ...harness.env }, harness, index, logDir });
+        const harness = await startHarness({
+          env: own,
+          logDir,
+          signal: stopping.signal,
+          stderrToo: count === 1,
+        });
+        stacks.push({
+          database,
+          env: { ...own, ...harness.env, [stackLogDirVariable]: logDir },
+          harness,
+          index,
+          logDir,
+        });
       } catch (error) {
         await database?.stop(true);
         throw error;
@@ -335,8 +350,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         .join(" ");
       const postgresSocket =
         stack.database === undefined ? "" : `POSTGRES_SOCKET=${stack.database.socketDirectory} `;
-      const output = stack.logDir ?? "its output is on this process's stderr";
-      console.error(`${named}: stack ${stack.index}: ${postgresSocket}${ports} (${output})`);
+      console.error(`${named}: stack ${stack.index}: ${postgresSocket}${ports} (${stack.logDir})`);
     }
     // The two numbers a reader of a CI log reads this line for. One stack per worker is the
     // invariant: a start that could not give a worker its own stack throws above rather than

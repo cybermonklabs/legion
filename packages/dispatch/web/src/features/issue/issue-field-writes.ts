@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
-import { mergeIssue } from "../../api/issue-cache";
+import { type IssuePatchAnswer, mergeIssue } from "../../api/issue-cache";
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
@@ -89,7 +89,7 @@ export function pickLabel(pick: IssueFieldPick): string {
 }
 
 /** The request one pick makes: the issue's PATCH of that field alone. */
-export function pickRequest(pick: IssueFieldPick): WriteRequest<Issue> {
+export function pickRequest(pick: IssueFieldPick): WriteRequest<IssuePatchAnswer> {
   switch (pick.field) {
     case "assignee":
       return issuePatchRequest(pick.issueKey, { assignee: pick.value });

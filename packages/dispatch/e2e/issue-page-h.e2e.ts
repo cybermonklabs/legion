@@ -1317,14 +1317,14 @@ test("each control in Details saves and reads back", async ({ browser }) => {
         name: "Messages default to role:implementer",
       })
     ).toBeVisible();
-    expect((await getIssue(two)).route_status, "a live session holds role:implementer").toBe(
+    expect((await getIssue(two)).reach.route_status, "a live session holds role:implementer").toBe(
       "no_holder"
     );
     await expect(page.getByTestId("issue-details-route-unreachable")).toHaveCount(1);
     // And a route that reaches someone draws no such marker: a live session takes the role.
     await setLiveSessions([{ roles: ["implementer"], session_id: PLANNER, title: PLANNER_TITLE }]);
     await expect
-      .poll(async () => (await getIssue(two)).route_status, {
+      .poll(async () => (await getIssue(two)).reach.route_status, {
         message: "role:implementer does not reach the live session that holds it",
       })
       .toBe("live");

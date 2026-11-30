@@ -3,7 +3,7 @@ import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { Artifact, Decision, DisplayTree, IssueAskRow } from "../../api/types";
+import type { ArtifactV2, AskV2, Decision, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -254,7 +254,7 @@ function TabDecision({
   issueKey: string;
   /** The decision as the card draws it (`fromDecision`). */
   shown: CardDecision;
-  spec: Artifact | undefined;
+  spec: ArtifactV2 | undefined;
   /** Whether the card takes the decision's Keep and Change: in its section, on an open issue. */
   writes: boolean;
 }): ReactNode {
@@ -305,9 +305,9 @@ function OpenQuestion({
   issueKey,
   spec,
 }: {
-  ask: IssueAskRow;
+  ask: AskV2;
   issueKey: string;
-  spec: Artifact | undefined;
+  spec: ArtifactV2 | undefined;
 }): ReactNode {
   const path =
     ask.block_id === undefined || ask.block_id === null
@@ -333,7 +333,7 @@ function OpenQuestion({
 
 /** The issue's Decisions tab: its open questions, the agent's decisions waiting for a person's
  *  review (with Keep and Change), the person's own decisions, and the replaced ones, read from
- *  `GET /api/v1/issues/{key}/decisions`. Each decision links the spec blocks it shaped.
+ *  `GET /api/v2/issues/{key}/decisions`. Each decision links the spec blocks it shaped.
  *  `decisionsDocument` is the issue's `decisions.md`, the document the page draws on this tab
  *  (`issueDocuments`). */
 export function DecisionsPanel({
@@ -342,8 +342,8 @@ export function DecisionsPanel({
   isClosed,
   issueKey,
 }: {
-  artifacts: readonly Artifact[];
-  decisionsDocument: Artifact | undefined;
+  artifacts: readonly ArtifactV2[];
+  decisionsDocument: ArtifactV2 | undefined;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
@@ -354,7 +354,7 @@ export function DecisionsPanel({
   // The words of every statement the decisions shaped, from one read of their names. A failed
   // read is shown by `StatementNamesError`, and each statement is still drawn as a link.
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(
-    view.data?.decisions
+    view.data?.items
   );
   // Each decision beside the shape the card draws it by, made once per answer of the decisions
   // read and of the statements' names, so a card's text is a new object only when the decisions
@@ -362,11 +362,11 @@ export function DecisionsPanel({
   // below are this one reading filtered, never three readings of it.
   const rows = useMemo(
     () =>
-      (view.data?.decisions ?? []).map((decision) => ({
+      (view.data?.items ?? []).map((decision) => ({
         decision,
         shown: withStatementTexts(fromDecision(decision), statementExcerpt),
       })),
-    [statementExcerpt, view.data?.decisions]
+    [statementExcerpt, view.data?.items]
   );
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;

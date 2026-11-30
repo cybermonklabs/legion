@@ -47,7 +47,7 @@ test("database reset clears fake Envoy subscribers before the next issue", async
   try {
     const page = await context.newPage();
     const subscribers = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/subscribers`
+      (response) => new URL(response.url()).pathname === `/api/v2/issues/${issue.key}/subscribers`
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
@@ -72,7 +72,7 @@ test("issue header closes an issue and reopens it into Backlog @pr", async ({ br
     const closing = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await close.click();
     expect((await closing).status()).toBe(200);
@@ -100,7 +100,7 @@ test("issue header closes an issue and reopens it into Backlog @pr", async ({ br
     const reopening = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await reopen.click();
     expect((await reopening).status()).toBe(200);
@@ -203,7 +203,7 @@ test("issue header copies its key and persists its title, status, and route", as
   const copied = await recordClipboard(page);
   const issueWrites: string[] = [];
   page.on("request", (request) => {
-    if (request.method() === "PATCH" && request.url().includes("/api/v1/issues/")) {
+    if (request.method() === "PATCH" && request.url().includes("/api/v2/issues/")) {
       issueWrites.push(`${new Date().toISOString()} PATCH ${request.url()} ${request.postData()}`);
     }
   });
@@ -565,40 +565,43 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   await createMessage(issue.key, { body: "Pinned before navigation" });
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
+  // The reader's issue marks, as the pin reads them before it writes (`getMyState`).
+  const issueMarksRead = (url: URL) =>
+    url.pathname === "/api/v2/me/marks" && url.searchParams.get("kind") === "issue";
   try {
     const initialState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
+      (response) => issueMarksRead(new URL(response.url())) && response.ok()
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     await initialState;
     const getIntercepted = Promise.withResolvers<void>();
     const releaseGet = Promise.withResolvers<void>();
     const queueState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
+      (response) => issueMarksRead(new URL(response.url())) && response.ok()
     );
-    const putIntercepted = Promise.withResolvers<void>();
-    const releasePut = Promise.withResolvers<void>();
-    let firstPut = true;
-    await page.route("**/api/v1/me/state", async (route) => {
+    const patchIntercepted = Promise.withResolvers<void>();
+    const releasePatch = Promise.withResolvers<void>();
+    let firstPatch = true;
+    await page.route(issueMarksRead, async (route) => {
       getIntercepted.resolve();
       await releaseGet.promise;
       await route.continue();
     });
-    await page.route("**/api/v1/me/issues/*/state", async (route) => {
+    await page.route("**/api/v2/me/marks/issue/*", async (route) => {
       const body = route.request().postDataJSON();
       if (
-        route.request().method() !== "PUT" ||
-        !firstPut ||
+        route.request().method() !== "PATCH" ||
+        !firstPatch ||
         body === null ||
         typeof body !== "object" ||
-        !("dismissed" in body)
+        !("pinned_items" in body)
       ) {
         await route.continue();
         return;
       }
-      firstPut = false;
-      putIntercepted.resolve();
-      await releasePut.promise;
+      firstPatch = false;
+      patchIntercepted.resolve();
+      await releasePatch.promise;
       await route.continue();
     });
     await page
@@ -610,17 +613,17 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
     await getIntercepted.promise;
     releaseGet.resolve();
     await queueState;
-    await putIntercepted.promise;
+    await patchIntercepted.promise;
     const navigated = page.waitForEvent(
       "framenavigated",
       (frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === "/"
     );
     const navigation = page.goto("/");
     await navigated;
-    releasePut.resolve();
+    releasePatch.resolve();
     await navigation;
-    await page.unroute("**/api/v1/me/state");
-    await page.unroute("**/api/v1/me/issues/*/state");
+    await page.unroute(issueMarksRead);
+    await page.unroute("**/api/v2/me/marks/issue/*");
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Pinned" }).click();
     await expect(page.getByText("Pinned before navigation", { exact: true })).toBeVisible();
@@ -1006,7 +1009,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await control.selectOption("alice");
     expect((await patch).postDataJSON()).toEqual({ assignee: "alice" });
@@ -1104,7 +1107,7 @@ test("issue header suggests its project's default repository, and a child resolv
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v1/issues/${parent.key}`
+        new URL(request.url()).pathname === `/api/v2/issues/${parent.key}`
     );
     await control.fill("acme/gadgets");
     await control.press("Enter");
@@ -1149,7 +1152,7 @@ test("issue header suggests its project's default repository, and a child resolv
     expect(bare.resolved_repo).toBeNull();
     const projectsRead = page.waitForResponse(
       (response) =>
-        new URL(response.url()).pathname === "/api/v1/projects" &&
+        new URL(response.url()).pathname === "/api/v2/projects" &&
         new URL(page.url()).pathname === `/issues/${bare.key}`
     );
     await page.goto(`/issues/${bare.key}`);
@@ -1238,7 +1241,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     const written = page.waitForResponse(
       (response) =>
         response.request().method() === "PATCH" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
+        new URL(response.url()).pathname === `/api/v2/issues/${issue.key}`
     );
     await control.fill("other/elsewhere");
     await control.press("Enter");

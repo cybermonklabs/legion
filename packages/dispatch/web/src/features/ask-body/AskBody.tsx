@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts";
 import { type ReactNode, useCallback, useEffect, useRef } from "react";
 
 import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { AskV2 } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -105,7 +105,7 @@ const ON_PAGE = {
  *  caller's `owner`, else the document the ask is anchored to. */
 function askDocumentProject(
   ask: OwnedAsk,
-  displayedAsk: Ask,
+  displayedAsk: AskV2,
   owner: { project: string; slug: string } | undefined
 ): string | undefined {
   return (ask.document ?? owner ?? displayedAsk.anchor_artifact)?.project;
@@ -117,7 +117,7 @@ function askDocumentProject(
  *  cannot name it. */
 export function askUploadOwner(
   ask: OwnedAsk,
-  displayedAsk: Ask,
+  displayedAsk: AskV2,
   owner: { project: string; slug: string } | undefined
 ): ArtifactOwner | undefined {
   const documentProject = askDocumentProject(ask, displayedAsk, owner);
@@ -140,7 +140,7 @@ export interface AskBodyProps {
   /** A session asker's name as a control of the caller's: the card's toggle of its copy
    *  handles. Without it the name is the agent alone. */
   askerControl?: (name: ReactNode) => ReactNode;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
+  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<AskV2>;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -363,7 +363,7 @@ export function AskBody({
     urgencyWord && (urgency === "blocking" || urgency === "high")
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
-  const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
+  const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.thread.replies ?? []).at(-1));
 
   // Inside `NoTooltips` the actions are the page's (`ON_PAGE`): filled with the ink, or its
   // header control's rule and muted words.

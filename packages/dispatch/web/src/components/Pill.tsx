@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import type { ArtifactApproval } from "../api/types";
+import type { ArtifactApprovalWithTrees } from "../api/types";
 import {
   approvalPill,
   pageFailedText,
@@ -205,7 +205,7 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * `default` is every other host's. `onPage` is a host's inside `NoTooltips`, which draws the
  * outline in that page's colours (`pageApprovalPill`). */
 export function approvalPillClassName(
-  state: ArtifactApproval["state"],
+  state: ArtifactApprovalWithTrees["state"],
   size: "compact" | "default" = "default",
   onPage = false
 ): string {

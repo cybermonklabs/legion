@@ -18,7 +18,7 @@ import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
-import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type { Actor, DispatchEvent, MyReplyRow, MyThreadsV2 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -66,8 +66,10 @@ const MESSAGES = messagesInBody as unknown as MessageThreadPage;
 const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
 /** The server's answer for a route that holds no thread. */
 const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
-const EVENTS = eventsBody as unknown as DispatchEvent[];
-const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
+/** The issue's events as `GET /api/v2/issues/{key}/events` answers them, a page, newest first. */
+const EVENTS_PAGE = eventsBody as unknown as { readonly items: DispatchEvent[] };
+const EVENTS = EVENTS_PAGE.items;
+const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
 
 /** The comment thread of All's first comment page whose root's id begins with `prefix`, as the
  *  fixtures' README and `thread-merge.test.ts` name them. */
@@ -217,7 +219,7 @@ function commentsFirst(thread: CommentThreadRow): CommentThreadPage {
  *  last write there, in the shape of the server's row of the reader's post
  *  (`replies-unread.json`). */
 function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
-  const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === POST.comment.id);
+  const shape = (REPLIES.items ?? []).find((row) => row.thread_id === POST.comment.id);
   if (shape === undefined) throw new Error("The reader's unread threads hold no row of the post.");
   return {
     ...shape,
@@ -237,7 +239,7 @@ function unreadRow(thread: CommentThreadRow, reply: Comment): MyReplyRow {
   };
 }
 
-/** A comment thread's own read (`GET /api/v1/comments/{id}`), as the server answers it, and what
+/** A comment thread's own read (`GET /api/v2/comments/{id}`), as the server answers it, and what
  *  its answer waits for, where a case holds it. */
 interface ThreadRead {
   readonly body: unknown;
@@ -258,7 +260,7 @@ interface Server {
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
   events: readonly DispatchEvent[];
-  replies: MyRepliesResponse;
+  replies: MyThreadsV2;
   /** Each comment thread's own read by its head's id, which Waiting on me sends for a row whose
    *  thread no page holds. */
   threads: Map<string, ThreadRead>;
@@ -301,12 +303,14 @@ function answerServer(start: Partial<Server>): Server {
       return Response.json(server.messages);
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
-    http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
+    http.get("/api/v2/issues/:key/events", () =>
+      Response.json({ ...EVENTS_PAGE, items: server.events })
+    ),
     // The read mark's read, with `limit`, stays Threads' own.
-    http.get("/api/v1/me/replies", ({ request }) =>
+    http.get("/api/v2/me/threads", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
     ),
-    http.get("/api/v1/comments/:id", async ({ params }) => {
+    http.get("/api/v2/comments/:id", async ({ params }) => {
       const id = String(params.id);
       const answer = server.threads.get(id);
       if (answer === undefined) return undefined;
@@ -419,7 +423,7 @@ describe("live updates (R14)", () => {
       drawn.server.comments = commentsWith(TEXT, own);
       drawn.server.replies = {
         ...REPLIES,
-        rows: (REPLIES.rows ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
+        items: (REPLIES.items ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
       };
       return own as never;
     });
@@ -600,8 +604,8 @@ describe("live updates (R14)", () => {
     // message route fails with its 404's body under the status 503 each time it is read.
     let messageReads = 0;
     answerRequests(
-      http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-      http.get("/api/v1/comments/:id", ({ params }) =>
+      http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+      http.get("/api/v2/comments/:id", ({ params }) =>
         params.id === AGENTS ? Response.json(comment404Body, { status: 404 }) : undefined
       ),
       http.get("/api/v1/messages/:id", () => {
@@ -739,13 +743,13 @@ describe("live updates (R14)", () => {
       drawn.server.commentsHeld = commentsRead.promise;
       drawn.server.comments = commentsFirst(joined);
       drawn.server.threads.set(OLDEST.comment.id, {
-        body: { comment: joined.comment, replies: joined.replies },
+        body: { ...joined.comment, replies: joined.replies },
         held: threadRead.promise,
       });
       drawn.server.replies = {
         ...REPLIES,
-        rows: [unreadRow(OLDEST, reply), ...(REPLIES.rows ?? [])],
-        total: REPLIES.total + 1,
+        items: [unreadRow(OLDEST, reply), ...(REPLIES.items ?? [])],
+        total: (REPLIES.total ?? 0) + 1,
       };
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
@@ -829,7 +833,7 @@ describe("Waiting on me's order (R6)", () => {
     const remark = commentThread("73914aae");
     const open = (ASKS.threads ?? []).find((row) => row.id.startsWith("4b7efdcf"));
     const [readerReply, plannerReply] = open?.thread?.replies ?? [];
-    const shape = (REPLIES.rows ?? []).find((row) => row.thread_id === remark.comment.id);
+    const shape = (REPLIES.items ?? []).find((row) => row.thread_id === remark.comment.id);
     if (
       open === undefined ||
       readerReply === undefined ||
@@ -864,12 +868,12 @@ describe("Waiting on me's order (R6)", () => {
       unread_count: 1,
     };
     // `me/replies` lists the newest reply first (`myRepliesPageCut`).
-    const unread = [...(REPLIES.rows ?? []), askRow].sort((one, two) =>
+    const unread = [...(REPLIES.items ?? []), askRow].sort((one, two) =>
       compareTimestamps(two.reply.created_at, one.reply.created_at)
     );
     const drawn = drawAt(threadsAt(), undefined, {
       asks: { ...ASKS, threads: [resolved, ...(ASKS.threads ?? []).filter((ask) => ask !== open)] },
-      replies: { ...REPLIES, rows: unread, total: REPLIES.total + 1 },
+      replies: { ...REPLIES, items: unread, total: (REPLIES.total ?? 0) + 1 },
     });
     const user = userEvent.setup();
     try {

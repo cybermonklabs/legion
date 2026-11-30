@@ -2,12 +2,12 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import type {
-  Artifact,
+  ArtifactV2,
   CreateCommentInput,
   Decision,
   DecisionKeep,
   DisplayTree,
-  IssueDecisions,
+  IssueDecisionsV2,
 } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { parseNodeReference } from "../refs/routes";
@@ -35,14 +35,14 @@ import { storedReading } from "./stored-reading";
  */
 
 /**
- * The id of the document the decisions read names (`IssueDecisions.document`), among the
+ * The id of the document the decisions read names (`IssueDecisionsV2.document`), among the
  * issue's documents: the read names it by its `dispatch://` address, and a Change's anchor names
  * the document it is anchored in by its id (`Anchor.artifact_id`). Undefined for an issue with
  * no decisions document, and while the issue read carries none of that address.
  */
 export function decisionsDocumentId(
-  artifacts: readonly Pick<Artifact, "id" | "slug">[] | null | undefined,
-  decisions: Pick<IssueDecisions, "document"> | undefined
+  artifacts: readonly Pick<ArtifactV2, "id" | "slug">[] | null | undefined,
+  decisions: Pick<IssueDecisionsV2, "document"> | undefined
 ): string | undefined {
   const route = decisions?.document == null ? undefined : parseNodeReference(decisions.document);
   if (route?.kind !== "artifact") return undefined;
@@ -190,8 +190,8 @@ export function readChangeAnchor(
       (tree) =>
         changeAnchor(
           decision,
-          queryClient.getQueryData<IssueDecisions>(issueDecisionsQuery(issueKey, true).queryKey)
-            ?.decisions,
+          queryClient.getQueryData<IssueDecisionsV2>(issueDecisionsQuery(issueKey, true).queryKey)
+            ?.items,
           tree
         ) ?? { quote }
     );
@@ -221,15 +221,15 @@ export function changeCommentInput(
  *  and does not move when a block leaves it, so a row whose text changed since can carry the
  *  version the Keep was taken at. */
 export function keptDecisions(
-  view: IssueDecisions | undefined,
+  view: IssueDecisionsV2 | undefined,
   kept: DecisionKeep,
   textSha: string
-): IssueDecisions | undefined {
+): IssueDecisionsV2 | undefined {
   return view === undefined
     ? view
     : {
         ...view,
-        decisions: (view.decisions ?? []).map((row) =>
+        items: (view.items ?? []).map((row) =>
           row.block_id === kept.block_id && row.text_sha256 === textSha
             ? { ...row, kept, waiting_review: false }
             : row

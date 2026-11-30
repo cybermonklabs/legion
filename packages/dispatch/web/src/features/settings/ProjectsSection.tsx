@@ -3,7 +3,7 @@ import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
+import { api, apiErrorMessage, type WriteBounds, type WriteMethod } from "../../api/client";
 import {
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -11,12 +11,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type {
-  CreateProjectInput,
-  Project,
-  ProjectDefaultAssignee,
-  ProjectDefaultRepository,
-} from "../../api/types";
+import type { CreateProjectInput, ProjectV2 } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -66,7 +61,7 @@ import {
  *  - The default repository: the `owner/name` an issue of the project resolves to when neither
  *    the issue nor an issue above it names a repository. A project has one or none, and a person
  *    sets or clears it in the project's row. The project list (`projectsQuery`) holds it, as
- *    `default_repo`, which a project with none does not carry.
+ *    `default_repository`, which a project with none does not carry.
  *
  *  Its create form's groups, in this order: Key, Name, Default assignee and New project, four
  *  columns from `sm` and one below it; each field shrinks with its column, and a value longer than
@@ -106,7 +101,9 @@ export function ProjectsSection(): ReactNode {
   // it, so opening Settings makes no request for it.
   const [wantUsers, setWantUsers] = useState(false);
   const users = useQuery({ ...usersQuery(), enabled: wantUsers });
-  const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
+  const defaultAssignees = new Map(
+    (defaults.data ?? []).map((row) => [row.key, row.default_assignee])
+  );
   const logins = (users.data ?? []).map((user) => user.login);
   // The server takes the person creating the project when the call names nobody, so that is what
   // the form starts on; the reader may pick anyone else who has signed in.
@@ -187,8 +184,8 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultRepositoryCell
                         project={candidate.key}
-                        // A project with no default repository carries no `default_repo`.
-                        stored={candidate.default_repo ?? null}
+                        // A project with no default repository carries no `default_repository`.
+                        stored={candidate.default_repository ?? null}
                       />
                     </TableCell>
                     <TableCell tone="muted">
@@ -408,6 +405,7 @@ interface ProjectSettingWrite<TValue> {
  *  value, and that read is refetched after each save that reached the server settles. */
 function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   label,
+  method,
   project,
   queryKey,
   save,
@@ -417,6 +415,10 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
 }: {
   /** What the shell's pending-writes indicator names a pick. */
   label: (value: TValue) => string;
+  /** The method of the request `save` makes, which the sentence of a stopped save names: the row
+   *  reads its refusal from the mutation cache, not from a `KeyedWriteResult`, so no write is in
+   *  hand there to read it from. */
+  method: WriteMethod;
   project: string;
   queryKey: QueryKey;
   save: (value: TValue, bounds: WriteBounds) => Promise<TAnswer>;
@@ -427,10 +429,6 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   /** The setting in the row's refusal, such as `the default assignee`. */
   what: string;
 }): ProjectSettingWrite<TValue> {
-  // Every project setting is saved with a `PUT`. The row reads its refusal from the mutation
-  // cache, not from a `KeyedWriteResult`, so no write is in hand there to read the method from:
-  // the sentence of a stopped save names this one.
-  const method = "PUT";
   const queryClient = useQueryClient();
   const mutationKey = [`project-${setting}`, project];
   const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
@@ -528,8 +526,8 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
         return;
       }
       // The Retry of the press the refusal is about, which is the very press the cache holds: one
-      // this row made and the reader stopped is made again as that press (`again`). A project
-      // setting is a `PUT`, which sends no key, so that is the same change sent again. A refusal
+      // this row made and the reader stopped is made again as that press (`again`), asked again
+      // under the key it went under, so that is the same change sent again. A refusal
       // Dispatch decided, or a press of a row mounted before this one, is retried as a new pick.
       if (!mutation.again(press)) {
         mutation.mutate({ value: press.variables.value });
@@ -543,17 +541,18 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
 /** One project's default-assignee saves. A pick always names a person: no write clears a
  *  default. Each answer lands in the defaults read. */
 function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
-  return useProjectSettingWrite<ProjectDefaultAssignee, string, ProjectDefaultAssignee[]>({
-    label: (assignee) => `${project}'s default assignee ${assignee}`,
+  return useProjectSettingWrite({
+    label: (assignee: string) => `${project}'s default assignee ${assignee}`,
+    method: "PATCH",
     project,
     queryKey: projectDefaultAssigneesQuery().queryKey,
-    save: (assignee, bounds) => api.putProjectDefaultAssignee(project, { assignee }, bounds),
+    save: (assignee, bounds) => api.putProjectDefaultAssignee(project, assignee, bounds),
     setting: "default-assignee",
-    store: (rows, saved) => {
+    store: (rows: ProjectV2[] | undefined, saved) => {
       if (rows === undefined) {
         return rows;
       }
-      const others = rows.filter((row) => row.project !== saved.project);
+      const others = rows.filter((row) => row.key !== saved.key);
       return [...others, saved];
     },
     what: "the default assignee",
@@ -745,26 +744,28 @@ function DefaultRepositoryCell({
 }
 
 /** One project's default-repository saves. A pick is an `owner/name`, or `null` to clear the
- *  default. Each answer lands in the project list, which holds the default as `default_repo`. */
+ *  default. Each answer lands in the project list, which holds the default as
+ *  `default_repository`. */
 function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string | null> {
-  return useProjectSettingWrite<ProjectDefaultRepository, string | null, Project[]>({
-    label: (repo) =>
+  return useProjectSettingWrite({
+    label: (repo: string | null) =>
       repo === null
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
+    method: "PUT",
     project,
     queryKey: projectsQuery().queryKey,
     save: (repo, bounds) => api.putProjectDefaultRepository(project, { repo }, bounds),
     setting: "default-repository",
-    store: (rows, saved) =>
+    store: (rows: ProjectV2[] | undefined, saved) =>
       rows?.map((row) => (row.key === saved.project ? withDefaultRepo(row, saved.repo) : row)),
     what: "the default repository",
   });
 }
 
 /** `project` with `repo` as its default repository. A project with none carries no
- *  `default_repo`, as the project list answers it. */
-function withDefaultRepo(project: Project, repo: string | null): Project {
-  const { default_repo: _previous, ...rest } = project;
-  return repo === null ? rest : { ...rest, default_repo: repo };
+ *  `default_repository`, as the project list answers it. */
+function withDefaultRepo(project: ProjectV2, repo: string | null): ProjectV2 {
+  const { default_repository: _previous, ...rest } = project;
+  return repo === null ? rest : { ...rest, default_repository: repo };
 }

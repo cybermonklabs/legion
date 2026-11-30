@@ -10,14 +10,9 @@ import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
-import type {
-  AskRead,
-  CommentRead,
-  IssueAskRow,
-  IssueReferenceSummary,
-  ReferenceQuestions,
-} from "../../api/types";
+import type { AskV2, CommentReadV2, IssueReadV2 } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { askWithThread, documentRow, issueSummary, questionsRead } from "./reference-fixture";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -66,27 +61,26 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
 });
 
 /** CORE-1's summary read, with its spec `design`. */
-const coreSummary: IssueReferenceSummary = {
-  documents: [
-    {
+const coreSummary: IssueReadV2 = issueSummary({
+  artifacts: [
+    documentRow({
       id: "artifact-1",
-      kind: "doc",
+      issue_key: "CORE-1",
       latest_version: 3,
       name: "design.md",
       primary: true,
       slug: "design",
-    },
+    }),
   ],
   key: "CORE-1",
-  project: "CORE",
   status: "testing",
   title: "Design decision",
-};
+});
 
 test("Unfurl shows an issue's title and status from its summary, without the full issue read", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     ...coreSummary,
-    documents: [],
+    artifacts: [],
   });
   const getIssue = spyOn(api, "getIssue");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -113,8 +107,8 @@ test("Unfurl reads the immutable document version named by a reference", async (
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const getIssue = spyOn(api, "getIssue");
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    ...documentRow({ id: "artifact-1", latest_version: null, name: "design.md", slug: "design" }),
     markdown: "Live document",
-    version: null,
     unsettled: true,
     token: "sha256:live-document",
   });
@@ -152,15 +146,15 @@ test("Unfurl reads the immutable document version named by a reference", async (
 });
 
 test("Unfurl unfurls a dispatch project document reference with its name and document link", async () => {
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 3,
-    name: "Design notes",
-    project: "CORE",
-    slug: "design-notes",
-  });
-  const getProjectArtifact = spyOn(api, "getProjectArtifact");
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow({
+      id: "artifact-1",
+      latest_version: 3,
+      name: "Design notes",
+      project: "CORE",
+      slug: "design-notes",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [],
     created_at: "2026-09-10T00:00:00Z",
@@ -183,8 +177,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     );
 
     await screen.findByText("Project version three");
-    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "design-notes");
-    expect(getProjectArtifact).not.toHaveBeenCalled();
+    expect(getProjectArtifact).toHaveBeenCalledWith("CORE", "design-notes");
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: /Design notes/ }).getAttribute("href")).toBe(
@@ -196,47 +189,20 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
     getIssue.mockRestore();
     getArtifactVersion.mockRestore();
     getProjectArtifact.mockRestore();
-    getProjectDocumentSummary.mockRestore();
   }
 });
 
 test("Unfurl unfurls a dispatch ask reference with the question, reading no issue", async () => {
   await warmMarkdownRenderer();
-  const askRead: AskRead = {
-    ask: {
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      block_id: null,
-      id: "ask-1",
-      issue_key: "CORE-1",
-      kind: "question",
-      author: { id: "alice", kind: "user" },
-      question: "Should we ship this on Friday or wait for the review to land first?",
-      question_tree: displayTree(
-        "Should we ship this on Friday or wait for the review to land first?"
-      ),
-      options: [],
-      multiple: false,
-      urgency: "med",
-      anchor: null,
-      state: "open",
-      answer: null,
-      opened_event_id: 1,
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-    },
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  };
+  const askRead = askWithThread({
+    author: { id: "alice", kind: "user" },
+    created_at: "2026-09-09T00:00:00Z",
+    id: "ask-1",
+    question: "Should we ship this on Friday or wait for the review to land first?",
+    question_tree: displayTree(
+      "Should we ship this on Friday or wait for the review to land first?"
+    ),
+  });
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
@@ -265,25 +231,23 @@ test("Unfurl unfurls a dispatch ask reference with the question, reading no issu
 
 test("Unfurl unfurls a dispatch comment reference with its own words, reading no issue", async () => {
   await warmMarkdownRenderer();
-  const commentRead: CommentRead = {
-    comment: {
-      id: "comment-1",
-      issue_key: "CORE-1",
-      author: { id: "alice", kind: "user" },
-      body: "**Looks** good overall.\nOne nit below.",
-      body_tree: displayTree("**Looks** good overall.\nOne nit below."),
-      anchor: null,
-      reply_to: null,
-      ask_id: null,
-      turn: null,
-      resolved: false,
-      resolved_by: null,
-      resolved_at: null,
-      edited_at: null,
-      suggestion: null,
-      created_at: "2026-09-09T00:00:00Z",
-      ...commentDeliveryFields(),
-    },
+  const commentRead: CommentReadV2 = {
+    id: "comment-1",
+    issue_key: "CORE-1",
+    author: { id: "alice", kind: "user" },
+    body: "**Looks** good overall.\nOne nit below.",
+    body_tree: displayTree("**Looks** good overall.\nOne nit below."),
+    anchor: null,
+    reply_to: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    suggestion: null,
+    created_at: "2026-09-09T00:00:00Z",
+    ...commentDeliveryFields(),
     replies: [],
   };
   const getIssue = spyOn(api, "getIssue");
@@ -320,7 +284,7 @@ test("Unfurl unfurls a dispatch comment reference with its own words, reading no
 test("a comment card's title reads each dispatch:// reference in it as its short form, bare or as its own link's words", async () => {
   await warmMarkdownRenderer();
   const body = "Blocked on dispatch://CORE-2/ask/a1 and [dispatch://CORE-3](dispatch://CORE-3).";
-  const comment: CommentRead["comment"] = {
+  const comment: CommentReadV2 = {
     id: "comment-1",
     issue_key: "CORE-1",
     author: { id: "alice", kind: "user" },
@@ -336,6 +300,7 @@ test("a comment card's title reads each dispatch:// reference in it as its short
     suggestion: null,
     created_at: "2026-09-09T00:00:00Z",
     ...commentDeliveryFields(),
+    replies: [],
   };
   const getComment = spyOn(api, "getComment");
   try {
@@ -343,7 +308,7 @@ test("a comment card's title reads each dispatch:// reference in it as its short
       { answer: "the server's tree", read: { ...comment, body_tree: displayTree(body) } },
       { answer: "the body alone", read: comment },
     ]) {
-      getComment.mockResolvedValue({ comment: read, replies: [] });
+      getComment.mockResolvedValue(read);
       const view = renderUnfurl("dispatch://CORE-1/comment/comment-1");
       try {
         const card = await within(view.container).findByRole("link");
@@ -363,15 +328,8 @@ test("a comment card's title reads each dispatch:// reference in it as its short
   }
 });
 
-/** The question map the route answers for the body's source: `#q1` is the question block of
- *  CORE-1's spec, settled into `ask-1`. */
-const specQuestions: ReferenceQuestions = {
-  document: "artifact-1",
-  questions: [{ ask: "ask-1", block_id: "q1", reference: "dispatch://CORE-1/ask/ask-1" }],
-};
-
 /** The ask `#q1` names, as its own read carries it. */
-const blockAsk: IssueAskRow = {
+const blockAsk: AskV2 = {
   anchor: null,
   answer: null,
   artifact_id: null,
@@ -382,32 +340,30 @@ const blockAsk: IssueAskRow = {
   block_artifact: { id: "artifact-1", primary: true, slug: "design" },
   block_id: "q1",
   created_at: "2026-09-09T00:00:00Z",
+  document: null,
   edited_at: null,
   id: "ask-1",
+  issue: null,
   issue_key: "CORE-1",
   kind: "question",
   last_reply: null,
   multiple: false,
   opened_event_id: 1,
   options: [],
+  priority: null,
   question: "Which region do we deploy to?",
+  question_block_id: "q1",
+  ref: "dispatch://CORE-1/ask/ask-1",
   state: "open",
   urgency: "med",
 };
 
+/** The question map the route answers for the body's source: `#q1` is the question block of
+ *  CORE-1's spec, settled into `ask-1`. */
+const specQuestions = questionsRead([blockAsk], "artifact-1");
+
 /** `blockAsk`'s own read, which the card behind `#q1` shows the question from. */
-const blockAskRead: AskRead = {
-  answers: [],
-  ask: blockAsk,
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-};
+const blockAskRead = askWithThread(blockAsk);
 
 test("Unfurl cards an issue key written bare, once its issue exists", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
@@ -716,26 +672,24 @@ test("a card for a target with no title shows the reference as written and parse
 });
 
 test("Unfurl says a referenced comment was deleted and gives no part of its body", async () => {
-  const commentRead: CommentRead = {
-    comment: {
-      id: "comment-1",
-      issue_key: "CORE-1",
-      author: { id: "alice", kind: "user" },
-      body: "",
-      anchor: null,
-      reply_to: null,
-      ask_id: null,
-      turn: null,
-      resolved: false,
-      resolved_by: null,
-      resolved_at: null,
-      edited_at: null,
-      suggestion: null,
-      created_at: "2026-09-09T00:00:00Z",
-      ...commentDeliveryFields(),
-      deleted_at: "2026-09-09T01:00:00Z",
-      deleted_by: { id: "alice", kind: "user" },
-    },
+  const commentRead: CommentReadV2 = {
+    id: "comment-1",
+    issue_key: "CORE-1",
+    author: { id: "alice", kind: "user" },
+    body: "",
+    anchor: null,
+    reply_to: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    suggestion: null,
+    created_at: "2026-09-09T00:00:00Z",
+    ...commentDeliveryFields(),
+    deleted_at: "2026-09-09T01:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
@@ -759,28 +713,26 @@ test("Unfurl says a referenced comment was deleted and gives no part of its body
 // its byline does, and one nobody edited carries none. A deleted one has no title left: the
 // deleted line is its title, and the card never falls back to the reference the body wrote.
 test("Unfurl marks an edited comment, and a deleted one's title is the deleted line, not the body's words", async () => {
-  const read = (overrides: Partial<CommentRead["comment"]>): CommentRead => ({
-    comment: {
-      id: "comment-1",
-      issue_key: "CORE-1",
-      author: { id: "alice", kind: "user" },
-      body: "Looks good.",
-      anchor: null,
-      reply_to: null,
-      ask_id: null,
-      turn: null,
-      resolved: false,
-      resolved_by: null,
-      resolved_at: null,
-      edited_at: null,
-      suggestion: null,
-      created_at: "2026-09-09T00:00:00Z",
-      ...commentDeliveryFields(),
-      ...overrides,
-    },
+  const read = (overrides: Partial<CommentReadV2>): CommentReadV2 => ({
+    id: "comment-1",
+    issue_key: "CORE-1",
+    author: { id: "alice", kind: "user" },
+    body: "Looks good.",
+    anchor: null,
+    reply_to: null,
+    ask_id: null,
+    turn: null,
+    resolved: false,
+    resolved_by: null,
+    resolved_at: null,
+    edited_at: null,
+    suggestion: null,
+    created_at: "2026-09-09T00:00:00Z",
+    ...commentDeliveryFields(),
     replies: [],
+    ...overrides,
   });
-  const card = async (answer: CommentRead, settled: string) => {
+  const card = async (answer: CommentReadV2, settled: string) => {
     const getComment = spyOn(api, "getComment").mockResolvedValue(answer);
     const view = renderUnfurl("dispatch://CORE-1/comment/comment-1");
     try {
@@ -797,9 +749,9 @@ test("Unfurl marks an edited comment, and a deleted one's title is the deleted l
   };
   /** The read with no `body` key: the one answer whose card has no title, so it falls back to
    *  the reference the body wrote. */
-  const bodiless = (overrides: Partial<CommentRead["comment"]>): CommentRead => {
-    const { body: _body, ...comment } = read(overrides).comment;
-    return { comment, replies: [] } as unknown as CommentRead;
+  const bodiless = (overrides: Partial<CommentReadV2>): CommentReadV2 => {
+    const { body: _body, ...comment } = read(overrides);
+    return comment as unknown as CommentReadV2;
   };
 
   expect(await card(read({ edited_at: "2026-09-09T01:00:00Z" }), "Looks good.")).toBe(

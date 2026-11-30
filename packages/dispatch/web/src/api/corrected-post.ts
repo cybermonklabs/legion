@@ -1,7 +1,9 @@
 import type {
   AskThreadPage,
   AskThreadRow,
+  CommentRead,
   CommentThreadPage,
+  MessageRead,
   MessageThreadPage,
 } from "@legion/contracts";
 import {
@@ -16,39 +18,38 @@ import {
 import { type PostDeletion, postDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
-import { ApiError, ambiguousItems } from "./client";
+import { ApiError, ambiguousItems, type WholeList } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
   Actor,
-  Artifact,
   ArtifactVersionContent,
   AskThread,
+  AskWithThread,
   CommentEventPayload,
-  CommentRead,
+  CommentReadV2,
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
-  GraphEdge,
-  GraphReferences,
+  GraphEdgeWithTrees,
+  GraphNodeRead,
   IDCandidate,
-  IssueDetails,
-  IssueReferencesAnswer,
+  IssueReferencesRead,
   MessageEventPayload,
-  MessageRead,
+  MessageReadV2,
   MessageWithTrees,
   MyAnswerRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
   MyReplyRow,
+  MyThreadsV2,
+  PageOfMyAnswerRow,
   PersonNode,
   PersonNodes,
-  ReferenceLink,
+  ReferenceRowV2,
   ReferenceTarget,
   ReplyBlockWithTrees,
-  SearchResponse,
   SearchResult,
+  SearchResultsV2,
   Version,
 } from "./types";
 
@@ -93,7 +94,7 @@ type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undef
 /** The writer of an ask's thread, by its own read (`["ask", id]`) or the Inbox's
  *  (`askThreadQuery`): its thread's replies. */
 const askThreadWrite = ofKind("comment", (answer, post) =>
-  markedAskThread(answer as AskThread, post)
+  markedAskRow(answer as AskWithThread, post)
 );
 
 /**
@@ -117,29 +118,27 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   agents: ofKind("message", (answer, post, queryKey) =>
     queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
   ),
-  /** A document's own read (`["artifact", id]`), the name of each of its versions among it, a
-   *  read of one version (`["artifact", id, "version", n]`, and `["artifact", id, n]` where a
+  /** A document's versions (`["artifact", id, "versions"]`), the name of each among them, a read
+   *  of one version (`["artifact", id, "version", n]`, and `["artifact", id, n]` where a
    *  reference pins version n) with that version's name, its comments
    *  (`["artifact", id, "comments"]`) and its asks with their threads (`["artifact", id, "asks"]`);
-   *  the document's other reads hold no post. */
+   *  the document's own read (`["artifact", id]`) carries its latest version's number alone, and
+   *  its other reads hold no post. */
   artifact: ofKind("comment", (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
-      return withRenamedVersion(answer as Artifact, post);
-    }
     switch (queryKey[2]) {
       case "comments":
         return markedComments(answer, post);
       case "asks":
         return markedAskRows(answer, post);
+      case "versions":
+        return renamedVersions(answer, post, queryKey);
       default:
         return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
     }
   }),
-  /** A project document read by its project and slug (`["artifact-ref", "<project>/<slug>"]`):
-   *  the name of each of its versions. */
-  "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
-  /** A comment's read (`["comment", id]`): the comment and its replies. */
-  comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentRead, post)),
+  /** A comment's read (`["comment", id]`): the comment, its own fields at the top level, and its
+   *  replies. */
+  comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentReadV2, post)),
   /** An issue's comments, or a document's on it (`["comments", key, …]`). */
   comments: ofKind("comment", markedComments),
   /** An issue's event log (`["events", key]`, pages), its unread line and head, and the margin's
@@ -152,38 +151,36 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   },
   /** The Inbox's ask rows (`inboxQuery`, `["inbox", project]`), each with its thread. */
   inbox: ofKind("comment", markedAskRows),
-  /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
-   *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
-   *  `links` and `linked_from` whose node is the post or a block of it, which the row names by the
-   *  head of its words. The other reads under it (coverage, results, collaborators and steps)
-   *  hold no comment or message. */
-  issue: (answer, post, queryKey) => {
-    if (queryKey.length === 2) {
-      return post.renamedVersion === undefined
-        ? undefined
-        : renamedVersionInIssue(answer as IssueDetails, post);
-    }
-    return queryKey[2] === "references"
-      ? markedIssueReferences(answer as IssueReferencesAnswer, post)
-      : undefined;
-  },
-  /** A message's read (`["issue-message", key, id]`): the message and its replies. */
-  "issue-message": ofKind("message", (answer, post) =>
-    markedMessageRead(answer as MessageRead, post)
+  /** An issue's references read (`["issue", key, "references"]`, the Artifacts tab's): each row
+   *  of `links` and `linked_from` whose node is the post or a block of it, which the row names by
+   *  the head of its words. The issue's own read (`["issue", key]`) lists no document's version
+   *  names, and the other reads under it (coverage, results, collaborators and steps) hold no
+   *  comment or message. */
+  issue: (answer, post, queryKey) =>
+    queryKey[2] === "references"
+      ? markedIssueReferences(answer as IssueReferencesRead, post)
+      : undefined,
+  /** A message's read (`["issue-message", key, id]`): the message, its own fields at the top
+   *  level, and its replies; and a thread lookup's (`["issue-message", key, "thread", id]`),
+   *  which holds the `/api/v1` read's `{ message, replies }` (`useThreadLookup`). */
+  "issue-message": ofKind("message", (answer, post, queryKey) =>
+    queryKey[2] === "thread"
+      ? markedMessageThread(answer as MessageRead, post)
+      : markedMessageRead(answer as MessageReadV2, post)
   ),
   /** An issue's messages (`["issue-messages", key]`) and the margin's pinned ones
    *  (`["issue-messages", key, "margin-pinned", …]`). */
   "issue-messages": ofKind("message", markedMessageReads),
   /** The reader's answers and ask replies (`["me", "answers"]`, pages): each reply's body. */
   "me answers": ofKind("comment", (answer, post) =>
-    isPages<MyAnswersResponse>(answer)
+    isPages<PageOfMyAnswerRow>(answer)
       ? markedPages(answer, (page) => markedAnswerPage(page, post))
       : undefined
   ),
   /** The reader's thread rows (`["me", "replies", …]`): the Inbox's, what they dismissed (pages),
    *  each owner's unread set and the count's one-row page. */
   "me replies": (answer, post) =>
-    isPages<MyRepliesResponse>(answer)
+    isPages<MyThreadsV2>(answer)
       ? markedPages(answer, (page) => markedThreadPage(page, post))
       : isThreadPage(answer)
         ? markedThreadPage(answer, post)
@@ -202,9 +199,10 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** A graph read (`referencesQuery`, `["references", "to", …]`): its node where that is the post
    *  or a block of it, and each edge whose other end is, as the Referenced by panel lists them. A
    *  refusal of it that lists a post is written too (`REFUSAL_FAMILIES`). */
-  "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
+  "references to": (answer, post) =>
+    markedGraphRead(answer as WholeList<"/api/v2/references">, post),
   /** The search palette's answers (`["search", …]`): each hit of the post. */
-  search: (answer, post) => markedSearch(answer as SearchResponse, post),
+  search: (answer, post) => markedSearch(answer as SearchResultsV2, post),
 };
 
 /**
@@ -264,6 +262,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
+  "artifact-ref":
+    "a project document's read by its slug: its own fields and its latest version's number, which name no version",
   "artifact-reviews": "a document's review steps and who approved them",
   artifacts: "an issue's documents by name, which prints no version name (census C.15); no comment",
   broadcast:
@@ -365,9 +365,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  *   by `correctedPostAddresses`): the post's named `""`, a block's gone, with no tree;
  * - the name of the document version a comment's accepted suggestion had named after the
  *   comment's body, where the delete renamed it (`renamed_version`): that version's `summary`, in
- *   the document's own read (`["artifact", id]`), a project document's read by its slug
- *   (`["artifact-ref", …]`) and the issue's details (`["issue", key]`), each of which lists the
- *   document's versions, and in each read of that version alone (`["artifact", id, "version", n]`,
+ *   the document's list of versions (`["artifact", id, "versions"]`), the one read that lists
+ *   them, and in each read of that version alone (`["artifact", id, "version", n]`,
  *   `["artifact", id, n]`).
  *
  * An edit writes its time (`edited_at`) on each of those copies that carries one, unless the copy
@@ -820,31 +819,24 @@ function markEach<T>(
     : undefined;
 }
 
-/** A document read - the document's own, or one of an issue's documents - with the version a
- *  comment's delete renamed (`post.renamedVersion`) given the name the delete gave it; undefined
- *  for another document, one that lists no such version or lists it so named already, and every
- *  other correction. */
-function withRenamedVersion<D extends Pick<Artifact, "id" | "versions">>(
-  document: D,
-  post: CorrectedPost
-): D | undefined {
+/** A document's versions (`["artifact", id, "versions"]`) with the version a comment's delete
+ *  renamed (`post.renamedVersion`) given the name the delete gave it; undefined for another
+ *  document's versions, a list that holds no such version or holds it so named already, and every
+ *  other correction. A document's own read lists no version, so it has nothing to rename. */
+function renamedVersions(
+  answer: unknown,
+  post: CorrectedPost,
+  queryKey: QueryKey
+): Version[] | undefined {
   const renamed = post.renamedVersion;
-  if (renamed === undefined || document.id !== renamed.artifact_id) {
+  if (renamed === undefined || queryKey[1] !== renamed.artifact_id) {
     return undefined;
   }
-  const versions = markEach<Version>(document.versions, (version) =>
+  return markEach(rowsOf<Version>(answer), (version) =>
     version.number === renamed.number && version.summary !== renamed.summary
       ? { ...version, summary: renamed.summary }
       : undefined
   );
-  return versions === undefined ? undefined : { ...document, versions };
-}
-
-/** An issue's details with the version a comment's delete renamed given its new name, among the
- *  issue's documents; undefined where the issue lists no such version or it is so named already. */
-function renamedVersionInIssue(issue: IssueDetails, post: CorrectedPost): IssueDetails | undefined {
-  const artifacts = markEach(issue.artifacts, (artifact) => withRenamedVersion(artifact, post));
-  return artifacts === undefined ? undefined : { ...issue, artifacts };
 }
 
 /** A read of one version of a document (`["artifact", id, "version", n]`, or `["artifact", id, n]`
@@ -968,9 +960,19 @@ function markedComments(answer: unknown, post: CorrectedPost): CommentWithTrees[
   return markEach(rowsOf<CommentWithTrees>(answer), (comment) => markedComment(comment, post));
 }
 
-/** A comment's read, the comment and its replies, once `post` is corrected; undefined where it
- *  holds no copy of the post. */
-function markedCommentRead(read: CommentRead, post: CorrectedPost): CommentRead | undefined {
+/** A comment's read, the comment's own fields at the top level beside its replies, once `post` is
+ *  corrected; undefined where it holds no copy of the post. */
+function markedCommentRead(read: CommentReadV2, post: CorrectedPost): CommentReadV2 | undefined {
+  const root = markedComment(read, post);
+  const replies = markEach(read.replies, (reply) => markedComment(reply, post));
+  return root === undefined && replies === undefined
+    ? undefined
+    : { ...(root ?? read), replies: replies ?? read.replies };
+}
+
+/** A comment's read as `GET /api/v1` threads answer it, the comment as `comment` beside its
+ *  replies, once `post` is corrected; undefined where it holds no copy of the post. */
+function markedCommentThread(read: CommentRead, post: CorrectedPost): CommentRead | undefined {
   const root = markedComment(read.comment, post);
   const replies = markEach(read.replies, (reply) => markedComment(reply, post));
   return root === undefined && replies === undefined
@@ -979,14 +981,14 @@ function markedCommentRead(read: CommentRead, post: CorrectedPost): CommentRead 
 }
 
 /** One page of Threads' comment threads (`commentThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a comment's read is written (`markedCommentRead`), with its
+ *  thread's root and replies, as a thread's read is written (`markedCommentThread`), with its
  *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
 function markedCommentThreadPage(
   page: CommentThreadPage,
   post: CorrectedPost
 ): CommentThreadPage | undefined {
   const threads = markEach(page.threads, (thread) => {
-    const read = markedCommentRead(thread, post);
+    const read = markedCommentThread(thread, post);
     return read === undefined ? undefined : { ...thread, ...read };
   });
   return threads === undefined ? undefined : { ...page, threads };
@@ -1002,16 +1004,26 @@ function markedAskThread<T extends Pick<AskThread, "replies">>(
   return replies === undefined ? undefined : { ...thread, replies };
 }
 
+/** An ask's row - an ask's own read, an Inbox row, or a row of an issue's asks - once `post`, a
+ *  comment, is corrected: its thread's replies where the read carries a thread; undefined where
+ *  it carries none, or none of its replies is the post or quotes it. */
+function markedAskRow<R extends { readonly thread?: AskThread | null }>(
+  row: R,
+  post: CorrectedPost
+): R | undefined {
+  if (row.thread === undefined || row.thread === null) {
+    return undefined;
+  }
+  const thread = markedAskThread(row.thread, post);
+  return thread === undefined ? undefined : { ...row, thread };
+}
+
 /** A list of ask rows, each with its thread where the read carries one (`InboxRow`,
- *  `IssueAskThreadRow`), once `post` is corrected; undefined where no thread holds a copy. */
+ *  `AskWithThread`), once `post` is corrected; undefined where no thread holds a copy. */
 function markedAskRows(answer: unknown, post: CorrectedPost): unknown[] | undefined {
-  return markEach(rowsOf<{ readonly thread?: AskThread | null }>(answer), (row) => {
-    const thread =
-      row.thread === undefined || row.thread === null
-        ? undefined
-        : markedAskThread(row.thread, post);
-    return thread === undefined ? undefined : { ...row, thread };
-  });
+  return markEach(rowsOf<{ readonly thread?: AskThread | null }>(answer), (row) =>
+    markedAskRow(row, post)
+  );
 }
 
 /** One page of Threads' asks (`askThreadsQuery`) once `post` is corrected: each ask's thread, as
@@ -1024,11 +1036,11 @@ function markedAskThreadPage(page: AskThreadPage, post: CorrectedPost): AskThrea
 /** One page of the reader's answers and ask replies once `post`, a comment, is corrected: each
  *  row whose reply is the post; undefined where none is. */
 function markedAnswerPage(
-  page: MyAnswersResponse,
+  page: PageOfMyAnswerRow,
   post: CorrectedPost
-): MyAnswersResponse | undefined {
-  const rows = markEach(page.rows, (row) => markedAnswerRow(row, post));
-  return rows === undefined ? undefined : { ...page, rows };
+): PageOfMyAnswerRow | undefined {
+  const items = markEach(page.items, (row) => markedAnswerRow(row, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /** `row` once `post` is corrected, where its reply is the post: the edit's time, or the delete's
@@ -1067,9 +1079,19 @@ function markedMessage(
   };
 }
 
-/** A message's read, the message and its replies, once `post` is corrected; undefined where it
- *  holds no copy of the post. */
-function markedMessageRead(read: MessageRead, post: CorrectedPost): MessageRead | undefined {
+/** A message's read, the message's own fields at the top level beside its replies, once `post`
+ *  is corrected; undefined where it holds no copy of the post. */
+function markedMessageRead(read: MessageReadV2, post: CorrectedPost): MessageReadV2 | undefined {
+  const root = markedMessage(read, post);
+  const replies = markEach(read.replies, (reply) => markedMessage(reply, post));
+  return root === undefined && replies === undefined
+    ? undefined
+    : { ...(root ?? read), replies: replies ?? read.replies };
+}
+
+/** A message's read as `GET /api/v1` threads answer it, the message as `message` beside its
+ *  replies, once `post` is corrected; undefined where it holds no copy of the post. */
+function markedMessageThread(read: MessageRead, post: CorrectedPost): MessageRead | undefined {
   const root = markedMessage(read.message, post);
   const replies = markEach(read.replies, (reply) => markedMessage(reply, post));
   return root === undefined && replies === undefined
@@ -1079,19 +1101,19 @@ function markedMessageRead(read: MessageRead, post: CorrectedPost): MessageRead 
 
 /** A list of message reads - an issue's messages, or a session's conversation - once `post`, a
  *  message, is corrected; undefined where none holds a copy of the post. */
-function markedMessageReads(answer: unknown, post: CorrectedPost): MessageRead[] | undefined {
-  return markEach(rowsOf<MessageRead>(answer), (read) => markedMessageRead(read, post));
+function markedMessageReads(answer: unknown, post: CorrectedPost): MessageReadV2[] | undefined {
+  return markEach(rowsOf<MessageReadV2>(answer), (read) => markedMessageRead(read, post));
 }
 
 /** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a message's read is written (`markedMessageRead`), with its
+ *  thread's root and replies, as a thread's read is written (`markedMessageThread`), with its
  *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
 function markedMessageThreadPage(
   page: MessageThreadPage,
   post: CorrectedPost
 ): MessageThreadPage | undefined {
   const threads = markEach(page.threads, (thread) => {
-    const read = markedMessageRead(thread, post);
+    const read = markedMessageThread(thread, post);
     return read === undefined ? undefined : { ...thread, ...read };
   });
   return threads === undefined ? undefined : { ...page, threads };
@@ -1170,25 +1192,26 @@ function withoutBodyTree(
   return kept;
 }
 
-/** Whether `answer` is one page of thread rows (`GET /api/v1/me/replies`). */
-function isThreadPage(answer: unknown): answer is MyRepliesResponse {
+/** Whether `answer` is a page of thread rows (`GET /api/v2/me/threads`), or every row of them read
+ *  whole. */
+function isThreadPage(answer: unknown): answer is MyThreadsV2 {
   return (
-    typeof answer === "object" && answer !== null && "rows" in answer && Array.isArray(answer.rows)
+    typeof answer === "object" &&
+    answer !== null &&
+    "items" in answer &&
+    Array.isArray(answer.items)
   );
 }
 
 /** One page of Inbox thread rows once `post` is corrected; undefined where no row of it holds a
  *  copy of the post. */
-function markedThreadPage(
-  page: MyRepliesResponse,
-  post: CorrectedPost
-): MyRepliesResponse | undefined {
-  const rows = markEach(page.rows, (row) => markedThreadRow(row, post));
-  return rows === undefined ? undefined : { ...page, rows };
+function markedThreadPage(page: MyThreadsV2, post: CorrectedPost): MyThreadsV2 | undefined {
+  const items = markEach(page.items, (row) => markedThreadRow(row, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 /**
- * An Inbox thread row as `GET /api/v1/me/replies` answers it once `post` is corrected: a row whose
+ * An Inbox thread row as `GET /api/v2/me/threads` answers it once `post` is corrected: a row whose
  * root is the post carries the edit's time, or the delete's mark with no subject and the anchor
  * the delete left it (`deletedAnchor`), which the card prints the quote of (`ThreadQuote`), and
  * one whose latest reply is the post carries that reply's delete mark with no first line
@@ -1247,11 +1270,11 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
 }
 
 /** A search answer once `post` is corrected: each hit of the post; undefined where none is. */
-function markedSearch(answer: SearchResponse, post: CorrectedPost): SearchResponse | undefined {
-  const results = markEach(answer.results, (hit) =>
+function markedSearch(answer: SearchResultsV2, post: CorrectedPost): SearchResultsV2 | undefined {
+  const items = markEach(answer.items, (hit) =>
     hit.kind === post.kind && hit.id === post.id ? markedHit(hit, post.mark) : undefined
   );
-  return results === undefined ? undefined : { ...answer, results };
+  return items === undefined ? undefined : { ...answer, items };
 }
 
 /** A search hit of the post once it is corrected: the edit's time, or the delete's mark with no
@@ -1305,19 +1328,22 @@ function markedCandidate(item: IDCandidate, mark: PostMark): IDCandidate {
 /** A graph read (`referencesQuery`) once `post` is corrected: its node, where that is the post or
  *  a block of it, and each edge whose other end is, as the Referenced by panel lists it; undefined
  *  where neither holds a copy. */
-function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphReferences | undefined {
+function markedGraphRead(
+  read: WholeList<"/api/v2/references">,
+  post: CorrectedPost
+): WholeList<"/api/v2/references"> | undefined {
   const node = markedGraphNode(read.node, post);
-  const edges = markEach(read.edges, (edge) => markedEdge(edge, post));
-  return node === undefined && edges === undefined
+  const items = markEach(read.items, (edge) => markedEdge(edge, post));
+  return node === undefined && items === undefined
     ? undefined
-    : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+    : { ...read, items: items ?? read.items, node: node ?? read.node };
 }
 
 /** `edge` once `post` is corrected, where its other end is the post or a block of it: that end
  *  marked, and, for a delete, no excerpt of its words; undefined for any other edge. */
-function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {
+function markedEdge(edge: GraphEdgeWithTrees, post: CorrectedPost): GraphEdgeWithTrees | undefined {
   // An edge's end is a node as a graph read's own is, less the reading of its text.
-  const node = markedGraphNode(edge.node as GraphReferences["node"], post);
+  const node = markedGraphNode(edge.node as GraphNodeRead, post);
   if (node === undefined) {
     return undefined;
   }
@@ -1332,10 +1358,10 @@ function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined
  *  of `links` and `linked_from` whose node is the post or a block of it (`markedReferenceLink`);
  *  undefined where none is. */
 function markedIssueReferences(
-  answer: IssueReferencesAnswer,
+  answer: IssueReferencesRead,
   post: CorrectedPost
-): IssueReferencesAnswer | undefined {
-  const mark = (row: ReferenceLink) => markedReferenceLink(row, post);
+): IssueReferencesRead | undefined {
+  const mark = (row: ReferenceRowV2) => markedReferenceLink(row, post);
   const links = markEach(answer.links, mark);
   const linkedFrom = markEach(answer.linked_from, mark);
   return links === undefined && linkedFrom === undefined
@@ -1347,9 +1373,9 @@ function markedIssueReferences(
  *  post or a block of it: that node marked (`markedGraphNode`), and, for a delete, no `name`,
  *  which is the head of the post's words; undefined for any other row. An edit keeps the name, as
  *  a graph read keeps a node's text, until a read gives the new words. */
-function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): ReferenceLink | undefined {
+function markedReferenceLink(row: ReferenceRowV2, post: CorrectedPost): ReferenceRowV2 | undefined {
   // A row's node is a node as a graph read's own is, less the reading of its text.
-  const node = markedGraphNode(row.node as GraphReferences["node"], post);
+  const node = markedGraphNode(row.node as GraphNodeRead, post);
   if (node === undefined) {
     return undefined;
   }
@@ -1358,10 +1384,7 @@ function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): Reference
 
 /** A graph node once `post` is corrected, where it is the post or a block of it: the edit's time,
  *  or the delete's mark with no text, no tree and no pinned text. Undefined for any other node. */
-function markedGraphNode(
-  node: GraphReferences["node"],
-  post: CorrectedPost
-): GraphReferences["node"] | undefined {
+function markedGraphNode(node: GraphNodeRead, post: CorrectedPost): GraphNodeRead | undefined {
   const ofPost =
     node.kind === "block"
       ? node.id.startsWith(post.blockNodes)
@@ -1386,7 +1409,7 @@ function markedGraphNode(
 }
 
 /** A names read once the post is corrected: each member naming the post or a block of it
- *  (`names`) as GET /api/v1/reference-targets answers it; undefined where no member does. */
+ *  (`names`) as GET /api/v2/reference-targets answers it; undefined where no member does. */
 function markedNamesRead(
   answer: ReferenceTargetsAnswer | undefined,
   names: (address: string) => boolean,

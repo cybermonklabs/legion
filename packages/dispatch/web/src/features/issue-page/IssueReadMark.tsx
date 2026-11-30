@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
-import type { UserState } from "../../api/types";
+import type { Marks } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
@@ -31,7 +31,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read.
   const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
+    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, sort: "-seq" }),
     queryKey: ["events", issueKey, "head"],
   });
   const headSeq = head.data?.[0]?.seq ?? 0;
@@ -64,7 +64,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
     onSuccess: (next, mark) =>
-      queryClient.setQueryData<UserState>(userStateQuery().queryKey, (current) => ({
+      queryClient.setQueryData<Marks>(userStateQuery().queryKey, (current) => ({
         ...current,
         [mark.issueKey]: next,
       })),

@@ -111,7 +111,7 @@ export function IssueClaimControl({
   }
   return (
     <div className="contents" ref={claimLeft}>
-      <ClaimChip author claim={issue.claim} inRow liveness={issue} />
+      <ClaimChip author claim={issue.claim} inRow liveness={issue.reach} />
       <button
         aria-disabled={releaseClaim.isPending || undefined}
         aria-label={`Release the claim on ${issue.key}`}

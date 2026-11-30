@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact, HandoffSummary } from "../../api/types";
+import type { ArtifactV2, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import {
   pageHairBg,
@@ -518,7 +518,7 @@ function DocumentLine({
   description,
 }: {
   artifact: Pick<
-    Artifact,
+    ArtifactV2,
     "issue_key" | "kind" | "name" | "primary" | "project" | "session_id" | "slug"
   >;
   description: readonly SentencePart[];

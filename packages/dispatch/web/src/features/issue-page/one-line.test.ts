@@ -350,7 +350,7 @@ test("a run that ends with the author's own ellipsis is measured with that one a
 });
 
 /** One session the agent registry lists as live under `title`, which the listener last heard at
- *  `lastSeen`, as `GET /api/v1/agents` lists it. */
+ *  `lastSeen`, as `GET /api/v2/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen: number): Agent {
   return {
     capabilities: [],

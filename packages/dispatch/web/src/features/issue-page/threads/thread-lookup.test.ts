@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type { MessageRead } from "@legion/contracts";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -7,7 +8,7 @@ import { jump, realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
-import type { AskRead, CommentRead, MessageRead } from "../../../api/types";
+import type { AskWithThread, CommentReadV2 } from "../../../api/types";
 import { askQuery, useReferenceQuery } from "../../refs/reference-target";
 import askBody from "./fixtures/ask.json";
 import ask404Body from "./fixtures/ask-404.json";
@@ -23,15 +24,17 @@ import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 // by.
 const KEY = "PDFD720CB-1";
 const SECOND_KEY = "PDFD720CB-2";
-const ASK = askBody as unknown as AskRead;
-const HEAD = commentHeadBody as unknown as CommentRead;
-const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentRead;
-const REPLY_TO = commentReplyToBody as unknown as CommentRead;
+const ASK = askBody as unknown as AskWithThread;
+const HEAD = commentHeadBody as unknown as CommentReadV2;
+const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentReadV2;
+const REPLY_TO = commentReplyToBody as unknown as CommentReadV2;
+/** The conversation of a message is still the `/api/v1` read (`getMessageThread`): the root
+ *  beside its replies. */
 const ROOT = messageRootBody as unknown as MessageRead;
-const ASK_ID = ASK.ask.id;
-const HEAD_ID = HEAD.comment.id;
-const QUOTE_REPLY_ID = QUOTE_REPLY.comment.id;
-const REPLY_TO_ID = QUOTE_REPLY.comment.reply_to ?? "";
+const ASK_ID = ASK.id;
+const HEAD_ID = HEAD.id;
+const QUOTE_REPLY_ID = QUOTE_REPLY.id;
+const REPLY_TO_ID = QUOTE_REPLY.reply_to ?? "";
 const ROOT_ID = ROOT.message.id;
 
 const ASK_404 = () => new ApiError(404, ask404Body);
@@ -259,8 +262,9 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
   // `fixtures/ask.json` and `fixtures/comment-quote-reply.json`.
   const askQuoteId = "a5c00000-0000-4000-8000-000000000001";
   const followUpId = "a5c00000-0000-4000-8000-000000000002";
+  const { replies: _replies, ...quoteReply } = QUOTE_REPLY;
   const quotedOnAsk = {
-    ...QUOTE_REPLY.comment,
+    ...quoteReply,
     answers: null,
     ask_id: ASK_ID,
     created_at: "2026-11-26T11:38:07.000000Z",
@@ -268,18 +272,18 @@ test("a quoting reply on an ask is read once more by its ask_id, whose thread gi
     reply_to: null,
   };
   const followUp = {
-    ...(ASK.replies?.[0] ?? QUOTE_REPLY.comment),
+    ...(ASK.thread.replies?.[0] ?? quoteReply),
     answers: askQuoteId,
     ask_id: ASK_ID,
     created_at: "2026-11-26T11:38:08.000000Z",
     id: followUpId,
     reply_to: null,
   };
-  const askWithQuote: AskRead = {
+  const askWithQuote: AskWithThread = {
     ...ASK,
-    replies: [...(ASK.replies ?? []), quotedOnAsk, followUp],
+    thread: { ...ASK.thread, replies: [...(ASK.thread.replies ?? []), quotedOnAsk, followUp] },
   };
-  const commentRead: CommentRead = { comment: quotedOnAsk, replies: [] };
+  const commentRead: CommentReadV2 = { ...quotedOnAsk, replies: [] };
 
   jest.useFakeTimers();
   reads = routes();

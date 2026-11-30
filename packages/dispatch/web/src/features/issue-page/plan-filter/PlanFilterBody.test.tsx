@@ -14,7 +14,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, ArtifactV2, IssueDetails } from "../../../api/types";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
@@ -321,9 +321,9 @@ function renderBody(
     new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-  const artifacts = new Map<string, Artifact>();
+  const artifacts = new Map<string, ArtifactV2>();
   if (written !== undefined) {
-    artifacts.set(PLAN, { id: PLAN_ARTIFACT, slug: PLAN } as Artifact);
+    artifacts.set(PLAN, { id: PLAN_ARTIFACT, slug: PLAN } as ArtifactV2);
     client.setQueryData(
       ["artifact", PLAN_ARTIFACT, "blocks"],
       written.map((id) => ({ id }))
@@ -973,7 +973,7 @@ const VERIFICATION_ARTIFACT = "artifact-verification";
 /** The issue as its read hands it to the slot (`decisions-fixtures.ts`'s `issueDetails`, with
  *  this file's documents): its spec and its plan, and the Verification document where a case
  *  gives one. */
-function issueRead(verification?: Artifact): IssueDetails {
+function issueRead(verification?: ArtifactV2): IssueDetails {
   return {
     ...issueDetails(),
     artifacts: [
@@ -1001,6 +1001,9 @@ function taskBlock(id: string): ArtifactBlock {
   };
 }
 
+/** A list route's page holding no row, as `/api/v2` answers one. */
+const NO_ROWS = { items: [], limit: 50, offset: 0, total: 0 };
+
 /** A query client holding every read the issue's tree is built from (`useIssueTree.ts`), each
  *  answered and never stale, so none is sent: the plan's two tasks, and the spec's blocks, either
  *  of which a case may leave unheld for its read to go to `api.getArtifactBlocks`. */
@@ -1023,12 +1026,12 @@ function slotClient({
     spec_artifact_id: SPEC_ARTIFACT,
   });
   client.setQueryData(issueResultsQuery(KEY).queryKey, {
-    checks: [],
+    ...NO_ROWS,
     issue: KEY,
     verification_artifact_id: "",
   });
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
-    decisions: [],
+    ...NO_ROWS,
     document: null,
     open_questions: [],
   });
@@ -1080,7 +1083,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   setViewport(1440);
   const held = Promise.withResolvers<never>();
   const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(held.promise as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = renderSlot(slotClient(), issueRead());
   try {
     const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
@@ -1111,7 +1114,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
 test("a refused read of the spec's blocks says so, with a Retry that reads them again", async () => {
   setViewport(1440);
   const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = renderSlot(slotClient({ specHeld: false }), issueRead());
   try {
     const line = await waitFor(() => {
@@ -1150,7 +1153,7 @@ test("a refused read's line stays drawn while its Retry reads again, its Retry b
     specReads += 1;
     return specReads === 1 ? Promise.reject(new Error("refused")) : again.promise;
   }) as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = renderSlot(slotClient({ specHeld: false }), issueRead());
   try {
     const line = () => view.container.querySelector('[data-plan-unreadable="statements"]');
@@ -1200,7 +1203,7 @@ test("a refused read's line stays drawn while its Retry waits for the network", 
     specReads += 1;
     return specReads === 1 ? Promise.reject(new Error("refused")) : again.promise;
   }) as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const client = slotClient({ specHeld: false });
   const view = renderSlot(client, issueRead());
   try {
@@ -1593,7 +1596,7 @@ test("the view's tree reads busy while a read is out beside a refused one, and n
   const spec = Promise.withResolvers<ArtifactBlock[]>();
   const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) =>
     id === PLAN_ARTIFACT ? Promise.reject(new Error("refused")) : spec.promise) as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(NO_ROWS);
   const view = renderSlot(slotClient({ planHeld: false, specHeld: false }), issueRead());
   try {
     const busy = () =>

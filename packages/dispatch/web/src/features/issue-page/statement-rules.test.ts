@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { CheckBlock } from "../../api/types";
+import type { CheckV2 } from "../../api/types";
 import { NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
@@ -28,7 +28,7 @@ function atNamedCommit(checks: readonly CheckStateReads[]) {
 
 /** A `before_merge` check of an issue with two pull requests, whose heads are `COMMIT` and
  *  `OTHER_COMMIT`, so a result at either head stands at the check's basis (`at_basis`). */
-function twoHeads(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
+function twoHeads(partial: Partial<CheckV2> & { block_id: string }): CheckV2 {
   return check({
     compared_with: [
       { commit: COMMIT, kind: "pull_request", pull_request: 7 },
@@ -40,7 +40,7 @@ function twoHeads(partial: Partial<CheckBlock> & { block_id: string }): CheckBlo
 }
 
 /** A check of `twoHeads` whose one result passed at `commit`, recorded at `at`. */
-function passedAt(blockId: string, commit: string, at: string): CheckBlock {
+function passedAt(blockId: string, commit: string, at: string): CheckV2 {
   return twoHeads({
     block_id: blockId,
     results: [

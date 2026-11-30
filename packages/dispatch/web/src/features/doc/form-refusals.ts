@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
-import type { ArtifactApproval } from "../../api/types";
+import type { ArtifactApprovalWithTrees } from "../../api/types";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -49,7 +49,7 @@ export function requestRefusalKey(askId: string): string {
  *  request open, `approval.ask_id` names the request of the latest review, which is answered, and
  *  a refusal kept under it would show on that request's completed card. */
 export function approvalRefusalKey(
-  approval: Pick<ArtifactApproval, "ask_id" | "state"> | undefined,
+  approval: Pick<ArtifactApprovalWithTrees, "ask_id" | "state"> | undefined,
   artifactId: string
 ): string {
   return approval?.state === "awaiting" && approval.ask_id !== undefined

@@ -38,7 +38,7 @@ import {
   createProject,
   createProjectDocument,
   editArtifact,
-  getArtifact,
+  listArtifactVersions,
   listIssueArtifacts,
   mintAgentToken,
   patchIssue,
@@ -1533,7 +1533,7 @@ test("an issue's Artifacts tab keeps its narrowing, its order, its counts, its s
     { as: "agent" }
   );
   await expect
-    .poll(async () => ((await getArtifact(plan.artifact.id)).versions ?? []).length)
+    .poll(async () => (await listArtifactVersions(plan.artifact.id)).length)
     .toBe(2);
   const spec = (await listIssueArtifacts(issue.key)).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error("the issue holds no primary document");

@@ -13,20 +13,19 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type WholeList } from "../../api/client";
 import type {
-  AskRead,
+  AskWithThread,
   Decision,
   DecisionKeep,
   DecisionLink,
-  IssueDecisions,
   IssueDetails,
   ReferenceTarget,
-  ReferenceTargets,
 } from "../../api/types";
 import type { StatementWords } from "../decision-card/adapters";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, questionsRead } from "../refs/reference-fixture";
 import { DecisionCard, DecisionList } from "./DecisionCard";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
@@ -161,12 +160,22 @@ test("a heading that holds markdown names the card and its link in plain words",
 // as it does in the Decisions panel. With no source the `#q2` stays the characters it is and
 // the document's question map is never read.
 test("a `#id` in the passage names the question of the decisions document", async () => {
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
-    document: "artifact-decisions",
-    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-  });
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
+    questionsRead(
+      [
+        askRow({
+          id: "ask-2",
+          question_block_id: "q2",
+          ref: "dispatch://CORE-1/ask/ask-2",
+        }),
+      ],
+      "artifact-decisions"
+    )
+  );
   // The link reads its ask for a name; the read stays out, which is no part of this row.
-  const getAsk = spyOn(api, "getAsk").mockReturnValue(Promise.withResolvers<AskRead>().promise);
+  const getAsk = spyOn(api, "getAsk").mockReturnValue(
+    Promise.withResolvers<AskWithThread>().promise
+  );
   const view = renderCard({ text: "Settled by #q2 before the rollout." });
   try {
     const linked = () =>
@@ -239,7 +248,7 @@ const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
  *  holds: one decision beside two blocks of the spec is two cards. */
 function TwoCopies(): ReactNode {
   const read = useQuery(issueDecisionsQuery("CORE-1", false));
-  const items = (read.data?.decisions ?? []).flatMap((decision) =>
+  const items = (read.data?.items ?? []).flatMap((decision) =>
     ["p-plan", "p-test"].map((blockId) => ({
       blockId,
       decision,
@@ -272,10 +281,13 @@ test("Keep on one copy settles the other", async () => {
     artifacts: [{ id: DOCUMENT_ID, kind: "doc", primary: false, slug: "decisions-md" }],
     key: "CORE-1",
   } as unknown as IssueDetails);
-  client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [item({}).decision],
+  client.setQueryData<WholeList<"/api/v2/issues/{key}/decisions">>(["decisions", "CORE-1"], {
     document: "dispatch://CORE-1/artifact/decisions-md",
+    items: [item({}).decision],
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: 1,
   });
   const keep = spyOn(api, "keepDecision").mockResolvedValue({
     artifact_id: DOCUMENT_ID,
@@ -303,7 +315,7 @@ test("Keep on one copy settles the other", async () => {
     await user.click(keeps[0] as HTMLElement);
     await waitFor(() => expect(screen.queryAllByRole("button", { name: "Keep" })).toHaveLength(0));
     expect(keep).toHaveBeenCalledTimes(1);
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([DOCUMENT_ID, "d-1", "sum-d-1"]);
+    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual(["CORE-1", "d-1", "sum-d-1"]);
     expect(screen.getAllByText("Kept by alice")).toHaveLength(2);
   } finally {
     view.unmount();
@@ -393,15 +405,16 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 // the alert.
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<WholeList<"/api/v2/reference-targets">>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
-    .mockImplementation(async (refs) => ({
-      targets: refs.flatMap((ref): ReferenceTarget[] => {
+    .mockImplementation(async (refs) => {
+      const items = refs.flatMap((ref): ReferenceTarget[] => {
         const named = SHAPED.find((one) => one.ref === ref);
         return named === undefined ? [] : [{ gone: false, kind: "block", name: named.name, ref }];
-      }),
-    }));
+      });
+      return { items, limit: 50, offset: 0, total: items.length };
+    });
   const decisions = [
     item({ heading: "Store notices in a table", links: [tie(SHAPED[0])] }),
     {

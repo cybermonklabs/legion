@@ -1,5 +1,5 @@
 import { graphNode } from "../../../__tests__/graph-fixture";
-import type { DisplayTree, GraphReferences, ReferenceTarget } from "../../../api/types";
+import type { DisplayTree, ReferencesV2, ReferenceTarget } from "../../../api/types";
 
 /** The statement every task of `servingTask` serves where the caller names no other: the
  *  requirement `r1` of `LAY-2`'s spec. */
@@ -12,7 +12,7 @@ const EXCERPT_RUNES = 480;
 /** A task of `servingTask`, as each read the list names it from answers it. */
 export interface ServingTask {
   /** The task as the references read answers it. */
-  readonly edge: NonNullable<GraphReferences["edges"]>[number];
+  readonly edge: NonNullable<ReferencesV2["items"]>[number];
   /** The task as the page's batched names read answers its address. */
   readonly target: ReferenceTarget;
 }

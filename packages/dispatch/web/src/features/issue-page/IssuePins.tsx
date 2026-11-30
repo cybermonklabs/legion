@@ -123,7 +123,7 @@ export function IssuePins({
         ? comments.data?.find((one) => one.id === id)
         : kind === "message"
           ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
+              .flatMap((thread) => [thread, ...(thread.replies ?? [])])
               .find((one) => one.id === id)
           : undefined;
     return post === undefined

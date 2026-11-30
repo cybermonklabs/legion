@@ -32,13 +32,14 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { ApiError, api, priorityPatchRequest, type WholeList } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
+import type { DisplayTree, IssueSummary, Priority, PriorityRow } from "../../api/types";
 import { CONTROL, controlIn } from "../../components/control-names";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { issueSummary } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
@@ -51,6 +52,9 @@ import { PrioritiesPage } from "./PrioritiesPage";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+/** `GET /api/v2/priorities` read whole, as `api.listPriorities` answers it. */
+type PrioritiesRead = WholeList<"/api/v2/priorities">;
 
 function priority(id: string, overrides: Partial<PriorityRow> = {}): PriorityRow {
   return {
@@ -73,13 +77,17 @@ function priority(id: string, overrides: Partial<PriorityRow> = {}): PriorityRow
   };
 }
 
-function body(overrides: Partial<Priorities> = {}): Priorities {
-  return {
-    priorities: [],
-    work_under_no_priority: { by_project: null, count: 0, issues: null },
-    priority_work_parked: { by_priority: null, count: 0, issues: null },
+function body(overrides: Partial<PrioritiesRead> = {}): PrioritiesRead {
+  const read: PrioritiesRead = {
+    items: [],
+    limit: 50,
+    offset: 0,
+    priority_work_parked: { count: 0 },
+    total: 0,
+    work_under_no_priority: { count: 0 },
     ...overrides,
   };
+  return { ...read, total: read.items.length };
 }
 
 /** The deployment's issues as the listing route answers them, standing in whatever status and
@@ -190,7 +198,7 @@ function Steer({ held }: { held: { navigate?: NavigateFunction } }) {
  *  `window`, so a test reads how many entries it holds, rather than in one of the router's own;
  *  and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
 function page(
-  answer: Priorities,
+  answer: PrioritiesRead,
   issues: IssueSummary[] = [],
   writer = true,
   {
@@ -278,9 +286,7 @@ function page(
   const writtenElsewhere = (id: string, overrides: Partial<PriorityRow>) => {
     const written = {
       ...answer,
-      priorities: (answer.priorities ?? []).map((row) =>
-        row.id === id ? { ...row, ...overrides } : row
-      ),
+      items: (answer.items ?? []).map((row) => (row.id === id ? { ...row, ...overrides } : row)),
     };
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
@@ -319,7 +325,7 @@ function page(
 }
 
 const FIFTEEN = body({
-  priorities: [
+  items: [
     priority("legion-first", {
       title: "Legion works reliably first",
       description: "The first line.\nThe rest of it, which the row shows when it is open.",
@@ -367,8 +373,8 @@ test("the page opens on the priorities, and each fault is a tab of its own the a
   page(
     body({
       ...FIFTEEN,
-      work_under_no_priority: { by_project: { CORE: 1 }, count: 1, issues: null },
-      priority_work_parked: { by_priority: { "linkage-closure": 1 }, count: 1, issues: null },
+      work_under_no_priority: { by_project: { CORE: 1 }, count: 1 },
+      priority_work_parked: { by_priority: { "linkage-closure": 1 }, count: 1 },
     }),
     [issue("CORE-1"), issue("CORE-9", ["linkage-closure"], { status: "backlog" })]
   );
@@ -757,13 +763,13 @@ async function addFromEmptyPage(user: UserEvent, title: string): Promise<void> {
  *  of the priorities. */
 interface PageReads {
   readonly client: QueryClient;
-  readonly priorities: { mockResolvedValue(answer: Priorities): unknown };
+  readonly priorities: { mockResolvedValue(answer: PrioritiesRead): unknown };
 }
 
 /** Another person's first priority, "Theirs", reaching the page: the page reads the priorities
  *  again, as a live update makes it, and the read answers it. */
 async function firstWrittenElsewhere({ client, priorities }: PageReads): Promise<void> {
-  priorities.mockResolvedValue(body({ priorities: [priority("theirs", { title: "Theirs" })] }));
+  priorities.mockResolvedValue(body({ items: [priority("theirs", { title: "Theirs" })] }));
   await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
   await screen.findByRole("row", { name: "#1 Theirs" });
 }
@@ -774,7 +780,7 @@ async function landFirst(
   { priorities }: Pick<PageReads, "priorities">,
   held: { resolve(created: Priority): void }
 ): Promise<void> {
-  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  priorities.mockResolvedValue(body({ items: [priority("first", { title: "First" })] }));
   await act(async () => held.resolve(saved("first")));
   await screen.findByRole("row", { name: "#1 First" });
 }
@@ -789,7 +795,7 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   const { create, priorities } = page(body({ empty: "No priority has been written yet." }));
   // The server holds the priority once its create lands, so the read after it answers it.
   create.mockImplementation(async () => {
-    priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+    priorities.mockResolvedValue(body({ items: [priority("first", { title: "First" })] }));
     return saved("first");
   });
   await screen.findByText("No priority has been written yet.");
@@ -1095,7 +1101,7 @@ test("a Retry on the read's error screen while an Add is out owes no landing, so
   await screen.findByText("Could not load the priorities.");
   expect(screen.queryByText(EMPTY_SAID)).toBeNull();
   // The server holds the reader's priority, whose write has not answered yet.
-  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
+  priorities.mockResolvedValue(body({ items: [priority("first", { title: "First" })] }));
   await user.click(screen.getByRole("button", { name: "Retry" }));
   await screen.findByRole("row", { name: "#1 First" });
 
@@ -1116,7 +1122,7 @@ test("an Add refused after another person's first priority ended its share takes
   create
     .mockImplementationOnce(() => held.promise)
     .mockImplementationOnce(async () => {
-      priorities.mockResolvedValue(body({ priorities: [priority("second", { title: "Second" })] }));
+      priorities.mockResolvedValue(body({ items: [priority("second", { title: "Second" })] }));
       return saved("second");
     });
   await screen.findByText(EMPTY_SAID);
@@ -1327,16 +1333,12 @@ test("the start of a description shows on a closed row, its lines run together i
 // for the clamp to end in '…' (INFRA-2947, R7). The issue's summary is answered here, and the row
 // waits for the name it gives, so no read is left out when the row ends.
 test("a closed row runs a description's paragraphs together, a reference read as its target's name", async () => {
-  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Ship the parser",
-  });
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({ key: "CORE-1", status: "in_progress", title: "Ship the parser" })
+  );
   page(
     body({
-      priorities: [
+      items: [
         priority("local-testing", {
           description:
             "Start with dispatch://CORE-1.\n\nEvery reader of **this** deployment reaches the same corpus.",
@@ -1364,7 +1366,7 @@ test("a closed row draws its description's excerpt from the tree the priorities 
   restores.push(parses.restore);
   page(
     body({
-      priorities: [
+      items: [
         priority("legion-first", {
           description: "The **opening** line.\n\nThe rest of it.",
           description_tree: tree,
@@ -1400,7 +1402,7 @@ test("a closed row's excerpt is drawn from the server's tree of its description,
   restores.push(parses.restore);
   page(
     body({
-      priorities: [
+      items: [
         priority("nested", {
           description: NESTED,
           description_tree: NESTED_TREE,
@@ -1605,9 +1607,7 @@ test("a 94-character title shows whole on its row, with no clamp and no cut", as
   const summary = "A phase worker that finishes its phase hands the next one a head it can act on.";
   page(
     body({
-      priorities: [
-        priority("phase-workers", { description: `${summary}\n\nThe rest.`, title: long }),
-      ],
+      items: [priority("phase-workers", { description: `${summary}\n\nThe rest.`, title: long })],
     })
   );
   const row = await screen.findByRole("row", { name: `#1 ${long}` });
@@ -1687,7 +1687,7 @@ test("Use my text of a row's description above the table, the row not drawn, is 
   });
   priorities.mockImplementation(async () => ({
     ...FIFTEEN,
-    priorities: (FIFTEEN.priorities ?? []).map((row) =>
+    items: (FIFTEEN.items ?? []).map((row) =>
       row.id === "linkage-closure" ? { ...row, description: stored } : row
     ),
   }));
@@ -2007,11 +2007,11 @@ test("a grouped table counts each group in the plural its rows are called by", a
   const user = userEvent.setup();
   page(
     body({
-      priorities: [
+      items: [
         priority("legion-first", { title: "Legion works reliably first" }),
         priority("oss-verify", { title: "OSS Verify" }),
       ],
-      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+      work_under_no_priority: { by_project: { CORE: 2 }, count: 2 },
     }),
     [issue("CORE-1"), issue("CORE-2")]
   );
@@ -2075,7 +2075,7 @@ test("j and k walk the table of the tab chosen from anywhere on the page", async
   page(
     body({
       ...FIFTEEN,
-      work_under_no_priority: { by_project: { CORE: 2 }, count: 2, issues: null },
+      work_under_no_priority: { by_project: { CORE: 2 }, count: 2 },
     }),
     [issue("CORE-1"), issue("CORE-2")]
   );

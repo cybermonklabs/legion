@@ -1,7 +1,12 @@
 import { beforeAll, expect, test } from "bun:test";
 
 import { graphNode } from "../../../__tests__/graph-fixture";
-import type { DisplayTree, GraphEdge, GraphReferences, ReferenceTarget } from "../../../api/types";
+import type {
+  DisplayTree,
+  GraphEdge,
+  GraphEdgeWithTrees,
+  ReferenceTarget,
+} from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { KnownReferences } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
@@ -76,7 +81,7 @@ function taskRows(
 
 /** One edge of the references read, its excerpt with the server's reading of it where the read
  *  sent one (`text_tree`). */
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = GraphEdgeWithTrees;
 
 function edge(fields: {
   at?: string;
@@ -441,7 +446,8 @@ test("a block of a comment, a message or a question that mentions the row is tha
     comments: [{ body_tree: reading("It names the row here.", "And here again."), id: "c-1" }],
     messages: [
       {
-        message: { body_tree: reading("The thread opens."), id: "m-1" },
+        body_tree: reading("The thread opens."),
+        id: "m-1",
         replies: [{ body_tree: reading("Its reply names the row."), id: "m-2" }],
       },
     ],

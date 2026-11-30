@@ -17,15 +17,9 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { ApiError, api, priorityPatchRequest, type WholeList } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type {
-  IssueSummary,
-  PatchPriorityInput,
-  Priorities,
-  Priority,
-  PriorityRow,
-} from "../../api/types";
+import type { IssueSummary, PatchPriorityInput, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -120,17 +114,23 @@ const ROWS: PriorityRow[] = [
   }),
 ];
 
-const BODY: Priorities = {
-  priorities: ROWS,
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
+/** `GET /api/v2/priorities` read whole, as `api.listPriorities` answers it. */
+type PrioritiesRead = WholeList<"/api/v2/priorities">;
+
+const BODY: PrioritiesRead = {
+  items: ROWS,
+  limit: 50,
+  offset: 0,
+  priority_work_parked: { count: 0 },
+  total: ROWS.length,
+  work_under_no_priority: { count: 0 },
 };
 
 /** The read of the priorities once another person wrote `overrides` over priority `id`. */
-function writtenOver(id: string, overrides: Partial<PriorityRow>): Priorities {
+function writtenOver(id: string, overrides: Partial<PriorityRow>): PrioritiesRead {
   return {
     ...BODY,
-    priorities: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
+    items: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
   };
 }
 
@@ -724,7 +724,7 @@ test("a description a reload took up and another person's change refused is kept
  *  once it takes the refusal. Answers the notice the page then draws, holding the reader's
  *  text. */
 async function refusedTitle(
-  priorities: { mockResolvedValue: (body: Priorities) => unknown },
+  priorities: { mockResolvedValue: (body: PrioritiesRead) => unknown },
   patch: { mockRejectedValueOnce: (refusal: Error) => unknown }
 ) {
   // The clock is held, so the typing does not rest and write part of it before the reader leaves
@@ -900,7 +900,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
   const { client, patch, priorities } = page();
   const title = await openTitle(user);
   // The read the refusal starts never answers, so the refused write's text waits for it.
-  priorities.mockImplementation(() => Promise.withResolvers<Priorities>().promise);
+  priorities.mockImplementation(() => Promise.withResolvers<PrioritiesRead>().promise);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   const writes = writesOf(client);
   await onFakeClock(async () => {
@@ -1114,7 +1114,7 @@ function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
-  read: () => Promise<Priorities>;
+  read: () => Promise<PrioritiesRead>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
   writeOver: (theirs: string) => void;
 } {

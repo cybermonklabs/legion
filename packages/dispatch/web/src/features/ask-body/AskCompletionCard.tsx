@@ -2,13 +2,7 @@ import { actorActText } from "@legion/contracts";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type {
-  Ask,
-  AskAnswerWithTrees,
-  AskEditWithTrees,
-  AskResolution,
-  AskWithTrees,
-} from "../../api/types";
+import type { AskAnswerWithTrees, AskEditWithTrees, AskResolution, AskV2 } from "../../api/types";
 import {
   badgeLow,
   calloutSuccessBg,
@@ -97,7 +91,7 @@ export function AskEditHistory({
   renderText,
 }: {
   agentNames?: AgentNames;
-  ask: Ask;
+  ask: AskV2;
   edits: AskEditWithTrees[];
   palette?: AskPalette;
   renderText: AskTextRenderer;
@@ -241,7 +235,7 @@ export function OrphanedAnchorNotice({
   palette = "main",
 }: {
   artifactSlug: string | undefined;
-  ask: Ask;
+  ask: AskV2;
   marks?: TextMarks;
   palette?: AskPalette;
 }): ReactNode {
@@ -286,7 +280,7 @@ function AnsweredAsk({
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
   artifactSlug: string | undefined;
-  ask: AskWithTrees;
+  ask: AskV2;
   documentLink: boolean;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -414,7 +408,7 @@ function ResolvedAsk({
   renderText,
 }: {
   agentNames: AgentNames;
-  ask: AskWithTrees & { resolution: AskResolution };
+  ask: AskV2 & { resolution: AskResolution };
   documentLink: boolean;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -504,7 +498,7 @@ interface AskCompletionCardProps {
   /** Every real answer, oldest first, from the ask's thread read. */
   answers?: AskAnswerWithTrees[];
   artifactSlug: string | undefined;
-  ask: AskWithTrees;
+  ask: AskV2;
   /** Whether an approval ask's completed record also links its document and version; mirrors
    *  `AskCardProps.documentLink`. */
   documentLink?: boolean;

@@ -700,7 +700,7 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await open.locator(ANSWER).fill(answer);
   await button(open, "Answer").click();
   await expect
-    .poll(async () => (await getAsk(id)).ask)
+    .poll(async () => await getAsk(id))
     .toMatchObject({
       answer: { selected: [label], text: answer, user: READER },
       state: "answered",
@@ -1352,7 +1352,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Conversation");
 
   await page.goto("/answers");
-  const answers = (await listMyAnswers()).rows ?? [];
+  const answers = (await listMyAnswers()).items ?? [];
   for (const [part, id] of all) {
     const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;

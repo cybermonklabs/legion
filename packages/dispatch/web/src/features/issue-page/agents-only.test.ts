@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Actor, Ask, Comment, MessageRead } from "../../api/types";
+import type { Actor, Ask, Comment, MessageThreadV2, MessageWithTrees } from "../../api/types";
 import { historyHoldsReply, historyIds, isThreadsOnly } from "./agents-only";
 
 /**
@@ -38,8 +38,8 @@ function comment(id: string, author: Actor, over: Partial<Turn> = {}): Turn {
 function message(
   id: string,
   author: Actor,
-  over: Partial<MessageRead["message"]> = {}
-): MessageRead["message"] {
+  over: Partial<MessageWithTrees> = {}
+): MessageWithTrees {
   return {
     author,
     body: `Message ${id}.`,
@@ -56,15 +56,16 @@ function message(
   };
 }
 
-/** The message thread of `root` and `replies`, as the server lists it. */
-function thread(root: MessageRead["message"], ...replies: MessageRead["message"][]): MessageRead {
-  return { message: root, replies };
+/** The message thread of `root` and `replies`, as the server lists it: the root's own fields with
+ *  its replies beside them. */
+function thread(root: MessageWithTrees, ...replies: MessageWithTrees[]): MessageThreadV2 {
+  return { ...root, replies };
 }
 
 /** The ids in the set for these reads, sorted. */
 function ids(
   comments: readonly Turn[],
-  messages: readonly MessageRead[],
+  messages: readonly MessageThreadV2[],
   asks: readonly Pick<Ask, "id" | "kind">[] = []
 ): string[] {
   return [...historyIds(comments, messages, asks)].sort();
@@ -110,7 +111,7 @@ test("only Threads draws an agent's note no person answered and a thread between
   const daemon = message("daemon", DAEMON);
   const daemonReply = message("daemon-reply", AGENT, { in_reply_to: "daemon" });
   const daemonAnswered = message("daemon-answered", PERSON, { in_reply_to: "daemon" });
-  const cases: [string, MessageRead, boolean][] = [
+  const cases: [string, MessageThreadV2, boolean][] = [
     ["an agent's note no one answered", thread(note), true],
     ["an agent's note an agent answered", thread(note, noteReply), true],
     ["an agent's note a person answered", thread(note, noteReply, noteAnswered), false],

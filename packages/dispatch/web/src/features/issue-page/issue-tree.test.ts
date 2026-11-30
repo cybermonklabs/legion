@@ -5,24 +5,24 @@ import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
 import type {
-  Artifact,
   ArtifactBlock,
-  Ask,
+  ArtifactV2,
   AskResolution,
+  AskV2,
   BlockAttributeValue,
-  CheckBlock,
   CheckResult,
+  CheckV2,
   Comment,
   CommentWithTrees,
   Decision,
   DisplayTree,
-  IssueCheckResults,
+  IssueChecksV2,
   IssueChild,
   IssueCoverage,
-  IssueDecisions,
+  IssueDecisionsV2,
   IssueDetails,
   Message,
-  MessageRead,
+  MessageThreadV2,
   ReferenceTarget,
   RequirementCoverage,
 } from "../../api/types";
@@ -91,24 +91,28 @@ const KEY = "CORE-1";
 const SPEC = "spec";
 const VERIFICATION = "verification-md";
 
-function artifact(id: string, slug: string, name: string, primary = false): Artifact {
+function artifact(id: string, slug: string, name: string, primary = false): ArtifactV2 {
   return {
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     id,
     issue_key: KEY,
     kind: "doc",
+    latest_version: null,
+    latest_version_at: null,
+    latest_version_size: null,
     name,
     primary,
     project: "CORE",
     ref_key: `artifact:${id}`,
     session_id: null,
     slug,
-    versions: [],
+    unsettled: null,
+    version_count: 0,
   };
 }
 
-function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
+function issueDetails(artifacts: readonly ArtifactV2[]): IssueDetails {
   return {
     advances: [],
     advances_revision: 0,
@@ -139,16 +143,18 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     project: "CORE",
     progress: { children: null, tasks: null },
     rank: "U",
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     referenced_by_count: 0,
     repo: null,
     resolved_repo: null,
     route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-    holder_state: null,
-    last_seen: null,
-    takeable_at: null,
     status: "todo",
     title: "The issue page draws one ordered body",
     updated_at: "2026-11-05T00:00:00Z",
@@ -240,16 +246,16 @@ function recorded(
 }
 
 /** One check of the Verification document with the results recorded against it, newest first,
- *  as `GET /api/v1/issues/{key}/results` answers them. `payload` is whatever the case changes
+ *  as `GET /api/v2/issues/{key}/checks` answers them. `payload` is whatever the case changes
  *  about the check the server sends, including a field it sends no value for at all. */
 function checkedResults(
   blocks: readonly {
     blockId: string;
-    payload?: Partial<CheckBlock>;
+    payload?: Partial<CheckV2>;
     results: readonly CheckResult[];
   }[]
-): IssueCheckResults {
-  const checks: CheckBlock[] = blocks.map((one) => ({
+): IssueChecksV2 {
+  const checks: CheckV2[] = blocks.map((one) => ({
     artifact_id: "artifact-verification",
     block_id: one.blockId,
     compared_with: [{ commit: RESULT_COMMIT, kind: "pull_request", pull_request: 7 }],
@@ -266,7 +272,14 @@ function checkedResults(
     when: "before_merge",
     ...one.payload,
   }));
-  return { checks, issue: KEY, verification_artifact_id: "artifact-verification" };
+  return {
+    issue: KEY,
+    items: checks,
+    limit: 50,
+    offset: 0,
+    total: checks.length,
+    verification_artifact_id: "artifact-verification",
+  };
 }
 
 /** One decision of `decisions.md` whose blocks link `shaped`, which is the `shaped` edge as
@@ -313,11 +326,14 @@ function decision(
 
 /** The decisions read over `made`, which names the decisions document by its own address, as
  *  the server does (`api/decisions.go`'s `artifactReference`). */
-function decisions(made: readonly Decision[]): IssueDecisions {
+function decisions(made: readonly Decision[]): IssueDecisionsV2 {
   return {
-    decisions: [...made],
     document: `dispatch://${KEY}/artifact/decisions-md`,
+    items: [...made],
+    limit: 50,
+    offset: 0,
     open_questions: [],
+    total: made.length,
   };
 }
 
@@ -371,7 +387,7 @@ function depthOf(node: TreeNode): number {
 }
 
 /** One question asked of the issue, under no document unless `extra` names its block. */
-function question(id: string, extra: Partial<Ask> = {}): Ask {
+function question(id: string, extra: Partial<AskV2> = {}): AskV2 {
   return {
     anchor: null,
     answer: null,
@@ -382,14 +398,19 @@ function question(id: string, extra: Partial<Ask> = {}): Ask {
     asked_of_by: null,
     block_id: null,
     created_at: "2026-11-05T00:00:00Z",
+    document: null,
     edited_at: null,
     id,
+    issue: null,
     issue_key: KEY,
     kind: "question",
+    last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [],
+    priority: null,
     question: `Question ${id}?`,
+    ref: `dispatch://${KEY}/ask/${id}`,
     state: "open",
     urgency: "med",
     ...extra,
@@ -422,8 +443,9 @@ function comment(id: string, createdAt: string): Comment {
   };
 }
 
-function thread(id: string, createdAt: string): MessageRead {
-  const message: Message = {
+/** One message of the issue, `id`, which bob wrote at `createdAt`. */
+function post(id: string, createdAt: string): Message {
+  return {
     author: { id: "bob", kind: "user" },
     body: `Message ${id}.`,
     broadcast_id: null,
@@ -438,7 +460,11 @@ function thread(id: string, createdAt: string): MessageRead {
     reply_block: null,
     target: null,
   };
-  return { message, replies: [] };
+}
+
+/** One message thread of the issue: its root message's own fields with the replies under it. */
+function thread(id: string, createdAt: string): MessageThreadV2 {
+  return { ...post(id, createdAt), replies: [] };
 }
 
 // R4: a check serves every requirement its `serves` names, edited under the first and
@@ -1572,7 +1598,10 @@ test("no document is a node, and each typed block and child sits under the issue
   const notes = artifact("artifact-notes", "notes-md", "notes.md");
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
-  const image: Artifact = { ...artifact("artifact-image", "shot-png", "shot.png"), kind: "image" };
+  const image: ArtifactV2 = {
+    ...artifact("artifact-image", "shot-png", "shot.png"),
+    kind: "image",
+  };
   const root = buildIssueTree({
     coverage: coverage([requirement("r1", "The first.")]),
     documents: [
@@ -2030,18 +2059,12 @@ test("a deleted message keeps its place and holds the deleted line, and no word 
       thread("m0", "2026-11-04T09:00:00Z"),
       {
         ...sent,
-        message: {
-          ...sent.message,
-          body: DELETED_WORDS,
-          body_tree: readingOf(DELETED_WORDS),
-          deleted_at: "2026-11-05T12:00:00Z",
-          deleted_by: { id: "planner", kind: "session" },
-        },
+        body: DELETED_WORDS,
+        body_tree: readingOf(DELETED_WORDS),
+        deleted_at: "2026-11-05T12:00:00Z",
+        deleted_by: { id: "planner", kind: "session" },
       },
-      {
-        ...unnamed,
-        message: { ...unnamed.message, deleted_at: "2026-11-05T13:00:00Z", deleted_by: null },
-      },
+      { ...unnamed, deleted_at: "2026-11-05T13:00:00Z", deleted_by: null },
     ],
   });
 
@@ -2099,11 +2122,8 @@ test("an edited message keeps its words and its reading, and carries when it was
     messages: [
       {
         ...sent,
-        message: {
-          ...sent.message,
-          body_tree: readingOf("Message m1."),
-          edited_at: "2026-11-05T11:00:00Z",
-        },
+        body_tree: readingOf("Message m1."),
+        edited_at: "2026-11-05T11:00:00Z",
       },
       thread("m2", "2026-11-04T11:00:00Z"),
     ],
@@ -2337,45 +2357,35 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
   // As the reads sent them: the spec and the decisions document as the issue read lists them,
   // the decision as the decisions read stored it, the requirements its tie names as the blocks
   // read and the coverage read hold them, and the Change as the comments read sent it.
-  const spec: Artifact = {
+  const spec: ArtifactV2 = {
     approval: { latest_version: 2, state: "draft" },
     created_at: "2026-11-16T11:11:06.995403Z",
     created_by: { id: "alice", kind: "user" },
     id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
     issue_key: "LAY-2",
     kind: "doc",
+    latest_version: 2,
+    latest_version_at: "2026-11-16T11:11:07.35439Z",
+    latest_version_size: 1713,
     name: "spec.md",
     primary: true,
     project: "LAY",
     ref_key: "LAY-2/spec",
     session_id: null,
     slug: "spec",
-    versions: [
-      {
-        authors: [{ id: "alice", kind: "user" }],
-        created_at: "2026-11-16T11:11:06.995403Z",
-        named: false,
-        number: 1,
-        size: 1594,
-        summary: null,
-      },
-      {
-        authors: [{ id: "alice", kind: "user" }],
-        created_at: "2026-11-16T11:11:07.35439Z",
-        named: false,
-        number: 2,
-        size: 1713,
-        summary: null,
-      },
-    ],
+    unsettled: null,
+    version_count: 2,
   };
-  const made: Artifact = {
+  const made: ArtifactV2 = {
     approval: { latest_version: 1, state: "draft" },
     created_at: "2026-11-16T11:11:07.225118Z",
     created_by: { id: "alice", kind: "user" },
     id: "3cdf7bea-53ea-4d9e-8576-68f45d5685a6",
     issue_key: "LAY-2",
     kind: "doc",
+    latest_version: 1,
+    latest_version_at: "2026-11-16T11:11:07.225118Z",
+    latest_version_size: 1024,
     name: "decisions.md",
     primary: false,
     project: "LAY",
@@ -2383,16 +2393,8 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
     role: "decisions",
     session_id: null,
     slug: "decisions-md",
-    versions: [
-      {
-        authors: [{ id: "alice", kind: "user" }],
-        created_at: "2026-11-16T11:11:07.225118Z",
-        named: false,
-        number: 1,
-        size: 1024,
-        summary: null,
-      },
-    ],
+    unsettled: null,
+    version_count: 1,
   };
   const reviewed: Decision = {
     asks: [],
@@ -2608,9 +2610,12 @@ test("a Change is drawn under its decision, which then waits on its agent", () =
         spec_artifact_id: "98141a74-a34b-4cc1-b58c-57b6de4ed1f4",
       },
       decisions: {
-        decisions: [reviewed],
         document: "dispatch://LAY-2/artifact/decisions-md",
+        items: [reviewed],
+        limit: 50,
+        offset: 0,
         open_questions: [],
+        total: 1,
       },
       documents: [{ artifactId: spec.id, blocks }],
       issue,
@@ -2839,12 +2844,7 @@ test("a thread no person wrote in is no node, and one a person replied in is dra
     asks: [question("ask-1")],
     comments: [status, among, answer, joined, person, underAsk],
     issue: issueDetails([]),
-    messages: [
-      {
-        ...daemon,
-        message: { ...daemon.message, author: { id: "legion-daemon:CORE", kind: "session" } },
-      },
-    ],
+    messages: [{ ...daemon, author: { id: "legion-daemon:CORE", kind: "session" } }],
   });
 
   for (const id of ["status", "among", "answer", "daemon"]) {
@@ -2871,31 +2871,31 @@ test("an agent's note no person answered and a thread between agents are no node
     at: string,
     author: Message["author"],
     extra: Partial<Message> = {}
-  ): Message => ({ ...thread(id, at).message, author, ...extra });
-  const messages: MessageRead[] = [
+  ): Message => ({ ...post(id, at), author, ...extra });
+  const messages: MessageThreadV2[] = [
     {
-      message: entry("note", "2026-11-04T09:00:00Z", planner),
+      ...entry("note", "2026-11-04T09:00:00Z", planner),
       replies: [entry("note-agent", "2026-11-04T09:10:00Z", reviewer, { in_reply_to: "note" })],
     },
     {
-      message: entry("answered", "2026-11-04T09:30:00Z", planner),
+      ...entry("answered", "2026-11-04T09:30:00Z", planner),
       replies: [
         entry("answered-agent", "2026-11-04T09:40:00Z", reviewer, { in_reply_to: "answered" }),
         entry("answered-person", "2026-11-04T09:50:00Z", alice, { in_reply_to: "answered" }),
       ],
     },
     {
-      message: entry("between", "2026-11-04T10:00:00Z", planner, { target: "session:reviewer" }),
+      ...entry("between", "2026-11-04T10:00:00Z", planner, { target: "session:reviewer" }),
       replies: [
         entry("between-reply", "2026-11-04T10:10:00Z", reviewer, { in_reply_to: "between" }),
       ],
     },
     {
-      message: entry("person", "2026-11-04T11:00:00Z", alice, { target: "session:planner" }),
+      ...entry("person", "2026-11-04T11:00:00Z", alice, { target: "session:planner" }),
       replies: [entry("person-reply", "2026-11-04T11:10:00Z", planner, { in_reply_to: "person" })],
     },
     {
-      message: entry("daemon", "2026-11-04T12:00:00Z", daemon),
+      ...entry("daemon", "2026-11-04T12:00:00Z", daemon),
       replies: [entry("daemon-reply", "2026-11-04T12:10:00Z", alice, { in_reply_to: "daemon" })],
     },
   ];
@@ -2985,7 +2985,7 @@ test("a declined ask is drawn Declined, as the card beside it is", () => {
     kind: "declined",
     reason: "The release owner decides this one.",
   };
-  const declined: Ask = {
+  const declined: AskV2 = {
     anchor: null,
     answer: null,
     author: { id: "planner", kind: "session" },
@@ -2996,14 +2996,19 @@ test("a declined ask is drawn Declined, as the card beside it is", () => {
     block_artifact: { id: spec.id, primary: true, slug: SPEC },
     block_id: "q1",
     created_at: "2026-11-05T00:00:00Z",
+    document: null,
     edited_at: null,
     id: "ask-1",
+    issue: null,
     issue_key: KEY,
     kind: "question",
+    last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [],
+    priority: null,
     question: "Which width does the tree read at?",
+    ref: `dispatch://${KEY}/ask/ask-1`,
     resolution: declining,
     state: "resolved",
     urgency: "med",
@@ -3118,7 +3123,7 @@ test("a check whose serves is empty, or names a block of this issue's spec that 
       readonly artifactId: string;
       readonly blocks: readonly ArtifactBlock[];
     }[],
-    results?: IssueCheckResults
+    results?: IssueChecksV2
   ): TreeNode =>
     buildIssueTree({
       coverage: coverage([requirement("r1", "The first.")]),
@@ -3308,7 +3313,7 @@ test("a check block outside the Verification document draws no state and is coun
   ]);
   expect(filterSignals(root, "").verification).toEqual({ count: 1 });
   // The statement is read from its one check, which passed.
-  const answered = results.checks ?? [];
+  const answered = results.items ?? [];
   expect(
     verificationReading({ checks: answered, view: view.root }).statements.map((held) =>
       held.checks.map((one) => one.node.id)
@@ -3328,7 +3333,7 @@ test("a check block outside the Verification document draws no state and is coun
 /** The state the page reads for the one check of a Verification document: what `payload`
  *  changes about the check the server sends, over the results recorded against it. */
 function stateOfOneCheck(
-  payload: Partial<CheckBlock>,
+  payload: Partial<CheckV2>,
   results: readonly CheckResult[]
 ): string | undefined {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
@@ -3503,7 +3508,7 @@ test("a node holds the server's reading of its text where its read sends one", (
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
-  const question: Ask = {
+  const question: AskV2 = {
     anchor: null,
     answer: null,
     author: { id: "planner", kind: "session" },
@@ -3513,14 +3518,19 @@ test("a node holds the server's reading of its text where its read sends one", (
     asked_of_by: null,
     block_id: null,
     created_at: "2026-11-05T00:00:00Z",
+    document: null,
     edited_at: null,
     id: "ask-1",
+    issue: null,
     issue_key: KEY,
     kind: "question",
+    last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [],
+    priority: null,
     question: "Which **width**?",
+    ref: `dispatch://${KEY}/ask/ask-1`,
     state: "open",
     urgency: "med",
   };
@@ -3533,7 +3543,7 @@ test("a node holds the server's reading of its text where its read sends one", (
       { ...decision("d1", "## Keep it", []), text_tree: readingOf("decision") },
     ]),
     issue: issueDetails([spec, checks, made]),
-    messages: [{ ...message, message: { ...message.message, body_tree: readingOf("message") } }],
+    messages: [{ ...message, body_tree: readingOf("message") }],
     results: checkedResults([{ blockId: "c1", results: [recorded("res-1", "A control.")] }]),
   });
 

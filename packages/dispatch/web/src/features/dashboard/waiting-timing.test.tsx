@@ -5,29 +5,27 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type WholeList } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { myRepliesKey } from "../../api/queries";
 import type {
+  AskV2,
   Comment,
-  IssueAskRow,
   IssueCoverage,
-  IssueDecisions,
   IssueDetails,
   LegionIssueResponse,
-  MyRepliesResponse,
 } from "../../api/types";
 import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import asksOpenBody from "./fixtures/asks-open.json";
-import changesBody from "./fixtures/changes.json";
-import coverageBody from "./fixtures/coverage.json";
-import decisionsBody from "./fixtures/decisions.json";
-import issueBody from "./fixtures/issue.json";
-import myRepliesBody from "./fixtures/my-replies.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import changesBody from "./fixtures/changes-v2.json";
+import coverageBody from "./fixtures/coverage-v2.json";
+import decisionsBody from "./fixtures/decisions-v2.json";
+import issueBody from "./fixtures/issue-v2.json";
+import myRepliesBody from "./fixtures/my-replies-v2.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
@@ -48,21 +46,24 @@ const READER = "alice";
 
 interface Store {
   issue: IssueDetails;
-  asks: IssueAskRow[];
-  decisions: IssueDecisions;
+  asks: AskV2[];
+  decisions: WholeList<"/api/v2/issues/{key}/decisions">;
   changes: Comment[];
   coverage: IssueCoverage;
-  replies: MyRepliesResponse;
+  replies: WholeList<"/api/v2/me/threads">;
 }
 
+/** The captured `/api/v2` reads, as the client answers them: each list read whole, and the
+ *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). */
 function fixtures(): Store {
   return structuredClone({
-    asks: asksOpenBody as unknown as IssueAskRow[],
-    changes: changesBody as unknown as Comment[],
+    asks: (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items,
+    changes: (changesBody as unknown as WholeList<"/api/v2/issues/{key}/comments">)
+      .items as unknown as Comment[],
     coverage: coverageBody as unknown as IssueCoverage,
-    decisions: decisionsBody as unknown as IssueDecisions,
+    decisions: decisionsBody as unknown as WholeList<"/api/v2/issues/{key}/decisions">,
     issue: issueBody as unknown as IssueDetails,
-    replies: myRepliesBody as unknown as MyRepliesResponse,
+    replies: myRepliesBody as unknown as WholeList<"/api/v2/me/threads">,
   });
 }
 
@@ -84,9 +85,9 @@ function questions(count: number): Store {
     edited_at: null,
     id: `q-${index}`,
     last_reply: null,
-  })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, decisions: [] };
-  store.replies = { ...store.replies, rows: [] };
+  })) as AskV2[];
+  store.decisions = { ...store.decisions, items: [] };
+  store.replies = { ...store.replies, items: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -124,7 +125,7 @@ function serve(store: Store): void {
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listMyReplies").mockImplementation(async () => store.replies),
+    spyOn(api, "listEveryMyThread").mockImplementation(async () => store.replies),
     spyOn(api, "getComment").mockImplementation(async () => {
       throw new Error("no thread read here");
     }),
@@ -263,29 +264,35 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
 test("K4: a kept decision leaves even where a decisions read still out answers it waiting", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, items: [] };
   const { client, view } = draw(store);
   try {
     const before = expected(store);
     await expectCount(before.length);
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     if (decision === undefined) throw new Error("the decisions fixture holds none to review");
-    const kept = { block_id: decision.block_id, kept_at: "2026-11-25T12:00:00Z", kept_by: READER };
+    const kept = {
+      artifact_id: decisionsDocumentId(store.issue.artifacts, store.decisions) ?? "",
+      block_id: decision.block_id,
+      changed_version: decision.changed_version,
+      kept_at: "2026-11-25T12:00:00Z",
+      kept_by: READER,
+    };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
         // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
-          decisions: (store.decisions.decisions ?? []).map((one) =>
+          items: store.decisions.items.map((one) =>
             one.block_id === decision.block_id ? { ...one, kept, waiting_review: false } : one
           ),
-        } as IssueDecisions;
+        };
         return kept as never;
       })
     );
     // A decisions read asked before the Keep, still out as it lands, which answers it waiting.
     const stillWaiting = structuredClone(store.decisions);
-    const read = Promise.withResolvers<IssueDecisions>();
+    const read = Promise.withResolvers<Store["decisions"]>();
     spies.push(
       spyOn(api, "getIssueDecisions")
         .mockImplementationOnce(() => read.promise)
@@ -308,10 +315,10 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
 test("K5: a thread leaves once the reply lands and the event refreshes the replies read", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, items: [] };
   const { client, view } = draw(store);
   try {
-    const rows = (store.replies.rows ?? []).filter(
+    const rows = store.replies.items.filter(
       (row) => !(row.root_author?.kind === "session" && row.root_author.id === "legion-daemon:ACME")
     );
     await expectCount(rows.length + 1);
@@ -319,7 +326,7 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
     if (answered === undefined) throw new Error("the replies fixture holds no thread");
     store.replies = {
       ...store.replies,
-      rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== answered.thread_id),
+      items: store.replies.items.filter((row) => row.thread_id !== answered.thread_id),
     };
     await refresh(client, myRepliesKey);
     await expectCount(rows.length);
@@ -333,8 +340,8 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.decisions = { ...store.decisions, items: [] };
+  store.replies = { ...store.replies, items: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
@@ -372,7 +379,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
 test("K7: a decision leaves once a Change lands and the comment event refreshes the comments", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, items: [] };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -387,14 +394,15 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     const change = store.changes[0];
     if (decision === undefined || change === undefined) throw new Error("no decision to change");
-    // The person's Change, anchored to the decision's own words, newer than its words.
+    // The person's Change, anchored to the decision's own words, newer than its words: an hour
+    // after the captured Change, which the seed's run wrote after the decisions.
     store.changes = [
       ...store.changes,
       {
         ...change,
         anchor: { ...change.anchor, quote: anchorQuote(decision) ?? decision.text },
         author: { id: READER, kind: "user" },
-        created_at: "2026-11-26T12:00:00Z",
+        created_at: new Date(Date.parse(change.created_at) + 3_600_000).toISOString(),
         id: "change-new",
       } as Comment,
     ];

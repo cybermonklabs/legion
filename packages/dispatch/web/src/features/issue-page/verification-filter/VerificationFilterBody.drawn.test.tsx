@@ -15,11 +15,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
-import { api } from "../../../api/client";
+import { api, type WholeList } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
-import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import type { Actor, CheckV2, IssueCoverage } from "../../../api/types";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { documentRow, issueSummary } from "../../refs/reference-fixture";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
@@ -147,7 +148,7 @@ function testClient(): QueryClient {
  *  that draws the body again with other reads passes it to `rerender` with the same `client`. */
 function bodyOf(
   statements: readonly TreeNode[],
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   {
     named = [],
     published: givenPublished,
@@ -190,7 +191,7 @@ function bodyOf(
 /** The body `bodyOf` builds, drawn. */
 function drawBody(
   statements: readonly TreeNode[],
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   options: DrawOptions = {}
 ): RenderResult {
   return render(bodyOf(statements, checks, options));
@@ -226,7 +227,7 @@ function chromeTexts(view: RenderResult): string[] {
 }
 
 /** A check that passed at the commit the page names. */
-function passing(blockId: string): CheckBlock {
+function passing(blockId: string): CheckV2 {
   return check({
     block_id: blockId,
     pass_stands: { answer: "yes" },
@@ -235,7 +236,7 @@ function passing(blockId: string): CheckBlock {
 }
 
 /** A check that failed at that commit. */
-function failing(blockId: string): CheckBlock {
+function failing(blockId: string): CheckV2 {
   return check({
     block_id: blockId,
     pass_stands: { answer: "no" },
@@ -279,9 +280,12 @@ const NO_COVERAGE: IssueCoverage = {
 };
 
 /** The results read's answer for an issue with no check, which needs no blocks read. */
-const NO_RESULTS: IssueCheckResults = {
-  checks: [],
+const NO_RESULTS: WholeList<"/api/v2/issues/{key}/checks"> = {
   issue: ISSUE_KEY,
+  items: [],
+  limit: 50,
+  offset: 0,
+  total: 0,
   verification_artifact_id: "",
 };
 
@@ -290,24 +294,18 @@ const LINKED_WORDS = "Read [the runbook](https://example.com/runbook) and dispat
 
 /** The node of a check whose words are `LINKED_WORDS`, with the results read's reading of them
  *  (`text_tree`), which `checkNode` leaves out. */
-function linkedCheckNode(block: CheckBlock): TreeNode {
+function linkedCheckNode(block: CheckV2): TreeNode {
   return { ...checkNode(block), tree: displayTree(LINKED_WORDS) };
 }
 
 /** CORE-2 as its summary answers it: the name a reference to it in a stored text reads as, which
  *  the row reads itself where no batched read beside the body names it (R8, issue page decision
  *  350: a reference reads as its target's name, the short form gone). */
-const CORE_2 = {
-  documents: [],
-  key: "CORE-2",
-  project: "CORE",
-  status: "in_progress",
-  title: "Drain the queue",
-} as const;
+const CORE_2 = issueSummary({ key: "CORE-2", status: "in_progress", title: "Drain the queue" });
 
 /** Answers the read of CORE-2's summary (`CORE_2`) until the returned spy is restored. */
 function readsCore2() {
-  return spyOn(api, "getIssueSummary").mockResolvedValue({ ...CORE_2, documents: [] });
+  return spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2);
 }
 
 // How many statements carry a check is drawn as covered, and no count, legend or heading reads
@@ -407,7 +405,7 @@ test("each of the seven states a check can be in is drawn by its own word and sh
     created_at: "2026-11-15T10:00:00Z",
     reason: "The run was wrong.",
   };
-  const blocks: readonly CheckBlock[] = [
+  const blocks: readonly CheckV2[] = [
     passing("c-passed"),
     failing("c-failed"),
     check({ block_id: "c-no-result", pass_stands: { answer: "no" }, results: [] }),
@@ -721,6 +719,21 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     pass_stands: { answer: "yes" },
     results: [result({ id: "result-one", screenshots: [shot] })],
   });
+  // `/api/v2` addresses a picture's bytes by its document's id, which the issue's read names.
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({
+      artifacts: [
+        documentRow({
+          id: "artifact-shot",
+          kind: "image",
+          name: "screenshot.png",
+          slug: "screenshot-png",
+        }),
+      ],
+      key: "CORE-1",
+      title: "The screenshot's issue",
+    })
+  );
   const view = drawBody([statementNode("r1", "The page draws it.", [checkNode(seeded)])], [seeded]);
   try {
     expect(view.container.querySelectorAll("[data-node-body]")).toHaveLength(0);
@@ -744,9 +757,12 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(
       view.container.querySelectorAll(`[aria-label="${CONTROL_LABELS.copy_command}"]`).length
     ).toBe(commands.length);
-    // The screenshot is drawn as a picture: the opened facts hold an `img` for it. Whether its
-    // bytes load is row 1's to read in the browser (`e2e/issue-page-v.e2e.ts`).
-    expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0);
+    // The screenshot is drawn as a picture: the opened facts hold an `img` for it, once the
+    // issue's read names the document the bytes route is addressed by. Whether its bytes load is
+    // row 1's to read in the browser (`e2e/issue-page-v.e2e.ts`).
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("[data-node-body] img").length).toBeGreaterThan(0)
+    );
 
     // The focus leaving it closes what the focus opened.
     act(() => words?.blur());
@@ -787,6 +803,7 @@ test("a check's facts open where the reader's focus is: when as words, the run a
     expect(view.container.querySelectorAll("[data-node-body]").length).toBeGreaterThan(0);
   } finally {
     view.unmount();
+    summary.mockRestore();
   }
 });
 
@@ -1014,7 +1031,7 @@ test("a check under a statement keeps the reader's focus and its open earlier re
   const after = check({ block_id: "c-one", results: [earlier, newest, landed] });
   // One client for both reads, as the page keeps one while its reads answer again.
   const client = testClient();
-  const drawn = (block: CheckBlock) =>
+  const drawn = (block: CheckV2) =>
     bodyOf([statementNode("r1", "The page draws it.", [checkNode(block)])], [block], {}, client);
   const view = render(drawn(before));
   try {
@@ -2402,7 +2419,7 @@ test("a check under two statements names the other by its words with no mark of 
   const all = [plain, marked, picture, numbered, stranger];
   const reads = blockReads(issueDetails(), all);
   const { chipOf } = treeContext(reads);
-  const under = (block: CheckBlock, others: readonly TreeNode[]): TreeNode => ({
+  const under = (block: CheckV2, others: readonly TreeNode[]): TreeNode => ({
     ...checkNode(block),
     alsoUnder: others.map((other) => chipOf(other.reference ?? "")),
   });
@@ -2426,7 +2443,7 @@ test("a check under two statements names the other by its words with no mark of 
   );
   try {
     // The trail of a check's row under a statement, and the words of each target it names.
-    const trailOf = (statement: TreeNode, block: CheckBlock) => {
+    const trailOf = (statement: TreeNode, block: CheckV2) => {
       const trails = view.container.querySelectorAll(
         `[data-verification-card][data-node-id="${statement.id}"] [data-verification-check][data-node-id="${checkNode(block).id}"] [data-node-trail]`
       );

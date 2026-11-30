@@ -549,7 +549,7 @@ export async function seedLayoutStress({
   // answers `unknown` and every page draws no warning. A page read in that gap drew the warning on
   // one run and not on the next, so the seed is done only once the verdict stands.
   await expect
-    .poll(async () => (await getIssue(issue)).route_status, {
+    .poll(async () => (await getIssue(issue)).reach.route_status, {
       message: `${issue}'s route reads no_holder`,
       timeout: boundMs,
     })

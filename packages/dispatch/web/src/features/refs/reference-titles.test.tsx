@@ -5,11 +5,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
-import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
+import type { CommentReadV2, MessageReadV2 } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";
+import { askWithThread, issueSummary, referencesRead } from "./reference-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -19,47 +21,10 @@ beforeAll(async () => {
 
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 
-const summary: IssueReferenceSummary = {
-  documents: [],
-  key: "CORE-1",
-  project: "CORE",
-  status: "in_progress",
-  title: "Fix the thing",
-};
+const summary = issueSummary({ key: "CORE-1", status: "in_progress", title: "Fix the thing" });
 
-function askRead(id: string, question: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: null,
-      created_at: "2026-01-01T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question,
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
+function askRead(id: string, question: string) {
+  return askWithThread({ created_at: "2026-01-01T00:00:00Z", id, question });
 }
 
 function withQueries(queryClient: QueryClient, children: ReactNode): ReactNode {
@@ -98,18 +63,20 @@ test("an issue reference reads as its key then its title", async () => {
 });
 
 test("a message reference reads as the headline of its body, as a comment's does", async () => {
-  const message: MessageRead = {
-    message: {
-      author: { id: "planner", kind: "session" },
-      body: "## Shipped it\n\nThe deploy went out at noon.",
-      created_at: "2026-01-01T00:00:00Z",
-      deliveries: [],
-      id: "4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d",
-      in_reply_to: null,
-      issue_key: "CORE-1",
-    },
+  const message: MessageReadV2 = {
+    author: { id: "planner", kind: "session" },
+    body: "## Shipped it\n\nThe deploy went out at noon.",
+    broadcast_id: null,
+    created_at: "2026-01-01T00:00:00Z",
+    deliveries: [],
+    id: "4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d",
+    in_reply_to: null,
+    issue_key: "CORE-1",
     replies: [],
-  } as unknown as MessageRead;
+    reply_block: null,
+    target: null,
+    ...messageCorrectionFields(),
+  };
   spies.push(spyOn(api, "getMessage").mockResolvedValue(message));
   const view = render(
     withQueries(
@@ -140,49 +107,45 @@ const DELETED_MESSAGE = "6c1f3d52-8e4b-4a7f-9b2c-3d4e5f6a7b8c";
 const EDITED_MESSAGE = "7d2a4e63-9f5c-4b8a-8c3d-4e5f6a7b8c9d";
 const DELETED_AT = "2026-11-13T12:00:00Z";
 
-function messageRead(id: string, fields: Record<string, unknown>): MessageRead {
+function messageRead(id: string, fields: Record<string, unknown>): MessageReadV2 {
   return {
-    message: {
-      author: { id: "planner", kind: "session" },
-      body: "",
-      created_at: "2026-01-01T00:00:00Z",
-      deleted_at: null,
-      deleted_by: null,
-      deliveries: [],
-      edited_at: null,
-      id,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      ...fields,
-    },
+    author: { id: "planner", kind: "session" },
+    body: "",
+    created_at: "2026-01-01T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id,
+    in_reply_to: null,
+    issue_key: "CORE-1",
     replies: [],
-  } as unknown as MessageRead;
+    ...fields,
+  } as unknown as MessageReadV2;
 }
 
 test("a reference to a deleted comment says it is deleted and never reads as an empty link", async () => {
   spies.push(
     spyOn(api, "getComment").mockResolvedValue({
-      comment: {
-        anchor: null,
-        ask_id: null,
-        author: { id: "alice", kind: "user" },
-        body: "",
-        created_at: "2026-01-01T00:00:00Z",
-        deleted_at: DELETED_AT,
-        deleted_by: { id: "alice", kind: "user" },
-        deliveries: [],
-        edited_at: null,
-        id: DELETED_COMMENT,
-        issue_key: "CORE-1",
-        reply_to: null,
-        resolved: false,
-        resolved_at: null,
-        resolved_by: null,
-        suggestion: null,
-        turn: null,
-      },
+      anchor: null,
+      ask_id: null,
+      author: { id: "alice", kind: "user" },
+      body: "",
+      created_at: "2026-01-01T00:00:00Z",
+      deleted_at: DELETED_AT,
+      deleted_by: { id: "alice", kind: "user" },
+      deliveries: [],
+      edited_at: null,
+      id: DELETED_COMMENT,
+      issue_key: "CORE-1",
       replies: [],
-    } as unknown as CommentRead)
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    } as unknown as CommentReadV2)
   );
   const view = render(
     withQueries(
@@ -230,7 +193,7 @@ test("a reference to a deleted message says it is deleted and never reads as an 
 test("a reference to an edited message marks it as edited, and one to a standing message does not", async () => {
   const standing = "8e3b5f74-af6d-4c9b-9d4e-5f6a7b8c9d0e";
   spies.push(
-    spyOn(api, "getMessage").mockImplementation((_key: string, id: string) =>
+    spyOn(api, "getMessage").mockImplementation((id: string) =>
       Promise.resolve(
         id === EDITED_MESSAGE
           ? messageRead(id, { body: "Shipped it, as corrected.", edited_at: DELETED_AT })
@@ -280,10 +243,9 @@ test("a reference whose target is missing reads as the words its author wrote", 
 
 test("a reference whose id is a prefix reads the item under the whole id, caching nothing under the prefix", async () => {
   const whole = `dispatch://CORE-1/ask/${ASK_ID}`;
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: ASK_ID, kind: "ask", ref: whole }),
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(graphNode({ id: ASK_ID, kind: "ask", ref: whole }))
+  );
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ASK_ID, "Ship it?"));
   spies.push(getReferences, getAsk);
   const queryClient = freshClient();

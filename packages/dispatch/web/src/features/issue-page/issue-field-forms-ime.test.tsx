@@ -9,7 +9,8 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import type { IssueDetails, UserIssueState } from "../../api/types";
+import type { IssueDetails } from "../../api/types";
+import type { IssueState } from "../issue/pins";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
@@ -32,7 +33,7 @@ const issue: IssueDetails = {
   status: "todo",
 };
 
-const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+const state: IssueState = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
 
 /** The blocked-by row's control as Details draws it (`IssueMargin.tsx`): the list typed into it
  *  and whether its editor is open are the panel's, and its write is the page's own. */

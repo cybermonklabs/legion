@@ -194,7 +194,7 @@ export function PrioritiesPage(): ReactNode {
   // would rebuild them on every refetch. A title is what a person wrote; the id is a slug of it
   // and no name at all to a reader.
   const titles = useMemo(
-    () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
+    () => new Map((priorities.data?.items ?? []).map((row) => [row.id, row.title])),
     [priorities.data]
   );
   // Whether this reader may write the first priority, which the empty tab then offers.
@@ -235,7 +235,7 @@ export function PrioritiesPage(): ReactNode {
   const landingDrops = useRef(0);
   const emptyHeldFocus = useRef(false);
   const orderPanel = useRef<HTMLDivElement>(null);
-  const written = (priorities.data?.priorities?.length ?? 0) > 0;
+  const written = (priorities.data?.items?.length ?? 0) > 0;
   // `written` as the page last rendered, which the empty state's going reads to tell the read
   // that brings a priority from every other going: set as the page renders, as `NewPriority`
   // keeps its newest `onGone`, since React runs the cleanup of a removed child before any effect
@@ -262,7 +262,7 @@ export function PrioritiesPage(): ReactNode {
       />
     );
   const body = priorities.data;
-  const rows = body.priorities ?? [];
+  const rows = body.items ?? [];
   // Each tab's panel is in the page whichever is chosen, as the tab list's `aria-controls`
   // names it, and only the chosen one draws its table.
   const panel = (id: PrioritiesTab, content: ReactNode) => (

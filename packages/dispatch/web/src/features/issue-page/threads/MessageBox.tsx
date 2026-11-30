@@ -69,7 +69,7 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * names its agent by its target (R11). Its row of the writing list (`threads-message`
  * in `DISPATCH_WRITING_BOXES`) is not covered for the same reason.
  *
- * Send writes `POST /api/v1/issues/{key}/messages` through the write store, under this part's own
+ * Send writes `POST /api/v2/issues/{key}/messages` through the write store, under this part's own
  * write kind (`threadMessageWrite`), with the words, the message it answers and the thread's
  * target and delivery. The words are kept under the box's send name in the composers' store of
  * unsent drafts (`useUnsentDrafts`) as the reader types them, so a box that goes - another

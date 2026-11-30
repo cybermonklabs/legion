@@ -16,7 +16,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import type { IssueDetails, MyReplyRow, MyThreadsV2 } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
@@ -68,12 +68,12 @@ export function useRowNames(project: string): RowNames {
  * never the read's `total`, so the count and the choice read one rule.
  */
 function waitingRows(
-  replies: Pick<MyRepliesResponse, "rows"> | undefined,
+  replies: Pick<MyThreadsV2, "items"> | undefined,
   project: string
 ): readonly MyReplyRow[] | undefined {
   return replies === undefined
     ? undefined
-    : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
+    : (replies.items ?? []).filter((row) => !isDaemon(row.root_author, project));
 }
 
 /**

@@ -277,7 +277,7 @@ export const realStackReasons: Record<string, string> = {
   "plain-http-origin.e2e.ts": "types into the live document over the plain-HTTP origin",
   "plain-http-proxy.e2e.ts": "counts the live socket upstream of a real proxy",
   "popover-escape.e2e.ts":
-    "the command bar's own search reads `/api/v1/search`, and the inbox peek lists the asks the server holds for the reader",
+    "the command bar's own search reads `/api/v2/search-results`, and the inbox peek lists the asks the server holds for the reader",
   "polish.e2e.ts": "opens the margin ask composer on the live document",
   "post-corrections.e2e.ts":
     "each mark is the server's record of an edit or a delete, written through the API and then read back on four pages",
@@ -349,6 +349,8 @@ export const realStackReasons: Record<string, string> = {
     "it compares a page against a committed baseline inside the pinned Playwright image, which is its own pair of projects",
   "visual-guard.e2e.ts":
     "the writes the guard must stop go to the real API and the live document room, and a second page reads the server back",
+  "whole-lists.e2e.ts":
+    "it reads the server's own access log for the requests the page sent, which a recording has no server to write",
   "workspace.e2e.ts": "it asserts the counts and the titles the server groups a workspace into",
   "writer-spelling.e2e.ts": "asserts the readings inside the live document editor",
   "writes.e2e.ts":

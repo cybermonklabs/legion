@@ -97,7 +97,7 @@ interface Draft {
  * so a row for it would offer a retraction this issue cannot make.
  *
  * Each close that changed the set writes the whole of the issue's own set —
- * `PATCH /api/v1/issues/{key}` — with the `advances_revision` of the read the draft was drawn
+ * `PATCH /api/v2/issues/{key}` — with the `advances_revision` of the read the draft was drawn
  * from when the picker opened. The server reads the act from the difference between the set and
  * what it holds now, so without the revision a set another writer moved in between would read as
  * this write's act and retract a relation the person never saw; with it, that write is refused
@@ -137,7 +137,7 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
-  const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
+  const rows = useMemo(() => priorities.data?.items ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   // A priority's order and title, as the picker offers it and the new issue page names it.
   const labelOf = (id: string) => {

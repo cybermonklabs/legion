@@ -23,7 +23,7 @@
  * so a tab added to `ISSUE_TABS` whose page names something in text fails that test until the
  * file is written again, and the contracts' `check:go` fails until the copy is.
  */
-import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import type { ArtifactV2, DocumentRole, IssueDetails } from "../../api/types";
 import { issueDocuments } from "../issue/issue-documents";
 import {
   buildDispatchReference,
@@ -59,7 +59,7 @@ const documents = [
 /** The issue that holds them, as the issue page reads its details. */
 const issue = {
   artifacts: documents.map(
-    ({ id, slug, kind }) => ({ id, slug, kind: "doc", primary: kind === "primary" }) as Artifact
+    ({ id, slug, kind }) => ({ id, slug, kind: "doc", primary: kind === "primary" }) as ArtifactV2
   ),
   primary_artifact_id: "a-spec",
   verification_artifact_id: "a-verification",
@@ -77,9 +77,9 @@ const issue = {
 /** The document the issue page draws at route: the active tab's document, by the page's own
  *  choice (`issueDocuments`, which `IssuePage.tsx` draws each tab from); a tab with no document
  *  draws none. */
-function drawnDocument(route: IssueRoute): Artifact | undefined {
+function drawnDocument(route: IssueRoute): ArtifactV2 | undefined {
   const { activeTab, drawn } = issueDocuments(route, issue);
-  const byTab: Partial<Record<IssueTab, Artifact | undefined>> = drawn;
+  const byTab: Partial<Record<IssueTab, ArtifactV2 | undefined>> = drawn;
   return byTab[activeTab];
 }
 

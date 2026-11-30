@@ -119,8 +119,8 @@ export const threadEventsQuery = (key: string) =>
       api.getIssueEvents(
         key,
         pageParam === null
-          ? { limit: EVENTS_PAGE, order: "desc" }
-          : { before: pageParam, limit: EVENTS_PAGE }
+          ? { limit: EVENTS_PAGE, sort: "-seq" }
+          : { before: String(pageParam), limit: EVENTS_PAGE }
       ),
     // A page can hold more than the server's 200 once streamed events sit above a full response
     // (mergeEventPages, prependEventToLog). It is still a full page with older events beneath it.

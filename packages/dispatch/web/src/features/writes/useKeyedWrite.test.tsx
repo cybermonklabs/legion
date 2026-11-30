@@ -569,7 +569,7 @@ test("a write answered KEY_COMMITTED succeeds with null: no error and no rollbac
 // succeeds with `null`: nothing is rolled back, nothing shows as failed, and it is not sent again.
 test("a write whose replayed answer Dispatch kept no copy of succeeds with null: no error and no rollback", async () => {
   const tab = keptTab();
-  const answerPath = "/api/v1/asks/ask-1/answer";
+  const answerPath = "/api/v2/asks/ask-1/state";
   const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
     input: RequestInfo | URL
   ) =>
@@ -617,7 +617,7 @@ test("a write pressed offline is attempted and goes late", async () => {
   jest.useFakeTimers();
   const online = onlineManager.isOnline();
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
-    new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"))
   );
   const { client, hook } = renderAnswerWrite();
   try {

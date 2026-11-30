@@ -1,6 +1,6 @@
 {
   "issue": "ACME-1",
-  "spec_artifact_id": "90b617cf-54ed-4268-9e10-b2f79ed42a56",
+  "spec_artifact_id": "d4aa5f43-1dd0-4eb5-bd7a-363fff8163f0",
   "has_plan": false,
   "requirements": [
     {
@@ -13,10 +13,7 @@
           {
             "type": "paragraph",
             "content": [
-              {
-                "type": "text",
-                "text": "Dashboard lists what waits on the person, newest first."
-              }
+              { "type": "text", "text": "Dashboard lists what waits on the person, newest first." }
             ]
           }
         ]
@@ -34,12 +31,7 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "Each item is answered where it is drawn."
-              }
-            ]
+            "content": [{ "type": "text", "text": "Each item is answered where it is drawn." }]
           }
         ]
       },
@@ -56,12 +48,7 @@
         "content": [
           {
             "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "The list draws five items at a time."
-              }
-            ]
+            "content": [{ "type": "text", "text": "The list draws five items at a time." }]
           }
         ]
       },
@@ -84,6 +71,23 @@
                 "text": "The count above the list is the number of its items, and no total."
               }
             ]
+          }
+        ]
+      },
+      "checks": 2,
+      "plan_tasks": 0,
+      "gaps": []
+    },
+    {
+      "block_id": "r5",
+      "ref": "dispatch://ACME-1/spec#b-r5",
+      "text": "The tiles count every check at one commit.",
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "The tiles count every check at one commit." }]
           }
         ]
       },

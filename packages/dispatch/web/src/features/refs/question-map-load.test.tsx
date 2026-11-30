@@ -5,17 +5,18 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { api, type WholeList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
   trackQueryFetches,
 } from "../../api/query-refresh";
-import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
+import type { DispatchEvent, EventType } from "../../api/types";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { askRow, askWithThread, questionsRead } from "./reference-fixture";
 import type { TextSource } from "./text-references";
 
 /**
@@ -25,7 +26,7 @@ import type { TextSource } from "./text-references";
  * ask; and 5 comments of CORE-3 bound to document F, which declares no question. Each row
  * refreshes the page for one event as the feed does (`eventRefreshTargets`, then
  * `refreshQueries`), runs the scheduler's timers, and counts the page's calls of
- * `GET /api/v1/references/questions`.
+ * `GET /api/v2/asks?source=<kind>:<id>`.
  *
  * The page runs on the app's client (`appClient`: a 30 s `staleTime`, a fetch on window focus
  * once stale), on the fake clock, so the scheduler's one-second interval
@@ -106,7 +107,7 @@ interface Page {
   readonly getAsk: Mock<typeof api.getAsk>;
   readonly getReferenceQuestions: Mock<typeof api.getReferenceQuestions>;
   /** The map the server answers for each document, which a row may change. */
-  readonly maps: Record<string, ReferenceQuestions>;
+  readonly maps: Record<string, WholeList<"/api/v2/asks">>;
   readonly view: RenderResult;
   close(): void;
 }
@@ -141,16 +142,16 @@ function expectCalls(page: Page, expected: readonly string[][]): void {
 /** Opens the page, waits until each text has drawn its links from its reads, and clears the
  *  spies, so a row counts only what its own event sends. */
 async function openPage(): Promise<Page> {
-  const maps: Record<string, ReferenceQuestions> = {
-    "doc-d": {
-      document: "doc-d",
-      questions: [{ ask: SOURCE_ASK, block_id: "q2", reference: SOURCE_ASK_REFERENCE }],
-    },
-    "doc-e": {
-      document: "doc-e",
-      questions: [{ ask: SOURCE_ASK, block_id: "copy", reference: SOURCE_ASK_REFERENCE }],
-    },
-    "doc-f": { document: "doc-f", questions: [] },
+  const maps: Record<string, WholeList<"/api/v2/asks">> = {
+    "doc-d": questionsRead(
+      [askRow({ id: SOURCE_ASK, question_block_id: "q2", ref: SOURCE_ASK_REFERENCE })],
+      "doc-d"
+    ),
+    "doc-e": questionsRead(
+      [askRow({ id: SOURCE_ASK, question_block_id: "copy", ref: SOURCE_ASK_REFERENCE })],
+      "doc-e"
+    ),
+    "doc-f": questionsRead([], "doc-f"),
   };
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (kind, id) => {
@@ -162,39 +163,8 @@ async function openPage(): Promise<Page> {
     }
   );
   // The ask an `#id` names, which its link reads to title itself.
-  const getAsk = spyOn(api, "getAsk").mockImplementation(
-    async (id): Promise<AskRead> => ({
-      answers: [],
-      ask: {
-        anchor: null,
-        answer: null,
-        artifact_id: null,
-        asked_of: null,
-        asked_of_at: null,
-        asked_of_by: null,
-        author: { id: "planner", kind: "session" },
-        block_id: "q2",
-        created_at: "2026-11-29T00:00:00Z",
-        edited_at: null,
-        id,
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        opened_event_id: 1,
-        options: [],
-        question: "Which way round?",
-        state: "open",
-        urgency: "med",
-      },
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    })
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) =>
+    askWithThread({ block_id: "q2", created_at: "2026-11-29T00:00:00Z", id })
   );
   const client = appClient();
   // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
@@ -432,10 +402,10 @@ for (const row of [
 test("a version that moves q2 to another ask relinks #q2 after one read", async () => {
   const page = await openPage();
   try {
-    page.maps["doc-d"] = {
-      document: "doc-d",
-      questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-    };
+    page.maps["doc-d"] = questionsRead(
+      [askRow({ id: "ask-2", question_block_id: "q2", ref: "dispatch://CORE-1/ask/ask-2" })],
+      "doc-d"
+    );
     await deliver(page, versionOf("doc-d", "CORE-1"));
     const links = linksBySource(page.view.container);
     for (const source of BOUND_TO_D) {

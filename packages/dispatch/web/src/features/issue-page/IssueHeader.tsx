@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
+import type { ArtifactV2, IssueDetails } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
   calloutWarningBg,
@@ -12,6 +12,7 @@ import {
   pagePaperBg,
 } from "../../theme/classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
+import type { IssueState } from "../issue/pins";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
@@ -88,7 +89,7 @@ export function IssueHeader({
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  documentArtifact: ArtifactV2 | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   /** Opens Details at the row whose editor `field` is, with that editor open. */
@@ -98,7 +99,7 @@ export function IssueHeader({
   /** The page's one priority write, shared with the keyboard's `0`–`3` and the palette's Set
    *  priority rows, so a refusal of any of them is reported once and by this header. */
   priorityWrite: IssuePriorityWrite;
-  state: UserIssueState;
+  state: IssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;

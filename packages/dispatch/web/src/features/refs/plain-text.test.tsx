@@ -5,13 +5,14 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { AskRead, IssueReferenceSummary } from "../../api/types";
+import type { IssueReadV2 } from "../../api/types";
 import { Publisher } from "../issue-page/projection-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
+import { askWithThread, issueSummary, referencesRead } from "./reference-fixture";
 import { type PublishedReferences, ReferenceNamesProvider } from "./reference-names";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -113,13 +114,11 @@ test("a plain line is drawn once for each change of what it reads, and never for
 });
 
 /** CORE-2, as its summary answers it. */
-const CORE_2: IssueReferenceSummary = {
-  documents: [],
+const CORE_2: IssueReadV2 = issueSummary({
   key: "CORE-2",
-  project: "CORE",
   status: "in_progress",
   title: "Drain the queue",
-};
+});
 
 // The architect's ruling on `publishedAnswer`, by R8: a batched read that answered for a target
 // and sent no words for it - another issue's block - has not answered that the target has no
@@ -128,21 +127,21 @@ const CORE_2: IssueReferenceSummary = {
 test("a plain line and a link name another issue's block the batch answered with no words alike, by one read", async () => {
   const block = "dispatch://CORE-2/spec#b-r1";
   const text = "Keep the queue drained.";
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: {
-      ...graphNodeFields(),
-      block_id: "r1",
-      document: "dispatch://CORE-2/spec",
-      id: "CORE-2/spec#r1",
-      issue_key: "CORE-2",
-      kind: "block",
-      project: "CORE",
-      ref: block,
-      text,
-      text_tree: displayTree(text),
-    },
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(
+      graphNode({
+        block_id: "r1",
+        document: "dispatch://CORE-2/spec",
+        id: "CORE-2/spec#r1",
+        issue_key: "CORE-2",
+        kind: "block",
+        project: "CORE",
+        ref: block,
+        text,
+        text_tree: displayTree(text),
+      })
+    )
+  );
   spies.push(getReferences, spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2));
   const markdown = `See ${block} first`;
   const view = render(
@@ -181,39 +180,15 @@ test("a name past a link's room reads the same from the page's batch, from its o
   const words = `${[...LONG_QUESTION].slice(0, 60).join("")}…`;
   expect(words).toBe("Should the outline keep every folded branch closed after the…");
   spies.push(
-    spyOn(api, "getAsk").mockResolvedValue({
-      answers: [],
-      ask: {
-        anchor: null,
-        answer: null,
-        artifact_id: null,
-        asked_of: null,
-        asked_of_at: null,
-        asked_of_by: null,
+    spyOn(api, "getAsk").mockResolvedValue(
+      askWithThread({
         author: { id: "planner", kind: "session" },
-        block_id: null,
         created_at: "2026-01-01T00:00:00Z",
-        edited_at: null,
         id: LONG_ASK_ID,
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        opened_event_id: 1,
-        options: [],
         question: LONG_QUESTION,
         question_tree: displayTree(LONG_QUESTION),
-        state: "open",
-        urgency: "med",
-      },
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    } as unknown as AskRead)
+      })
+    )
   );
   const markdown = `See ${LONG_ASK} now`;
   const tree = displayTree(LONG_QUESTION);

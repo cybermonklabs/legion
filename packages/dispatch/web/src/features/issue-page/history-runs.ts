@@ -28,7 +28,7 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
         rows.map((row) => [row.id, { row, task }] as const)
       )
     );
-    for (const { steps } of input.runs.tasks ?? []) {
+    for (const { steps } of input.runs) {
       // Each run's place, from the task's last run back, so that a run with no time of its own
       // finds the place of the run after it.
       let next: string | undefined;

@@ -57,6 +57,12 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   /** "Approved at version N on <date> by <who>", with no full stop at its end. */
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
   diff_failed: "Could not load versions to compare.",
+  /** A version stored as a file has no text to compare: the line that names it, and the link that
+   *  downloads it, each with its place's `{version}`, `{type}` and `{size}` filled in. */
+  diff_file: Object.freeze({
+    download: "Download version {version}",
+    file: "Version {version} is a file ({type}, {size}), not text to compare.",
+  } as const),
   diff_loading: "Loading versions to compare…",
   hide_diff: "Hide diff",
   requested: "Approval requested",

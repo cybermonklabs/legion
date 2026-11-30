@@ -18,13 +18,12 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type WholeList } from "../../api/client";
 import type {
   Agent,
-  AskRead,
+  AskWithThread,
   Comment,
-  IssueCollaborators,
-  IssueReferenceSummary,
+  IssueReadV2,
   ItemBlock,
   ItemBlocks,
   Message,
@@ -35,6 +34,13 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import {
+  askRow,
+  askWithThread,
+  documentRow,
+  issueSummary,
+  questionsRead,
+} from "../refs/reference-fixture";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -201,6 +207,17 @@ function renderComposer(options: ComposerOptions = {}) {
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
 
+/** Answers, with no agent, the live agents read (`useAgents`) that an issue composer given no
+ *  `agents` makes as it mounts, for a row on the fake clock. Left to the shell's handler
+ *  (`network.ts`), the read is answered through MSW on promise turns alone, and a row on the fake
+ *  clock moves on promise turns alone too, so where the answer lands is a count of turns: one
+ *  that falls between two of the row's steps updates the composer outside `act`. The spy's
+ *  answer lands within the row's first user-event step, which Testing Library runs with the act
+ *  environment off. */
+function answerLiveAgents(): Mock<typeof api.listAgents> {
+  return spyOn(api, "listAgents").mockResolvedValue([]);
+}
+
 function holdControls(): HTMLFieldSetElement {
   const controls = screen.getByRole("form", { name: "Comment composer" }).querySelector("fieldset");
   if (!(controls instanceof HTMLFieldSetElement))
@@ -307,62 +324,38 @@ test("a draft whose only party is a person strips /btw and sends a mode nobody i
 
 /** What a reference to CORE-1 or CORE-2 shows: CORE-1's spec is the document its own text's
  *  `#id`s resolve against. */
-function summaryOf(key: string): IssueReferenceSummary {
-  return {
-    documents:
+function summaryOf(key: string): IssueReadV2 {
+  return issueSummary({
+    artifacts:
       key === "CORE-1"
         ? [
-            {
+            documentRow({
               id: "spec-1",
-              kind: "doc",
-              latest_version: 1,
+              issue_key: "CORE-1",
               name: "spec.md",
               primary: true,
               slug: "spec-md",
-            },
+            }),
           ]
         : [],
     key,
-    project: "CORE",
     status: "todo",
     title: key === "CORE-1" ? "The host" : "Warm the cache",
-  };
+  });
 }
 
 /** The ask `#q2` names, as its reference reads it for the title. */
-function askRead(id: string): AskRead {
-  return {
-    answers: [],
-    ask: {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "planner", kind: "session" },
-      block_id: "q2",
-      created_at: "2026-09-09T00:00:00Z",
-      edited_at: null,
-      id,
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question: "Which way round?",
-      state: "open",
-      urgency: "med",
-    },
-    claimant: null,
-    edits: [],
-    followers: [],
-    replies: [],
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-  };
+function askRead(id: string): AskWithThread {
+  return askWithThread({ block_id: "q2", created_at: "2026-09-09T00:00:00Z", id });
+}
+
+/** The question map of the document `document`, whose question block `q2` is settled into the
+ *  ask `ask`. */
+function questionsOf(document: string, ask: string): WholeList<"/api/v2/asks"> {
+  return questionsRead(
+    [askRow({ id: ask, question_block_id: "q2", ref: `dispatch://CORE-1/ask/${ask}` })],
+    document
+  );
 }
 
 /** Each pill under the draft, by its accessible name and the page it opens. */
@@ -475,10 +468,9 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
       ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
       : Promise.resolve(summaryOf(key))
   );
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
-    document: "spec-1",
-    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-  });
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
+    questionsOf("spec-1", "ask-2")
+  );
   const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
   const text = "See CORE-2, CORE-9 and #q2 here.";
   const { view } = renderComposer();
@@ -532,14 +524,8 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (kind, id) =>
       (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
+        ? questionsOf("notes-1", "ask-2")
+        : questionsOf("spec-1", "ask-3")
   );
   const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
   const { view } = renderComposer({
@@ -694,9 +680,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 // role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  collaboratorsRead.mockResolvedValue(
-    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
-  );
+  collaboratorsRead.mockResolvedValue(issueCollaborators({ items: collaboratorsAnswer.items }));
   try {
     await expectPillsAsStored("[@Reviewer](dispatch://role/legion-p-core-1-reviewer)", [
       { href: "/agents?role=legion-p-core-1-reviewer", name: "@legion-p-core-1-reviewer" },
@@ -1517,6 +1501,7 @@ test("a token-only targeted legacy reply cannot submit, and Send says why", asyn
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as never);
+  const listAgents = answerLiveAgents();
   const { view } = renderComposer({
     replyTo: {
       actor: plannerAuthor,
@@ -1541,6 +1526,7 @@ test("a token-only targeted legacy reply cannot submit, and Send says why", asyn
     realClock();
     view.unmount();
     createMessage.mockRestore();
+    listAgents.mockRestore();
   }
 });
 
@@ -1683,8 +1669,9 @@ test("a mention survives its target going offline before Send", async () => {
  *  agents by role in workflow order and then newest first, then the rest newest first) - the
  *  planner, the reviewer role's newest session and the one it replaced, then a session with no
  *  registry entry. */
-const collaboratorsAnswer: IssueCollaborators = {
-  agents: [
+const collaboratorsAnswer: WholeList<"/api/v2/issues/{key}/collaborators"> = {
+  issue_key: "CORE-1",
+  items: [
     {
       kind: "session",
       last_at: null,
@@ -1730,15 +1717,15 @@ const collaboratorsAnswer: IssueCollaborators = {
     {
       kind: "session",
       last_at: "2026-10-26T03:00:00Z",
-      legion: null,
       reasons: ["posted"],
       session_id: "helper",
       title: "Helper",
     },
   ],
-  issue_key: "CORE-1",
   legion_registry: "ok",
-  people: [],
+  limit: 50,
+  offset: 0,
+  total: 4,
 };
 
 /** The naming the picker does outside React: no stopped session is in the registry cache, so each
@@ -1805,7 +1792,7 @@ test("an Enter that ends an IME composition in an ask option adds no option", as
 // never an option of its own. A live list whose state is unknown offers no stopped role at all,
 // which `useRefPicker` holds to where it builds the picker's party rows.
 test("stopped role options leave out held roles and name each role once", () => {
-  const answerAgents = collaboratorsAnswer.agents ?? [];
+  const answerAgents = collaboratorsAnswer.items;
   const reviewerOnly = stoppedRoleOptions([planner], answerAgents, storedNames);
   expect(reviewerOnly.map((option) => [option.target, option.sessionId, option.detail])).toEqual([
     ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running, not told"],
@@ -1865,7 +1852,7 @@ test("a role every session of which was replaced keeps its place among the stopp
 // (`role-holders.ts`), whichever sessions run: the two can never differ, so a role offered is
 // one its mention links and a role its mention reads plain is never offered.
 test("the roles offered are the roles a reader is shown as known", () => {
-  const answerAgents = collaboratorsAnswer.agents ?? [];
+  const answerAgents = collaboratorsAnswer.items;
   for (const live of [[planner], [worker], [{ ...worker, session_id: "new-reviewer" }], []]) {
     const offered = [
       ...mentionOptions(live, storedNames),
@@ -3305,6 +3292,7 @@ const stillSending = KEYED_SEND_LATE_TEXT;
 test("a send the server answers at 35 s posts once: the deadline offers no Retry, and the answer lands", async () => {
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
+  const listAgents = answerLiveAgents();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { invalidated, view } = renderHostedComposer();
@@ -3345,6 +3333,7 @@ test("a send the server answers at 35 s posts once: the deadline offers no Retry
     realClock();
     view.unmount();
     createComment.mockRestore();
+    listAgents.mockRestore();
   }
 });
 
@@ -3353,6 +3342,7 @@ test("a send the server answers at 35 s posts once: the deadline offers no Retry
 test("a refusal after the deadline hands the draft back with Retry", async () => {
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
+  const listAgents = answerLiveAgents();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { view } = renderHostedComposer();
@@ -3381,6 +3371,7 @@ test("a refusal after the deadline hands the draft back with Retry", async () =>
     realClock();
     view.unmount();
     createComment.mockRestore();
+    listAgents.mockRestore();
   }
 });
 
@@ -3642,7 +3633,7 @@ test("a send kept failing shows Stop trying once late, which stops it for Retry 
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/messages` });
       return Promise.reject(
         new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
@@ -4105,6 +4096,7 @@ test("a pasted file answered KEY_COMMITTED says it was stored and adds no refere
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" })
   );
+  const listAgents = answerLiveAgents();
   const user = userOnFakeClock();
   const { view } = renderComposer();
 
@@ -4129,6 +4121,7 @@ test("a pasted file answered KEY_COMMITTED says it was stored and adds no refere
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
+    listAgents.mockRestore();
   }
 });
 
@@ -4238,6 +4231,7 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     return uploaded("shot-png", "shot.png", 1);
   });
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const listAgents = answerLiveAgents();
   const user = userOnFakeClock();
   const { view } = renderComposer();
 
@@ -4273,6 +4267,7 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+    listAgents.mockRestore();
   }
 });
 

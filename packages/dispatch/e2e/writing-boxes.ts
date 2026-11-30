@@ -415,7 +415,7 @@ export async function expectSend(
   await expect.poll(() => framesSince(before), { message }).toEqual(one);
   const comment = commentOfFrame((await getSentMessages())[before]);
   const settled = async () =>
-    ((await getComment(comment)).comment.deliveries ?? []).map((sent) => sent.state);
+    ((await getComment(comment)).deliveries ?? []).map((sent) => sent.state);
   await expect
     .poll(settled, {
       message: `${box} writing ${write}: how comment ${comment}'s delivery settled`,

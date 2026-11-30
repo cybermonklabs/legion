@@ -1,5 +1,5 @@
 import type {
-  ArtifactWithTrees,
+  GraphReferences,
   PlanRecordInput,
   PlanTaskInput,
   StepExperimentInput,
@@ -7,7 +7,7 @@ import type {
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
+import type { HandoffBodies, IssueDetails } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
@@ -311,7 +311,9 @@ export function askFacts(page: Page, issueKey: string, askId: string): Promise<L
 }
 
 /** The primary spec of issue `key`, read through `getIssue`; throws when the issue holds none. */
-export async function primarySpec(key: string): Promise<ArtifactWithTrees> {
+export async function primarySpec(
+  key: string
+): Promise<NonNullable<IssueDetails["artifacts"]>[number]> {
   const spec = ((await getIssue(key)).artifacts ?? []).find((artifact) => artifact.primary);
   if (spec === undefined) throw new Error(`${key} holds no spec`);
   return spec;

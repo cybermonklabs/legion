@@ -6,8 +6,9 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
-import type { AskRead, DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
+import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { askRow, askWithThread, questionsRead } from "../refs/reference-fixture";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";
 
@@ -108,18 +109,23 @@ test("lists each related item as a link named by its owner, with where an ask st
 // for no map and the `#q1` stays the characters written.
 test("a #id in a related ask's chosen label resolves against the ask's own question map", async () => {
   await warmMarkdownRenderer();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
-    document: "spec-30",
-    questions: [{ ask: "ask-9", block_id: "q1", reference: "dispatch://CORE-30/ask/ask-9" }],
-  });
+  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
+    questionsRead(
+      [
+        askRow({
+          id: "ask-9",
+          issue_key: "CORE-30",
+          question_block_id: "q1",
+          ref: "dispatch://CORE-30/ask/ask-9",
+        }),
+      ],
+      "spec-30"
+    )
+  );
   // The ask the `#q1` names, which its link reads its title from.
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    answers: [],
-    ask: { id: "ask-9", issue_key: "CORE-30", options: [], question: "Which order first?" },
-    edits: [],
-    followers: [],
-    replies: [],
-  } as unknown as AskRead);
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(
+    askWithThread({ id: "ask-9", issue_key: "CORE-30", question: "Which order first?" })
+  );
   const label = "Settled in #q1";
   const view = renderRelated(async () => ({
     outcome: "found",

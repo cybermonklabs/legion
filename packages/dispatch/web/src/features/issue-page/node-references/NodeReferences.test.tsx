@@ -6,15 +6,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
-import { api } from "../../../api/client";
+import { api, type WholeList } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
-import type {
-  CommentWithTrees,
-  GraphEdge,
-  GraphReferences,
-  ReferenceTarget,
-  ReferenceTargets,
-} from "../../../api/types";
+import type { CommentWithTrees, GraphEdgeWithTrees, ReferenceTarget } from "../../../api/types";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
@@ -26,8 +20,19 @@ import { blockTarget, servingTask } from "./serving-task-fixture";
 
 const STATEMENT = "dispatch://LAY-2/spec#b-r1";
 
+/** The graph read of a reference, every page (`api.getReferences`). */
+type GraphReferences = WholeList<"/api/v2/references">;
+
+/** The names read's answer, every page (`api.getReferenceTargets`). */
+type ReferenceTargets = WholeList<"/api/v2/reference-targets">;
+
+/** A list route's whole answer holding `items`, every row of it on the one page. */
+function pageOf<T>(items: T[]): { items: T[]; limit: number; offset: number; total: number } {
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 const ANSWER: GraphReferences = {
-  edges: [
+  ...pageOf<GraphEdgeWithTrees>([
     {
       created_at: "2026-11-15T10:00:00Z",
       direction: "in",
@@ -62,7 +67,7 @@ const ANSWER: GraphReferences = {
       }),
       source_seq: null,
     },
-  ],
+  ]),
   node: graphNode({
     block_id: "r1",
     id: "spec#r1",
@@ -71,6 +76,11 @@ const ANSWER: GraphReferences = {
     ref: STATEMENT,
   }),
 };
+
+/** `ANSWER`'s node with `edges` pointing at it, alone. */
+function answerOf(edges: GraphEdgeWithTrees[]): GraphReferences {
+  return { ...ANSWER, ...pageOf(edges) };
+}
 
 /** The comment `ANSWER` names first, as this issue's comments read answers it: the outline has
  *  read it before Details opens. Its body is the markdown its author typed, and its reading the
@@ -160,8 +170,8 @@ function draw(
   named: readonly ReferenceTarget[] = []
 ) {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(answer);
-  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
-    async (refs) => ({ targets: named.filter((target) => refs.includes(target.ref)) })
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) =>
+    pageOf(named.filter((target) => refs.includes(target.ref)))
   );
   const itemReads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
@@ -396,7 +406,7 @@ test("two presses of the references' Retry before a render send one read", async
 // A list that answered with nothing references the row says None, and a refresh of it that fails
 // says None still and no failure: the read holds that answer, so nothing it draws is missing.
 test("a refresh that fails over a list of none keeps None and says no failure", async () => {
-  const { client, getReferences } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [] });
+  const { client, getReferences } = draw(true, STATEMENT_ROW, answerOf([]));
   const key = ["references", "to", STATEMENT];
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
@@ -493,19 +503,20 @@ test("a first read of the references that failed keeps its line and its Retry, w
 // end, that this page does not know. The list leaves such an edge out, as the Referenced-by panel
 // does (`drawsEdge`), rather than draw it under the word a mention takes.
 test("an edge of a kind or to a node this page does not know is left out", async () => {
-  const [mention, check] = ANSWER.edges ?? [];
+  const [mention, check] = ANSWER.items;
   if (mention === undefined || check === undefined) throw new Error("the answer lost its edges");
-  draw(true, STATEMENT_ROW, {
-    ...ANSWER,
-    edges: [
+  draw(
+    true,
+    STATEMENT_ROW,
+    answerOf([
       mention,
-      { ...check, kind: "verifies" } as unknown as GraphEdge,
+      { ...check, kind: "verifies" } as unknown as GraphEdgeWithTrees,
       {
         ...mention,
         node: { id: "future-1", kind: "future", ref: "dispatch://LAY-2/future/future-1" },
-      } as unknown as GraphEdge,
-    ],
-  });
+      } as unknown as GraphEdgeWithTrees,
+    ])
+  );
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -519,7 +530,7 @@ test("an edge of a kind or to a node this page does not know is left out", async
 // node of another issue is named by that word alone, says which issue, and each row says when
 // the reference was made.
 test("a comment's block that mentions the row reads as that comment, with where it is from and when", async () => {
-  const block = (id: string, text: string): GraphEdge => ({
+  const block = (id: string, text: string): GraphEdgeWithTrees => ({
     created_at: november(14, 10),
     direction: "in",
     excerpt: { text },
@@ -537,16 +548,17 @@ test("a comment's block that mentions the row reads as that comment, with where 
     }),
     source_seq: null,
   });
-  const [mention] = ANSWER.edges ?? [];
+  const [mention] = ANSWER.items;
   if (mention === undefined) throw new Error("the answer lost its edges");
-  draw(true, STATEMENT_ROW, {
-    ...ANSWER,
-    edges: [
+  draw(
+    true,
+    STATEMENT_ROW,
+    answerOf([
       block("b1", "It cites the statement from another issue."),
       block("b2", "Twice."),
       { ...mention, created_at: november(15, 10) },
-    ],
-  });
+    ])
+  );
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -571,7 +583,7 @@ test("a comment's block that mentions the row reads as that comment, with where 
 // names read names nothing for is named by its word, with its issue and its time.
 test("a citing block of another issue the names read names nothing for is drawn by its kind's word with its issue and its time, never its excerpt", async () => {
   const stored = "The **rail** follows [the statement](dispatch://LAY-2/spec#b-r1) closely.";
-  const elsewhere: GraphEdge = {
+  const elsewhere: GraphEdgeWithTrees = {
     created_at: november(13, 10),
     direction: "in",
     excerpt: { block_id: "r4", text: stored },
@@ -587,7 +599,7 @@ test("a citing block of another issue the names read names nothing for is drawn 
     }),
     source_seq: null,
   };
-  draw(true, STATEMENT_ROW, { ...ANSWER, edges: [elsewhere] });
+  draw(true, STATEMENT_ROW, answerOf([elsewhere]));
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -607,7 +619,7 @@ test("a citing block of another issue the names read names nothing for is drawn 
 // word alone, which is then its link. Its address, the slug of its document and its block id
 // are no name.
 test("a node the read gives no words for is drawn by its word alone, with no address", async () => {
-  const wordless: GraphEdge = {
+  const wordless: GraphEdgeWithTrees = {
     created_at: "2026-11-15T08:00:00Z",
     direction: "in",
     kind: "serves",
@@ -621,7 +633,7 @@ test("a node the read gives no words for is drawn by its word alone, with no add
     }),
     source_seq: null,
   };
-  draw(true, STATEMENT_ROW, { ...ANSWER, edges: [wordless] });
+  draw(true, STATEMENT_ROW, answerOf([wordless]));
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -654,7 +666,7 @@ test("two tasks of one plan that serve the row are each named by the first line 
   draw(
     true,
     STATEMENT_ROW,
-    { ...ANSWER, edges: tasks.map((task) => task.edge) },
+    answerOf(tasks.map((task) => task.edge)),
     tasks.map((task) => task.target)
   );
   await userEvent.click(
@@ -702,9 +714,7 @@ test("two tasks of one plan that serve the row are each named by the first line 
 // address, the plan's slug and its id are no name.
 test("a citing block whose reading holds no word is drawn by its tie's word alone", async () => {
   const task = servingTask("t3", "---", [{ type: "horizontal_rule" }]);
-  const { getReferenceTargets } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [task.edge] }, [
-    task.target,
-  ]);
+  const { getReferenceTargets } = draw(true, STATEMENT_ROW, answerOf([task.edge]), [task.target]);
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
@@ -737,7 +747,7 @@ test("a code block that quotes the row is named by its code's first line, drawn 
   const ref = "dispatch://LAY-2/artifact/notes-md#b-c9";
   const line = `See ${quoted} for the history.`;
   const code = `${line}\nThen read the log.`;
-  const quoting: GraphEdge = {
+  const quoting: GraphEdgeWithTrees = {
     created_at: november(14, 10),
     direction: "in",
     excerpt: { block_id: "c9", text: `\`\`\`\n${code}\n\`\`\`` },
@@ -752,7 +762,7 @@ test("a code block that quotes the row is named by its code's first line, drawn 
     }),
     source_seq: null,
   };
-  draw(true, TASK_ROW, { ...ANSWER, edges: [quoting] }, [
+  draw(true, TASK_ROW, answerOf([quoting]), [
     blockTarget(
       ref,
       [{ content: [{ text: code, type: "text" }], type: "code_block" }],
@@ -795,10 +805,7 @@ test("a code block that quotes the row is named by its code's first line, drawn 
 // slug and its id are no name.
 test("a citing block whose names read has not answered, or answered it gone, is drawn by its tie's word", async () => {
   const task = servingTask("t1", "Draw the history in Details. Each entry keeps its day.");
-  const { client, getReferenceTargets } = draw(true, STATEMENT_ROW, {
-    ...ANSWER,
-    edges: [task.edge],
-  });
+  const { client, getReferenceTargets } = draw(true, STATEMENT_ROW, answerOf([task.edge]));
   const held = Promise.withResolvers<ReferenceTargets>();
   getReferenceTargets.mockImplementationOnce(() => held.promise);
   await userEvent.click(
@@ -810,7 +817,7 @@ test("a citing block whose names read has not answered, or answered it gone, is 
     "the row whose names read is out is not drawn by its tie's word"
   ).toBe(NODE_REFERENCES_WORDS.edges.serves);
   await act(async () =>
-    held.resolve({ targets: [{ gone: true, kind: "block", name: "", ref: task.target.ref }] })
+    held.resolve(pageOf([{ gone: true, kind: "block", name: "", ref: task.target.ref }]))
   );
   expect(
     client.getQueryState(referenceTargetsQuery([task.target.ref]).queryKey)?.status,
@@ -870,12 +877,12 @@ test("a citing comment's words are drawn whole, with no cut, no clamp and no Sho
 // A keyboard press draws the rest and moves the focus to the first row it drew, and the control
 // goes, as every list of Details pages.
 test("the references draw 20 rows at a time, and Show more draws the rest, moves the focus to the first it drew and goes", async () => {
-  const [, check] = ANSWER.edges ?? [];
+  const [, check] = ANSWER.items;
   if (check === undefined) throw new Error("the answer lost its check");
   // Twenty-five checks of the Verification document, each a node of its own.
   const checks = Array.from(
     { length: 25 },
-    (_, index): GraphEdge => ({
+    (_, index): GraphEdgeWithTrees => ({
       ...check,
       node: graphNode({
         block_id: `c${index + 1}`,
@@ -887,7 +894,7 @@ test("the references draw 20 rows at a time, and Show more draws the rest, moves
       }),
     })
   );
-  draw(true, STATEMENT_ROW, { ...ANSWER, edges: checks });
+  draw(true, STATEMENT_ROW, answerOf(checks));
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );

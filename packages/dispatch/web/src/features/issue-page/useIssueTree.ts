@@ -10,7 +10,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { AskV2, IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -19,7 +19,6 @@ import {
   type DocumentBlocks,
   type IssueTreeReads,
   nodeWords,
-  type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
 import { addAskedReference, citedReferences } from "./row-references";
@@ -150,7 +149,7 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
  * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
  */
-function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
+function treeReferences(root: TreeNode, asks: readonly AskV2[] = []): string[] {
   const refs = new Set<string>();
   const walk = (node: TreeNode): void => {
     if (node.reference !== undefined) addAskedReference(refs, node.reference);

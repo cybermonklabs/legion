@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefCallback, type RefObject, useRef } from "react";
 
-import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
+import type { Issue, IssueDetails, PatchIssueV2Input } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
 import type { KeyedPress } from "../writes/useKeyedWrite";
@@ -10,7 +10,7 @@ import { firstUsable } from "./usable-control";
 /** The priority line's write as the mutation cache holds it (`IssuePriorityLine`): the press its
  *  keyed write made (`KeyedPress`), with the set of the issue's own priorities it sends and the
  *  revision of the read that set was drawn from, as the issue's PATCH body names them. */
-type AdvancesSave = KeyedPress<Pick<UpdateIssueInput, "advances" | "advances_revision">>;
+type AdvancesSave = KeyedPress<Pick<PatchIssueV2Input, "advances" | "advances_revision">>;
 
 /** The set of priorities `press` sent, where it is a priority line's write (`AdvancesSave`), else
  *  `undefined`. That write carries no mutation key, so it is told from every other write by the

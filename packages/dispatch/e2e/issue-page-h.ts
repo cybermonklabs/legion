@@ -154,7 +154,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await createProject({ key: PROJECT, name: "Details" });
   // An approval request or a question waits on its issue's assignee, and on the project's
   // default assignee where the issue has none: TWO has none, and its request waits on alice.
-  await putProjectDefaultAssignee(PROJECT, { assignee: "alice" }, { as: "user", login: "alice" });
+  await putProjectDefaultAssignee(PROJECT, "alice", { as: "user", login: "alice" });
   await seedFakeGithub({
     [ARCHITECTURE_REPO]: {
       contents: "read",
@@ -251,7 +251,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await putIssueState(
     one.key,
     {
-      dismissed: [`pinned_items:comment:${pinned.id}`, `pinned_items:event:${event.id}`],
+      pinned_items: [`pinned_items:comment:${pinned.id}`, `pinned_items:event:${event.id}`],
       seq: (state?.seq ?? 0) + 1,
     },
     { login: "alice" }

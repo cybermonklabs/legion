@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ArtifactV2 } from "../../api/types";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -48,7 +48,7 @@ export function StagedDocument({
   onVersionChange,
   showDiff,
 }: {
-  artifact: Artifact;
+  artifact: ArtifactV2;
   isClosed: boolean;
   issueKey: string;
   /** Takes the document's live editor as it is made, and `undefined` as it is torn down. */

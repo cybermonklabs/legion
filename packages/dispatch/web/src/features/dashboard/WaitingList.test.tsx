@@ -4,7 +4,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import type { AskV2, IssueDetails } from "../../api/types";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -12,8 +12,8 @@ import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/pa
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import asksOpenBody from "./fixtures/asks-open.json";
-import issueBody from "./fixtures/issue.json";
+import asksOpenBody from "./fixtures/asks-open-v2.json";
+import issueBody from "./fixtures/issue-v2.json";
 import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WaitingList } from "./WaitingList";
 
@@ -127,9 +127,9 @@ test("a stale approval draws the chip with the version approved and the newer on
 // that node's facts (part M, dispatch://INFRA-3948), which this case leaves to part M.
 test("on the new page an ask item that takes the focus sets the page's focused node to its ask", () => {
   const ask = {
-    ...(asksOpenBody[0] as unknown as IssueAskRow),
+    ...(asksOpenBody.items[0] as unknown as AskV2),
     issue_key: ISSUE.key,
-  } satisfies IssueAskRow;
+  } satisfies AskV2;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
   const view = drawList([item], "new");
   try {
@@ -166,9 +166,9 @@ test("on the new page an ask item that takes the focus sets the page's focused n
 // Today's page draws no Details panel, so its ask item sets no focused node.
 test("on today's page an ask item that takes the focus sets no focused node", () => {
   const ask = {
-    ...(asksOpenBody[0] as unknown as IssueAskRow),
+    ...(asksOpenBody.items[0] as unknown as AskV2),
     issue_key: ISSUE.key,
-  } satisfies IssueAskRow;
+  } satisfies AskV2;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
   const view = drawList([item], "today");
   try {

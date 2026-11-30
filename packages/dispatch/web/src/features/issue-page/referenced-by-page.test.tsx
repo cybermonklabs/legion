@@ -9,7 +9,8 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
+import { referencesRead } from "../refs/reference-fixture";
+import type { GraphEdgeWithTrees, IssueDetails, Marks } from "../../api/types";
 import {
   borderDefault,
   linkHoverText,
@@ -88,7 +89,12 @@ const WORDS = {
 
 /** An edge of kind `mentions` from an ask, comment or message of `issueKey`, whose text cites
  *  CORE-1. */
-function itemEdge(issueKey: string, kind: BlockItemKind, id: string, text: string): GraphEdge {
+function itemEdge(
+  issueKey: string,
+  kind: BlockItemKind,
+  id: string,
+  text: string
+): GraphEdgeWithTrees {
   return {
     created_at: CREATED_AT,
     direction: "in",
@@ -109,8 +115,9 @@ const OWN_COMMENT_REFERENCE = `dispatch://CORE-1/comment/${OWN_COMMENT}`;
 
 /** The one read of what references CORE-1: its own comment, a block of it, its own ask, its own
  *  message, and CORE-2's comment. */
-const READ: GraphReferences = {
-  edges: [
+const READ = referencesRead(
+  graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
+  [
     itemEdge("CORE-1", "comment", OWN_COMMENT, WORDS.ownComment),
     // Block `b2` of CORE-1's own comment, as the graph lists a mention a block of a comment
     // holds: its node is the block, naming no document, and its parent the comment.
@@ -133,9 +140,8 @@ const READ: GraphReferences = {
     itemEdge("CORE-1", "ask", OWN_ASK, WORDS.ownAsk),
     itemEdge("CORE-1", "message", OWN_MESSAGE, WORDS.ownMessage),
     itemEdge("CORE-2", "comment", OTHER_COMMENT, WORDS.otherComment),
-  ],
-  node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: REFERENCE }),
-};
+  ]
+);
 
 test("with page false an issue's own comment that references it is listed, and with page true it, a block of it, an own ask and an own message are left out while another issue's comment is kept", async () => {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
@@ -232,7 +238,7 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
     const retry = await within(list).findByRole("button", { name: "Retry" });
     restoreFocus = emulateChromiumFocusFixup();
     // The read the Retry sends is held out until the case lets it land.
-    const again = Promise.withResolvers<GraphReferences>();
+    const again = Promise.withResolvers<typeof READ>();
     getReferences.mockImplementation(() => again.promise);
     retry.focus();
     await userEvent.keyboard("{Enter}");
@@ -287,14 +293,14 @@ function renderDetails(drawer: MarginDrawer) {
 function CachedIssue({
   children,
 }: {
-  children: (issue: IssueDetails, state: UserState | undefined) => ReactNode;
+  children: (issue: IssueDetails, state: Marks | undefined) => ReactNode;
 }): ReactNode {
   const details = useQuery(issueQuery("CORE-1")).data;
   const state = useQuery(userStateQuery()).data;
   return details === undefined ? null : children(details, state);
 }
 
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
+function Details({ issue, state }: { issue: IssueDetails; state: Marks | undefined }) {
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
   const [editingField, setEditingField] = useState<IssueField | null>(null);
   return (
@@ -363,10 +369,9 @@ test("Details' Referenced by reads no count until its list is read, then the row
 test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    ...READ,
-    edges: [itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)],
-  });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(READ.node, [itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)])
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const panel = (page: boolean) => (
     <MemoryRouter>
@@ -410,7 +415,7 @@ test("with page each excerpt is drawn whole, with no clamp and no Show more, and
 });
 
 /** The `n`th comment of CORE-2 that cites CORE-1, each a source of its own. */
-function otherIssueComment(n: number): GraphEdge {
+function otherIssueComment(n: number): GraphEdgeWithTrees {
   return itemEdge(
     "CORE-2",
     "comment",
@@ -421,7 +426,7 @@ function otherIssueComment(n: number): GraphEdge {
 
 /** Block `block` of CORE-3's notes, which cites CORE-1: the notes are one source, whose blocks
  *  are its rows. */
-function notesBlock(block: string): GraphEdge {
+function notesBlock(block: string): GraphEdgeWithTrees {
   return {
     created_at: CREATED_AT,
     direction: "in",
@@ -449,16 +454,15 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
+    referencesRead(READ.node, [
       ...comments.slice(0, 19),
       notesBlock("b1"),
       notesBlock("b2"),
       notesBlock("b3"),
       ...comments.slice(19),
-    ],
-    node: READ.node,
-  });
+    ])
+  );
   const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
   const { unmount } = renderDetails(drawer);
 

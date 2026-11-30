@@ -531,7 +531,7 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
-          # why: .github/ci-notes/dispatch-browser.md#why-the-visual-upload-keeps-a-pattern-that-matches-no-file
+          # why: .github/ci-notes/dispatch-browser.md#what-the-visual-uploads-last-pattern-takes-and-what-it-fixes
           path: |
             packages/dispatch/e2e/test-results
             packages/dispatch/e2e/__screenshots__

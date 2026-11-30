@@ -8,19 +8,20 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
+import type { DispatchEvent, Marks, MarkV2 } from "../../api/types";
+import { markOf, marksOf } from "./marks-fixture";
 import { legacyPinnedIds, pinnedAgentSessions, useAgentPinWrite, usePinnedAgents } from "./pins";
 
 // The rail lists the person's pins oldest first (INFRA-812, R1), so the agent they pinned first
 // keeps the top row however their agent state is keyed, and a session they have only read or
 // cleared is not in the rail at all.
 test("the pins are the sessions with a pinned_at, oldest pin first", () => {
-  const states: UserAgentStates = {
+  const states = marksOf("agent", {
     "tester-session": { pinned_at: "2026-09-14T00:00:03Z", unread_replies: 0 },
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 2 },
     "reviewer-session": { pinned_at: "2026-09-14T00:00:02Z", unread_replies: 0 },
     "quiet-session": { read_through: "2026-09-14T00:00:00Z", unread_replies: 1 },
-  };
+  });
 
   expect(pinnedAgentSessions(states)).toEqual([
     "planner-session",
@@ -32,10 +33,10 @@ test("the pins are the sessions with a pinned_at, oldest pin first", () => {
 // The server writes RFC 3339 with its trailing fractional zeros dropped, which does not sort as
 // text (`lib/timestamps.ts`): a pin made at `…00.12Z` is older than one at `…00.123456Z`.
 test("two pins in the same second are ordered by their fractions, not as text", () => {
-  const states: UserAgentStates = {
+  const states = marksOf("agent", {
     "second-session": { pinned_at: "2026-09-14T00:00:00.123456Z", unread_replies: 0 },
     "first-session": { pinned_at: "2026-09-14T00:00:00.12Z", unread_replies: 0 },
-  };
+  });
 
   expect(pinnedAgentSessions(states)).toEqual(["first-session", "second-session"]);
 });
@@ -48,10 +49,10 @@ test("nothing is pinned when the viewer has no agent state yet", () => {
 // A `pinned_at` this page cannot read orders nothing, and throwing on it would take the whole
 // rail - every other pin with it - off the page.
 test("a pin whose time cannot be read is listed last, not thrown on", () => {
-  const states: UserAgentStates = {
+  const states = marksOf("agent", {
     "broken-session": { pinned_at: "yesterday", unread_replies: 0 },
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
-  };
+  });
 
   expect(pinnedAgentSessions(states)).toEqual(["planner-session", "broken-session"]);
 });
@@ -75,17 +76,20 @@ test("an old key holding no list of ids carries no pins", () => {
 });
 
 /** Alice's agent states as Dispatch holds them before she pins the planner: read, not pinned. */
-const unpinned: UserAgentStates = { "planner-session": { unread_replies: 0 } };
+const unpinned: Marks = marksOf("agent", { "planner-session": { unread_replies: 0 } });
 
 /** Dispatch's answer to her pin of the planner. */
-const pinAnswer: UserAgentState = { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 };
+const pinAnswer: MarkV2 = markOf("agent", "planner-session", {
+  pinned_at: "2026-09-14T00:00:01Z",
+  unread_replies: 0,
+});
 
 /** Dispatch's answers to the page's reads of the viewer's agent states, each held until the test
  *  gives it: `asked[n]` is the read the page made n-th. */
 function heldAgentStateReads() {
-  const asked: ReturnType<typeof Promise.withResolvers<UserAgentStates>>[] = [];
+  const asked: ReturnType<typeof Promise.withResolvers<Marks>>[] = [];
   const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(() => {
-    const read = Promise.withResolvers<UserAgentStates>();
+    const read = Promise.withResolvers<Marks>();
     asked.push(read);
     return read.promise;
   });
@@ -120,7 +124,7 @@ function readAgentStatesAgain(client: QueryClient): void {
 test("a read asked before a pin press does not take the session out of the rail when it answers", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = heldAgentStateReads();
-  const write = Promise.withResolvers<UserAgentState>();
+  const write = Promise.withResolvers<MarkV2>();
   const putAgentState = answerAgentStates().mockImplementation(() => write.promise);
   const hook = renderPins(client);
   try {
@@ -162,7 +166,7 @@ test("a read asked before a pin press does not take the session out of the rail 
 test("a read asked while a pin is out waits for the pin's answer", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = heldAgentStateReads();
-  const write = Promise.withResolvers<UserAgentState>();
+  const write = Promise.withResolvers<MarkV2>();
   const putAgentState = answerAgentStates().mockImplementation(() => write.promise);
   const hook = renderPins(client);
   try {
@@ -195,7 +199,10 @@ test("a read asked while a pin is out waits for the pin's answer", async () => {
     await act(async () => {
       reads.asked[1]?.resolve({
         "planner-session": pinAnswer,
-        "reviewer-session": { pinned_at: "2026-09-14T00:00:02Z", unread_replies: 0 },
+        "reviewer-session": markOf("agent", "reviewer-session", {
+          pinned_at: "2026-09-14T00:00:02Z",
+          unread_replies: 0,
+        }),
       });
       await settle();
     });
@@ -230,13 +237,16 @@ function agentStateEvent(sessionId: string, login: string): DispatchEvent {
 test("a read held behind a pin goes on the pin's own event, and shows another session's reply before the pin's answer", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = heldAgentStateReads();
-  const write = Promise.withResolvers<UserAgentState>();
+  const write = Promise.withResolvers<MarkV2>();
   const putAgentState = answerAgentStates().mockImplementation(() => write.promise);
   const hook = renderPins(client);
   try {
     await waitFor(() => expect(reads.asked).toHaveLength(1));
     await act(async () =>
-      reads.asked[0]?.resolve({ ...unpinned, "reviewer-session": { unread_replies: 0 } })
+      reads.asked[0]?.resolve({
+        ...unpinned,
+        "reviewer-session": markOf("agent", "reviewer-session", { unread_replies: 0 }),
+      })
     );
 
     let pinned: Promise<boolean> | undefined;
@@ -265,9 +275,9 @@ test("a read held behind a pin goes on the pin's own event, and shows another se
 
     // Dispatch takes the pin, and the reviewer replies twice meanwhile: the pin's event comes,
     // and the read it held goes, with the refresh the event asks for behind it.
-    const after: UserAgentStates = {
+    const after: Marks = {
       "planner-session": pinAnswer,
-      "reviewer-session": { unread_replies: 2 },
+      "reviewer-session": markOf("agent", "reviewer-session", { unread_replies: 2 }),
     };
     await act(async () => {
       hearLiveEvent(client, agentStateEvent("planner-session", "alice"), "alice");

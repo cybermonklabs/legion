@@ -5,13 +5,15 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { AskV2 } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { documentRow, issueSummary } from "../refs/reference-fixture";
 import { AskBody } from "./AskBody";
 import { type AskTextRenderer, markdownText } from "./ask-text";
 
@@ -35,12 +37,12 @@ const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent
 const ASKER = { id: "carol", kind: "user" } as const;
 
 /** An open question asked by `ASKER`, which waits on the reader. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
+function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
   return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
 }
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
-function approvalAsk(): Ask {
+function approvalAsk(): AskV2 {
   return openAsk({
     approval: {
       approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
@@ -68,7 +70,7 @@ function Body({
   urgencyWord = false,
 }: {
   agentNames?: AgentNames;
-  ask: Ask;
+  ask: AskV2;
   frame?: "block" | "card";
   renderText?: AskTextRenderer;
   urgencyWord?: boolean;
@@ -138,6 +140,21 @@ const NO_TOOLTIPS: PageWords = {
 };
 
 test("the question is drawn whole, with its picture", async () => {
+  // The picture's markdown names a document of CORE-1, which its read of the issue resolves.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary({
+      artifacts: [
+        documentRow({
+          id: "artifact-rollout",
+          kind: "image",
+          name: "rollout.png",
+          slug: "rollout-png",
+        }),
+      ],
+      key: "CORE-1",
+      title: "Release",
+    })
+  );
   const view = draw(
     <Body
       ask={openAsk({
@@ -153,6 +170,7 @@ test("the question is drawn whole, with its picture", async () => {
     expect(await body.findByRole("img", { name: "Rollout map" })).toBeTruthy();
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
   }
 });
 
