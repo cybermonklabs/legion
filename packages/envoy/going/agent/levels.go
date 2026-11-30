@@ -57,7 +57,7 @@ const watchdogGrace = 10 * time.Second
 // holdCallTime is the time one model call of a run takes: the p95 of such calls, rounded up to the
 // whole second. A guard holds a reply back only where the run has that much of its working time
 // left (holds), so the call after it can answer the person.
-const holdCallTime = 60 * time.Second
+const holdCallTime = 10 * time.Second
 
 // The codes of the reasons a bound of its level stops a run with; each run so stopped offers
 // Continue.
