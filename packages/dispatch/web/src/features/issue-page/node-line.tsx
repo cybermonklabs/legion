@@ -1,5 +1,4 @@
 import { type ReactNode, useMemo } from "react";
-import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/classes";
@@ -16,6 +15,7 @@ import { NODE_TYPE_NAMES, type NodeType } from "./page-words";
 // A node's line is drawn by today's projection, under its name, with no read for a line that
 // names no record (`row-headline.tsx`).
 import { useRowHeadline as usePlainHeadline } from "./row-headline";
+import { rowLink, useViewFollowing } from "./view-follow";
 
 /**
  * A node's one line (R1), as every place that draws one draws it - a folded branch's line
@@ -104,13 +104,16 @@ export function FirstLine({ node }: { node: TreeNode }): ReactNode {
 /** Under a filter, the one line a row draws for its node's parent where the filter draws that
  *  parent as no row (R2, R1's first-line rule): the page's word for the parent's kind, then its
  *  one line (`ParentLink`). The outline's row draws it (`NodeRow.tsx`) and so do the
- *  Verification view's statement and other rows, `spaced` from the words above them. */
+ *  Verification view's statement and other rows, `spaced` from the words above them. A row calls
+ *  it, since it reads nothing of its own; `listKey` keys it where a list draws it among others. */
 export function NodeParentLine({
   line,
+  listKey,
   spaced = false,
   tabStops,
 }: {
   line: ParentLine;
+  listKey?: string;
   /** Whether the line stands 2 px under the words above it, as the Verification view's rows draw
    *  it. */
   spaced?: boolean;
@@ -123,6 +126,7 @@ export function NodeParentLine({
       data-node-parent-line=""
       data-parent-id={line.id}
       data-parent-type={line.type}
+      key={listKey}
     >
       <span className="shrink-0" {...pageChrome}>
         {NODE_TYPE_NAMES[line.type]}
@@ -146,13 +150,16 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
   const href = parent === undefined ? undefined : referenceHref(parent);
   const { line: drawn, reads } = useNodeLine(line, { surface: "node-row-parent-line" });
   const deleted = postDeletion({ deleted_at: line.deletedAt, deleted_by: line.deletedBy });
+  // The view's one follower of the link, where the line stands in a view (`rowLink`).
+  const follow = useViewFollowing();
   // Nothing until the projection answers, one pre-paint commit on a page whose engine is loaded.
+  // A parent nobody edited draws no mark, and so no `EditedMark`.
   const words =
     deleted === null ? (
       <>
         {reads}
         {lineOrKindWord(drawn, line.type)}
-        <EditedMark at={line.editedAt} marks={pageChrome} />
+        {line.editedAt === undefined ? null : <EditedMark at={line.editedAt} marks={pageChrome} />}
       </>
     ) : (
       <DeletedLine deleted={deleted} />
@@ -162,14 +169,12 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
       {words}
     </span>
   ) : (
-    <Link
-      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
-      tabIndex={tabStops ? undefined : -1}
-      to={href}
-      {...authorText}
-    >
-      {words}
-    </Link>
+    rowLink(follow, href, {
+      className: `dispatch-inline-link min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`,
+      tabIndex: tabStops ? undefined : -1,
+      ...authorText,
+      children: words,
+    })
   );
 }
 

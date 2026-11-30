@@ -1,5 +1,4 @@
-import { Fragment, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import type { Key, ReactNode } from "react";
 
 import type { IssueChild } from "../../api/types";
 import { pageInkText, pageKindTag, pageQuietText } from "../../theme/classes";
@@ -7,6 +6,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/routes";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { issueStatusWord } from "./page-words";
+import { rowLink, type ViewFollowing } from "./view-follow";
 
 /**
  * What a child issue draws beside its title, on its row of the outline and on its entry of the
@@ -26,24 +26,30 @@ import { issueStatusWord } from "./page-words";
  */
 
 /** The key of a child issue as its entry of the children's section leads with it: the child's
- *  own page, in the child kind's colour (the prototype's `tagH`). */
+ *  own page, in the child kind's colour (the prototype's `tagH`). Under a view, its link is the
+ *  view's (`follow`, `rowLink`); `listKey` keys it where a list draws it among others. */
 export function ChildIssueTag({
   child,
+  follow,
+  listKey,
   tabStops = false,
 }: {
   child: Pick<IssueChild, "key">;
+  follow?: ViewFollowing;
+  listKey?: Key;
   tabStops?: boolean;
 }): ReactNode {
-  return (
-    <Link
-      className={`dispatch-inline-link font-semibold whitespace-nowrap ${pageKindTag.child}`}
-      data-child-key=""
-      tabIndex={tabStops ? undefined : -1}
-      to={buildIssuePath({ key: child.key, kind: "issue" })}
-      {...authorText}
-    >
-      {child.key}
-    </Link>
+  return rowLink(
+    follow,
+    buildIssuePath({ key: child.key, kind: "issue" }),
+    {
+      className: `dispatch-inline-link font-semibold whitespace-nowrap ${pageKindTag.child}`,
+      "data-child-key": "",
+      tabIndex: tabStops ? undefined : -1,
+      ...authorText,
+      children: child.key,
+    },
+    listKey
   );
 }
 
@@ -59,9 +65,12 @@ export function ChildIssueTag({
  */
 export function ChildIssueFacts({
   child,
+  follow,
   tabStops = false,
 }: {
   child: IssueChild;
+  /** The view's follower of the links, where the facts stand in a view (`rowLink`). */
+  follow?: ViewFollowing;
   tabStops?: boolean;
 }): ReactNode {
   const blockers = child.needs ?? [];
@@ -74,23 +83,32 @@ export function ChildIssueFacts({
       <span {...pageChrome}>{issueStatusWord(child.status)}</span>
       {blockers.length === 0 ? null : (
         // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last
-        // after a comma and a space, as a reader reads a list of keys in a line of text.
+        // after a comma and a space, as a reader reads a list of keys in a line of text. One
+        // keyed list, so no key's link and comma are a fragment of their own.
         <span data-testid="issue-child-blocked-by">
-          <span {...pageChrome}> · </span>
-          <span {...pageChrome}>{PROPERTY_LABELS.blocked_by}</span>{" "}
-          {blockers.map((key, index) => (
-            <Fragment key={key}>
-              {index === 0 ? null : ", "}
-              <Link
-                className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
-                tabIndex={tabStops ? undefined : -1}
-                to={buildIssuePath({ key, kind: "issue" })}
-                {...authorText}
-              >
-                {key}
-              </Link>
-            </Fragment>
-          ))}
+          {[
+            <span key="dot" {...pageChrome}>
+              {" · "}
+            </span>,
+            <span key="blocked-by" {...pageChrome}>
+              {PROPERTY_LABELS.blocked_by}
+            </span>,
+            " ",
+            ...blockers.flatMap((key, index) => [
+              index === 0 ? null : ", ",
+              rowLink(
+                follow,
+                buildIssuePath({ key, kind: "issue" }),
+                {
+                  className: `dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`,
+                  tabIndex: tabStops ? undefined : -1,
+                  ...authorText,
+                  children: key,
+                },
+                `link:${key}`
+              ),
+            ]),
+          ]}
         </span>
       )}
       {/* `== null`: a Dispatch older than this contract answers a child nobody holds with

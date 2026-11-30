@@ -204,8 +204,8 @@ function ChildrenList({
             key={child.key}
             {...rowTiming}
           >
-            <ChildIssueTag child={child} tabStops /> <span {...authorText}>{child.title}</span>
-            <ChildIssueFacts child={child} tabStops />
+            {ChildIssueTag({ child, tabStops: true })} <span {...authorText}>{child.title}</span>
+            {ChildIssueFacts({ child, tabStops: true })}
           </li>
         ))}
         {left === 0 ? null : (

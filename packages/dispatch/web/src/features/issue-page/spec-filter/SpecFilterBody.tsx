@@ -1,6 +1,5 @@
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -11,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { issueAskThreadsQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
@@ -78,7 +77,7 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { ROW_TIMING, RowText, rowTiming, useOutOfTabOrder } from "../RowText";
+import { ROW_TIMING, RowText, rowTiming, useOutOfTabOrder, ViewFollower } from "../RowText";
 import { RowReadsOwner } from "../row-reads";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { inShortSummary, specSummary } from "../spec-summary";
@@ -95,6 +94,7 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { abortOnReaderAct, nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
+import { rowLink, useViewFollowing, type ViewFollowing } from "../view-follow";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { focusedTreeItem, pressInWords, statementWordsAt } from "./pressed-words";
@@ -791,7 +791,7 @@ export function SpecFilterBody({
           speaks={line.speaks}
         />
       ))}
-      <Legend />
+      {Legend()}
       <div
         className={`sticky top-[var(--issue-identity-height,0px)] z-[6] grid grid-cols-[280px_minmax(0,1fr)] gap-x-5 border-b pt-2 pb-1.5 max-[901px]:hidden ${pageLineBorder} ${pagePaperBg}`}
         data-spec-head=""
@@ -934,31 +934,34 @@ export function SpecFilterBody({
         role="tree"
         tabIndex={-1}
       >
-        {drawnGroups.map((group) => (
-          <Group
-            drawStatement={(statement, decision) =>
-              drawnIds.has(statement.node.id) ? (
-                <Statement
-                  {...rowProps(statement.node)}
-                  context={context.has(statement.node.id)}
-                  decision={decision}
-                  key={statement.node.id}
-                  marked={marked}
-                  statement={statement}
-                  wordsPress={wordsPressRow === statement.node.id}
-                />
-              ) : null
-            }
-            group={group}
-            key={group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}
-            known={decidedHeld}
-            onCellFocus={focusCell}
-            openCell={openCell}
-          />
-        ))}
-        {drawnOthers.map((node) => (
-          <OtherRow {...rowProps(node)} key={node.id} node={node} />
-        ))}
+        {/* The groups and the other rows as one keyed list, so neither list is a fragment of
+            its own. */}
+        {[
+          ...drawnGroups.map((group) =>
+            Group({
+              drawStatement: (statement, decision) =>
+                drawnIds.has(statement.node.id) ? (
+                  <Statement
+                    {...rowProps(statement.node)}
+                    context={context.has(statement.node.id)}
+                    decision={decision}
+                    key={statement.node.id}
+                    marked={marked}
+                    statement={statement}
+                    wordsPress={wordsPressRow === statement.node.id}
+                  />
+                ) : null,
+              group,
+              known: decidedHeld,
+              listKey: `group:${group.parent?.id ?? group.runs[0]?.statements[0]?.node.id ?? ""}`,
+              onCellFocus: focusCell,
+              openCell,
+            })
+          ),
+          ...drawnOthers.map((node) => (
+            <OtherRow {...rowProps(node)} key={`other:${node.id}`} node={node} />
+          )),
+        ]}
       </div>
       {statementsHeld && statements.length === 0 ? (
         // What the page says where the filter's query matched nothing under the issue, in the
@@ -970,10 +973,13 @@ export function SpecFilterBody({
     </div>
   );
   // The owner of the reads every row of the view shares (`row-reads.tsx`), where the view draws
-  // its rows: below the view's own reads, the names of the issue's records among them.
+  // its rows: below the view's own reads, the names of the issue's records among them; and the
+  // one follower of the view's links (`ViewFollower`).
   return (
     <RowReadsOwner>
-      <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>
+      <ViewFollower>
+        <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>
+      </ViewFollower>
     </RowReadsOwner>
   );
 }
@@ -1124,7 +1130,8 @@ function markWord(mark: SpecMark): string {
 }
 
 /** What each mark means, above the columns: a shape and the word for it, since neither colour
- *  nor shape alone tells a reader what one says (R6). */
+ *  nor shape alone tells a reader what one says (R6). The body calls it, since it reads nothing
+ *  of its own. */
 function Legend(): ReactNode {
   return (
     <p
@@ -1137,7 +1144,7 @@ function Legend(): ReactNode {
           data-spec-legend-mark={mark}
           key={mark}
         >
-          <NodeGlyph className={`size-3 shrink-0 ${MARK_TONES[mark]}`} token={markToken(mark)} />
+          {NodeGlyph({ className: `size-3 shrink-0 ${MARK_TONES[mark]}`, token: markToken(mark) })}
           <span {...pageChrome}>{markWord(mark)}</span>
         </span>
       ))}
@@ -1148,7 +1155,7 @@ function Legend(): ReactNode {
 /** Who made something, by a name and a shape, as every other row of the page draws an author
  *  (R9): never an identifier, and an agent by its role's word, as a row names one
  *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: only the focused cell says
- *  so (`UnknownAuthor`). */
+ *  so (`unknownAuthor`). */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
   const agentText = useOwnerAgentText(useAgentText);
   const kind = authorKind(actor);
@@ -1156,7 +1163,7 @@ function Author({ actor }: { actor: Actor | undefined }): ReactNode {
   const name = agentText.author(actor);
   return (
     <span className="inline-flex items-center gap-1" data-spec-author="">
-      <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[kind]} />
+      {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors[kind] })}
       <span {...authorText}>{kind === "agent" ? agentRoleWord(name) : name}</span>
     </span>
   );
@@ -1164,41 +1171,50 @@ function Author({ actor }: { actor: Actor | undefined }): ReactNode {
 
 /** What the focused cell says where the model holds no author for its decision (R5), in the
  *  page's own words and with the shape of an author nobody recorded, as a row's opened body says
- *  it (`NodeRow.tsx`). */
-function UnknownAuthor(): ReactNode {
+ *  it (`NodeRow.tsx`), keyed by `key` for the line that draws it. */
+function unknownAuthor(key: string): ReactNode {
   return (
-    <span className="inline-flex items-center gap-1" data-spec-author="">
-      <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors.unknown} />
+    <span className="inline-flex items-center gap-1" data-spec-author="" key={key}>
+      {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors.unknown })}
       <span {...pageChrome}>{CONTROL_LABELS.unknown_author}</span>
     </span>
   );
 }
 
-/** When something was made, by its day. */
-function Day({ at }: { at: string }): ReactNode {
+/** When something was made, by its day, keyed by `key` for the line that draws it. */
+function dayOf(at: string, key: string): ReactNode {
   return (
-    <span className="whitespace-nowrap" {...authorText}>
+    <span className="whitespace-nowrap" key={key} {...authorText}>
       {shortDay(at)}
     </span>
   );
 }
 
 /** A decision's words quoted from a person or an agent, between the page's own curly quotes. A
- *  decision with no words is named by its kind's word, as `Informed` names one, so no quote and
- *  no link to it is empty. */
-function Quote({ decision }: { decision: SpecDecision }): ReactNode {
-  if (decision.quote === "") return <span {...pageChrome}>{NODE_TYPE_NAMES[decision.type]}</span>;
+ *  decision with no words is named by its kind's word, as `informedParts` names one, so no quote
+ *  and no link to it is empty. Its parts, each keyed from `key`, so the line that draws them
+ *  holds no fragment of them. */
+function quoteParts(decision: SpecDecision, key = "quote"): ReactNode[] {
+  if (decision.quote === "") {
+    return [
+      <span key={key} {...pageChrome}>
+        {NODE_TYPE_NAMES[decision.type]}
+      </span>,
+    ];
+  }
   const words = decision.quote;
-  return (
-    <>
-      <span {...pageChrome}>“</span>
-      <span {...authorText}>
-        {/* spec-decision-line: the quote as one line of words `specDecidedBy` named. */}
-        {words}
-      </span>
-      <span {...pageChrome}>”</span>
-    </>
-  );
+  return [
+    <span key={`${key}:open`} {...pageChrome}>
+      “
+    </span>,
+    <span key={`${key}:words`} {...authorText}>
+      {/* spec-decision-line: the quote as one line of words `specDecidedBy` named. */}
+      {words}
+    </span>,
+    <span key={`${key}:close`} {...pageChrome}>
+      ”
+    </span>,
+  ];
 }
 
 /** Where the link to a decision goes: its node's own address, where the model holds one and it
@@ -1214,30 +1230,34 @@ interface LinePart {
   /** Whether it draws anything: false for an `Author` of nobody, which draws nothing. */
   readonly drawn?: boolean;
   readonly key: string;
-  /** What it draws; `null` where the model holds nothing for it. */
+  /** What it draws, each element of it keyed; `null` where the model holds nothing for it. */
   readonly part: ReactNode;
 }
 
 /** The parts of one line with a middle dot before each drawn part that follows another, so a
- *  part that draws nothing leaves no dot behind. */
-function dotted(parts: readonly LinePart[]): ReactNode {
+ *  part that draws nothing leaves no dot behind: one keyed list, so no part is a fragment of its
+ *  own. */
+function dotted(parts: readonly LinePart[]): ReactNode[] {
   const drawn = parts.map(({ drawn: shown, part }) => shown ?? part !== null);
-  return parts.map(({ key, part }, place) => (
-    <Fragment key={key}>
-      {drawn[place] === true && drawn.slice(0, place).includes(true) ? (
-        <span {...pageChrome}> · </span>
-      ) : null}
-      {part}
-    </Fragment>
-  ));
+  return parts.flatMap(({ key, part }, place) => [
+    drawn[place] === true && drawn.slice(0, place).includes(true) ? (
+      <span key={`${key}:dot`} {...pageChrome}>
+        {" · "}
+      </span>
+    ) : null,
+    ...(Array.isArray(part) ? part : [part]),
+  ]);
 }
 
 /** The statements under one parent: that parent's own line as the group's heading, then one row
- *  of the grid per run of statements one decision shaped. */
+ *  of the grid per run of statements one decision shaped, as one keyed list, so the runs' list is
+ *  no fragment of its own. The body calls it, since it reads nothing of its own; `listKey` keys
+ *  it among the body's groups. */
 function Group({
   drawStatement,
   group,
   known,
+  listKey,
   onCellFocus,
   openCell,
 }: {
@@ -1246,6 +1266,7 @@ function Group({
   /** Whether the decisions read and the asks read hold an answer, which is when a run with no
    *  decision can say that none shaped it. */
   known: boolean;
+  listKey: string;
   /** Takes a focus inside a run's cell, with the decision the cell draws, and the run whose
    *  cell draws what only the focus draws where the cell itself has the focus. */
   onCellFocus: (
@@ -1261,48 +1282,63 @@ function Group({
       className="mt-[18px] min-w-0"
       data-parent-id={group.parent?.id}
       data-spec-group=""
+      key={listKey}
       role="presentation"
     >
-      {group.parent === undefined ? null : <GroupHeading parent={group.parent} />}
-      {group.runs.map((run) => (
-        <div
-          className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
-          data-spec-run=""
-          key={run.statements[0]?.node.id ?? ""}
-          role="presentation"
-        >
-          <DecisionCell
-            decision={run.decision}
-            focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
-            known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
-            }
-            statements={run.statements}
-          />
-          <div className="flex min-w-0 flex-col" role="presentation">
-            {run.statements.map((statement) => drawStatement(statement, run.decision))}
+      {[
+        group.parent === undefined ? null : GroupHeading({ parent: group.parent }),
+        ...group.runs.map((run) => (
+          <div
+            className="grid min-w-0 grid-cols-[280px_minmax(0,1fr)] gap-x-5 max-[901px]:grid-cols-[minmax(0,1fr)]"
+            data-spec-run=""
+            key={`run:${run.statements[0]?.node.id ?? ""}`}
+            role="presentation"
+          >
+            <DecisionCell
+              decision={run.decision}
+              focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
+              known={known}
+              onFocus={(cell, itself) =>
+                onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
+              }
+              statements={run.statements}
+            />
+            <div className="flex min-w-0 flex-col" role="presentation">
+              {run.statements.map((statement) => drawStatement(statement, run.decision))}
+            </div>
           </div>
-        </div>
-      ))}
+        )),
+      ]}
     </section>
   );
 }
 
 /** The node a group of statements hangs under, which the filter draws as no row (R2): its kind,
- *  who made it and when, and its first line. */
+ *  who made it and when, and its first line. Its group calls it, as the first of its list. */
 function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
   return (
     <div
       className="mb-1 ml-[300px] flex min-w-0 flex-col pl-[26px] max-[901px]:ml-0 max-[901px]:pl-0"
       data-spec-group-heading=""
+      key="heading"
       role="presentation"
     >
       <p className={`min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}>
         {dotted([
-          { key: "kind", part: <span {...pageChrome}>{NODE_TYPE_NAMES[parent.type]}</span> },
-          { drawn: parent.by !== undefined, key: "author", part: <Author actor={parent.by} /> },
-          { key: "day", part: parent.at === undefined ? null : <Day at={parent.at} /> },
+          {
+            key: "kind",
+            part: (
+              <span key="kind" {...pageChrome}>
+                {NODE_TYPE_NAMES[parent.type]}
+              </span>
+            ),
+          },
+          {
+            drawn: parent.by !== undefined,
+            key: "author",
+            part: <Author actor={parent.by} key="author" />,
+          },
+          { key: "day", part: parent.at === undefined ? null : dayOf(parent.at, "day") },
         ])}
       </p>
       <p
@@ -1359,6 +1395,8 @@ function DecisionCell({
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
   const press = useOnScreenUnderHeads(words, focused);
+  // The view's one follower of the cell's link (`rowLink`).
+  const follow = useViewFollowing();
   const rule = decision === undefined ? pageHairBorder : "border-page-decision";
   const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
   return (
@@ -1417,7 +1455,7 @@ function DecisionCell({
                 className={`min-w-0 text-sm leading-[21px] [overflow-wrap:anywhere] ${pageInkText}`}
                 data-spec-quote=""
               >
-                <Quote decision={decision} />
+                {quoteParts(decision)}
               </p>
             ) : (
               // A block, since a text drawn from its reading holds paragraphs, lists and links,
@@ -1448,7 +1486,7 @@ function DecisionCell({
                   key: "question",
                   part:
                     decision.question === undefined ? null : (
-                      <span data-spec-question="" {...authorText}>
+                      <span data-spec-question="" key="question" {...authorText}>
                         {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
                         {decision.question}
                       </span>
@@ -1459,27 +1497,31 @@ function DecisionCell({
                   key: "author",
                   part:
                     decision.by === undefined && focused ? (
-                      <UnknownAuthor />
+                      unknownAuthor("author")
                     ) : (
-                      <Author actor={decision.by} />
+                      <Author actor={decision.by} key="author" />
                     ),
                 },
-                { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
+                { key: "day", part: decision.at === undefined ? null : dayOf(decision.at, "day") },
                 {
                   key: "chose",
                   part:
-                    decision.chose.length === 0 ? null : (
-                      <>
-                        <span {...pageChrome}>{SPEC_WORDS.chose} </span>
-                        <span {...authorText}>{decision.chose.join(", ")}</span>
-                      </>
-                    ),
+                    decision.chose.length === 0
+                      ? null
+                      : [
+                          <span key="chose" {...pageChrome}>
+                            {SPEC_WORDS.chose}{" "}
+                          </span>,
+                          <span key="chosen" {...authorText}>
+                            {decision.chose.join(", ")}
+                          </span>,
+                        ],
                 },
                 {
                   key: "state",
                   part:
                     decision.state === undefined ? null : (
-                      <span data-node-state={decision.state} {...pageChrome}>
+                      <span data-node-state={decision.state} key="state" {...pageChrome}>
                         {nodeStateWord(decision.state)}
                       </span>
                     ),
@@ -1487,14 +1529,14 @@ function DecisionCell({
                 {
                   key: "unsure",
                   part: decision.unsure ? (
-                    <span data-node-unsure="" {...pageChrome}>
+                    <span data-node-unsure="" key="unsure" {...pageChrome}>
                       {CONTROL_LABELS.unsure}
                     </span>
                   ) : null,
                 },
               ])}
             </p>
-            <WholeOf decision={decision} />
+            {WholeOf({ decision, follow })}
           </>
         )}
       </div>
@@ -1504,22 +1546,29 @@ function DecisionCell({
 
 /** The link to the whole of a decision: the answer a person wrote, or the decision itself. It
  *  goes to the node's own address, which is where every other link of this page goes (`Chip`),
- *  and is out of the tab order as every control inside a row is (R9). */
-function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
+ *  and is out of the tab order as every control inside a row is (R9). It is the view's link
+ *  (`follow`, `rowLink`), and the cell calls it, since it reads nothing of its own. */
+function WholeOf({
+  decision,
+  follow,
+}: {
+  decision: SpecDecision;
+  follow: ViewFollowing | undefined;
+}): ReactNode {
   const route = routeOf(decision);
   if (route === undefined) return null;
-  return (
-    <Link
-      className={`${INLINE_LINK} self-start text-left font-semibold ${pageInkText}`}
-      data-spec-whole=""
-      tabIndex={-1}
-      to={buildReferencePath(route)}
-      {...pageChrome}
-    >
-      {decision.type === "ask" ? SPEC_WORDS.whole_answer : SPEC_WORDS.whole_decision}{" "}
-      <span aria-hidden="true">›</span>
-    </Link>
-  );
+  return rowLink(follow, buildReferencePath(route), {
+    className: `${INLINE_LINK} self-start text-left font-semibold ${pageInkText}`,
+    "data-spec-whole": "",
+    tabIndex: -1,
+    ...pageChrome,
+    children: (
+      <>
+        {decision.type === "ask" ? SPEC_WORDS.whole_answer : SPEC_WORDS.whole_decision}{" "}
+        <span aria-hidden="true">›</span>
+      </>
+    ),
+  });
 }
 
 interface SpecRowProps {
@@ -1577,6 +1626,8 @@ function Statement({
   const stage = useDocumentStage(staged);
   const press = useOnScreenUnderHeads(row, focused, editing === undefined && !wordsPress);
   useOutOfTabOrder(words, staged === undefined);
+  // The view's one follower of the row's links (`rowLink`).
+  const follow = useViewFollowing();
   // The count of the checks that serve it, drawn only where one does, and where its reference
   // names the block the Verification view puts the focus on.
   const checks = node.counts?.checks ?? 0;
@@ -1593,7 +1644,7 @@ function Statement({
       className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
       data-node-trail=""
     >
-      <NodeEdges node={edged} />
+      {NodeEdges({ node: edged })}
     </span>
   ) : null;
   return (
@@ -1657,18 +1708,18 @@ function Statement({
         {staged !== undefined && trail !== null ? (
           <div className="flex min-w-0 flex-wrap items-baseline">{trail}</div>
         ) : null}
-        <Because decision={decision} statement={statement} />
-        <RowReport line={report} />
+        {Because({ decision, follow, statement })}
+        {RowReport({ line: report })}
       </div>
-      {toChecks === undefined ? null : <CheckCount count={checks} to={toChecks} />}
+      {toChecks === undefined ? null : CheckCount({ count: checks, follow, to: toChecks })}
       {/* No mark until its reads hold an answer; the row's last column keeps its width, so
           the row does not move when the mark comes. */}
-      {marked ? (
-        <NodeGlyph
-          className={`mx-auto mt-[5px] size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`}
-          token={markToken(statement.mark)}
-        />
-      ) : null}
+      {marked
+        ? NodeGlyph({
+            className: `mx-auto mt-[5px] size-3.5 shrink-0 ${MARK_TONES[statement.mark]}`,
+            token: markToken(statement.mark),
+          })
+        : null}
     </div>
   );
 }
@@ -1689,19 +1740,24 @@ const STATEMENT_COLUMNS = {
  * or for several. It is a link to the Verification view with the focus on the statement's row
  * (`verificationPath`), out of the tab order as every control inside a row is (R9), so the
  * tree's `f` reaches it. It never wraps, and its column is only as wide as it while the words
- * take what the row leaves, so it makes no row scroll sideways at 320 px.
+ * take what the row leaves, so it makes no row scroll sideways at 320 px. Its link is the view's
+ * (`follow`, `rowLink`), and a statement calls it, since it reads nothing of its own.
  */
-function CheckCount({ count, to }: { count: number; to: string }): ReactNode {
-  return (
-    <Link
-      className={`${INLINE_LINK} text-xs leading-6 whitespace-nowrap ${pageQuietText}`}
-      data-spec-checks={count}
-      tabIndex={-1}
-      to={to}
-    >
-      <ChecksNumber count={count} />
-    </Link>
-  );
+function CheckCount({
+  count,
+  follow,
+  to,
+}: {
+  count: number;
+  follow: ViewFollowing | undefined;
+  to: string;
+}): ReactNode {
+  return rowLink(follow, to, {
+    className: `${INLINE_LINK} text-xs leading-6 whitespace-nowrap ${pageQuietText}`,
+    "data-spec-checks": count,
+    tabIndex: -1,
+    children: ChecksNumber({ count }),
+  });
 }
 
 /** The address of the Verification view with the focus on `node`'s row: that view's own address
@@ -1766,7 +1822,7 @@ function OtherRow({
           <RowText markdown={node.text} source={node.source} tree={node.tree} />
         </div>
       )}
-      <RowReport line={report} />
+      {RowReport({ line: report })}
     </div>
   );
 }
@@ -1796,13 +1852,17 @@ function RowReport({ line }: { line: string | undefined }): ReactNode {
  * changed after the tie that names that decision (`SpecStatement.changedSince`); and then every
  * other decision that informed it, each a link to it. A statement no decision shaped draws no
  * line here: its cell says so beside it (R35). The quote is plain words, an agent's its first
- * line: the link is one line, and a text drawn with its own links can stand inside no link.
+ * line: the link is one line, and a text drawn with its own links can stand inside no link. The
+ * line's parts are one keyed list, so none of them is a fragment of its own, and its links are
+ * the view's (`follow`, `rowLink`); a statement calls it, since it reads nothing of its own.
  */
 function Because({
   decision,
+  follow,
   statement,
 }: {
   decision: SpecDecision | undefined;
+  follow: ViewFollowing | undefined;
   statement: SpecStatement;
 }): ReactNode {
   if (decision === undefined && statement.alsoShapedBy.length === 0) {
@@ -1818,72 +1878,86 @@ function Because({
     );
   }
   const route = routeOf(decision);
-  const quoted = decision === undefined ? null : <Quote decision={decision} />;
   // What the line says after the quote: who decided, when, and that the statement changed since.
   const changed = statement.changedSince;
   const after = decision?.by !== undefined || decision?.at !== undefined || changed;
+  const parts: ReactNode[] = [];
+  if (decision !== undefined) {
+    const quoted = quoteParts(decision);
+    parts.push(
+      <span key="because" {...pageChrome}>
+        {SPEC_WORDS.because}{" "}
+      </span>,
+      ...(decision.question === undefined
+        ? []
+        : [
+            <span data-spec-question="" key="question" {...authorText}>
+              {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
+              {decision.question}
+            </span>,
+            " ",
+          ]),
+      ...(route === undefined
+        ? quoted
+        : // Out of the tab order, as every control inside a row is (R9): `f` steps to it.
+          [
+            rowLink(
+              follow,
+              buildReferencePath(route),
+              {
+                className: INLINE_LINK,
+                "data-spec-because-link": "",
+                tabIndex: -1,
+                children: quoted,
+              },
+              "quote"
+            ),
+          ]),
+      after ? (
+        <span key="after" {...pageChrome}>
+          {" — "}
+        </span>
+      ) : null,
+      ...dotted([
+        {
+          drawn: decision.by !== undefined,
+          key: "author",
+          part: <Author actor={decision.by} key="author" />,
+        },
+        { key: "day", part: decision.at === undefined ? null : dayOf(decision.at, "day") },
+        {
+          key: "changed",
+          part: changed ? (
+            <span data-spec-changed-since="" key="changed" {...pageChrome}>
+              {SPEC_WORDS.changed_since}
+            </span>
+          ) : null,
+        },
+      ])
+    );
+  }
+  if (statement.alsoShapedBy.length > 0) {
+    parts.push(
+      <span key="informed-by" {...pageChrome}>
+        {decision === undefined ? "" : " · "}
+        {SPEC_WORDS.informed_by}{" "}
+      </span>,
+      ...statement.alsoShapedBy.flatMap((informed, place) => [
+        place === 0 ? null : (
+          <span key={`${informed.id}:comma`} {...pageChrome}>
+            {", "}
+          </span>
+        ),
+        ...informedParts(informed, follow),
+      ])
+    );
+  }
   return (
     <p
       className={`mb-0.5 min-w-0 text-xs leading-[18px] [overflow-wrap:anywhere] ${pageQuietText}`}
       data-spec-because=""
     >
-      {decision === undefined ? null : (
-        <>
-          <span {...pageChrome}>{SPEC_WORDS.because} </span>
-          {decision.question === undefined ? null : (
-            <>
-              <span data-spec-question="" {...authorText}>
-                {/* spec-decision-line: the question as one line of words `specDecidedBy` named. */}
-                {decision.question}
-              </span>{" "}
-            </>
-          )}
-          {route === undefined ? (
-            quoted
-          ) : (
-            // Out of the tab order, as every control inside a row is (R9): `f` steps to it.
-            <Link
-              className={INLINE_LINK}
-              data-spec-because-link=""
-              tabIndex={-1}
-              to={buildReferencePath(route)}
-            >
-              {quoted}
-            </Link>
-          )}
-          {after ? <span {...pageChrome}> — </span> : null}
-          {dotted([
-            {
-              drawn: decision.by !== undefined,
-              key: "author",
-              part: <Author actor={decision.by} />,
-            },
-            { key: "day", part: decision.at === undefined ? null : <Day at={decision.at} /> },
-            {
-              key: "changed",
-              part: changed ? (
-                <span data-spec-changed-since="" {...pageChrome}>
-                  {SPEC_WORDS.changed_since}
-                </span>
-              ) : null,
-            },
-          ])}
-        </>
-      )}
-      {statement.alsoShapedBy.length === 0 ? null : (
-        <>
-          <span {...pageChrome}>
-            {decision === undefined ? "" : " · "}
-            {SPEC_WORDS.informed_by}{" "}
-          </span>
-          {statement.alsoShapedBy.map((informed, place) => (
-            <Fragment key={informed.id}>
-              {place === 0 ? null : <span {...pageChrome}>, </span>}
-              <Informed decision={informed} />
-            </Fragment>
-          ))}
-        </>
-      )}
+      {parts}
     </p>
   );
 }
@@ -1892,8 +1966,8 @@ function Because({
  *  target (`SpecDecision.chip`, cut before its references are named), as a link to it, then
  *  when it was made: the model holds no short name for a decision, and a block id is an
  *  identifier (R22). A decision with no words is named by its kind's word, so no link is
- *  empty. */
-function Informed({ decision }: { decision: SpecDecision }): ReactNode {
+ *  empty. Its parts, keyed by the decision, for the line's one list (`Because`). */
+function informedParts(decision: SpecDecision, follow: ViewFollowing | undefined): ReactNode[] {
   const route = routeOf(decision);
   const words = decision.chip;
   const named =
@@ -1902,26 +1976,24 @@ function Informed({ decision }: { decision: SpecDecision }): ReactNode {
     ) : (
       <span {...authorText}>{words}</span>
     );
-  return (
-    <>
-      {route === undefined ? (
-        <span data-spec-informed="">{named}</span>
-      ) : (
-        <Link
-          className={INLINE_LINK}
-          data-spec-informed=""
-          tabIndex={-1}
-          to={buildReferencePath(route)}
-        >
-          {named}
-        </Link>
-      )}
-      {decision.at === undefined ? null : (
-        <>
-          <span {...pageChrome}> · </span>
-          <Day at={decision.at} />
-        </>
-      )}
-    </>
-  );
+  return [
+    route === undefined ? (
+      <span data-spec-informed="" key={`${decision.id}:informed`}>
+        {named}
+      </span>
+    ) : (
+      rowLink(
+        follow,
+        buildReferencePath(route),
+        { className: INLINE_LINK, "data-spec-informed": "", tabIndex: -1, children: named },
+        `${decision.id}:informed`
+      )
+    ),
+    decision.at === undefined ? null : (
+      <span key={`${decision.id}:dot`} {...pageChrome}>
+        {" · "}
+      </span>
+    ),
+    decision.at === undefined ? null : dayOf(decision.at, `${decision.id}:day`),
+  ];
 }

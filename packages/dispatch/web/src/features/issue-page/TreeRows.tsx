@@ -18,10 +18,11 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { type RowSlices, useDrawnInSlices } from "./drawn-in-slices";
 import { documentOfNode } from "./issue-artifacts";
 import { isStatement, type TreeNode } from "./issue-tree";
-import { IndentGuides, NodeRow } from "./NodeRow";
+import { INDENT_GUIDES, NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { type AuthorKind, authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { ViewFollower } from "./RowText";
 import { RowReadsOwner } from "./row-reads";
 import { rowSelectorOf } from "./tree-focus";
 import { type DrawnRow, indentOf, type PageRow } from "./tree-fold";
@@ -45,12 +46,15 @@ import { nodeTakesTyping } from "./useNodeEditing";
  *
  * It is the owner of the reads every row of the outline's views shares (`RowReadsOwner`), which
  * stands above the rows and above the one read of every row's author it makes for them, so the
- * outline's crumb, drawn outside it, reads for itself.
+ * outline's crumb, drawn outside it, reads for itself; and of the one follower of their links
+ * (`ViewFollower`).
  */
 export function TreeRows(props: ComponentProps<typeof DrawnTreeRows>): ReactNode {
   return (
     <RowReadsOwner>
-      <DrawnTreeRows {...props} />
+      <ViewFollower>
+        <DrawnTreeRows {...props} />
+      </ViewFollower>
     </RowReadsOwner>
   );
 }
@@ -309,13 +313,12 @@ function PageControl({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText} ${INDENT_GUIDES}`}
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
       {...{ [PAGE_CONTROL_MARKS[kind]]: "" }}
     >
-      <IndentGuides depth={depth} />
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
         onClick={onPress}

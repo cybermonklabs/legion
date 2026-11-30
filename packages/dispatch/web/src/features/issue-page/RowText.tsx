@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,10 +17,11 @@ import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
+import { drawsWithoutTheEngineNow, loadedEngine } from "../refs/markdown-engine";
 import { useOwnerAgentText } from "../refs/owner-agent-text";
-import { useLoadedEngine } from "../refs/parsed-references";
+import { type LoadedEngine, useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { useReferenceNames } from "../refs/plain-text";
+import { useReferenceNamesWhereUnread } from "../refs/plain-text";
 import { useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
@@ -41,6 +43,7 @@ import {
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 import { tabOrderObserver } from "./tree-tab-order";
+import { useLinkFollow, ViewFollow, type ViewFollowing } from "./view-follow";
 
 /** The Element Timing identifier (`elementtiming`) every row of the issue page gives the element
  *  that paints the start of its first line, by which the load rows read when the row was first
@@ -157,73 +160,54 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
-  return tree === undefined ? (
-    <ParsedText
-      elementTiming={elementTiming}
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-      trailFollows={trailFollows}
-    />
-  ) : (
-    <DrawnText
-      elementTiming={elementTiming}
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-      trailFollows={trailFollows}
-      tree={tree}
-    />
-  );
-}
-
-/** A text whose read sent no reading of it, parsed on the page by the shared engine
- *  (`MarkdownEngine.parse`) into the document the server's reading of it would be, and drawn
- *  from that parse as a text with a reading is (`DrawnText`). It is parsed in the render that
- *  draws it, however long it is, so it is drawn in the commit that mounts it, as a reading is.
- *  Nothing is drawn while the engine loads, so no mark the author typed shows raw meanwhile
- *  (`useLoadedEngine`). A text the parser refuses is drawn as one run of its characters
- *  (`titleReading`), and so is every text once the engine's load has failed, which the renderer
- *  then draws as it draws any reading with no engine: as the text's own characters
- *  (`MarkdownBody`). So no row's words are lost from the page. */
-function ParsedText({
-  elementTiming,
-  focused,
-  markdown,
-  onRedrawn,
-  source,
-  tabStops,
-  trailFollows,
-}: {
-  elementTiming: string | undefined;
-  focused: boolean;
-  markdown: string;
-  onRedrawn: (() => void) | undefined;
-  source: TextSource | undefined;
-  tabStops: boolean;
-  trailFollows: boolean;
-}): ReactNode {
-  const { engine, failed } = useLoadedEngine();
-  const tree = useMemo(() => {
+  // `DrawnText` is called rather than drawn, so its hooks and its box are this component's own:
+  // one fiber a text where there were two. Where no reading came, the text is parsed here, in the
+  // render that draws it, by the shared engine once it has loaded; until it has, `ParsedText`,
+  // its child, waits for its load and hands it back (`landed`), as `useLoadedEngine` reads it.
+  const [landed, setLanded] = useState<LoadedEngine | undefined>(undefined);
+  const engine = tree === undefined ? (landed?.engine ?? loadedEngine()) : undefined;
+  // Where the page has stopped waiting for a load still out, the text is drawn without the
+  // engine until it lands, as `useLoadedEngine` reads it (`drawsWithoutTheEngineNow`).
+  const failed =
+    tree === undefined &&
+    engine === undefined &&
+    (landed?.failed === true || drawsWithoutTheEngineNow());
+  const reading = useMemo(() => {
+    if (tree !== undefined) return tree;
     if (engine === undefined) return failed ? titleReading(markdown) : undefined;
     return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
-  }, [engine, failed, markdown]);
-  return tree === undefined ? null : (
-    <DrawnText
-      elementTiming={elementTiming}
-      focused={focused}
-      markdown={markdown}
-      onRedrawn={onRedrawn}
-      source={source}
-      tabStops={tabStops}
-      trailFollows={trailFollows}
-      tree={tree}
-    />
-  );
+  }, [engine, failed, markdown, tree]);
+  return DrawnText({
+    elementTiming,
+    focused,
+    markdown,
+    onRedrawn,
+    source,
+    tabStops,
+    trailFollows,
+    tree: reading,
+    waiting:
+      tree === undefined && engine === undefined ? <ParsedText onLanded={setLanded} /> : null,
+  });
+}
+
+/** A text whose read sent no reading of it is parsed on the page by the shared engine
+ *  (`MarkdownEngine.parse`) into the document the server's reading of it would be, and drawn
+ *  from that parse as a text with a reading is (`RowText`). It is parsed in the render that
+ *  draws it, however long it is, so it is drawn in the commit that mounts it, as a reading is.
+ *  Nothing is drawn while the engine loads, so no mark the author typed shows raw meanwhile:
+ *  meanwhile this child of the text asks for the load and hands `onLanded` the engine once it
+ *  lands, or once its load has failed, in the layout phase, before the commit is painted
+ *  (`useLoadedEngine`), and draws nothing. A text the parser refuses is drawn as one run of its
+ *  characters (`titleReading`), and so is every text once the engine's load has failed, which
+ *  the renderer then draws as it draws any reading with no engine: as the text's own characters
+ *  (`MarkdownBody`). So no row's words are lost from the page. */
+function ParsedText({ onLanded }: { readonly onLanded: (loaded: LoadedEngine) => void }): null {
+  const { engine, failed } = useLoadedEngine();
+  useLayoutEffect(() => {
+    if (engine !== undefined || failed) onLanded({ engine, failed });
+  }, [engine, failed, onLanded]);
+  return null;
 }
 
 /** What a row draws the references of its words by (`useRowNames`). */
@@ -294,7 +278,7 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     ],
     [found, issue]
   );
-  const { names: named, reads } = useReferenceNames(addresses, issue);
+  const { names: named, reads } = useReferenceNamesWhereUnread(addresses, issue);
   // A post the page read as deleted is named by its deleted line, the actor named by the page's
   // rule for an author, in place of the published name, which names the actor as no registry
   // knows it (`rowReferenceNames`).
@@ -484,6 +468,45 @@ function FollowReader({
   useLayoutEffect(() => {
     into.current = follow;
   }, [follow, into]);
+  return null;
+}
+
+/**
+ * The one follower of a view's links, which stands above the view's rows (`TreeRows`, each
+ * filter's body): it reads the route once for the view (`RouteFollower`), where each row's text
+ * read it for itself (`FollowReader`) and each of its router links for itself (react-router's
+ * `Link`), and hands every text and link under it the one handler of each kind
+ * (`ViewFollowing`). A text under it draws no follower of its own, and a row's link under it is
+ * drawn as the `<a href>` its `Link` renders (`view-follow.tsx`'s `rowLink`). The handlers keep
+ * their identity for the view's life, so a new route context draws the route's reader alone
+ * again, as each text's own did.
+ */
+export function ViewFollower({ children }: { readonly children: ReactNode }): ReactNode {
+  const route = useRef<ViewFollowing | null>(null);
+  const following = useMemo<ViewFollowing>(
+    () => ({
+      link: (event) => route.current?.link(event),
+      text: (event) => route.current?.text(event),
+    }),
+    []
+  );
+  return (
+    <ViewFollow.Provider value={following}>
+      {children}
+      <RouteFollower into={route} />
+    </ViewFollow.Provider>
+  );
+}
+
+/** Hands `into` the view's two handlers, a text's (`useFollowInPlace`) and a link's
+ *  (`useLinkFollow`), and draws nothing: the one reader of the route's context a view's rows
+ *  follow their links by (`ViewFollower`), as `FollowReader` is one text's. */
+function RouteFollower({ into }: { readonly into: RefObject<ViewFollowing | null> }): null {
+  const text = useFollowInPlace();
+  const link = useLinkFollow();
+  useLayoutEffect(() => {
+    into.current = { link, text };
+  }, [into, link, text]);
   return null;
 }
 
@@ -699,7 +722,12 @@ export const RowWordsBody = readsOnlyWhereNamed(MarkdownBody);
  *  is followed in place as every other link of the row is. The words break a word or a link that
  *  would end past their column
  *  (`overflow-wrap: anywhere`), which `break-word` does not do inside a flex or grid row: there it
- *  leaves the box as wide as its longest word, and a long address widens the page. */
+ *  leaves the box as wide as its longest word, and a long address widens the page.
+ *
+ *  `RowText` calls it, so its hooks and its box are `RowText`'s own. Where no reading came and
+ *  none is parsed yet (`tree` undefined), it draws `waiting` alone, `RowText`'s wait for the
+ *  engine (`ParsedText`); where the text is drawn while the load is still out, `waiting` stands
+ *  in the box, where it draws nothing. */
 function DrawnText({
   elementTiming,
   focused,
@@ -709,6 +737,7 @@ function DrawnText({
   tabStops,
   trailFollows,
   tree,
+  waiting,
 }: {
   elementTiming: string | undefined;
   focused: boolean;
@@ -717,7 +746,8 @@ function DrawnText({
   source: TextSource | undefined;
   tabStops: boolean;
   trailFollows: boolean;
-  tree: DisplayTree;
+  tree: DisplayTree | undefined;
+  waiting: ReactNode;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   // What the row's pass marks the first line by (`markTextLine`), read through a ref, as the body
@@ -739,9 +769,12 @@ function DrawnText({
   page.current = location;
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its references left out (`TreeNode.text`).
-  const words = useMemo(() => wordsOf(reading), [reading]);
+  const words = useMemo(() => (reading === undefined ? "" : wordsOf(reading)), [reading]);
   // The reading with each store link it holds placed, which is the reading painted.
-  const painted = useMemo(() => placeStoreLinks(reading, page.current), [reading]);
+  const painted = useMemo(
+    () => (reading === undefined ? undefined : placeStoreLinks(reading, page.current)),
+    [reading]
+  );
   const issue = record?.issue;
   const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
@@ -801,10 +834,16 @@ function DrawnText({
   }, [elementTiming, trailFollows]);
   useRedrawn(drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
-  // Read by a child that draws nothing (`FollowReader`), so a new route context draws the child
-  // alone again.
+  // The view's one follower, where the text stands in a view (`ViewFollower`), and where it
+  // stands in none, its own, read by a child that draws nothing (`FollowReader`), so a new route
+  // context draws the child alone again.
+  const view = useContext(ViewFollow);
   const followed = useRef<((event: MouseEvent<HTMLElement>) => void) | null>(null);
   const follow = useCallback((event: MouseEvent<HTMLElement>) => followed.current?.(event), []);
+  // An ask block in the words draws no card of its own: its question and options are drawn as
+  // the reading holds them (`TextAskCard`). A card above the text is held back from its body;
+  // where none stands above, the body reads none already.
+  const card = useContext(TextAskCard);
   const enter = (event: FocusEvent<HTMLDivElement>): void => {
     if (event.target instanceof HTMLAnchorElement) focusedLink.current = event.target;
   };
@@ -823,35 +862,41 @@ function DrawnText({
       if (held !== null && held === left && held.isConnected) focusedLink.current = null;
     });
   };
+  if (painted === undefined) return waiting;
   // The body the words are painted by (`RowWordsBody`), drawn under the name the element below
-  // draws.
+  // draws. Its own link pass is held to the references of `referenceText`: none, so it reads no
+  // target, and the row's pass links what the words cite (`linkRowReferences`).
   const MarkdownBody = RowWordsBody;
+  const body = (
+    <MarkdownBody
+      elementTiming={elementTiming}
+      markdown={markdown}
+      onRendered={link}
+      referenceText=""
+      source={record}
+      surface="node-row-words"
+      tree={painted}
+    />
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
     // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
     <div
       className="min-w-0 [overflow-wrap:anywhere]"
       onBlur={leave}
-      onClick={follow}
+      onClick={view?.text ?? follow}
       onFocus={enter}
       ref={box}
       {...authorText}
     >
-      <FollowReader into={followed} />
+      {view === undefined ? <FollowReader into={followed} /> : null}
+      {waiting}
       {reads}
-      <TextAskCard.Provider value={undefined}>
-        {/* The body's own link pass is held to the references of `referenceText`: none, so it
-            reads no target, and the row's pass links what the words cite (`linkRowReferences`). */}
-        <MarkdownBody
-          elementTiming={elementTiming}
-          markdown={markdown}
-          onRendered={link}
-          referenceText=""
-          source={record}
-          surface="node-row-words"
-          tree={painted}
-        />
-      </TextAskCard.Provider>
+      {card === undefined ? (
+        body
+      ) : (
+        <TextAskCard.Provider value={undefined}>{body}</TextAskCard.Provider>
+      )}
     </div>
   );
 }

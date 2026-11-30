@@ -50,6 +50,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import { ViewFollower } from "../RowText";
 import { RowReadsOwner } from "../row-reads";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { focusIsLoose } from "../tree-focus";
@@ -143,12 +144,15 @@ const NOTHING = (): void => {};
  * (`published`), so no row reads a reference the page asks for.
  *
  * It is the owner of the reads every row of the view shares (`RowReadsOwner`), which stands above
- * the rows and above the body's own read of the agent text, which names the focused row's keeper.
+ * the rows and above the body's own read of the agent text, which names the focused row's keeper;
+ * and of the one follower of their links (`ViewFollower`).
  */
 export function DecisionsFilterBody(props: ComponentProps<typeof DecisionsList>): ReactNode {
   return (
     <RowReadsOwner>
-      <DecisionsList {...props} />
+      <ViewFollower>
+        <DecisionsList {...props} />
+      </ViewFollower>
     </RowReadsOwner>
   );
 }

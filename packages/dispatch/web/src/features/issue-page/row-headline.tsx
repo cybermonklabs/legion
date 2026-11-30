@@ -10,7 +10,7 @@ import {
   type ReferenceNaming,
   useMarkdownHeadline,
 } from "../refs/markdown-engine";
-import { useNameLookup, useOwnNameReads } from "../refs/plain-text";
+import { useNameLookup, useOwnNameReadsWhereUnread } from "../refs/plain-text";
 import { useProjectKeys } from "../refs/project-keys";
 import { questionReferences, questionsQuery, useReferenceQuery } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
@@ -27,7 +27,8 @@ import { useRowProjectKeys } from "./row-reads";
  * owner (`useRowProjectKeys`), mounts the question map's read only for a line that names its
  * record (`QuestionMapRead`), and names its references by the one rule every plain line names one
  * by, through today's helpers, imported from today's projection (`plain-text.tsx`'s
- * `useNameLookup` and `useOwnNameReads`), so the two lines name a reference by one code.
+ * `useNameLookup`, and `useOwnNameReadsWhereUnread`, its own reads mounted only where one is
+ * unread), so the two lines name a reference by one code.
  */
 
 /** The references of a line the projection has not answered for yet: none. */
@@ -88,19 +89,21 @@ export function useRowHeadline(
   useLayoutEffect(() => {
     if (asks) setAsksQuestions(true);
   }, [asks]);
-  const nameReads = useOwnNameReads(
+  // The line's own reads, mounted only where one of its references is unread.
+  const nameReads = useOwnNameReadsWhereUnread(
     text?.addresses ?? NO_ADDRESSES,
     source?.issue ?? issue,
     lookup
   );
+  // A line that names its record holds its own reads inside its question map's read, so the
+  // two are one element where they stand among the line's others, and no fragment.
   const reads =
     source === undefined ? (
       nameReads
     ) : (
-      <>
+      <QuestionMapRead asks={asksQuestions} onAnswer={setQuestionMap} source={source}>
         {nameReads}
-        <QuestionMapRead asks={asksQuestions} onAnswer={setQuestionMap} source={source} />
-      </>
+      </QuestionMapRead>
     );
   // Read in the render only under `HeadlineNow`, and only until the engine's own line has landed.
   const drawsNow = useHeadlineNow();
@@ -116,14 +119,17 @@ export function useRowHeadline(
 }
 
 /** The question map of `source`'s document, as a line that names its record reads it: by today's
- *  read of it (`useReferenceQuery`, `questionsQuery`), asked once `asks` holds. It draws nothing,
- *  and tells `onAnswer` each answer in the layout phase of the commit that brings it. */
+ *  read of it (`useReferenceQuery`, `questionsQuery`), asked once `asks` holds. It draws its
+ *  `children` alone, the line's own reads, and tells `onAnswer` each answer in the layout phase
+ *  of the commit that brings it. */
 function QuestionMapRead({
   asks,
+  children,
   onAnswer,
   source,
 }: {
   readonly asks: boolean;
+  readonly children: ReactNode;
   readonly onAnswer: (answer: ReferenceQuestions | undefined) => void;
   readonly source: TextSource;
 }): ReactNode {
@@ -131,5 +137,5 @@ function QuestionMapRead({
   useLayoutEffect(() => {
     onAnswer(answer);
   }, [answer, onAnswer]);
-  return null;
+  return children;
 }

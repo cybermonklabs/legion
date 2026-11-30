@@ -11,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
 
 import type { Artifact, DisplayTree } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -19,7 +18,6 @@ import {
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
-  pageGuideLineBg,
   pageInkText,
   pageKindBullet,
   pageKindTag,
@@ -88,6 +86,7 @@ import { useRowHeadline as usePlainHeadline } from "./row-headline";
 import { pressInWords } from "./spec-filter/pressed-words";
 import { titleReading } from "./statement-rules";
 import { indentOf } from "./tree-fold";
+import { rowLink, useViewFollowing } from "./view-follow";
 
 /** What a press on a row's words lands on that is no press on the words themselves: a link or a
  *  control in them, or the trail's chips (`spec-filter/pressed-words.ts`'s `statementWordsAt`
@@ -259,6 +258,8 @@ export const NodeRow = memo(function NodeRow({
   const pressEdits = useIssueBlockRoom() !== undefined && takesTyping;
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
+  // The view's one follower of the row's links, where the row stands in a view (`rowLink`).
+  const follow = useViewFollowing();
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
   // its words stood (INFRA-1523, R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
@@ -289,7 +290,7 @@ export const NodeRow = memo(function NodeRow({
       className={`ml-1.5 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-6 ${pageQuietText}`}
       data-node-trail=""
     >
-      <NodeEdges node={node} tabStops={tabStops} />
+      {NodeEdges({ node, tabStops })}
     </span>
   );
   const trailInWords = staged === undefined;
@@ -332,7 +333,7 @@ export const NodeRow = memo(function NodeRow({
       aria-expanded={expanded}
       aria-labelledby={ids.labelledBy}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className={`relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)] ${INDENT_GUIDES}`}
       data-editable={takesTyping ? "" : undefined}
       data-folded-count={folded}
       data-node-context={context ? "" : undefined}
@@ -348,16 +349,15 @@ export const NodeRow = memo(function NodeRow({
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={tabStop ? 0 : -1}
     >
-      <IndentGuides depth={depth} />
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
-        <Bullet
-          collapsed={oneLine}
-          expanded={expanded}
-          foldable={foldable}
-          onToggle={() => onToggle(rowKey, expanded)}
-          tabStops={tabStops}
-          tone={tone}
-        />
+        {Bullet({
+          collapsed: oneLine,
+          expanded,
+          foldable,
+          onToggle: () => onToggle(rowKey, expanded),
+          tabStops,
+          tone,
+        })}
         {/* The margin stands before the words in the DOM, so that on a phone it floats at the
             right of their first line and the words take the row's whole width under it
             (`NODE_ROW_LAYOUT`); from 761 px up the grid places each part in its column. The
@@ -438,7 +438,7 @@ export const NodeRow = memo(function NodeRow({
                 <p className="break-words" {...rowTiming}>
                   {/* A title holds no markup: the reading list's `node-row-child-title`. */}
                   <span {...authorText}>{node.text}</span>
-                  <ChildIssueFacts child={node.child} tabStops={tabStops} />
+                  {ChildIssueFacts({ child: node.child, follow, tabStops })}
                 </p>
               )}
               {trailInWords ? trail : null}
@@ -450,30 +450,21 @@ export const NodeRow = memo(function NodeRow({
           {node.options === undefined || oneLine ? null : (
             <NodeOptions body node={node} tabStops={tabStops} writer={writer} />
           )}
-          {node.answer === undefined || oneLine ? null : (
-            <AskAnswer
-              answerer={answerer ?? ""}
-              focused={focused}
-              node={node}
-              own={ownAnswer}
-              tabStops={tabStops}
-            />
-          )}
+          {node.answer === undefined || oneLine
+            ? null
+            : AskAnswer({
+                answerer: answerer ?? "",
+                focused,
+                node,
+                own: ownAnswer,
+                tabStops,
+              })}
           {/* Under a filter, the node's parent where the filter draws it as no row: one line,
               its kind's word and its first line (R2, R1's first-line rule). */}
-          {node.parentLine === undefined ? null : (
-            <NodeParentLine line={node.parentLine} tabStops={tabStops} />
-          )}
-          {oneLine ? null : (
-            <NodeFace
-              author={author}
-              countsHeld={countsHeld}
-              document={document}
-              isClosed={isClosed}
-              node={node}
-              tabStops={tabStops}
-            />
-          )}
+          {node.parentLine === undefined
+            ? null
+            : NodeParentLine({ line: node.parentLine, tabStops })}
+          {oneLine ? null : NodeFace({ author, countsHeld, document, isClosed, node, tabStops })}
           <RowActs
             node={node}
             ownAnswer={ownAnswer}
@@ -499,22 +490,15 @@ export const NodeRow = memo(function NodeRow({
   );
 });
 
-/** One faint guide per indented level, `depth` of them, each at the middle of that level's
+/** One faint guide per indented level, `--row-depth` of them, each at the middle of that level's
  *  bullet (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
  *  wide on a phone): what a row of the outline draws to its left, and the row that pages a
  *  node's children (`TreeRows.tsx`). The rows stand one under another, so a level's guides join
- *  into one line down its whole branch. */
-export function IndentGuides({ depth }: { depth: number }): ReactNode {
-  return Array.from({ length: depth }, (_unused, guide) => (
-    <span
-      aria-hidden="true"
-      className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-      // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-      key={guide}
-      style={{ "--guide": guide } as CSSProperties}
-    />
-  ));
-}
+ *  into one line down its whole branch. It is one background of the row, a 1 px stripe in the
+ *  guides' colour (`pageGuideLineBg`'s) repeated every level over the row's indent alone and its
+ *  whole height: the pixels one `aria-hidden` span a level drew, with no element of its own. */
+export const INDENT_GUIDES =
+  "bg-no-repeat bg-[repeating-linear-gradient(to_right,transparent_0_9px,var(--color-page-line)_9px_10px,transparent_10px_23px)] bg-[length:calc(var(--row-depth)*23px)_100%] max-[761px]:bg-[repeating-linear-gradient(to_right,transparent_0_8px,var(--color-page-line)_8px_9px,transparent_9px_17px)] max-[761px]:bg-[length:calc(var(--row-depth)*17px)_100%]";
 
 /** The bullet's box, as every row draws it: 24 px tall, its dot centred in it. */
 const BULLET_BOX =
@@ -864,6 +848,7 @@ export function RowMargin({
   const time = node.at === undefined ? "" : shortDay(node.at);
   const authored = author.kind !== "unknown";
   const agentText = useOwnerAgentText(useAgentText);
+  const follow = useViewFollowing();
   if (node.child !== undefined) {
     // A child issue's tag is its key, which opens the child in the children's section above the
     // outline (R9, R14), where its entry links to its own page; its row names no author, no time
@@ -900,18 +885,15 @@ export function RowMargin({
             {/* A `requirement` block of a document other than the spec is no statement: it says
                 its type's own word and draws no statement's shape (decision 246), as a `check`
                 block outside the Verification document draws no state word (decision 152). */}
-            {tagTo === undefined ? (
-              <KindTag node={node} />
-            ) : (
-              <Link
-                className="dispatch-inline-link inline-flex items-center gap-1 underline decoration-page-hair underline-offset-[3px] max-[1279px]:-my-[6px]"
-                data-node-tag-link=""
-                tabIndex={tabStops ? undefined : -1}
-                to={tagTo}
-              >
-                <KindTag node={node} />
-              </Link>
-            )}
+            {tagTo === undefined
+              ? KindTag({ node })
+              : rowLink(follow, tagTo, {
+                  className:
+                    "dispatch-inline-link inline-flex items-center gap-1 underline decoration-page-hair underline-offset-[3px] max-[1279px]:-my-[6px]",
+                  "data-node-tag-link": "",
+                  tabIndex: tabStops ? undefined : -1,
+                  children: KindTag({ node }),
+                })}
           </span>
         )}
         {!authored && time === "" ? null : (
@@ -931,7 +913,10 @@ export function RowMargin({
                 data-author-kind={author.kind}
                 data-node-author=""
               >
-                <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[author.kind]} />
+                {NodeGlyph({
+                  className: "size-3 shrink-0",
+                  token: GLYPH_TOKENS.authors[author.kind],
+                })}
                 <span
                   className={`min-w-0${author.reader && !context ? ` font-semibold ${pageInkText}` : ""}`}
                   {...authorText}
@@ -942,27 +927,28 @@ export function RowMargin({
                 </span>
               </span>
             ) : null}
+            {/* The line may break between the name and the time, and never inside "· time". */}
+            {time === "" || !authored ? null : <span {...pageChrome}> </span>}
             {time === "" ? null : (
-              <>
-                {/* The line may break between the name and the time, and never inside "· time". */}
-                {authored ? <span {...pageChrome}> </span> : null}
-                <span className="whitespace-nowrap">
-                  {authored ? <span {...pageChrome}>· </span> : null}
-                  <span data-node-time="" {...authorText}>
-                    {time}
-                  </span>
+              <span className="whitespace-nowrap">
+                {authored ? <span {...pageChrome}>· </span> : null}
+                <span data-node-time="" {...authorText}>
+                  {time}
                 </span>
-              </>
+              </span>
             )}
             {/* A post its author edited says so after its time, as its byline does on every
                 surface (`EditedMark`, INFRA-1523, R2): here at the right of the row, which no
                 fold of its words reaches, so a post folded to one line keeps it.
-                The mark is the page's own word (`CONTROL_LABELS.post_edited`). */}
-            <EditedMark
-              at={node.editedAt}
-              className="whitespace-nowrap"
-              marks={NODE_EDITED_MARKS}
-            />
+                The mark is the page's own word (`CONTROL_LABELS.post_edited`). A post nobody
+                edited draws no mark, and so no `EditedMark`. */}
+            {node.editedAt === undefined ? null : (
+              <EditedMark
+                at={node.editedAt}
+                className="whitespace-nowrap"
+                marks={NODE_EDITED_MARKS}
+              />
+            )}
           </span>
         )}
       </div>
@@ -972,19 +958,17 @@ export function RowMargin({
             <span
               className={`inline-flex items-center gap-1 ${context ? "" : pageStateText[stateTone(node)]}`}
             >
-              {stateGlyph === undefined ? null : (
-                <NodeGlyph className="size-3 shrink-0" token={stateGlyph} />
-              )}
+              {stateGlyph === undefined
+                ? null
+                : NodeGlyph({ className: "size-3 shrink-0", token: stateGlyph })}
               <span data-node-state={node.state} {...pageChrome}>
                 {nodeStateWord(node.state)}
                 {/* "Kept by" names the person who kept it, by the page's one name for them (R2). */}
+                {node.state === "kept" && node.keptBy !== undefined ? " " : null}
                 {node.state === "kept" && node.keptBy !== undefined ? (
-                  <>
-                    {" "}
-                    <span data-kept-by="" {...authorText}>
-                      {agentText.author(node.keptBy)}
-                    </span>
-                  </>
+                  <span data-kept-by="" {...authorText}>
+                    {agentText.author(node.keptBy)}
+                  </span>
                 ) : null}
                 {/* A decision whose Change may stand on a comment page the read has not loaded
                     says so as a count with more to read does (R15), rather than read as
@@ -1011,7 +995,7 @@ function KindTag({ node }: { node: TreeNode }): ReactNode {
     <span {...pageChrome}>{BLOCK_TYPE_NAMES.requirement}</span>
   ) : (
     <>
-      <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.types[node.type]} />
+      {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.types[node.type] })}
       <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
     </>
   );
@@ -1209,44 +1193,49 @@ export function RowActs({
   }
   const reference = node.reference;
   if (acts.length === 0 && reference === undefined) return null;
+  // The line's controls as one keyed list, so the acts' list is no fragment of its own.
   return (
     <p className={pageRowActs} data-row-acts="">
-      {acts.map(({ act, label, run }) => (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
-          data-row-act={act}
-          key={act}
-          onClick={run}
-          onMouseDown={(event) => event.preventDefault()}
-          tabIndex={tabStops ? undefined : -1}
-          type="button"
-          {...pageChrome}
-        >
-          {label}
-        </button>
-      ))}
-      {reference === undefined ? null : (
-        <button
-          className={`dispatch-inline-link ${pageRowAct}`}
-          data-row-copy=""
-          onClick={() => copy(reference)}
-          onMouseDown={(event) => event.preventDefault()}
-          tabIndex={tabStops ? undefined : -1}
-          type="button"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.copy_reference}
-        </button>
-      )}
-      {status === "idle" ? null : (
-        <span
-          aria-live="polite"
-          className={status === "copied" ? pageStateText.passed : pageFailedText}
-          {...pageChrome}
-        >
-          {status === "copied" ? ANSWER_LINES.copied : ANSWER_LINES.copy_failed}
-        </span>
-      )}
+      {[
+        ...acts.map(({ act, label, run }) => (
+          <button
+            className={`dispatch-inline-link ${pageRowAct}`}
+            data-row-act={act}
+            key={act}
+            onClick={run}
+            onMouseDown={(event) => event.preventDefault()}
+            tabIndex={tabStops ? undefined : -1}
+            type="button"
+            {...pageChrome}
+          >
+            {label}
+          </button>
+        )),
+        reference === undefined ? null : (
+          <button
+            className={`dispatch-inline-link ${pageRowAct}`}
+            data-row-copy=""
+            key="copy"
+            onClick={() => copy(reference)}
+            onMouseDown={(event) => event.preventDefault()}
+            tabIndex={tabStops ? undefined : -1}
+            type="button"
+            {...pageChrome}
+          >
+            {CONTROL_LABELS.copy_reference}
+          </button>
+        ),
+        status === "idle" ? null : (
+          <span
+            aria-live="polite"
+            className={status === "copied" ? pageStateText.passed : pageFailedText}
+            key="status"
+            {...pageChrome}
+          >
+            {status === "copied" ? ANSWER_LINES.copied : ANSWER_LINES.copy_failed}
+          </span>
+        ),
+      ]}
     </p>
   );
 }
@@ -1291,7 +1280,7 @@ export function AskAnswer({
       >
         <span {...pageChrome}>{CONTROL_LABELS.answer}</span>
         <span className="inline-flex items-center gap-1" data-answer-author="">
-          <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[kind]} />
+          {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors[kind] })}
           <span className={own ? `font-semibold ${pageInkText}` : ""} {...authorText}>
             {answerer}
           </span>
@@ -1358,7 +1347,9 @@ function AnswerChoices({
 /** Every edge of the node that is not the spine, and every gap on it, at the end of its words
  *  (the prototype's `.trail`): the chips naming what it also sits under and what it points at,
  *  each with the page's word for its tie where the model gives one, and the one word each gap is
- *  known by, which the row's face says in full (R4, R10, ruling 5). */
+ *  known by, which the row's face says in full (R4, R10, ruling 5). One keyed list, which the
+ *  trail draws as its children, so none of the three lists is a fragment of its own; a row calls
+ *  it, rather than drawing it, since it reads nothing of its own. */
 export function NodeEdges({
   node,
   tabStops = false,
@@ -1366,30 +1357,28 @@ export function NodeEdges({
   node: TreeNode;
   /** Whether a chip's link keeps its place in the tab order (`NodeRow`'s `tabStops`). */
   tabStops?: boolean;
-}): ReactNode {
+}): ReactNode[] {
   // A chip reads a role by the issue the node's record is on, as the node's own words do.
   const issue = node.source?.issue;
-  return (
-    <>
-      {node.alsoUnder.map((chip) => (
-        <Chip
-          chip={chip}
-          issue={issue}
-          key={`also:${chip.ref}`}
-          label={CONTROL_LABELS.also_under}
-          tabStops={tabStops}
-        />
-      ))}
-      {node.chips.map((chip) => (
-        <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
-      ))}
-      {node.gaps.map((gap) => (
-        <span data-gap="" data-gap-kind={gap} key={gap} {...pageChrome}>
-          {GAP_WORDS[gap]}
-        </span>
-      ))}
-    </>
-  );
+  return [
+    ...node.alsoUnder.map((chip) => (
+      <Chip
+        chip={chip}
+        issue={issue}
+        key={`also:${chip.ref}`}
+        label={CONTROL_LABELS.also_under}
+        tabStops={tabStops}
+      />
+    )),
+    ...node.chips.map((chip) => (
+      <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
+    )),
+    ...node.gaps.map((gap) => (
+      <span data-gap="" data-gap-kind={gap} key={`gap:${gap}`} {...pageChrome}>
+        {GAP_WORDS[gap]}
+      </span>
+    )),
+  ];
 }
 
 /**
@@ -1464,6 +1453,8 @@ function Chip({
       : deletedLineText(deleted, { label: agentText.author });
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
+  // The view's one follower of its link, where the chip stands in a view (`rowLink`).
+  const follow = useViewFollowing();
   const { reads, text } = usePlainHeadline(
     ambiguous || gone || word !== undefined || blockLine || deletedLine !== undefined
       ? undefined
@@ -1554,15 +1545,13 @@ function Chip({
         // Out of the tab order, as every other control inside a row is, unless `tabStops` holds:
         // the tree is one tab stop and the row's own keys reach what it holds: `f` steps to a
         // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`).
-        <Link
-          className={`dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
-          data-chip-name=""
-          tabIndex={tabStops ? undefined : -1}
-          to={href}
-          {...marks}
-        >
-          {shown}
-        </Link>
+        rowLink(follow, href, {
+          className: `dispatch-inline-link font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`,
+          "data-chip-name": "",
+          tabIndex: tabStops ? undefined : -1,
+          ...marks,
+          children: shown,
+        })
       )}
     </span>
   );
@@ -1635,41 +1624,58 @@ function NodeFace({
     counted ||
     reviewed;
   if (!holds) return null;
+  // One keyed list, so neither the gaps' list nor the notes' is a fragment of its own.
   return (
     <div className="mt-1 flex min-w-0 flex-col gap-1 text-sm" data-node-body="">
-      {authored ? <BodyAuthor author={author} /> : null}
-      <NodeFacts facts={node.facts} tabStops={tabStops} />
-      {node.gaps.map((gap) => (
-        <p className={`text-xs ${pageQuietText}`} key={gap} {...pageChrome}>
-          {GAP_LINES[gap]}
-        </p>
-      ))}
-      {(node.coverageNotes ?? []).map((words) => (
-        <p className={`text-xs ${pageQuietText}`} data-coverage-note="" key={words} {...authorText}>
-          {words}
-        </p>
-      ))}
-      {counted ? (
-        <p className={`min-h-4 text-xs ${pageQuietText}`} data-node-counts="" {...pageChrome}>
-          {node.counts === undefined ? null : (
-            <>
-              <span>{CONTROL_LABELS.serving_checks}: </span>
-              <span {...authorText}>{node.counts.checks}</span>
-              <span>, {CONTROL_LABELS.serving_plan_tasks}: </span>
-              <span {...authorText}>{node.counts.planTasks}</span>
-            </>
-          )}
-        </p>
-      ) : null}
-      {reviewed ? (
-        <DecisionActions
-          document={document}
-          isClosed={isClosed}
-          nodeReference={node.reference}
-          tabStops={tabStops}
-          textSum={node.textSum}
-        />
-      ) : null}
+      {[
+        authored ? authorLineOf(author, "author") : null,
+        // A node with no facts draws none: no `NodeFacts` at all.
+        node.facts.length === 0 ? null : (
+          <NodeFacts facts={node.facts} key="facts" tabStops={tabStops} />
+        ),
+        ...node.gaps.map((gap) => (
+          <p className={`text-xs ${pageQuietText}`} key={`gap:${gap}`} {...pageChrome}>
+            {GAP_LINES[gap]}
+          </p>
+        )),
+        ...(node.coverageNotes ?? []).map((words) => (
+          <p
+            className={`text-xs ${pageQuietText}`}
+            data-coverage-note=""
+            key={`note:${words}`}
+            {...authorText}
+          >
+            {words}
+          </p>
+        )),
+        counted ? (
+          <p
+            className={`min-h-4 text-xs ${pageQuietText}`}
+            data-node-counts=""
+            key="counts"
+            {...pageChrome}
+          >
+            {node.counts === undefined ? null : (
+              <>
+                <span>{CONTROL_LABELS.serving_checks}: </span>
+                <span {...authorText}>{node.counts.checks}</span>
+                <span>, {CONTROL_LABELS.serving_plan_tasks}: </span>
+                <span {...authorText}>{node.counts.planTasks}</span>
+              </>
+            )}
+          </p>
+        ) : null,
+        reviewed ? (
+          <DecisionActions
+            document={document}
+            isClosed={isClosed}
+            key="review"
+            nodeReference={node.reference}
+            tabStops={tabStops}
+            textSum={node.textSum}
+          />
+        ) : null,
+      ]}
     </div>
   );
 }
@@ -1693,14 +1699,23 @@ export function BodyAuthor({
 }: {
   author: { readonly kind: AuthorKind; readonly name: string };
 }): ReactNode {
+  return authorLineOf(author);
+}
+
+/** `BodyAuthor`'s line, keyed by `key` where a list draws it among others (`NodeFace`). */
+function authorLineOf(
+  author: { readonly kind: AuthorKind; readonly name: string },
+  key?: string
+): ReactNode {
   if (author.kind === "unknown") {
     return (
       <p
         className={`flex min-w-0 items-center gap-1 text-xs leading-5 ${pageQuietText}`}
         data-author-kind={author.kind}
         data-node-author=""
+        key={key}
       >
-        <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors.unknown} />
+        {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors.unknown })}
         <span {...pageChrome}>{author.name}</span>
       </p>
     );
@@ -1710,8 +1725,9 @@ export function BodyAuthor({
     <p
       className={`flex min-w-0 items-center gap-1 text-xs leading-5 ${pageQuietText}`}
       data-node-author-title=""
+      key={key}
     >
-      <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors.agent} />
+      {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors.agent })}
       <span className="min-w-0 break-words" {...authorText}>
         {author.name}
       </span>

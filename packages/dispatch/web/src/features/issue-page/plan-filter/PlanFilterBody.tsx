@@ -1,6 +1,5 @@
 import {
   type ComponentProps,
-  Fragment,
   memo,
   type ReactNode,
   useCallback,
@@ -12,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import {
   focusVisibleRing,
@@ -48,10 +47,11 @@ import type { FailedRead, OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { nodeReading } from "../presets";
-import { rowTiming } from "../RowText";
+import { rowTiming, ViewFollower } from "../RowText";
 import { RowReadsOwner } from "../row-reads";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
+import { rowLink, useViewFollowing } from "../view-follow";
 import {
   needsChip,
   type PlanAxis,
@@ -364,18 +364,21 @@ export function PlanFilterBody({
         </>
       ) : (
         // The chart's rows, a step's bar and a cycle's line, under the owner of the reads every
-        // row of the view shares (`row-reads.tsx`). Under Steps the rows are the outline's tree,
-        // whose owner is its own (`TreeRows`), and the cycles' lines over it are no rows of it and
-        // read for themselves, as the outline's crumb does.
+        // row of the view shares (`row-reads.tsx`) and the one follower of their links
+        // (`ViewFollower`). Under Steps the rows are the outline's tree, whose owner and follower
+        // are its own (`TreeRows`), and the cycles' lines over it are no rows of it and read and
+        // follow for themselves, as the outline's crumb does.
         <RowReadsOwner>
-          <PlanChart
-            entries={entries}
-            holdsEscape={tree.holdsEscape}
-            inView={inView}
-            land={landing ? revealed : undefined}
-            onLanded={setTaken}
-            reveal={revealed}
-          />
+          <ViewFollower>
+            <PlanChart
+              entries={entries}
+              holdsEscape={tree.holdsEscape}
+              inView={inView}
+              land={landing ? revealed : undefined}
+              onLanded={setTaken}
+              reveal={revealed}
+            />
+          </ViewFollower>
         </RowReadsOwner>
       )}
     </div>
@@ -414,7 +417,9 @@ function stepFacts(task: TreeNode): NodeFact[] {
   ];
 }
 
-/** One cycle, as one line that lists the tasks in it, each a link that lands on that task.
+/** One cycle, as one line that lists the tasks in it, each a link that lands on that task: the
+ *  cycle's word and its tasks as one keyed list, so the tasks' list is no fragment of its own.
+ *  A cycle's row of the chart calls it, since it reads nothing of its own (`CycleRow`).
  *  The line is the prototype's own line above the plan (`.psum`, proto-v3.html :490).
  *
  *  In the chart the line is a row of the tree, which is one stop of Tab, so its links take
@@ -426,14 +431,16 @@ function CycleLine({ cycle, inChart = false }: { cycle: PlanCycle; inChart?: boo
       className={`mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 ${pageMutedText}`}
       data-plan-cycle=""
     >
-      {/* In the chart the line is a row, and the cycle's word, a flex item, paints the start of
-          its first line (`RowText.tsx`'s `ROW_TIMING`). */}
-      <span {...pageChrome} {...(inChart ? rowTiming : {})}>
-        {PLAN_WORDS.cycle}
-      </span>
-      {cycle.tasks.map((task) => (
-        <TaskLink inChart={inChart} key={task.id} task={task} />
-      ))}
+      {[
+        // In the chart the line is a row, and the cycle's word, a flex item, paints the start of
+        // its first line (`RowText.tsx`'s `ROW_TIMING`).
+        <span key="cycle" {...pageChrome} {...(inChart ? rowTiming : {})}>
+          {PLAN_WORDS.cycle}
+        </span>,
+        ...cycle.tasks.map((task) => (
+          <TaskLink inChart={inChart} key={`task:${task.id}`} task={task} />
+        )),
+      ]}
     </p>
   );
 }
@@ -485,26 +492,29 @@ function chipLine(
 
 /** One task of a cycle, by its own first line, as the link a reader follows to it where its
  *  address names a page (`referenceHref`): in no tab order of its own where the line is a row of
- *  the chart (`CycleLine`). */
+ *  the chart (`CycleLine`). In the chart its link is the view's (`rowLink`). */
 function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
   const line = useTaskLine(task);
+  const follow = useViewFollowing();
   return href === undefined ? (
     <span className="min-w-0 break-words" {...line.marks}>
       {line.reads}
       {line.words}
     </span>
   ) : (
-    <Link
-      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
-      {...(inChart ? { tabIndex: -1 } : {})}
-      to={href}
-      {...line.marks}
-    >
-      {line.reads}
-      {line.words}
-    </Link>
+    rowLink(follow, href, {
+      className: `dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`,
+      ...(inChart ? { tabIndex: -1 } : {}),
+      ...line.marks,
+      children: (
+        <>
+          {line.reads}
+          {line.words}
+        </>
+      ),
+    })
   );
 }
 
@@ -1052,7 +1062,7 @@ function CycleRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <CycleLine cycle={cycle} inChart />
+      {CycleLine({ cycle, inChart: true })}
     </div>
   );
 }
@@ -1062,7 +1072,8 @@ function CycleRow({
  *  (`PlanAxis.numbered`), the time each line past the first stands at (`sizeWords`), ending at its
  *  line, so two times stand apart wherever two lines do. The last line is drawn against the
  *  column's right edge, so every line stands inside the column that holds the axis: at
- *  `left: 100%` it would be one pixel past it. */
+ *  `left: 100%` it would be one pixel past it. The lines and the times are one keyed list, so no
+ *  line and its time are a fragment of their own. */
 const Units = memo(function Units({
   axis,
   head = false,
@@ -1079,25 +1090,26 @@ const Units = memo(function Units({
       className="absolute inset-0 block max-[761px]:hidden"
       data-plan-axis=""
     >
-      {Array.from({ length: lines + 1 }, (_unused, tick) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a line is its unit and nothing else.
-        <Fragment key={tick}>
-          <i
-            className="absolute inset-y-0 w-px bg-page-line"
-            style={tick === lines ? { right: 0 } : { left: `${tick * unit}%` }}
-          />
-          {head && axis.numbered && tick > 0 ? (
-            <span
-              className={`absolute bottom-0.5 pr-1 text-[11px] leading-4 whitespace-nowrap ${pageQuietText}`}
-              data-plan-axis-time=""
-              style={{ right: `${100 - tick * unit}%` }}
-              {...pageChrome}
-            >
-              {sizeWords(tick * axis.step)}
-            </span>
-          ) : null}
-        </Fragment>
-      ))}
+      {Array.from({ length: lines + 1 }, (_unused, tick) => [
+        <i
+          className="absolute inset-y-0 w-px bg-page-line"
+          // biome-ignore lint/suspicious/noArrayIndexKey: a line is its unit and nothing else.
+          key={`line:${tick}`}
+          style={tick === lines ? { right: 0 } : { left: `${tick * unit}%` }}
+        />,
+        head && axis.numbered && tick > 0 ? (
+          <span
+            className={`absolute bottom-0.5 pr-1 text-[11px] leading-4 whitespace-nowrap ${pageQuietText}`}
+            data-plan-axis-time=""
+            // biome-ignore lint/suspicious/noArrayIndexKey: a time is its line's unit and nothing else.
+            key={`time:${tick}`}
+            style={{ right: `${100 - tick * unit}%` }}
+            {...pageChrome}
+          >
+            {sizeWords(tick * axis.step)}
+          </span>
+        ) : null,
+      ]).flat()}
     </span>
   );
 });
@@ -1152,6 +1164,8 @@ function BarRow({
   const task = bar.task;
   const known = useKnownReferences();
   const line = useTaskLine(task);
+  // The view's one follower of the row's links (`rowLink`).
+  const follow = useViewFollowing();
   // How wide one unit of the chart is, as a percentage of its column.
   const unit = 100 / axis.span;
   const ref = useRef<HTMLDivElement | null>(null);
@@ -1246,31 +1260,39 @@ function BarRow({
           className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
           data-plan-facts=""
         >
-          {task.issue === undefined ? null : (
-            <>
-              <ChildIssueTag child={{ key: task.issue }} />
-              <span {...pageChrome}>·</span>
-            </>
-          )}
-          {task.size === undefined ? (
-            <span data-plan-no-size="" {...pageChrome}>
-              {PLAN_WORDS.no_size}
-            </span>
-          ) : (
-            <span data-plan-size={task.size} {...pageChrome}>
-              {sizeWords(task.size)}
-            </span>
-          )}
-          {needs.length === 0 ? null : (
-            <>
-              <span {...pageChrome}>· {PLAN_WORDS.needs}</span>
-              {needs.map(({ marks, needed, words }) => (
-                <span data-plan-need={needed.id} key={needed.id} {...marks}>
-                  {words}
-                </span>
-              ))}
-            </>
-          )}
+          {/* The issue's key, the size and the needs as one keyed list, so neither the key with
+              its dot nor the needs are a fragment of their own. */}
+          {[
+            ...(task.issue === undefined
+              ? []
+              : [
+                  ChildIssueTag({ child: { key: task.issue }, follow, listKey: "issue" }),
+                  <span key="issue-dot" {...pageChrome}>
+                    ·
+                  </span>,
+                ]),
+            task.size === undefined ? (
+              <span data-plan-no-size="" key="size" {...pageChrome}>
+                {PLAN_WORDS.no_size}
+              </span>
+            ) : (
+              <span data-plan-size={task.size} key="size" {...pageChrome}>
+                {sizeWords(task.size)}
+              </span>
+            ),
+            ...(needs.length === 0
+              ? []
+              : [
+                  <span key="needs" {...pageChrome}>
+                    · {PLAN_WORDS.needs}
+                  </span>,
+                  ...needs.map(({ marks, needed, words }) => (
+                    <span data-plan-need={needed.id} key={`need:${needed.id}`} {...marks}>
+                      {words}
+                    </span>
+                  )),
+                ]),
+          ]}
         </p>
       </div>
       <div className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-2.5 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark">
@@ -1306,14 +1328,12 @@ function BarRow({
             </span>
           ) : (
             <span className={`relative ${look}`} data-plan-serve="" key={one.key}>
-              <Link
-                className="dispatch-inline-link after:absolute after:-inset-px after:content-['']"
-                tabIndex={-1}
-                to={href}
-                {...authorText}
-              >
-                {one.line}
-              </Link>
+              {rowLink(follow, href, {
+                className: "dispatch-inline-link after:absolute after:-inset-px after:content-['']",
+                tabIndex: -1,
+                ...authorText,
+                children: one.line,
+              })}
             </span>
           );
         })}

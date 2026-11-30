@@ -4,7 +4,7 @@ import { MarkdownBody, paintBlock, paintBlockInSlices, paintInline } from "../re
 import { markdownClassName } from "../refs/markdown-engine";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "../refs/reference-host";
 import { RecordIssue } from "../refs/role-holders";
-import { readTextReferences, type TextReading } from "../refs/text-references";
+import { readTextReferences } from "../refs/text-references";
 import { useRenderedMarkdown } from "../refs/useRenderedMarkdown";
 import type { TextReferences } from "../refs/useTextReferences";
 
@@ -42,12 +42,27 @@ const NO_QUESTIONS: Readonly<Record<string, string>> = {};
  * the text names nothing that a read answers (`RowBody`), and as `Body` itself everywhere else.
  * The text read for references is `referenceText` where the caller names one, else `markdown`,
  * as today's body reads it.
+ *
+ * The body it answers is one component: it is the painted body itself, which runs its hooks in
+ * every render, and draws `Body` as its child only where the words name a key, a prefix or an
+ * `#id`, a host draws no markup, or a block's host draws a body's reference cards under it. Its
+ * painter then paints an empty text into an element of no page (`idleRoot`), which `Body`'s own
+ * painter does the work of.
  */
 export function readsOnlyWhereNamed(
   Body: (props: BodyProps) => ReactNode
 ): (props: BodyProps) => ReactNode {
   return function RowBody(props: BodyProps): ReactNode {
-    const { markdown, referenceText = markdown, variant = "block" } = props;
+    const {
+      elementTiming,
+      markdown,
+      onRendered,
+      referenceText = markdown,
+      softBreaks = "space",
+      source,
+      tree,
+      variant = "block",
+    } = props;
     const host = useReferenceHost();
     const origin = window.location.origin;
     // The first reading today's body makes of the text, which says what its reads would ask.
@@ -64,84 +79,78 @@ export function readsOnlyWhereNamed(
       // A block of the whole text it links, in a host that links references, draws the cards of
       // a body that is nothing but references under itself: today's body draws them.
       (variant === "inline" || !(hostLinksReferences(host) && referenceText === markdown));
-    return plain ? <PaintedRowBody {...props} written={written} /> : <Body {...props} />;
+    // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
+    const blockRoot = useRef<HTMLDivElement>(null);
+    const inlineRoot = useRef<HTMLSpanElement>(null);
+    // Where `Body` draws the text, the painter's element: one of no page, made once.
+    const idleRoot = useRef<HTMLElement | null>(null);
+    if (!plain && idleRoot.current === null) idleRoot.current = document.createElement("span");
+    const inline = variant === "inline";
+    // Linked by the references its words resolve on their own (`written`), the reading today's
+    // body links such a text by.
+    const references = useMemo((): TextReferences => {
+      const cited = new Set<string>();
+      for (const reference of written.references) {
+        if (reference.reference !== undefined) {
+          cited.add(reference.reference);
+        }
+      }
+      return {
+        cited,
+        facts: { issues: NO_ISSUES, items: NO_ITEMS, origin, questions: NO_QUESTIONS },
+        reading: written,
+        written,
+      };
+    }, [origin, written]);
+    const { isFallback, isPending, portals } = useRenderedMarkdown(
+      plain ? (inline ? inlineRoot : blockRoot) : idleRoot,
+      plain ? markdown : "",
+      plain ? tree : undefined,
+      inline ? paintInline : paintBlock,
+      plain
+        ? {
+            elementTiming,
+            pictures: variant,
+            onRendered,
+            paintInSlices: inline ? undefined : paintBlockInSlices,
+            references,
+            softBreaks,
+          }
+        : { pictures: variant, references, softBreaks }
+    );
+    if (!plain) return <Body {...props} />;
+    // Each reference drawn in the body reads its role by the issue the record is on, and by no
+    // issue for a text that is no record's (`RecordIssue`); a body that draws none holds no
+    // provider for them.
+    const links =
+      Array.isArray(portals) && portals.length === 0 ? null : (
+        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+      );
+    if (inline) {
+      return (
+        <span
+          className={markdownClassName}
+          data-markdown-fallback={isFallback || undefined}
+          data-markdown-pending={isPending || undefined}
+          ref={inlineRoot}
+        >
+          {links}
+        </span>
+      );
+    }
+    return (
+      <div
+        className={`${markdownClassName} max-w-none`}
+        data-markdown-fallback={isFallback || undefined}
+        data-markdown-pending={isPending || undefined}
+        ref={blockRoot}
+      >
+        {links}
+      </div>
+    );
   };
 }
 
 /** Today's body as a row draws a text with it (`readsOnlyWhereNamed`): an ask's options and the
  *  options an answer chose (`NodeRow.tsx`). */
 export const RowBody = readsOnlyWhereNamed(MarkdownBody);
-
-/** Today's body as a host that draws markup paints it (`MarkdownBody.tsx`'s `PaintedBody`), for a
- *  text that names nothing a read answers and draws no cards (`readsOnlyWhereNamed`): linked by
- *  the references its words resolve on their own (`written`), the reading today's body links such
- *  a text by. */
-function PaintedRowBody({
-  elementTiming,
-  markdown,
-  onRendered,
-  softBreaks = "space",
-  source,
-  tree,
-  variant = "block",
-  written,
-}: BodyProps & { readonly written: TextReading }): ReactNode {
-  // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
-  const blockRoot = useRef<HTMLDivElement>(null);
-  const inlineRoot = useRef<HTMLSpanElement>(null);
-  const inline = variant === "inline";
-  const origin = window.location.origin;
-  const references = useMemo((): TextReferences => {
-    const cited = new Set<string>();
-    for (const reference of written.references) {
-      if (reference.reference !== undefined) {
-        cited.add(reference.reference);
-      }
-    }
-    return {
-      cited,
-      facts: { issues: NO_ISSUES, items: NO_ITEMS, origin, questions: NO_QUESTIONS },
-      reading: written,
-      written,
-    };
-  }, [origin, written]);
-  const { isFallback, isPending, portals } = useRenderedMarkdown(
-    inline ? inlineRoot : blockRoot,
-    markdown,
-    tree,
-    inline ? paintInline : paintBlock,
-    {
-      elementTiming,
-      pictures: variant,
-      onRendered,
-      paintInSlices: inline ? undefined : paintBlockInSlices,
-      references,
-      softBreaks,
-    }
-  );
-  // Each reference drawn in the body reads its role by the issue the record is on, and by no
-  // issue for a text that is no record's (`RecordIssue`).
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
-  if (inline) {
-    return (
-      <span
-        className={markdownClassName}
-        data-markdown-fallback={isFallback || undefined}
-        data-markdown-pending={isPending || undefined}
-        ref={inlineRoot}
-      >
-        {links}
-      </span>
-    );
-  }
-  return (
-    <div
-      className={`${markdownClassName} max-w-none`}
-      data-markdown-fallback={isFallback || undefined}
-      data-markdown-pending={isPending || undefined}
-      ref={blockRoot}
-    >
-      {links}
-    </div>
-  );
-}

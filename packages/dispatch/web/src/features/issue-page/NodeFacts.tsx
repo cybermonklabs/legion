@@ -15,6 +15,7 @@ import type { NodeFact } from "./issue-tree";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, nodeFactLabel } from "./page-words";
 import { useOutOfTabOrder } from "./RowText";
+import { useViewFollowing, type ViewFollowing } from "./view-follow";
 
 /**
  * The facts a node's body draws under its text (R15): a check's four attributes and what a
@@ -47,42 +48,49 @@ export function NodeFacts({
   const list = useRef<HTMLDListElement | null>(null);
   // The list is drawn only once there are facts, so the hook starts watching it then.
   useOutOfTabOrder(list, !tabStops && facts.length > 0);
+  const follow = useViewFollowing();
   if (facts.length === 0) return null;
   return (
     <dl
       className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs"
       ref={list}
     >
-      {facts.map((fact, index) => (
-        <Fact
-          fact={fact}
-          // A node may record two screenshots and nothing else tells them apart, so the key is
-          // the fact's own place in the list.
-          // biome-ignore lint/suspicious/noArrayIndexKey: a fact has no id of its own
-          key={`${fact.name}:${index}`}
-          tabStops={tabStops}
-        />
-      ))}
+      {/* A node may record two screenshots and nothing else tells them apart, so each fact is
+          keyed by its own place in the list. */}
+      {facts.flatMap((fact, index) => factLines(fact, `${fact.name}:${index}`, tabStops, follow))}
     </dl>
   );
 }
 
-function Fact({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): ReactNode {
-  return (
-    <>
-      <dt className={`min-w-0 break-words ${pageQuietText}`} {...pageChrome}>
-        {nodeFactLabel(fact.name)}
-      </dt>
-      <dd className="m-0 min-w-0">
-        <FactValue fact={fact} tabStops={tabStops} />
-      </dd>
-    </>
-  );
+/** One fact's name and value, as the list's two keyed cells of it, so no fact is a fragment of
+ *  its own. */
+function factLines(
+  fact: NodeFact,
+  key: string,
+  tabStops: boolean,
+  follow: ViewFollowing | undefined
+): ReactNode[] {
+  return [
+    <dt className={`min-w-0 break-words ${pageQuietText}`} key={`${key}:name`} {...pageChrome}>
+      {nodeFactLabel(fact.name)}
+    </dt>,
+    <dd className="m-0 min-w-0" key={`${key}:value`}>
+      {FactValue({ fact, follow, tabStops })}
+    </dd>,
+  ];
 }
 
 /** A value drawn as what it is: the page's own word, a command, a picture, or the author's own
  *  text, which breaks inside a word where a long value has nothing else to break on. */
-function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): ReactNode {
+function FactValue({
+  fact,
+  follow,
+  tabStops,
+}: {
+  fact: NodeFact;
+  follow: ViewFollowing | undefined;
+  tabStops: boolean;
+}): ReactNode {
   if (fact.value === "") {
     // A check that names no negative control says so by keeping the name with no value, which
     // is itself what a reader came to see.
@@ -98,10 +106,10 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
   // An issue's key, a link to that issue, drawn as the children's section draws a child's key
   // (`ChildIssueTag`): the Plan view's step of another issue's task names that issue so.
   if (fact.draw === "issue") {
-    return <ChildIssueTag child={{ key: fact.value }} tabStops={tabStops} />;
+    return ChildIssueTag({ child: { key: fact.value }, follow, tabStops });
   }
   if (fact.draw === "picture") {
-    return <Picture reference={fact.value} />;
+    return Picture({ reference: fact.value });
   }
   return (
     <span

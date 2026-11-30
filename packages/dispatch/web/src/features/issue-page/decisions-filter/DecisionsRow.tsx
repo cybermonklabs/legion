@@ -1,5 +1,4 @@
 import { type ReactNode, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
 import {
@@ -48,6 +47,7 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { ROW_TIMING, RowText, rowTiming } from "../RowText";
+import { rowLink, useViewFollowing, type ViewFollowing } from "../view-follow";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -188,6 +188,8 @@ export function DecisionsRow({
   const writer = useOutlineWriter();
   const press = useRowOnScreen(row, focused);
   const ids = rowNameIds(useId());
+  // The view's one follower of the row's links (`rowLink`).
+  const follow = useViewFollowing();
   // An answered question and an agent's decision are cut at six lines, as an agent's words are
   // on every row; a question that waits on the reader and a decision that waits for their
   // review are drawn whole, since they are what the reader is asked to read (rulings 1 and 6).
@@ -303,15 +305,15 @@ export function DecisionsRow({
           {node.options === undefined ? null : (
             <NodeOptions body={body} node={node} writer={writer} />
           )}
-          {node.answer === undefined ? null : (
-            <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
-          )}
-          {entry.kind !== "ask" || entry.declined === undefined ? null : (
-            <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
-          )}
-          {entry.kind !== "decision" || entry.change === undefined ? null : (
-            <Changed by={person(entry.change.by)} change={entry.change} focused={focused} />
-          )}
+          {node.answer === undefined
+            ? null
+            : AskAnswer({ answerer: agentText.author(node.answer.by), node, own: ownAnswer })}
+          {entry.kind !== "ask" || entry.declined === undefined
+            ? null
+            : Declined({ by: person(entry.declined.by), declined: entry.declined, focused })}
+          {entry.kind !== "decision" || entry.change === undefined
+            ? null
+            : Changed({ by: person(entry.change.by), change: entry.change, focused, follow })}
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             // One line, 20 px, for each statement, whether its name has come or not: what does
@@ -346,15 +348,13 @@ export function DecisionsRow({
                         {named.name}
                       </span>
                     ) : (
-                      <Link
-                        className={`dispatch-inline-link font-semibold hover:underline ${pageKindTag.statement}`}
-                        tabIndex={-1}
-                        title={named.title}
-                        to={shape.path}
-                        {...authorText}
-                      >
-                        {named.name}
-                      </Link>
+                      rowLink(follow, shape.path, {
+                        className: `dispatch-inline-link font-semibold hover:underline ${pageKindTag.statement}`,
+                        tabIndex: -1,
+                        title: named.title,
+                        ...authorText,
+                        children: named.name,
+                      })
                     )}
                   </span>
                 ))}
@@ -388,17 +388,19 @@ export function DecisionsRow({
                 textSum={node.textSum}
               />
             ) : null}
-            {entry.path === undefined ? null : (
-              <Link
-                className={`dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
-                data-entry-link=""
-                tabIndex={-1}
-                to={entry.path}
-                {...pageChrome}
-              >
-                {DECISIONS_WORDS.in_conversation} <span aria-hidden="true">›</span>
-              </Link>
-            )}
+            {entry.path === undefined
+              ? null
+              : rowLink(follow, entry.path, {
+                  className: `dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`,
+                  "data-entry-link": "",
+                  tabIndex: -1,
+                  ...pageChrome,
+                  children: (
+                    <>
+                      {DECISIONS_WORDS.in_conversation} <span aria-hidden="true">›</span>
+                    </>
+                  ),
+                })}
           </div>
           {/* What the focus adds to the row, as the outline's face draws it (`NodeRow.tsx`'s
               `NodeFace`), for a decision as for an ask: who made the node where the margin does
@@ -413,8 +415,8 @@ export function DecisionsRow({
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
-              <BodyAuthor author={author} />
-              <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
+              {BodyAuthor({ author })}
+              {KeepOpen({ onPin, pinned, tabStops: false })}
             </div>
           ) : null}
           {focused && writer !== undefined ? (
@@ -484,7 +486,7 @@ function Declined({
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
       >
         <span className="inline-flex items-center gap-1" data-declined-by="">
-          <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
+          {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors[by.kind] })}
           <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
             {by.name}
           </span>
@@ -528,7 +530,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   const { line, reads } = useNodeLine(parent, { surface: "node-row-parent-line" });
   const words = lineOrKindWord(line, parent.type);
   if (words !== "" && words !== NODE_TYPE_NAMES[parent.type]) {
-    return <NodeParentLine line={parent} tabStops={false} />;
+    return NodeParentLine({ line: parent, tabStops: false });
   }
   return (
     <p
@@ -539,7 +541,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
     >
       <span className="shrink-0" {...pageChrome}>
         {NODE_TYPE_NAMES[parent.type]}
-        <EditedMark at={parent.editedAt} />
+        {parent.editedAt === undefined ? null : <EditedMark at={parent.editedAt} />}
       </span>
       {reads}
     </p>
@@ -561,11 +563,14 @@ function Changed({
   by,
   change,
   focused,
+  follow,
 }: {
   by: RowPerson;
   change: DecisionChange;
   /** Whether the row holds the focus (`RowText`'s `focused`). */
   focused: boolean;
+  /** The view's follower of the change's link (`rowLink`). */
+  follow: ViewFollowing | undefined;
 }): ReactNode {
   return (
     <div
@@ -576,17 +581,15 @@ function Changed({
       <p
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
       >
-        <Link
-          className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
-          data-change-link=""
-          tabIndex={-1}
-          to={change.path}
-          {...pageChrome}
-        >
-          {DECISIONS_WORDS.change}
-        </Link>
+        {rowLink(follow, change.path, {
+          className: "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]",
+          "data-change-link": "",
+          tabIndex: -1,
+          ...pageChrome,
+          children: DECISIONS_WORDS.change,
+        })}
         <span className="inline-flex items-center gap-1" data-change-by="">
-          <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
+          {NodeGlyph({ className: "size-3 shrink-0", token: GLYPH_TOKENS.authors[by.kind] })}
           <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
             {by.name}
           </span>
@@ -607,7 +610,9 @@ function Changed({
           source={change.source}
           tree={change.tree}
         />
-        <EditedMark at={change.editedAt} marks={pageChrome} />
+        {change.editedAt === undefined || change.editedAt === null ? null : (
+          <EditedMark at={change.editedAt} marks={pageChrome} />
+        )}
       </div>
     </div>
   );
