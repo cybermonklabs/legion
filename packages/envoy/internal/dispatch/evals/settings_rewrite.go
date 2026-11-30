@@ -48,6 +48,9 @@ import (
 // and, once the delivery walk has written today, builds no day: it builds only the days whose rows
 // the change can move (movedDeliveryDays). Until then it builds every day (rewriteSettings says
 // why). It stages only the rows and members that moved, and marks only the cuts those rows reach.
+// A change of the deploy cards alone (a staging job renamed, the production rule standing) reads
+// no pull request and builds the moved cards' rows alone, of the push runs' jobs and the projects
+// their stored members name (rewriteCards).
 
 // settingsMoves is the delivery and CI evals (by slug) whose day rows of one repository a change of
 // its rule from prev to next can move, and the families of eval_day_members it can move, read from
@@ -658,7 +661,8 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 // repository (keptRepos) that holds a deploy run, which the production rule and the deploy cards
 // judge; every other repository's rows stand built under their own rules, which the change does
 // not move. A repository that holds no deploy run moves with no field of its rule, and its rows
-// and members are left as they are:
+// and members are left as they are. A change of the deploy cards alone that rewriteCards can
+// rewrite reads none of what follows but the push runs (rewriteCards says what it reads):
 //
 //   - the reads, side by side: every deploy run on main of each repository rewritten with its jobs
 //     of the names either rule judges by and each card the change moves follows under either
@@ -745,6 +749,12 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 // page that names a day writes that day whole after it. Once it has committed it logs what each of
 // its parts took and what it wrote (rewriteTimes).
 func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySettings, repo keptRepo, slugs, families []string) error {
+	if len(families) == 0 {
+		// The production rule stands: a change of the deploy cards alone needs no pull request.
+		if done, err := r.rewriteCards(ctx, prev, repo, slugs); done || err != nil {
+			return err
+		}
+	}
 	var times rewriteTimes
 	times.start()
 	next := repo.rule
@@ -1243,11 +1253,17 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return err
 	}
 	times.stagedMembers = times.lap()
+	return r.publishRewrite(ctx, &staging, prev, next, moved, &times, builtDays, builtRows, sent)
+}
 
-	// The publication: one transaction that flips the staging, records the new rule beside
-	// the rows it built, writes them and the members, set-based over the staging, marks stale the
-	// cuts whose rows moved and folds the first paints of those whose marks name only computed
-	// evals.
+// publishRewrite publishes what a rewrite of a settings change staged (rewriteSettings,
+// rewriteCards): one transaction that flips the staging, records the new rule beside the rows it
+// built, writes them and the members, set-based over the staging, marks stale the cuts whose rows
+// moved (moved) and folds the first paints of those whose marks name only computed evals. Once it
+// has committed it logs times, with the days and day rows the rewrite built and staged.
+func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev, next delivery.DeliverySettings, moved map[string]map[evalRepo]bool,
+	times *rewriteTimes, builtDays, builtRows, sent int) error {
+	pool := r.store.database.Pool
 	began := time.Now()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -1347,6 +1363,233 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	times.drain = times.lap()
 	times.log(after.minus(before), builtDays, builtRows, sent)
 	return nil
+}
+
+// rewriteCards is rewriteSettings of a change that moves the parts of deploy cards alone
+// (dispatch://INFRA-2918, phase D at ten times the rate: a staging job renamed and back, whose
+// rewrite read every pull request and its attribution and built every eval's rows of every day,
+// to keep one card's): the production rule's names and step stand (settingsMoves names no
+// family), each card either settings make the other makes too, and the source's project stands.
+// Such a change moves the values of the moved cards' rows and nothing else a day holds:
+//
+//   - a card counts a day's push runs on main by their jobs of the names it follows
+//     (measures.DeployJobsDay), and has a part of each day with a push run whatever its jobs, so
+//     each project's day holds the same rows, and the same input (inputKeys), under both settings:
+//     no first input day moves, and a day with no push run that counts for a project holds the
+//     same zero rows of the cards;
+//   - a push run counts for the projects of the deploy it is (attribution.pushRuns,
+//     deployProjects), which the production rule's containment and the attribution of the pull
+//     requests it ships decide, neither of which the change moves; each is reached through its
+//     repository where it is an owner key, and no other project is.
+//
+// So it reads, side by side, the push runs on main of the repository with their jobs of the moved
+// cards' names under both settings (delivery.ReadDeployHistory), the projects each run counts for
+// as the stored members of the CI family hold them (readRunProjects), the stored rows of the moved
+// evals (readSettingsRows), each project's stored first days, the walks' records and the serving
+// record; and builds, of each day with a push run, each counting project's rows of the moved evals
+// as the whole walk's day builds them (DeliveryDay.Rows of the day's push runs alone), compares
+// them with the stored rows (diffDay), stages what moved and publishes it as rewriteSettings does
+// (publishRewrite). A day it does not build holds the rows it would build, as rewriteSettings'
+// days the change can move alone do: the stored members, first days and rows of a day stand as
+// the walk built them from the same inputs.
+//
+// It answers false, having written nothing, where the change is not of that kind, where the
+// stored rows do not stand whole at the walk (no delivery rows are served, or the delivery walk
+// has not written today), or where a moved eval's stored first day of a project is no day of a
+// push run that counts for it, or a built row of a moved eval comes before its stored first day:
+// rewriteSettings then builds from the whole history.
+func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettings, repo keptRepo, slugs []string) (bool, error) {
+	next := repo.rule
+	before, after := cardParts(prev), cardParts(next)
+	if prev.Project != next.Project || len(before) != len(after) {
+		return false, nil
+	}
+	for card := range before {
+		if _, made := after[card]; !made {
+			return false, nil
+		}
+	}
+	var times rewriteTimes
+	times.start()
+	pool := r.store.database.Pool
+	names := []string{repo.name}
+	prevCards, cards := measures.DeployCards(prev), measures.DeployCards(next)
+	var movedCards []measures.DeployJobCardID
+	for _, slug := range slugs {
+		if card, ok := CardOf(slug); ok {
+			movedCards = append(movedCards, card)
+		}
+	}
+	followed := slices.DeleteFunc(slices.Concat(prevCards, cards), func(card measures.DeployJobCard) bool {
+		return !slices.Contains(slugs, cardSlugs[card.CardID])
+	})
+	judged := slices.Compact(slices.Sorted(slices.Values(measures.DeployCardJobNames(followed))))
+	owners := r.owners
+	var deploys map[string]delivery.RunsWithJobs
+	var storedByDay map[projectDay][]DayRow
+	var firsts map[string]map[evalKey]time.Time
+	var walks map[walkKey]walkState
+	var served *time.Time
+	var countedBy map[string][]string
+	reads := []func(context.Context) error{
+		func(ctx context.Context) (err error) {
+			began := time.Now()
+			deploys, times.deployRunsRead, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			times.deploysRead = time.Since(began)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			began := time.Now()
+			storedByDay, err = r.store.readSettingsRows(ctx, owners, slugs, names)
+			times.rowsRead = time.Since(began)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			began := time.Now()
+			zeros := make(map[string][]DayRow, len(owners))
+			for _, project := range owners {
+				zeros[project] = ZeroDeliveryDay(project, r.today, []delivery.DeliverySettings{next}).Rows
+			}
+			firsts, err = r.store.firstDays(ctx, zeros, nil)
+			times.firstDaysRead = time.Since(began)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			walks, err = r.store.readWalks(ctx)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			served, err = r.servingNext(ctx, walkDelivery, "")
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			began := time.Now()
+			countedBy, err = r.store.readRunProjects(ctx, owners, repo.name)
+			times.membersRead = time.Since(began)
+			return err
+		},
+	}
+	if err := store.ReadSideBySide(ctx, reads...); err != nil {
+		return false, fmt.Errorf("read the push runs for a change of the deploy cards: %w", err)
+	}
+	times.reads = times.lap()
+	if walk, found := walks[walkKey{family: walkDelivery}]; served == nil || !found || walk.next == nil || !walk.next.After(r.today) {
+		return false, nil
+	}
+	ids := map[string]bool{}
+	for _, project := range owners {
+		for _, slug := range slugs {
+			ids[EvalID(project, slug)] = true
+		}
+	}
+	// Each day's push runs in the history's order, as historyOf keeps them, each with the projects
+	// it counts for, and each project's days with a push run that counts for it.
+	history := deploys[repo.name]
+	pushes := map[time.Time][]dayCIRun{}
+	counts := map[projectDay]bool{}
+	for _, run := range history.Runs {
+		if run.Event == nil || *run.Event != "push" {
+			continue
+		}
+		day, member := measures.Midnight(run.StartedAt), RunMember(run.Repo, run.RunID)
+		one := dayCIRun{run: run, member: member}
+		for _, project := range countedBy[member] {
+			one.projects = append(one.projects, counted{project: project, via: isOwner(project)})
+			counts[projectDay{project: project, day: day}] = true
+		}
+		pushes[day] = append(pushes[day], one)
+	}
+	for project, first := range firsts {
+		for key, since := range first {
+			if ids[key.eval] && key.deployRepo == repo.name && !counts[projectDay{project: project, day: since}] {
+				return false, nil
+			}
+		}
+	}
+	moved := map[string]map[evalRepo]bool{}
+	var changed, gone []DayRow
+	var written []builtDay
+	builtDays, builtRows := 0, 0
+	for _, day := range slices.SortedFunc(maps.Keys(pushes), time.Time.Compare) {
+		// The days whose push runs the two settings' cards build a moved card's part of otherwise,
+		// as movedDeliveryDays finds them.
+		runs := make([]delivery.DeliveryRun, len(pushes[day]))
+		for i, one := range pushes[day] {
+			runs[i] = one.run
+		}
+		was, is := measures.DeployJobsDay(day, runs, history.Jobs, prevCards), measures.DeployJobsDay(day, runs, history.Jobs, cards)
+		if day.After(r.today) || !slices.ContainsFunc(movedCards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(was[card], is[card]) }) {
+			continue
+		}
+		d := DeliveryDay{Day: day, deployRepo: repo.name, since: repo.since, cards: cards, pushes: pushes[day], pushJobs: history.Jobs}
+		built := false
+		for _, project := range owners {
+			if !counts[projectDay{project: project, day: day}] {
+				continue
+			}
+			var rows []DayRow
+			for _, row := range d.Rows(project).Rows {
+				if !ids[row.EvalID] {
+					continue
+				}
+				if since, held := firsts[project][keyOf(row)]; row.Repo == "" && (!held || day.Before(since)) {
+					return false, nil
+				}
+				rows = append(rows, row)
+			}
+			moves, goes := diffDay(storedByDay[projectDay{project: project, day: day}], rows)
+			for _, row := range slices.Concat(moves, goes) {
+				if moved[row.ProjectKey] == nil {
+					moved[row.ProjectKey] = map[evalRepo]bool{}
+				}
+				moved[row.ProjectKey][evalRepo{eval: row.EvalID, repo: row.Repo}] = true
+			}
+			changed, gone = append(changed, moves...), append(gone, goes...)
+			builtRows += len(rows)
+			written = append(written, builtDay{family: walkDelivery, project: project, day: day})
+			built = true
+		}
+		if built {
+			builtDays++
+		}
+	}
+	for _, day := range written {
+		r.report.days[day] = true
+	}
+	times.days = times.lap()
+	staging := ruleStaging{build: r.build}
+	began := time.Now()
+	if err := staging.stageDayRows(ctx, r.store, changed, gone); err != nil {
+		return false, err
+	}
+	times.stagedRows = time.Since(began)
+	times.build = times.lap()
+	return true, r.publishRewrite(ctx, &staging, prev, next, moved, &times, builtDays, builtRows, len(changed))
+}
+
+// readRunProjects is the projects and owner keys each run is counted for under deployRepo, by
+// the run's member (RunMember), as the stored members of the CI family of projects hold them
+// (eval_day_members): a push run on main counts for those of the deploy it is
+// (attribution.pushRuns), and a PR-checks run, whose members are among them, for those of its pull
+// request. Each statement reads the members of a cut of projects (statementChunks) through the
+// primary key's first three columns.
+func (s *Store) readRunProjects(ctx context.Context, projects []string, deployRepo string) (map[string][]string, error) {
+	projectsOf := map[string][]string{}
+	for chunk := range statementChunks(projects, paramBytes(1, KindCI, deployRepo), textBytes) {
+		rows, err := s.database.Pool.Query(ctx, `select project_key, row_key from eval_day_members where project_key = any($1) and family = $2 and deploy_repo = $3`,
+			chunk, KindCI, deployRepo)
+		if err != nil {
+			return nil, fmt.Errorf("read the projects the runs of %s count for: %w", deployRepo, err)
+		}
+		var project, member string
+		if _, err := pgx.ForEachRow(rows, []any{&project, &member}, func() error {
+			projectsOf[member] = append(projectsOf[member], project)
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read the projects the runs of %s count for: %w", deployRepo, err)
+		}
+	}
+	return projectsOf, nil
 }
 
 // evalRepo is a written row's eval and repository, without its deploy repository.

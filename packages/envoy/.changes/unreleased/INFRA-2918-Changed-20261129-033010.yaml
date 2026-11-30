@@ -20,7 +20,11 @@ body: |-
   candidates in `delivery_attribution` with a stamp of every input it read (the pull request's
   sources, the external links that can credit it and the version of each issue they name), and
   walks the candidates again only where the stamp moved, the row is missing or the read fails, so a
-  page of production-job writes walks none; the pull request, issue and link rows stay the truth.
+  page of production-job writes walks none; the pull request, issue and link rows stay the truth. A
+  delivery settings change that moves deploy cards alone, such as a staging job renamed under a
+  standing production rule, rewrites the moved cards' rows from the push runs and the projects their
+  stored members name, where it read every pull request with its attribution and built every eval's
+  rows of every day.
 time: 2026-11-29T03:30:10.000000000Z
 custom:
     Issue: INFRA-2918

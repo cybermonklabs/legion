@@ -1038,9 +1038,9 @@ func (h *historyJobReads) take() []historyJobRead {
 // rule's names and of the cards the change moves (settingsMoves) alone. The apply step named moves
 // the production rule and with it every card: a push run counts for the projects of the deploy it
 // is, which the rule's containment decides, so the read asks for every card's names. The staging
-// gate renamed moves the gate alone, and the read asks for its old and new names and the
-// production rule's, whose verdicts decide which projects each deploy counts for and so which rows
-// each project's day holds, and not the staging deploy's.
+// gate renamed moves the gate alone, and the read asks for its old and new names alone: the
+// projects each push run counts for are those its stored members name (rewriteCards), so neither
+// the production rule's names nor the staging deploy's are read.
 // Each read is logged with the rows it answered beside those a read of both rules' names and of
 // every card's under both settings answers.
 func TestASettingsChangeReadsTheJobsOfTheCardsItMovesAlone(t *testing.T) {
@@ -1063,7 +1063,7 @@ func TestASettingsChangeReadsTheJobsOfTheCardsItMovesAlone(t *testing.T) {
 			slices.Concat(leadTimeSlugs, []string{SlugDeployFrequency, SlugDeployRunSuccess, SlugProductionDeploy, SlugStagingE2E, SlugStagingDeploy}),
 			slices.Concat(original.ProductionJobNames, []string{gate, deploy}), nil},
 		{"the staging gate renamed", func(s *delivery.DeliverySettings) { s.StagingE2EJobName = new(renamed) },
-			[]string{SlugStagingE2E}, slices.Concat(original.ProductionJobNames, []string{gate, renamed}), []string{deploy}},
+			[]string{SlugStagingE2E}, []string{gate, renamed}, slices.Concat(original.ProductionJobNames, []string{deploy})},
 	} {
 		prev := settings
 		change.change(&settings)
