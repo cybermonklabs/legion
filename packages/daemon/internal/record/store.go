@@ -151,13 +151,12 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
 // of the step the issue's task stands at (Issue.StepRole, pods.StepRoleSQL over the issue's key
-// and generation). So issueColumns is no constant, and each statement that selects it is a
-// package variable built from it once (issueByKeySQL and those beside each reader below), never
-// text built again at every read.
+// and generation). So issueColumns is no constant, and each statement that selects it, or that
+// embeds pods.StepRoleSQL as putIssueSQL and store's idleIssueSQL do, is a package variable built
+// once (issueByKeySQL and those beside each reader below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
 	pods.StepRoleSQL("issues.key", "issues.generation")
 
-// issueByKeySQL is Issue's statement.
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
@@ -171,7 +170,6 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
-// issuesSQL is Issues' statement.
 var issuesSQL = "select " + issueColumns + " from issues order by key"
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
@@ -182,7 +180,6 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	return issues, nil
 }
 
-// liveIssuesSQL is LiveIssues' statement.
 var liveIssuesSQL = "select " + issueColumns + ` from issues
 		where project = $1 and (phase <> 'done' or status = 'todo')
 		union all select ` + issueColumns + ` from issues
@@ -203,7 +200,6 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
-// issuesOfSQL is IssuesOf's statement.
 var issuesOfSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 // IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
@@ -219,7 +215,6 @@ func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys
 	return issues, nil
 }
 
-// issuesByKeySQL is IssuesByKey's statement.
 var issuesByKeySQL = "select " + issueColumns + " from issues where key = any($1) order by key"
 
 // IssuesByKey is the record of each of keys, whatever its project, by key; a key with no record is
@@ -235,7 +230,6 @@ func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([
 	return issues, nil
 }
 
-// ancestorsOfSQL is AncestorsOf's statement.
 var ancestorsOfSQL = `with recursive chain as (
 			select key, parent from issues where project = $1 and key = any($2)
 			union
@@ -264,7 +258,6 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 	return issues, nil
 }
 
-// queuedRootsUnderSQL is QueuedRootsUnder's statement.
 var queuedRootsUnderSQL = "select " + issueColumns + ` from issues
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
 		order by key`
@@ -295,7 +288,6 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 	return issues, rows.Err()
 }
 
-// slottedIssuesSQL is SlottedIssues' statement.
 var slottedIssuesSQL = `select ` + issueColumns + ` from issues
 		join (select index, issue from slots) slot (slot_index, slot_issue) on slot.slot_issue = issues.key
 		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
@@ -328,9 +320,58 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// putIssueSQL is PutIssue's upsert, returning what Dispatch observes of the row it wrote
-// (observedIssueColumns) and the transaction's time. It embeds pods.StepRoleSQL, so it is no
-// constant: it is built once, here, and never again at a write.
+// putIssueSQL is PutIssue's upsert of an issue, returning what Dispatch observes of the row it
+// wrote (observedIssueColumns) and the transaction's time.
+//
+// Fourteen columns are named nowhere in the update set, so a copy of the issue read before a
+// write of any of them never writes the stored value back: repo, default_branch and
+// github_repo; repo_before and repo_corrected_at, which are CorrectIssueRepository's alone;
+// repo_change_pending and repo_change_reason, which are NoteIssueRepositoryChange's and which
+// CorrectIssueRepository clears; handout_seq, declared_seq and declared_at, which are
+// StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
+// MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
+// and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's; and
+// claim_left, which is RecordClaimLeft's. For the repository that is what lets a correction
+// stand: an observation prepared before it carries the old repository and writes none of it,
+// so it neither writes over repo_before nor restores a pending change the correction cleared,
+// and a correction has a writer of its own, CorrectIssueRepository, beside which this
+// release's rename pass writes a configured rename's new name (RenameIssueRepository). For the
+// movement it is what keeps it safe, since every write site that marks one holds a copy of the
+// issue read before its own fact and records the issue through this statement in that same
+// transaction. An insert names moved_at nowhere either, so a newly recorded issue takes the
+// column's default, the moment of its own write, and tree_stalled_told_at, which is
+// MarkTreeStalledTold's alone, is named in neither half, so a root recorded again carries the
+// stall it was already told about with it. claim_left is named in neither half either: a claim
+// release runs on a lane of its own, so a copy read before it wrote its entry would write the
+// entry away, and a copy that carries an older entry would write that one back. The four
+// memory_* columns are named here no more than they are on Issue, which no longer carries
+// them: nothing writes those columns from this release on, since what a unit was drawn is an
+// assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
+// them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
+// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// leaves them at whatever the draw before this release left, and a row it inserts takes the
+// columns' defaults.
+//
+// ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
+// and the columns are left as the rows hold them so a rollback to a daemon that still reads
+// them finds its data. awaiting_slot_notice_at is named nowhere because the column is gone
+// with the notice it marked (20261109060737_drop_awaiting_slot_notice): a root keeps its row
+// through its wait, so no architect is ever told a slot has freed under it. view_of is the
+// record's like every column above it, written whole by both halves, so a registration that
+// finds no ancestor to be a view on writes the view away.
+//
+// The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
+// and awaiting_answered_step) are written with the answer's own moment beside them
+// (awaiting_answered_document_at), because a daemon of an earlier release names none of the
+// four columns: its write of a later answer leaves them as they were, and the read
+// (issueColumns) takes the document only while that moment is the answer's now standing. A
+// zero version and an empty document or step are written as null, as the migration leaves them.
+//
+// observed_step_role is no value of the issue handed in: where the issue stands at step ($46,
+// StandsAt), it is read from the plan rows as they stand when the issue is written
+// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
+// first, and it is empty at every other phase. So each write records in the column the role of
+// the step the issue stands at as that write left it.
 var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
@@ -414,60 +455,15 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		}
 		childrenWaitChildren = issue.ChildrenWait.Children
 	}
-	// Fourteen columns are named nowhere in the update set, so a copy of the issue read before a
-	// write of any of them never writes the stored value back: repo, default_branch and
-	// github_repo; repo_before and repo_corrected_at, which are CorrectIssueRepository's alone;
-	// repo_change_pending and repo_change_reason, which are NoteIssueRepositoryChange's and which
-	// CorrectIssueRepository clears; handout_seq, declared_seq and declared_at, which are
-	// StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
-	// MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
-	// and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's; and
-	// claim_left, which is RecordClaimLeft's. For the repository that is what lets a correction
-	// stand: an observation prepared before it carries the old repository and writes none of it,
-	// so it neither writes over repo_before nor restores a pending change the correction cleared,
-	// and a correction has a writer of its own, CorrectIssueRepository, beside which this
-	// release's rename pass writes a configured rename's new name (RenameIssueRepository). For the
-	// movement it is what keeps it safe, since every write site that marks one holds a copy of the
-	// issue read before its own fact and records the issue through this statement in that same
-	// transaction. An insert names moved_at nowhere either, so a newly recorded issue takes the
-	// column's default, the moment of its own write, and tree_stalled_told_at, which is
-	// MarkTreeStalledTold's alone, is named in neither half, so a root recorded again carries the
-	// stall it was already told about with it. claim_left is named in neither half either: a claim
-	// release runs on a lane of its own, so a copy read before it wrote its entry would write the
-	// entry away, and a copy that carries an older entry would write that one back. The four
-	// memory_* columns are named here no more than they are on Issue, which no longer carries
-	// them: nothing writes those columns from this release on, since what a unit was drawn is an
-	// assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
-	// them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-	// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
-	// leaves them at whatever the draw before this release left, and a row it inserts takes the
-	// columns' defaults.
-	// ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
-	// and the columns are left as the rows hold them so a rollback to a daemon that still reads
-	// them finds its data. awaiting_slot_notice_at is named nowhere because the column is gone
-	// with the notice it marked (20261109060737_drop_awaiting_slot_notice): a root keeps its row
-	// through its wait, so no architect is ever told a slot has freed under it. view_of is the
-	// record's like every column above it, written whole by both halves, so a registration that
-	// finds no ancestor to be a view on writes the view away. The priority is written as
-	// Dispatch's own level, the record's Priority.Level, null for NoPriority, as issueColumns
-	// reads it back, and the resolved priority beside it the same way, with resolved_known and
-	// priority_from: its level is null wherever Dispatch sent none, as the column's check holds it.
+	// The priority is written as Dispatch's own level, the record's Priority.Level, null for
+	// NoPriority, as issueColumns reads it back, and the resolved priority beside it the same way,
+	// with resolved_known and priority_from: its level is null wherever Dispatch sent none, as the
+	// column's check holds it.
 	var resolvedLevel *int
 	if issue.Resolved.Known {
 		resolvedLevel = issue.Resolved.Priority.Level()
 	}
-	// The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
-	// and awaiting_answered_step) are written with the answer's own moment beside them
-	// (awaiting_answered_document_at), because a daemon of an earlier release names none of the
-	// four columns: its write of a later answer leaves them as they were, and the read
-	// (issueColumns) takes the document only while that moment is the answer's now standing. A
-	// zero version and an empty document or step are written as null, as the migration leaves them
-	// (putIssueSQL names each column and parameter).
-	// observed_step_role is no value of the issue handed in: where the issue stands at step
-	// (StandsAt, $46), it is read from the plan rows as they stand when the issue is written
-	// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
-	// first, and it is empty at every other phase. So each write records in the column the role of
-	// the step the issue stands at as that write left it.
+	// Whether the issue stands at step (StandsAt) is the last argument, putIssueSQL's $46.
 	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
@@ -602,12 +598,24 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 	return nil
 }
 
+var unfilledIssuesSQL = "select " + issueColumns + " from issues where project = $1 and (repo = '' or default_branch = '') order by key"
+
 func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	return s.issuesWhere(ctx, tx, "project = $1 and (repo = '' or default_branch = '')", project, "with no repository")
+	issues, err := queryIssues(ctx, tx, unfilledIssuesSQL, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the issues of %s with no repository: %w", project, err)
+	}
+	return issues, nil
 }
 
+var unnamedIssuesSQL = "select " + issueColumns + " from issues where project = $1 and repo <> '' and github_repo = '' order by key"
+
 func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	return s.issuesWhere(ctx, tx, "project = $1 and repo <> '' and github_repo = ''", project, "with no GitHub spelling of their repository")
+	issues, err := queryIssues(ctx, tx, unnamedIssuesSQL, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the issues of %s with no GitHub spelling of their repository: %w", project, err)
+	}
+	return issues, nil
 }
 
 // handedOffSQL is HandedOffWithoutOpenOrMergedPullRequest's statement.
@@ -648,28 +656,6 @@ type scanThen struct {
 
 func (s scanThen) Scan(dest ...any) error {
 	return s.row.Scan(append(dest, s.after...)...)
-}
-
-// issuesWhere is every record of project the condition selects, by key; what names them in an
-// error.
-func (s *Postgres) issuesWhere(ctx context.Context, tx pgx.Tx, condition, project, what string) ([]Issue, error) {
-	rows, err := tx.Query(ctx, "select "+issueColumns+" from issues where "+condition+" order by key", project)
-	if err != nil {
-		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-	}
-	defer rows.Close()
-	issues := []Issue{}
-	for rows.Next() {
-		issue, err := scanIssue(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-		}
-		issues = append(issues, *issue)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
-	}
-	return issues, nil
 }
 
 func (s *Postgres) FillIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string) error {

@@ -228,9 +228,9 @@ func StepRoleSQL(key, generation string) string {
 // in the workflow and its tree root's. Found is false for an issue the record does not hold under
 // the daemon's own project, which is no pod of the workflow's to release: a record another
 // project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView). StepRole is the role of the step the issue's task stands at
-// (StepRoleSQL), as the issue's own record reads it (record.Issue.StepRole), and "" where its
-// task's place is no step: at step, the worker of the issue's open phase, which no phase names.
+// (store.readIdleView). StepRole is the role StepRoleSQL reads, read with the issue, as the
+// issue's own record reads it (record.Issue.StepRole). At step it names the worker of the issue's
+// open phase, which no phase names.
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
