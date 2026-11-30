@@ -223,6 +223,9 @@ func (r *refresherRig) truthFigures(t *testing.T) map[string]figureRow {
 				cuts = append(cuts, figureCut{repo: cut.repo, deployRepo: unionDeployRepo})
 			}
 		}
+		// No figure of one deploy repository apart is stored: a read of an eval keyed by the deploy
+		// repository reads its union cut alone.
+		cuts = slices.DeleteFunc(cuts, func(cut figureCut) bool { return cut.deployRepo != "" && cut.deployRepo != unionDeployRepo })
 		for _, cut := range cuts {
 			repo, deployRepo := cut.repo, cut.deployRepo
 			var entries []Entry
@@ -479,12 +482,13 @@ func writtenFigures(before, after map[string]figureRow) []string {
 // figureReach is what a change of the day rows from before to after may write of the stored
 // figures, with through how far each project's figures are folded, readers the projects that read
 // each owner key (ownerReaders) and defaults each project's published default: for each listed row
-// that appeared, went or had its updated_at moved, on day D of its eval and deploy repository, as
-// each project that reads it reads it (asReaders), in the cut of the row's repository the project
-// reads it in (cutOfRow: a row stored under legionfacts.DefaultRepo the cut of the project's
-// published default), every range of FigureLengths whose span holds D and that ends no later than
-// through, and D's own day row; and those day rows alone, each of which a write of its moved rows
-// must write, since its stamp moved.
+// that appeared, went or had its updated_at moved, on day D of its eval, as each project that reads
+// it reads it (asReaders), in the cut of the row's repository the project reads it in (cutOfRow: a
+// row stored under legionfacts.DefaultRepo the cut of the project's published default), of no
+// deploy repository, or, of an eval keyed by the deploy repository, of the project's union cut
+// where the project records the row's deploy repository and of none otherwise, every range of
+// FigureLengths whose span holds D and that ends no later than through, and D's own day row; and
+// those day rows alone, each of which a write of its moved rows must write, since its stamp moved.
 func figureReach(before, after map[string]DayRow, through map[string]time.Time, readers map[string][]string, defaults map[string]string, deployRepos *DeployRepos) (map[string]bool, []string) {
 	reach := map[string]bool{}
 	var days []string
@@ -507,8 +511,10 @@ func figureReach(before, after map[string]DayRow, through map[string]time.Time, 
 			if !row.Listed || !held || !built || !row.Day.Before(limit) {
 				continue
 			}
-			record(row.ProjectKey, cut, row.DeployRepo, row.Day, row.EvalID, limit)
-			if deployRepos.hasRepo(row.ProjectKey, row.DeployRepo) && readsDeployRepo(slugOf(row.ProjectKey, row.EvalID)) {
+			switch {
+			case row.DeployRepo == "":
+				record(row.ProjectKey, cut, "", row.Day, row.EvalID, limit)
+			case deployRepos.hasRepo(row.ProjectKey, row.DeployRepo) && readsDeployRepo(slugOf(row.ProjectKey, row.EvalID)):
 				record(row.ProjectKey, cut, unionDeployRepo, row.Day, row.EvalID, limit)
 			}
 		}
@@ -634,9 +640,11 @@ func (r *refresherRig) expectFoldedInTx(t *testing.T, what string, before, after
 	if _, err := pgx.ForEachRow(rows, []any{&xmin, &stored.ProjectKey, &stored.Repo, &stored.DeployRepo, &stored.Day, &stored.EvalID}, func() error {
 		for _, row := range asReaders(stored, readers) {
 			if cut, held := cutOfRow(stored.ProjectKey, row.ProjectKey, row.Repo, defaults); held {
-				line := dayFigureLine(row.ProjectKey, cut, row.DeployRepo, row.Day.UTC(), row.EvalID)
-				wrote[line] = append(wrote[line], xmin)
-				if deployRepos.hasRepo(row.ProjectKey, row.DeployRepo) && readsDeployRepo(slugOf(row.ProjectKey, row.EvalID)) {
+				switch {
+				case row.DeployRepo == "":
+					line := dayFigureLine(row.ProjectKey, cut, "", row.Day.UTC(), row.EvalID)
+					wrote[line] = append(wrote[line], xmin)
+				case deployRepos.hasRepo(row.ProjectKey, row.DeployRepo) && readsDeployRepo(slugOf(row.ProjectKey, row.EvalID)):
 					union := dayFigureLine(row.ProjectKey, cut, unionDeployRepo, row.Day.UTC(), row.EvalID)
 					wrote[union] = append(wrote[union], xmin)
 				}
@@ -1189,16 +1197,25 @@ search:
 		t.Fatalf("write %s's day %s and %s's day %s: %v", project, first.Format(time.DateOnly), owner, last.Format(time.DateOnly), err)
 	}
 	after, truth := r.storedFigures(t), r.truthFigures(t)
+	// storedUnder is the deploy repository the stored figures that fold row are kept under: none
+	// for a row of none, and its project's union cut for a row of a deploy repository, since no
+	// figure of one deploy repository apart is stored.
+	storedUnder := func(row DayRow) string {
+		if row.DeployRepo == "" {
+			return ""
+		}
+		return unionDeployRepo
+	}
 	for _, line := range []string{
-		dayFigureLine(project, "", ownMoved.DeployRepo, first, ownMoved.EvalID),
-		dayFigureLine(project, "", ownedMoved.DeployRepo, last, asReader(owner, project, ownedMoved.EvalID)),
+		dayFigureLine(project, "", storedUnder(ownMoved), first, ownMoved.EvalID),
+		dayFigureLine(project, "", storedUnder(ownedMoved), last, asReader(owner, project, ownedMoved.EvalID)),
 	} {
 		if row, held := after[line]; !held || !row.same(truth[line]) || before[line].same(truth[line]) {
 			t.Errorf("the stored row of %s is held %t and the fold of the rows that stand %t after the write, and was before it %t; want it folded by the write",
 				line, held, row.same(truth[line]), before[line].same(truth[line]))
 		}
 	}
-	gapLine := dayFigureLine(project, "", gap.DeployRepo, between, gap.EvalID)
+	gapLine := dayFigureLine(project, "", storedUnder(gap), between, gap.EvalID)
 	if was, held := before[gapLine]; !held || was.same(truth[gapLine]) || after[gapLine].xmin != was.xmin {
 		t.Errorf("the stored row of %s, of the day between that no write named, is held %t and stale %t before the write, written by %s and then by %s; want it left as it stood",
 			gapLine, held, !was.same(truth[gapLine]), was.xmin, after[gapLine].xmin)
@@ -3375,10 +3392,11 @@ func TestARowPastTheStatementBoundIsWrittenAlone(t *testing.T) {
 // gone, and a range and a day row of a repository and of a deploy repository no row holds
 // stored), a refold of every eval of the project (refoldFigures, its statements recorded on a
 // traced pool) folds the ranges of several evals and of several cuts, the project's own rows and a
-// repository's, the deploy repository's and the rows no deploy repository moves, while it writes
-// them. Its range upserts take the rows the whole fold on one worker with no
-// write answers (foldMovedDays), each once, in the byte order of their keys, each statement within
-// one of the several chunks of the ranges it reads (readFigurePlan) rangeChunks cuts at rangeChunkLeast;
+// repository's, the union cut of its deploy repositories (unionDeployRepo) and the rows no deploy
+// repository moves, while it writes them. Its range upserts take the rows the whole fold on one
+// worker with no write answers (foldMovedDays), each once, in the byte order of their keys, each
+// statement within one of the several chunks of the ranges it reads (readFigurePlan) rangeChunks
+// cuts at rangeChunkLeast;
 // its gone ranges, day rows and gone days are that fold's too, in their order, after every range;
 // the range rows and the day rows its upserts take, across their statements, are in the order
 // Postgres's `collate "C"` gives their keys (rangeKeyOrder, dayFigureKeyOrder), which each
@@ -3511,10 +3529,10 @@ func TestARefoldSendsTheWholeFoldsRowsInKeyOrderOnceEachInBoundedStatements(t *t
 	for _, row := range written.ranges {
 		evals[row.eval], repos[row.repo], deployRepos[row.deployRepo] = true, true, true
 	}
-	if len(evals) < 2 || !repos[""] || len(repos) < 2 || !deployRepos[""] || !deployRepos[deliveries.DeployRepo] || upserts < 2 || len(ends) < 2 ||
+	if len(evals) < 2 || !repos[""] || len(repos) < 2 || !deployRepos[""] || !deployRepos[unionDeployRepo] || upserts < 2 || len(ends) < 2 ||
 		len(written.goneRanges) < 2 || len(written.goneDays) < 2 {
 		t.Errorf("the refold upserted the ranges of %d evals, of the cuts %q and of the deploy repositories %v in %d statements of %d chunks of the ranges, and deleted %d ranges and %d days; the check needs several evals, the project's own rows and a repository's, %q and %q, several statements and chunks and the two gone ranges and days deleted",
-			len(evals), slices.Sorted(maps.Keys(repos)), slices.Sorted(maps.Keys(deployRepos)), upserts, len(ends), len(written.goneRanges), len(written.goneDays), "", deliveries.DeployRepo)
+			len(evals), slices.Sorted(maps.Keys(repos)), slices.Sorted(maps.Keys(deployRepos)), upserts, len(ends), len(written.goneRanges), len(written.goneDays), "", unionDeployRepo)
 	}
 	expectTruth(t, "a refold of every stale figure", r.storedFigures(t), r.truthFigures(t))
 	t.Logf("the refold sent %d statements, %d of them range upserts of %d rows of %d evals, of %d ranges in %d chunks over %d (repository, length) prefixes, the largest holding %d bytes of parameters as pgx encodes them",
@@ -4204,6 +4222,20 @@ func TestAPrecedingBuildsFiguresReadTheDayRowsOfTheUnionCutUntilItsReleaseFoldsI
 	both := func(stored bool) map[string]bool { return map[string]bool{"ALPHA": stored, "OMEGA": stored} }
 	expect("built whole", both(true))
 	built := r.figuresBuilt(t)
+	// The release before stores each deploy repository's own figures, which this release stores
+	// none of: its database holds them under each GitHub deploy repository the project records,
+	// whatever their figures, since this release reads none of them
+	// (TestNoReadAnswersFromTheStoredFiguresOfOneDeployRepository), and its rebuild deletes them.
+	r.exec(t, "store the release before's range rows of each deploy repository", `
+		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
+		select f.project_key, f.repo, f.days, f.end_day, f.eval_id, rule.repo, f.fold_key, f.figures, f.oldest_updated_at, 'release-before'
+		from eval_range_figures f join eval_days_rules rule on rule.project_key = f.project_key
+		where f.deploy_repo = '*' and rule.repo like '%/%'`)
+	r.exec(t, "store the release before's day rows of each deploy repository", `
+		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
+		select f.project_key, f.repo, f.day, f.eval_id, rule.repo, f.fold_key, f.figures, f.rows_stamp, 'release-before'
+		from eval_day_figures f join eval_days_rules rule on rule.project_key = f.project_key
+		where f.deploy_repo = '*' and rule.repo like '%/%'`)
 	r.exec(t, "drop every union row of the stored ranges, as the release before stores none", `delete from eval_range_figures where deploy_repo = '*'`)
 	r.exec(t, "drop every union row of the stored days", `delete from eval_day_figures where deploy_repo = '*'`)
 	r.exec(t, "drop OMEGA's mark of built figures", `delete from eval_figures_built where project_key = 'OMEGA'`)

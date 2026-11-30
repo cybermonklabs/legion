@@ -10,7 +10,11 @@ body: |-
   is null, a scan of `issues` on every read. The answers are the same to the last byte. The live
   views' hub no longer reads every view again when its event feed stands, as it has since #2406,
   only the views an event can move, and an architecture import marks only the views that read
-  components.
+  components. An eval keyed by its deploy repository stores its figures in the project's union cut
+  alone (`deploy_repo` `*`), the one cut every read of it looks up, where each write also folded and
+  stored a copy under the deploy repository itself, which no read answered from: half the range rows
+  a page of production-job writes upserted. A stored row of that shape an earlier release left is
+  deleted when a write, the figures walk or a rebuild next covers its days.
 time: 2026-11-29T03:30:10.000000000Z
 custom:
     Issue: INFRA-2918

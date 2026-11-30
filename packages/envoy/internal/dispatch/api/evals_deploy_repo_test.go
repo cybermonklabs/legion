@@ -386,15 +386,13 @@ var deployKeyedSlugs = []string{
 // any other, since each repository keeps its rows and its rule once no source reads it, and the
 // move is a selection the pass records (eval_days_rules); rows of both repositories stand. The
 // stored figures they write are the moved project's, of the evals keyed by the deploy repository,
-// in the cuts the move moves rows of, which its commit marks stale and the refold folds again: its
-// union cut (`deploy_repo` `*`), which folds the newly selected repository's rows in place of the
-// old one's, and some of it; and the cuts of the two repositories' own rows, the one the source
-// leaves and the one it reads, each of which folds that repository's source key (its deploys that
-// ship no pull request) for the project whose source reads it and no other. No other stored figure,
-// of another deploy repository, an eval no deploy repository moves or another project, is written
-// or deleted. The list read of every shape a page asks for states, under the second repository,
-// each eval's values as a second database answers them whose whole walk ran under it, and after
-// the move back the values it stated before.
+// in the one cut such an eval is stored in, which the move's commit marks stale and the refold
+// folds again: its union cut (`deploy_repo` `*`), which folds the newly selected repository's rows
+// in place of the old one's, and some of it. No other stored figure, of one deploy repository
+// apart (which no read answers from and no fold writes), of an eval no deploy repository moves or
+// of another project, is written or deleted. The list read of every shape a page asks for states,
+// under the second repository, each eval's values as a second database answers them whose whole
+// walk ran under it, and after the move back the values it stated before.
 func TestAMoveOfTheDeployRepositoryAwayAndBackWritesNoDayRowAndRefoldsOnlyTheCutsItMoves(t *testing.T) {
 	t.Parallel()
 	r := newDeployRepoRig(t, true, nil)
@@ -426,15 +424,13 @@ func TestAMoveOfTheDeployRepositoryAwayAndBackWritesNoDayRowAndRefoldsOnlyTheCut
 		r.moveTo(t, move.repo)
 		now := r.written(t)
 		var retained, figures []string
-		union, own := 0, 0
+		union := 0
 		for key, row := range rewritten(held, now) {
 			switch {
 			case row.kind == "day" || row.kind == "member" || row.kind == "walk":
 				retained = append(retained, key)
 			case refolds(row, "*"):
 				union++
-			case refolds(row, move.from, move.repo):
-				own++
 			default:
 				figures = append(figures, key)
 			}
@@ -443,8 +439,8 @@ func TestAMoveOfTheDeployRepositoryAwayAndBackWritesNoDayRowAndRefoldsOnlyTheCut
 			t.Errorf("the move to %s wrote or deleted %d day rows, members or walk records, first ones: %v", move.repo, len(retained), firstKeys(retained))
 		}
 		if len(figures) > 0 {
-			t.Errorf("the move to %s wrote or deleted %d stored figures outside %s's cuts of %s, %s and its union of the evals keyed by the deploy repository, first ones: %v",
-				move.repo, len(figures), project, move.from, move.repo, firstKeys(figures))
+			t.Errorf("the move to %s wrote or deleted %d stored figures outside %s's union cut of the evals keyed by the deploy repository, first ones: %v",
+				move.repo, len(figures), project, firstKeys(figures))
 		}
 		if union == 0 {
 			t.Errorf("the move to %s refolded no stored figure of %s's union cut, which folds the repository it moves to", move.repo, project)
@@ -466,8 +462,7 @@ func TestAMoveOfTheDeployRepositoryAwayAndBackWritesNoDayRowAndRefoldsOnlyTheCut
 					move.repo, shape.name, index, len(want), lineAt(got, index), lineAt(want, index))
 			}
 		}
-		t.Logf("the move to %s rewrote %d stored figures of %s's union cut and %d of its cuts of %s and %s, and no other row",
-			move.repo, union, project, own, move.from, move.repo)
+		t.Logf("the move to %s rewrote %d stored figures of %s's union cut, and no other row", move.repo, union, project)
 	}
 }
 

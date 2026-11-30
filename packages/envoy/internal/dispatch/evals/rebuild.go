@@ -1335,11 +1335,12 @@ type stagedDay struct {
 
 // stageFigures folds every stored figure of project whose range ends on a day from first through
 // last, and the day row of every day before one of those end days, as buildFigureEnds folds them,
-// of every cut the stored rows or rb's staged ones hold, over the stored rows overlaid with the
-// staged ones (readOverlayGroups), compares each with the stored figure, and stages, in one
-// transaction, each that moved or is new (`u`) and each stored one no row holds any more (`d`),
-// each beside the stored row it was staged against, after deleting what rb had staged of those
-// end days and days, and of every end day before them where progress begins its walk
+// of every cut the stored rows or rb's staged ones hold but one of a deploy repository apart
+// (foldedCuts), over the stored rows overlaid with the staged ones (readOverlayGroups), compares
+// each with the stored figure, and stages, in one transaction, each that moved or is new (`u`) and
+// each stored one no row holds any more (`d`), a stored row of one deploy repository apart among
+// them, each beside the stored row it was staged against, after deleting what rb had staged of
+// those end days and days, and of every end day before them where progress begins its walk
 // (progress.from nil); with progress, where it is not nil, and dropping verified, the end days the
 // flip's pass folds again, from the queue of days to verify. It reads the stored figures before the
 // rows, which no lock holds still between the two reads: a readings write of a logged eval that
@@ -1385,7 +1386,7 @@ func (r *refresh) stageFigures(ctx context.Context, rb *rebuildState, project st
 	cuts = slices.Compact(cuts)
 	built := map[rangeFigureKey]rangeFigureRow{}
 	builtDays := map[dayFigureKey]dayFigureRow{}
-	for _, cut := range cuts {
+	for _, cut := range foldedCuts(cuts) {
 		groups, err := readOverlayGroups(ctx, pool, rb.id, scope, byID, evalIDs, cut, read)
 		if err != nil {
 			return err

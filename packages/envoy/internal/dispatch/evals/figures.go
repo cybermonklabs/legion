@@ -56,13 +56,16 @@ import (
 // publishes no default (cutOf). No cut of legionfacts.DefaultRepo itself is stored: no read names
 // it. At INFRA's size the fold of the day rows of one repository read 35,297 rows at 84 days with a
 // compare range, 75 to 175 ms on the farm, past R8's 150 ms (the eval list's 84-day read bound),
-// where its stored cut answered in at most 17 ms at 04de13fa. Each is kept for the rows of each
-// deploy repository apart, as the day rows are (deploy_repos.go), and for each project's union of
-// all its currently recorded deploy repositories under deploy_repo `*` (unionDeployRepo): a fold
-// of the evals that read the deploy repository over the rows of DeployRepos.Of(project), which
-// ReadStoredFiguresIn looks up for every deploy-keyed eval, whether the project reads one deploy
-// repository or several (a project with two GitHub sources, or a GitHub source and an events
-// source).
+// where its stored cut answered in at most 17 ms at 04de13fa. Of the evals that read the deploy
+// repository (KeyedByDeployRepo) each is kept for each project's union of all its currently
+// recorded deploy repositories under deploy_repo `*` (unionDeployRepo) alone: a fold of the rows
+// of DeployRepos.Of(project), which ReadStoredFiguresIn and StoredJobsIn look up for every
+// deploy-keyed eval, whether the project reads one deploy repository or several (a project with
+// two GitHub sources, or a GitHub source and an events source). No figure of one deploy repository
+// apart is stored, since no read looks one up: they were half the range rows a page of 14 production
+// jobs' writes upserted on a 28-day seed (dispatch://INFRA-2918, T33's recompute), and a stored row
+// of that shape an earlier build left is deleted where a write, a walk or a rebuild folds its day
+// or end day (movedFigureDays, buildFigureEnds, stageFigures), as a row no fold builds is.
 // A range exists for every length of FigureLengths and every end day from the day after the
 // eval's first row through FigureLead days after today: a compare range ends on any day before the
 // window's, and a page held open keeps its compare range while its window rolls on.
@@ -608,9 +611,7 @@ func rowsStamp(rows []stampedRow) int64 {
 // fold its jobs (foldsJobs), its job rows of the cut and deploy repository, in the same order, and
 // jobParts their parts, which each range folds into its jobs' cells (jobFigures) and each day's
 // stamp stamps beside its listed rows, and jobPrints each job row's print (partPrint); none of any
-// other eval. twin is the folds the group shares with a second cut whose rows are its own
-// (twinUnionCuts), nil where it folds for one cut alone; and cells, where it is not nil, counts the
-// jobs' cells its ranges fold (figureTimes).
+// other eval. cells, where it is not nil, counts the jobs' cells its ranges fold (figureTimes).
 type figureGroup struct {
 	entry            Entry
 	listed, headline []Series
@@ -620,7 +621,6 @@ type figureGroup struct {
 	jobs             []WindowRow
 	jobParts         []measures.DayPart
 	jobPrints        []uint64
-	twin             *twinFolds
 	cells            *atomic.Int64
 }
 
@@ -1177,8 +1177,11 @@ type evalSpan struct {
 // rows, or whose stored row was folded under another fold key than the eval's definition now has
 // (a register write). For an eval keyed by the deploy repository (KeyedByDeployRepo), each row
 // whose deploy repository is among the project's currently recorded deploy repositories
-// (DeployReposIn) is also stamped into the project's union cut (`deploy_repo` `*`, unionDeployRepo),
-// beside its own deploy repository's cut. Which build folded a stored row is no part of the test:
+// (DeployReposIn) is stamped into the project's union cut (`deploy_repo` `*`, unionDeployRepo)
+// alone, the one cut of it a figure is stored for, and a row of any other deploy repository into
+// none; so a stored row of one deploy repository apart, which an earlier build left, holds no rows
+// and reads as moved, and the write deletes it (readFigurePlan's gone rows). Which build folded a
+// stored row is no part of the test:
 // a figure whose rows stand is the fold every build of these folds answers. A day on or after
 // scope.through is the figures walks', and none of it is read. The days of an eval are those any
 // of spans names, each read once (spansOf), and none between two spans of it that none names.
@@ -1248,8 +1251,10 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 		}
 		if _, err := pgx.ForEachRow(rows, []any{&key.group.eval, &key.group.deployRepo, &key.group.repo, &key.day, &row.series, &row.updatedAt, &row.via}, func() error {
 			key.day = key.day.UTC()
-			stamped[key] = append(stamped[key], row)
-			if deployRepos.hasRepo(scope.project, key.group.deployRepo) && KeyedByDeployRepo(entries[key.group.eval].Definition) {
+			switch {
+			case !KeyedByDeployRepo(entries[key.group.eval].Definition):
+				stamped[key] = append(stamped[key], row)
+			case deployRepos.hasRepo(scope.project, key.group.deployRepo):
 				union := key
 				union.group.deployRepo = unionDeployRepo
 				stamped[union] = append(stamped[union], row)
@@ -1508,39 +1513,16 @@ func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, 
 // readStoredJobRanges reads, in q, the stored row of each of p's ranges of an eval whose ranges
 // fold its jobs (foldsJobs) that project holds under the fold key the range folds under, one probe
 // of eval_range_figures' primary key for each, in statements of at most statementBytes
-// (rangeDeletes' arrays), and sets it on the range (rangeTarget.stored). The two ranges of a group
-// two cuts share (twinUnionCuts) are folded once for both (sharedRangeFigure), from the stored row
-// of either, whose entries of the jobs whose rows stand fold as the rows do (jobEntries): it reads
-// one of the two, the repository's own cut's where the plan holds both, and sets it on both.
+// (rangeDeletes' arrays), and sets it on the range (rangeTarget.stored), whose entries of the jobs
+// whose rows stand its fold keeps (jobEntries).
 func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier, project string) error {
-	// own is, of each range of a shared group, the key of the range of the same group, length and
-	// end day that the plan holds of the repository's own cut, whose stored row stands for both.
-	type shared struct {
-		group *figureGroup
-		days  int
-		end   time.Time
-	}
-	own := map[shared]rangeFigureKey{}
-	for index := range p.ranges {
-		if target := &p.ranges[index]; target.group.twin != nil && target.deployRepo != unionDeployRepo && foldsJobs(target.group.entry.Definition) {
-			own[shared{group: target.group, days: target.days, end: target.end}] = target.rangeFigureKey
-		}
-	}
-	targets := map[rangeFigureKey][]*rangeTarget{}
+	targets := map[rangeFigureKey]*rangeTarget{}
 	var keys []rangeFigureKey
 	for index := range p.ranges {
-		target := &p.ranges[index]
-		if !foldsJobs(target.group.entry.Definition) {
-			continue
+		if target := &p.ranges[index]; foldsJobs(target.group.entry.Definition) {
+			targets[target.rangeFigureKey] = target
+			keys = append(keys, target.rangeFigureKey)
 		}
-		read := target.rangeFigureKey
-		if key, held := own[shared{group: target.group, days: target.days, end: target.end}]; held {
-			read = key
-		}
-		if _, listed := targets[read]; !listed {
-			keys = append(keys, read)
-		}
-		targets[read] = append(targets[read], target)
 	}
 	for args := range rangeDeletes(project, keys) {
 		rows, err := q.Query(ctx, `
@@ -1557,10 +1539,8 @@ func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier
 		var figures []byte
 		if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.days, &key.end, &key.eval, &key.deployRepo, &foldKey, &figures}, func() error {
 			key.end = key.end.UTC()
-			for _, target := range targets[key] {
-				if target.key == foldKey {
-					target.stored = figures
-				}
+			if target := targets[key]; target != nil && target.key == foldKey {
+				target.stored = figures
 			}
 			figures = nil
 			return nil
@@ -1580,8 +1560,10 @@ func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier
 // and, of an eval whose ranges fold its jobs (foldsJobs), its job rows over the same days, each
 // with its samples, into the same groups. A row's cut is the one cutOf names, so a row of the
 // project's own stored under legionfacts.DefaultRepo is its published default's, as a read of that
-// repository reads it (repoCut); the rows of a deploy repository are of its cut where the eval is
-// keyed by it (KeyedByDeployRepo) and of none otherwise. Each eval and key the project reads
+// repository reads it (repoCut); the rows of a deploy repository the project records are of its
+// union cut (`deploy_repo` `*`, unionDeployRepo) where the eval is keyed by the deploy repository
+// (KeyedByDeployRepo), those of any other deploy repository of none, and every row of an eval no
+// deploy repository keys of none but where it is stored. Each eval and key the project reads
 // (eval_project_owners) is one range of eval_days_stamps (project, eval, writer, day), as
 // movedFigureDays reads their stamps, and one of eval_days_job_rows of its job rows, where a read
 // of a cut reads every listed row of the cut's days through eval_days_window (project, repo, day),
@@ -1633,12 +1615,7 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 			return nil, err
 		}
 	}
-	only := deployRepos.Of(scope.project)
-	multiDeploy := len(only) > 1
-	// Where the project records one deploy repository, its union cut's rows are that repository's,
-	// row for row, and the union cut shares that repository's group (twinUnionCuts), so no row is
-	// copied into a group of the union's own, which the twin would only take the place of.
-	twinned := len(only) == 1
+	multiDeploy := len(deployRepos.Of(scope.project)) > 1
 	byGroup := map[figureGroupKey][]WindowRow{}
 	// readRows reads the rows of one statement of chunk (foldGroupsQuery) into byGroup, args after
 	// the spans' arrays and the cuts' pairs.
@@ -1666,16 +1643,19 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 			&part.Den, &part.Max, &part.Samples, &part.LastValue, &part.LastAt, &part.Counts, &part.ViaRepository, &row.UpdatedAt, &row.owner, &row.repo}, func() error {
 			row.Range, row.EvalID, row.UpdatedAt = RangeWindow, key.eval, row.UpdatedAt.UTC()
 			utcPart(part)
-			byGroup[key] = append(byGroup[key], row)
-			if !twinned && deployRepos.hasRepo(scope.project, key.deployRepo) && KeyedByDeployRepo(entries[key.eval].Definition) {
-				union := key
-				union.deployRepo = unionDeployRepo
-				unionRow := row
-				if multiDeploy {
-					unionRow.deployRepo = key.deployRepo
+			if KeyedByDeployRepo(entries[key.eval].Definition) {
+				if !deployRepos.hasRepo(scope.project, key.deployRepo) {
+					row, read = WindowRow{}, read+1
+					return nil
 				}
-				byGroup[union] = append(byGroup[union], unionRow)
+				// Each row keeps the deploy repository it is stored under, the folds' order, where
+				// the union folds several.
+				if multiDeploy {
+					row.deployRepo = key.deployRepo
+				}
+				key.deployRepo = unionDeployRepo
 			}
+			byGroup[key] = append(byGroup[key], row)
 			if times != nil {
 				if times.cuts == nil {
 					times.cuts = map[string]bool{}
@@ -1738,93 +1718,7 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 			groups[key].cells = cells
 		}
 	}
-	twinUnionCuts(only, groups)
 	return groups, nil
-}
-
-// twinUnionCuts gives, where the project records one deploy repository (only, DeployRepos.Of), the
-// union cut (`deploy_repo` `*`, unionDeployRepo) of each eval and repository the group of that
-// repository's cut of groups, whose rows its own would be, row for row and in one order: every row
-// of the eval's deploy repository the project records is the union's, with no deploy repository of
-// its own where the project records one, and no other row is, so readFoldGroups copies no row into
-// a group of the union's own there. The two cuts' ranges and days are then each folded once and
-// stored for both (twinFolds), where each was folded twice: half the 7,512 ranges a pass of 28
-// production jobs' writes folds on a seed at a quarter of INFRA's rate, whose pass's CPU went from
-// 660 to 380 ms on a pod's two CPUs (dispatch://INFRA-2918, T33). The stored rows are those the
-// folds of the two groups apart write, byte for byte.
-func twinUnionCuts(only []string, groups map[figureGroupKey]*figureGroup) {
-	if len(only) != 1 {
-		return
-	}
-	for key, twin := range groups {
-		// A union key the loop adds may come round too, and is no key of only[0].
-		if key.deployRepo != only[0] {
-			continue
-		}
-		union := key
-		union.deployRepo = unionDeployRepo
-		twin.twin = &twinFolds{folds: map[twinKey]*twinFold{}}
-		groups[union] = twin
-	}
-}
-
-// twinFolds is the folds of one group that two cuts share (twinUnionCuts): each range's and each
-// day's, folded by the first of the two cuts' targets to fold it and answered to the other, which
-// waits for it.
-type twinFolds struct {
-	mu    sync.Mutex
-	folds map[twinKey]*twinFold
-}
-
-// twinKey is one fold of a group: a range by its length and end day, or a day by itself, of no
-// length.
-type twinKey struct {
-	days int
-	end  time.Time
-}
-
-// twinFold is one range's or day's fold of a group two cuts share, made once.
-type twinFold struct {
-	once    sync.Once
-	figures []byte
-	oldest  time.Time
-	stamp   int64
-	held    bool
-}
-
-// of is the fold of key, made the first time it is asked for.
-func (t *twinFolds) of(key twinKey) *twinFold {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	one := t.folds[key]
-	if one == nil {
-		one = &twinFold{}
-		t.folds[key] = one
-	}
-	return one
-}
-
-// sharedRangeFigure is g's rangeFigureOver of the n days ending at end with stored, folded once
-// whatever number of cuts share g (twinFolds): the fold of either cut's target is the fold of every
-// row, whichever stored row it keeps entries of (jobEntries).
-func (g *figureGroup) sharedRangeFigure(n int, end time.Time, stored []byte) ([]byte, time.Time, bool) {
-	if g.twin == nil {
-		return g.rangeFigureOver(n, end, stored)
-	}
-	one := g.twin.of(twinKey{days: n, end: end})
-	one.once.Do(func() { one.figures, one.oldest, one.held = g.rangeFigureOver(n, end, stored) })
-	return one.figures, one.oldest, one.held
-}
-
-// sharedDayFigure is g's dayFigure of day, folded once whatever number of cuts share g
-// (twinFolds).
-func (g *figureGroup) sharedDayFigure(day time.Time) ([]byte, int64, bool) {
-	if g.twin == nil {
-		return g.dayFigure(day)
-	}
-	one := g.twin.of(twinKey{end: day})
-	one.once.Do(func() { one.figures, one.stamp, one.held = g.dayFigure(day) })
-	return one.figures, one.stamp, one.held
 }
 
 // foldGroupsQuery is readFoldGroups' read of the day rows rows names (`d.listed`, or jobRowsOf),
@@ -1914,8 +1808,7 @@ func (p *figurePlan) sortByKey() {
 }
 
 // fold folds the index-th of p's ranges, with the entries of its stored row's jobs whose rows stand
-// (rangeTarget.stored), and then of its days into its own target, each once for every cut that
-// shares its group (twinFolds). The folds of one
+// (rangeTarget.stored), and then of its days into its own target. The folds of one
 // group, on as many goroutines as fold them, share it, which newFigureGroup sorted before any of
 // them began, since none writes into its rows or parts: rangeFigure and dayFigure read them, and a
 // day's stamp sorts a list of its own (rowsStamp); FoldStatistics' folds add the parts up
@@ -1926,11 +1819,11 @@ func (p *figurePlan) sortByKey() {
 func (p *figurePlan) fold(index int) {
 	if index < len(p.ranges) {
 		target := &p.ranges[index]
-		target.figures, target.oldest, target.held = target.group.sharedRangeFigure(target.days, target.end, target.stored)
+		target.figures, target.oldest, target.held = target.group.rangeFigureOver(target.days, target.end, target.stored)
 		return
 	}
 	target := &p.days[index-len(p.ranges)]
-	target.figures, target.stamp, target.held = target.group.sharedDayFigure(target.day)
+	target.figures, target.stamp, target.held = target.group.dayFigure(target.day)
 }
 
 // rangeChunkLeast is the fewest ranges a chunk of a write's ranges holds before the end of a
@@ -2647,17 +2540,18 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 // buildFigureEnds folds, in tx, what ends names of project's stored figures (figureEnds): every
 // range that ends on one of its end days and the day row of each of its days, of each eval of
 // entries in each cut the project's rows of the days those ranges and days span hold
-// (readFigureCuts), or in the one cut of repo where repo is not nil (a stale cut's refold,
-// refoldCut, and its first-paint batch, foldFirstPaint), and writes them where they moved
-// (writeFigures): one read of the rows of each cut over those days. Every stored row of those end
-// days and days, of the cuts it folds, that no row holds any more is deleted: one an earlier build
-// folded, of an eval, a cut or a deploy repository that holds none now, or one a move of a default
-// repository left in a cut that no longer holds its rows. Where every is set, entries being every
-// eval of the project, every stored range row of those end days is read for it, whatever eval it
-// is of; where it is not (the refold of the evals a stale mark names), only those of entries' evals
-// are, so no stored row of another eval is written or deleted. It is a batch of the figures walk,
-// the whole of a new end day's ranges once the walk stands at today, a batch of a stale cut's
-// refold and a stale cut's first-paint batch.
+// (readFigureCuts, less each of one deploy repository apart: foldedCuts), or in the one cut of repo
+// where repo is not nil (a stale cut's refold, refoldCut, and its first-paint batch,
+// foldFirstPaint), and writes them where they moved (writeFigures): one read of the rows of each
+// cut over those days. Every stored row of those end days and days, of the cuts it folds, that no
+// row holds any more is deleted: one an earlier build folded, of an eval, a cut or a deploy
+// repository that holds none now, or of one deploy repository apart, which no fold builds, or one
+// a move of a default repository left in a cut that no longer holds its rows. Where every is set,
+// entries being every eval of the project, every stored range row of those end days is read for it,
+// whatever eval it is of; where it is not (the refold of the evals a stale mark names), only those
+// of entries' evals are, so no stored row of another eval is written or deleted. It is a batch of
+// the figures walk, the whole of a new end day's ranges once the walk stands at today, a batch of
+// a stale cut's refold and a stale cut's first-paint batch.
 //
 // The stored day rows are read through eval_day_figures_eval_day, one range of the days for each
 // eval, the project's evals in statements of at most statementBytes: no route bounds how many
@@ -2692,7 +2586,7 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 	var plan figurePlan
 	built := map[rangeFigureKey]bool{}
 	builtDays := map[dayFigureKey]bool{}
-	for _, cut := range cuts {
+	for _, cut := range foldedCuts(cuts) {
 		groups, err := readFigureGroups(ctx, tx, scope, entries, evalIDs, cut, read)
 		if err != nil {
 			return err
@@ -2855,6 +2749,14 @@ func withUnionCuts(ctx context.Context, q delivery.Querier, project string, cuts
 		}
 	}
 	return cuts, nil
+}
+
+// foldedCuts is cuts less each cut of one deploy repository apart, which no read looks up and no
+// fold stores (figures.go): the cuts whose stored figures a fold of cuts folds, a union cut
+// (withUnionCuts) standing for the deploy repositories the project records. A new slice, so cuts
+// stands as it was.
+func foldedCuts(cuts []figureCut) []figureCut {
+	return slices.DeleteFunc(slices.Clone(cuts), func(cut figureCut) bool { return cut.deployRepo != "" && cut.deployRepo != unionDeployRepo })
 }
 
 // cutDeployReposQuery is readFigureCuts' read of one cut, of the repository $4, of project $1's
