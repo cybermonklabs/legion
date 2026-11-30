@@ -187,8 +187,9 @@ test("a priority the server refuses shows the header's own failure, whether the 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
-    await openIssue(page, issue.key, "Refused priority");
-    const header = page.getByTestId("issue-header");
+    // The refusal is routed before the load, so the page is intercepted from its first request
+    // on: a route first added to a page already loaded missed the PATCH the digit key sent
+    // straight after it, which then reached Dispatch and was made.
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
@@ -201,6 +202,8 @@ test("a priority the server refuses shows the header's own failure, whether the 
         status: 400,
       });
     });
+    await openIssue(page, issue.key, "Refused priority");
+    const header = page.getByTestId("issue-header");
 
     // The digit key and the picker are one write, so a refusal of either is reported once, by
     // the control the reader is looking at, and the badge rolls back.
