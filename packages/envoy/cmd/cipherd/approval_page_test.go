@@ -103,8 +103,6 @@ func (f approvalFixture) baseEnv(databaseURL, publicURL string) []string {
 		// what lets that login enrol them (enroll.Service.podUnderTokenLogin).
 		"BROKER_SERVICES=" + approvalLauncherService + "=" + approvalPodAccount,
 		"BROKER_API_ACCOUNTS=dispatch=" + approvalDispatchAccount,
-		// A stopped broker exits at once rather than draining requests no row leaves in flight.
-		"BROKER_DRAIN_SECONDS=0",
 	}
 }
 

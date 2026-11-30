@@ -33,8 +33,8 @@ import (
 // `agent-secrets renew` was refused ENROLLMENT_NOT_LIVE and exited 76, and the pod was refused
 // every secret until it was relaunched. It runs the REAL broker binary twice on one database and
 // the REAL agent-secrets binary, with one local OIDC issuer standing in for the cluster's token
-// issuer the whole time, at a sweep of one second, the shortest lease config.Load accepts at that
-// sweep, and no drain. Both brokers are reached at one address a TCP forwarder the test owns
+// issuer the whole time, at a sweep of one second and the shortest lease config.Load accepts at
+// that sweep. Both brokers use startBroker's zero-drain default. A TCP forwarder the test owns
 // holds across the restart, as a Service's is: BROKER_PUBLIC_URL and AGENT_SECRETS_URL both name
 // it, so a proof's htu is as good after the restart as before, and while no broker runs the
 // forwarder refuses every connection at once. The outage runs from the first broker's exit until
@@ -114,7 +114,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		"BROKER_SERVICES=" + service + "=" + podAccount,
 		"BROKER_LEASE_SECONDS=" + strconv.Itoa(int(lease/time.Second)),
 		"BROKER_SWEEP_SECONDS=" + strconv.Itoa(int(sweep/time.Second)),
-		"BROKER_DRAIN_SECONDS=0",
 	}
 	serve := func() *brokerProcess {
 		t.Helper()

@@ -1441,7 +1441,7 @@ type rolloutBroker struct {
 // database the one before it left: a stranger asks for the name before its entry ever has, two
 // processes of the old generation then serve that entry by turns, the rollout comes next, and
 // last what the two generations do to each other until the last old-configuration process stops.
-// Every process is started with no drain, since nothing is in flight when one is stopped.
+// The processes use startBroker's zero-drain default, since nothing is in flight when one stops.
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -1460,7 +1460,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	start := func(t *testing.T, name, fixer string) rolloutBroker {
 		t.Helper()
 		process := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars(), "BROKER_DRAIN_SECONDS=0")})
+			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars())})
 		return rolloutBroker{name: fmt.Sprintf("%s (%s)", name, process.Addr), fixer: fixer, process: process, client: newLiveBroker(process.Addr, key)}
 	}
 	// exchange is a pod of account exchanging its projected token at broker for a token under
