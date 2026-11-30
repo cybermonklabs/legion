@@ -156,19 +156,28 @@ output=$(test_real_docker="$root/docker-2.12" up_with "ENVOY_ACCOUNT_GOOGLE_AUDI
 grep -q ' config --format json' "$root/compose-2.12.calls" || fail 'UNKNOWN: Compose 2.12.2 served no config read'
 
 # The compose file hands Dispatch DISPATCH_VERDICT_APP_ID from compose/.env, the listener's
-# ENVOY_VERDICT_APP_ID, so its CI reconcile pass leaves out the suites the listener leaves out;
-# unset, Compose resolves it empty, which Dispatch reads as no verdict App. The value is read from
-# Compose's own resolution of the real compose file, with no shell value to override compose/.env,
-# and with the image tag up-dispatch.sh itself defaults.
-resolved_verdict_app_id() {
-  up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener${1:+$'\n'"DISPATCH_VERDICT_APP_ID=$1"}" >/dev/null ||
-    fail "refused to start Dispatch with DISPATCH_VERDICT_APP_ID=${1:-<unset>} in compose/.env"
-  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID ENVOY_IMAGE_TAG=local "$real_docker" compose -f compose/dispatch.compose.yml config --format json) |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get("DISPATCH_VERDICT_APP_ID", "<absent>"))'
+# ENVOY_VERDICT_APP_ID, so its CI reconcile pass leaves out what the listener leaves out; unset,
+# Compose resolves it empty, which Dispatch reads as no verdict App. It hands Dispatch the
+# listener's former ENVOY_REVIEWER_APP_ID from the same compose/.env as DISPATCH_REVIEWER_APP_ID,
+# which Dispatch reads while DISPATCH_VERDICT_APP_ID is empty, as the listener reads that name while
+# its own new name is empty: a compose/.env that sets only the former name gives both one App.
+# resolved_dispatch_variable NAME LINE is NAME in the dispatch service's environment with
+# compose/.env holding LINE, read from Compose's own resolution of the real compose file, with no
+# shell value to override compose/.env, and with the image tag up-dispatch.sh itself defaults.
+resolved_dispatch_variable() {
+  up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener${2:+$'\n'"$2"}" >/dev/null ||
+    fail "refused to start Dispatch with ${2:-no App id} in compose/.env"
+  (cd "$root/deploy" && env -u DISPATCH_VERDICT_APP_ID -u DISPATCH_REVIEWER_APP_ID -u ENVOY_REVIEWER_APP_ID ENVOY_IMAGE_TAG=local \
+    "$real_docker" compose -f compose/dispatch.compose.yml config --format json) |
+    NAME="$1" python3 -c 'import json, os, sys; print(json.load(sys.stdin)["services"]["dispatch"]["environment"].get(os.environ["NAME"], "<absent>"))'
 }
-verdict=$(resolved_verdict_app_id 5341240)
+verdict=$(resolved_dispatch_variable DISPATCH_VERDICT_APP_ID DISPATCH_VERDICT_APP_ID=5341240)
 [[ "$verdict" == 5341240 ]] || fail "Compose gives Dispatch DISPATCH_VERDICT_APP_ID=$verdict from compose/.env's 5341240"
-verdict=$(resolved_verdict_app_id "")
+verdict=$(resolved_dispatch_variable DISPATCH_VERDICT_APP_ID "")
 [[ -z "$verdict" ]] || fail "Compose gives Dispatch DISPATCH_VERDICT_APP_ID=$verdict with compose/.env setting none"
+former=$(resolved_dispatch_variable DISPATCH_REVIEWER_APP_ID ENVOY_REVIEWER_APP_ID=5341243)
+[[ "$former" == 5341243 ]] || fail "Compose gives Dispatch DISPATCH_REVIEWER_APP_ID=$former from compose/.env's ENVOY_REVIEWER_APP_ID=5341243"
+former=$(resolved_dispatch_variable DISPATCH_REVIEWER_APP_ID "")
+[[ -z "$former" ]] || fail "Compose gives Dispatch DISPATCH_REVIEWER_APP_ID=$former with compose/.env setting no ENVOY_REVIEWER_APP_ID"
 
-printf 'up-dispatch: refusal and start for each spelling, the shell override, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App id: PASS\n'
+printf 'up-dispatch: refusal and start for each spelling, the shell override, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App ids: PASS\n'

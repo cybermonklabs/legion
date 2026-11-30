@@ -50,9 +50,15 @@ services:
       DISPATCH_LISTEN_HOST: ${DISPATCH_LISTEN_HOST:-127.0.0.1}
       DISPATCH_PORT: ${DISPATCH_PORT:-8766}
       DISPATCH_APP_CLIENT_ID: ${DISPATCH_APP_CLIENT_ID:-}
-      # The App that writes legion-verdict: the CI reconcile pass leaves its check suites out of
-      # the CI record. Give it the listener's ENVOY_VERDICT_APP_ID, or a head is published twice.
+      # The App that writes legion-verdict: the CI reconcile pass records a verdict check run only
+      # from it, and leaves its check suites and legion-verdict runs out of the CI record, as the
+      # listener does. Give DISPATCH_VERDICT_APP_ID the listener's ENVOY_VERDICT_APP_ID, or a head
+      # is published twice. While it is empty Dispatch reads DISPATCH_REVIEWER_APP_ID, which is
+      # the listener's ENVOY_REVIEWER_APP_ID from this same compose/.env, as the listener reads that
+      # name while its ENVOY_VERDICT_APP_ID is empty, so a .env that sets only the former name gives
+      # both programs one App.
       DISPATCH_VERDICT_APP_ID: ${DISPATCH_VERDICT_APP_ID:-}
+      DISPATCH_REVIEWER_APP_ID: ${ENVOY_REVIEWER_APP_ID:-}
       DISPATCH_AGENT_TOKEN: ${DISPATCH_AGENT_TOKEN:?set DISPATCH_AGENT_TOKEN}
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}

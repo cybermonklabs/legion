@@ -10,7 +10,12 @@ body: |-
   `DISPATCH_REVIEWER_APP_ID`, while it is unset or blank; the new name wins when both are set. The
   listener needs one of the two with the GitHub route on. A value of `ENVOY_REVIEWER_APP_ID` that
   is no GitHub App id is logged at WARN and matches no App, as before; one of
-  `ENVOY_VERDICT_APP_ID` still refuses the start.
+  `ENVOY_VERDICT_APP_ID` still refuses the start. With this upgrade, give Dispatch the same
+  verdict App id as the listener: a listener that names its App only by `ENVOY_REVIEWER_APP_ID`
+  now leaves that App's suites out, and a Dispatch with no verdict App writes them back into a
+  settled record, which publishes the head twice. The Dispatch compose file passes
+  `ENVOY_REVIEWER_APP_ID` from `compose/.env` to Dispatch as `DISPATCH_REVIEWER_APP_ID` for that
+  reason; `envoy-infra:gcp:Dispatch` takes the id as `verdictAppId`.
 time: 2026-11-30T00:45:37Z
 custom:
     Issue: pr6365

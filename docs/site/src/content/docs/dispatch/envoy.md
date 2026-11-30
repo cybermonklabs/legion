@@ -58,7 +58,8 @@ notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions
 The `checks` settlement leaves out the check suites of the verdict App (`ENVOY_VERDICT_APP_ID`)
 and every `legion-verdict` run: the App's suite is the empty one GitHub makes on each push, and
 `legion-verdict` is the Legion daemon's own output, not a CI result. A `legion-verdict` run of
-another App is no verdict, so it is dropped too. A commit status is published nowhere.
+another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
+run: it stays in the settlement's `statuses` as an entry of its own.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
