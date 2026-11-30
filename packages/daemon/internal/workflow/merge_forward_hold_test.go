@@ -99,7 +99,7 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 		t.Errorf("the landing in testing queued %v, want no landing message or new review", toldWho(got))
 	}
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
+		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Errorf("the tester's pass at %s, the head the merge replaced, was answered %q, want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code)
@@ -201,7 +201,7 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 	}{
 		{name: "the move into reviewing after the tester's completion withdraws the ask", from: phase.Testing,
 			start: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-				Summary: "tested", Verdict: "pass", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1},
+				Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1},
 			to: phase.Reviewing, started: withdrawnIn(phase.Reviewing, why)},
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
@@ -214,6 +214,9 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
+			if _, completing := tc.start.(intake.HandoffComplete); completing {
+				testedAs(t, pool, readsAfter(2*time.Minute), "LEGION-208", conflictHead, true)
+			}
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), tc.start)
 			if got := issuePhase(t, pool); got != tc.to {
 				t.Fatalf("after the start the issue is in %s, want %s", got, tc.to)

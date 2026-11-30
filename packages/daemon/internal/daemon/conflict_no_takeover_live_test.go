@@ -74,8 +74,9 @@ import (
 )
 
 // conflictTestedHead is the head the proof drives: the issue's seeded head, which the tester tests
-// and the push onto the base leaves conflicting.
-const conflictTestedHead = "h1"
+// and the push onto the base leaves conflicting. It is a full commit id, beginning a1, since the
+// check state the tester's completion is decided by names its head as one.
+const conflictTestedHead = "a100000000000000000000000000000000000000"
 
 // conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
 // each role topic (conflictLive), the issue it drives, and the two roles the driver acts as over
@@ -269,8 +270,10 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 }
 
 // Step 4. The tester completes at the head it tested, in the turn its step 1 assignment began,
-// naming a handoff record of its own, while that head still conflicts with its base. The
-// completion is taken and moves the issue to reviewing, which starts the reviewer. That move asks
+// naming a handoff record of its own, while that head still conflicts with its base. The store
+// holds the check of that head as passing before the completion, as Dispatch's event of the
+// tester's result puts it there (testedAs), so the completion is taken and the move it decides
+// takes the issue to reviewing, which starts the reviewer. That move asks
 // for no merge forward either, since a merge the daemon asks for would stop the reviewer's round:
 // nothing is asked of the implementer, the reviewer is not held, and the architect takes no
 // checks-red notice. Nobody is told of the conflict again: the tester's notice was the one of its
@@ -282,6 +285,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
+	testedAs(t, r.st.Pool(), r.key, conflictTestedHead, true)
 	if status, failure := r.test.complete("tested it", conflictTestedHead, "pass", r.test.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %s %s, want 200: a conflict refuses no tester's verdict", conflictTestedHead, status, failure.Code, failure.Error)
 	}

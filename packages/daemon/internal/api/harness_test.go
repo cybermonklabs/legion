@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -196,6 +197,9 @@ type harness struct {
 	// handoffs is the Dispatch a completion route's harness reads handoff records from
 	// (newHandoffHarness), which writeHandoff fills; nil for a harness serving no completion.
 	handoffs *statusRecorder
+	// engine decides the workflow harness's facts, including the check state events tests apply.
+	// It is nil when the harness records facts without deciding them.
+	engine *workflow.Engine
 	// serverLog is every line the server's own logger wrote (Options.Log), as text.
 	serverLog *lockedLog
 }

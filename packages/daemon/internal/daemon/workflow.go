@@ -1445,6 +1445,11 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
+		// The testing move reads every check, those a CI job runs among them: with the setting on,
+		// a task whose steps after testing hold no review and no acceptance would end with no step
+		// reading the checks a CI job runs. TestTheDaemonWiresTheTestingMoveToReadEveryCheck holds
+		// it false.
+		TestingLeavesCI: false,
 	}
 }
 

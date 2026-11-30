@@ -418,11 +418,13 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		t.Errorf("after the branch moved back the merge-forward messages are %+v, want %+v", got, before)
 	}
 
+	// A testing step ends by its checks' states: the head's one check passes there (testedAs).
+	testedAs(t, pool, readsAfter(5*time.Minute), "LEGION-208", conflictHead, true)
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
+		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester's pass at %s the issue is in %s, want reviewing", conflictHead, got)
+		t.Fatalf("after the tester's completion at %s the issue is in %s, want reviewing", conflictHead, got)
 	}
 	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 1, conflictHead, firstConflictRead.Add(6*time.Minute))
 	if got := issuePhase(t, pool); got != phase.Accepting {

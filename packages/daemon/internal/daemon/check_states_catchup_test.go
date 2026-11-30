@@ -1,15 +1,11 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json passedAt builds each state event of the catch-up's tests from the check form Envoy's golden writes
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -24,12 +22,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The heads the state events of these tests name, each a full commit id, as a check.state_changed
-// event names its head; and the migrations whose ways back the rollback test runs, as the failures
-// of wayBackBlockOfTheHeader name them.
+// event names its head; the migrations whose ways back the rollback test runs as a block of their
+// header, as the failures of wayBackBlockOfTheHeader name them; and the migration whose header
+// ends with its way back (migrations.WayBack).
 const (
 	statesHeadOne   = "1111111111111111111111111111111111111111"
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
@@ -37,6 +37,7 @@ const (
 
 	checkStatesMigrationFile       = "internal/store/migrations/20261126110300_check_states.up.sql"
 	checkStatesCursorMigrationFile = "internal/store/migrations/20261130161825_check_states_seq.up.sql"
+	checkStateSerialsVersion       = 20261130205627
 )
 
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
@@ -81,42 +82,18 @@ func (d *stateLogs) readsOf(key string) []string {
 	return reads
 }
 
-// passedAt is the event of issue's Dispatch event log at seq that says check reads yes from the
-// tester at head of acme/widgets, the head's set of checks being checks: the check form of
-// packages/contracts/fixtures/dispatch-events/check-state-changed.json, which Envoy's golden writes
-// from the payload Dispatch publishes, with those fields written over it, wrapped as Dispatch's
-// event log serves an event, under the Dispatch event id 5000+seq.
-func passedAt(t *testing.T, issue string, seq int64, head, check string, checks ...string) json.RawMessage {
+// passedAt is the state event at seq of issue's check: yes from the tester at head, at serial, the
+// head's set of checks being checks (checkstatetest.Event).
+func passedAt(t *testing.T, issue string, seq, serial int64, head, check string, checks ...string) json.RawMessage {
 	t.Helper()
-	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json"))
-	if err != nil {
-		t.Fatalf("read the shared fixture of check.state_changed: %v", err)
-	}
-	var fixture struct {
-		Type      string          `json:"type"`
-		Actor     json.RawMessage `json:"actor"`
-		CheckForm map[string]any  `json:"check_form"`
-	}
-	if err := json.Unmarshal(encoded, &fixture); err != nil || fixture.Type == "" || fixture.CheckForm == nil {
-		t.Fatalf("the shared fixture of check.state_changed = %+v, %v; want its type and its check form", fixture, err)
-	}
-	payload := fixture.CheckForm
-	payload["issue"], payload["repo"], payload["head"], payload["checks"] = issue, "acme/widgets", head, checks
-	payload["check"], payload["state"], payload["reason"], payload["roles"], payload["ci_case"] = check, "yes", "", []string{"tester"}, ""
-	event, err := json.Marshal(map[string]any{
-		"id": 5000 + seq, "issue_key": issue, "seq": seq, "type": fixture.Type, "notify": false,
-		"created_at": "2026-11-21T06:00:00Z", "actor": fixture.Actor, "payload": payload,
-	})
-	if err != nil {
-		t.Fatalf("encode the state event of %s at %d: %v", issue, seq, err)
-	}
-	return event
+	return checkstatetest.Event(t, issue, "acme/widgets", head, seq,
+		intake.DispatchCheckState{Check: check, State: "yes", Roles: []string{"tester"}, Checks: checks, Serial: serial})
 }
 
 // checkStatesRig is the daemon's workflow runtime over a fresh store of project ACME, against
 // client, as the boot's catch-up of check states runs on it: the records scoped to the project
 // (projectRecords), as the boot reads them, and the workflow's engine as the handler that holds a
-// state.
+// state and moves a tested issue.
 func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflowRuntime) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -131,6 +108,21 @@ func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflo
 func acmeIssue(key string, at phase.Phase, status string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: "ACME", Title: key, Phase: at, Generation: 1, Status: status, Rank: "A",
 		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}
+}
+
+// openAt records key's pull request number, open at head, the head its checks settled on.
+func openAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, number int, head string) error {
+	return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: number,
+		Branch: "legion/" + key, HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: 1})
+}
+
+// testerCompletes applies the tester's completion of key's testing at head, its test record
+// naming serial, through the rig's handlers, as the API route applies it.
+func testerCompletes(t *testing.T, w *workflowRuntime, key, head string, serial int64) {
+	t.Helper()
+	applyFact(t, w.pool, "api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
+		Claim: "test-claim", Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: serial},
+		w.handlers...)
 }
 
 // textRows is every row query answers over pool, each as the text of its one column.
@@ -153,6 +145,12 @@ func heldStates(t *testing.T, pool *store.Pool, key, head string) []string {
 	return textRows(t, pool, `select check_id || '=' || state from check_states where issue = $1 and head = $2 order by check_id`, key, head)
 }
 
+// heldSerials is every serial of key's state events the store holds, ascending.
+func heldSerials(t *testing.T, pool *store.Pool, key string) []string {
+	t.Helper()
+	return textRows(t, pool, `select serial::text from check_state_serials where issue = $1 order by serial`, key)
+}
+
 // statesCursor is key's cursor of the boot's catch-up of check states, issues.check_states_seq.
 func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 	t.Helper()
@@ -163,17 +161,18 @@ func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 	return cursor
 }
 
-// The daemon is down while Dispatch appends state events to the logs of ACME-1, in testing, and
-// ACME-2, in planning, which no consumer delivers. The test boots the daemon against the Dispatch
-// stand-in that holds those logs (liveDispatch), as the daemon's other boot tests do, and does not
-// call the catch-up itself. At the boot, the daemon's catch-up of check states reads each log after
-// its cursor and applies its state events, so ACME-1 holds both states at its head, and its cursor
-// moves to the last sequence the read went through, past an event that is no state. ACME-2 holds
-// its states too, and stays in planning, as ACME-1 stays in testing: a state moves no issue. ACME-3,
-// done, is not read. Before this catch-up the boot read only the roots that wait on a person, so
-// neither issue held a state. Controls: with catchUpCheckStates passing over each issue in testing,
-// or with its step deleted from the boot (run), ACME-1's states stay missing, and the test fails at
-// its read of them.
+// ACME-1 is in testing, and its tester completed at its head while the daemon ran, its test record
+// naming serial 2. The daemon goes down, and Dispatch appends the state events of k1 and k2 at that
+// head, both yes from the tester, to ACME-1's event log, which no consumer delivers. The test boots
+// the daemon against the Dispatch stand-in that holds that log (liveDispatch), as the daemon's
+// other boot tests do, and does not call the catch-up itself. At the boot, the daemon's catch-up of
+// check states reads ACME-1's log after its cursor and applies both, so the move reaches its fence
+// and ACME-1 goes to reviewing, and the cursor moves to the last sequence the read went through,
+// past an event that is no state. ACME-2, in planning, gets its state events at the same boot, so
+// its later testing move reaches its fence at once. ACME-3, done, is not read. Before this catch-up
+// the boot read only the roots that wait on a person, so ACME-1 stayed in testing. Controls: with
+// catchUpCheckStates passing over each issue in testing, or with its step deleted from the boot
+// (run), ACME-1's states stay missing, and the test fails at its read of them, before the phase.
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	t.Parallel()
 	board := newLiveDispatch(t, "ACME")
@@ -182,7 +181,7 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	board.lists = true
 	cfg := workflowConfigOn(t, workflowNATS(t), func(*testing.T, string) string { return board.url })
 	cfg.Project, cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
-	pool, _ := checkStatesRig(t, nil)
+	pool, rig := checkStatesRig(t, nil)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	// Each issue stands in its phase with the status that phase shows, on the record and on the
 	// board alike, so the boot's listing moves none of them; each in work holds its admission slot
@@ -208,22 +207,26 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
 	})
-	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+	testerCompletes(t, rig, "ACME-1", statesHeadOne, 2)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
+		t.Fatalf("ACME-1 stands in %s after its tester's completion with no state held, want testing: the case's own premise", got)
+	}
+	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
 		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-1"}))
-	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, statesHeadTwo, "k2", "k1", "k2"))
-	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, statesHeadThree, "k1", "k1"))
+	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2"))
+	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, 1, statesHeadThree, "k1", "k1"))
 
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	startDaemon(t, cfg, o)
+	d := startDaemon(t, cfg, o)
 
 	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states ACME-1 holds at its head after the boot = %v, want %v", got, want)
 	}
-	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
-		t.Fatalf("ACME-1 stands in %s after the boot, want testing: a state moves no issue", got)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Reviewing {
+		t.Fatalf("ACME-1 stands in %s after the boot, want reviewing: both checks read yes at the tested head", got)
 	}
 	if got := statesCursor(t, pool, "ACME-1"); got != 12 {
 		t.Fatalf("ACME-1's cursor after the boot = %d, want 12, the last sequence the read went through", got)
@@ -231,8 +234,11 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got, want := heldStates(t, pool, "ACME-2", statesHeadTwo), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states ACME-2 holds after the boot = %v, want %v: an issue in planning takes its state events too", got, want)
 	}
+	if got, want := heldSerials(t, pool, "ACME-2"), []string{"1", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials ACME-2 holds after the boot = %v, want %v", got, want)
+	}
 	if got := readIssue(t, pool, "ACME-2").Phase; got != phase.Planning {
-		t.Fatalf("ACME-2 stands in %s after the boot, want planning: a state moves no issue", got)
+		t.Fatalf("ACME-2 stands in %s after the boot, want planning: a state moves no issue outside testing", got)
 	}
 	if got := statesCursor(t, pool, "ACME-2"); got != 21 {
 		t.Fatalf("ACME-2's cursor after the boot = %d, want 21", got)
@@ -246,13 +252,28 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got, want := board.allLogReads(), []string{"ACME-1>0", "ACME-2>0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the boot read the logs %v, want %v: each issue in work once, from its cursor", got, want)
 	}
+
+	// The daemon stops. ACME-2's planning and implementing rounds end, standing in for which the
+	// record moves it to testing at its pull request's head, and its tester completes there naming
+	// serial 2.
+	d.stop()
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-2", phase.Testing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-2", 71, statesHeadTwo)
+	})
+	testerCompletes(t, rig, "ACME-2", statesHeadTwo, 2)
+	if got := readIssue(t, pool, "ACME-2").Phase; got != phase.Reviewing {
+		t.Fatalf("ACME-2 stands in %s after its tester's completion naming serial 2, want reviewing: the boot held every serial through it", got)
+	}
 }
 
-// failingState fails the state event of check, as a handler that refuses one event would.
-type failingState struct{ check string }
+// failingState fails the state event of serial, as a handler that refuses one event would.
+type failingState struct{ serial int64 }
 
 func (f failingState) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if state, ok := fact.(intake.DispatchCheckState); ok && state.Check == f.check {
+	if state, ok := fact.(intake.DispatchCheckState); ok && state.Serial == f.serial {
 		return intake.Result{}, errors.New("this event fails to apply")
 	}
 	return intake.Result{}, nil
@@ -265,15 +286,15 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2", "k3"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2", "k3"),
-		passedAt(t, "ACME-1", 12, statesHeadOne, "k3", "k1", "k2", "k3"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2", "k3"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2", "k3"),
+		passedAt(t, "ACME-1", 12, 3, statesHeadOne, "k3", "k1", "k2", "k3"),
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
 	})
 	healthy := w.handlers
-	w.handlers = append([]intake.Handler{failingState{check: "k2"}}, healthy...)
+	w.handlers = append([]intake.Handler{failingState{serial: 2}}, healthy...)
 	if err := w.catchUpCheckStates(ctx); err != nil {
 		t.Fatalf("the first boot's catch-up: %v", err)
 	}
@@ -314,7 +335,7 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			client := &stateLogs{refused: map[string]int{"ACME-1": tc.status},
-				logs: map[string][]json.RawMessage{"ACME-2": {passedAt(t, "ACME-2", 20, statesHeadTwo, "k1", "k1")}}}
+				logs: map[string][]json.RawMessage{"ACME-2": {passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1")}}}
 			pool, w := checkStatesRig(t, client)
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 				if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
@@ -338,22 +359,25 @@ func TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing(t *testing.T) {
 	}
 }
 
-// The ways back of the check states' two migrations drop the two tables and the cursor column, and
-// the roll-forward creates them again empty, every cursor at 0. processed_events is not dropped: it
-// still holds the id of every state event the daemon applied before the ways back, both the id the
-// live consumer applied one under (dispatch-<event id>) and the id an earlier catch-up applied one
-// under. The roll-forward's first catch-up reads each log from the start and applies each state
-// event it reads whatever processed_events records of it, so every state is held again, as the
-// headers of the migrations say.
+// The ways back of the check states' three migrations drop the three tables and the cursor column,
+// and the roll-forward creates them again empty, every cursor at 0. processed_events is not
+// dropped: it still holds the id of every state event the daemon applied before the ways back, both
+// the id the live consumer applied one under (dispatch-<event id>) and the id an earlier catch-up
+// applied one under. The roll-forward's first catch-up reads each log from the start and applies
+// each state event it reads whatever processed_events records of it, so every state and every
+// serial is held again, as the headers of the migrations say.
 func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
-		passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
+		passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
 	}}}
 	pool, w := checkStatesRig(t, client)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-1", phase.Implementing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
 	})
 	// k1's event reached the daemon live, under the id the live consumer applies a Dispatch event
 	// under, and the first boot's catch-up took both.
@@ -370,8 +394,15 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	}
 	recorded := textRows(t, pool, `select source || ':' || event_id from processed_events order by 1`)
 
-	// The ways back, as an operator runs them with the daemon stopped, then the roll-forward's
-	// Migrate.
+	// The ways back, as an operator runs them with the daemon stopped, the newest first, then the
+	// roll-forward's Migrate.
+	serials, err := migrations.WayBack(checkStateSerialsVersion)
+	if err != nil {
+		t.Fatalf("read the way back of migration %d: %v", checkStateSerialsVersion, err)
+	}
+	if _, err := pool.Exec(ctx, serials, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", checkStateSerialsVersion, err)
+	}
 	for _, file := range []string{checkStatesCursorMigrationFile, checkStatesMigrationFile} {
 		block := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, file), "\n"), "\n")
 		if _, err := pool.Exec(ctx, strings.Join(block[1:len(block)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -383,11 +414,12 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' two migrations alone", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check states' three migrations alone", applied, err)
 	}
-	if got := heldStates(t, pool, "ACME-1", statesHeadOne); len(got) != 0 || statesCursor(t, pool, "ACME-1") != 0 {
-		t.Fatalf("after the roll-forward ACME-1 holds %v at cursor %d, want nothing at 0: the case's own premise", got, statesCursor(t, pool, "ACME-1"))
+	if got := heldStates(t, pool, "ACME-1", statesHeadOne); len(got) != 0 || len(heldSerials(t, pool, "ACME-1")) != 0 || statesCursor(t, pool, "ACME-1") != 0 {
+		t.Fatalf("after the roll-forward ACME-1 holds %v, serials %v, at cursor %d, want nothing at 0: the case's own premise",
+			got, heldSerials(t, pool, "ACME-1"), statesCursor(t, pool, "ACME-1"))
 	}
 	if got := textRows(t, pool, `select source || ':' || event_id from processed_events order by 1`); !slices.Equal(got, recorded) ||
 		!slices.Contains(got, "dispatch:dispatch-5010") {
@@ -400,6 +432,9 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	}
 	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states after the roll-forward's first boot = %v, want %v: each state event held again", got, want)
+	}
+	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "2"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials after the roll-forward's first boot = %v, want %v", got, want)
 	}
 	if got := statesCursor(t, pool, "ACME-1"); got != 11 {
 		t.Fatalf("the cursor after the roll-forward's first boot = %d, want 11", got)

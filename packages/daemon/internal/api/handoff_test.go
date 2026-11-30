@@ -192,6 +192,7 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 	h := newHarness(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.engine = engine
 	h.handoffs = &statusRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -828,6 +829,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 		{
 			name: "its completion of testing taken, the issue in reviewing",
 			stand: func(t *testing.T, h *harness, tester liveClaim) phase.Phase {
+				testedAs(t, h, "LEGION-208", headSHA, true)
 				completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 					Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 				return phase.Reviewing
@@ -946,7 +948,7 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 		t.Fatalf("handoff facts = %#v, want one deduplicated fact", got)
 	}
 	fact, ok := got[0].(intake.HandoffComplete)
-	if !ok || fact.Role != claim.RoleTester || fact.Verdict != "pass" || fact.HandoffRecord != written || fact.Commit != "" {
+	if !ok || fact.Role != claim.RoleTester || fact.HandoffRecord != written || fact.Commit != "" {
 		t.Fatalf("handoff fact = %#v", got[0])
 	}
 }

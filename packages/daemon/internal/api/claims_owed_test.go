@@ -92,7 +92,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -109,7 +109,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
 	tester.owes(t, "the testing phase of LEGION-208")
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+	testedAs(t, h, "LEGION-208", headSHA, true)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	tester.owesNothing(t)
@@ -222,6 +223,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		tester.owes(t, "the testing phase of LEGION-208")
 		legacyMergeForwardAsked(t, h, phase.Testing)
 		tester.owesNothing(t)
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
@@ -259,6 +261,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Why: record.ConflictRulesUnread, AskedAt: time.Now()})
 		tester.owes(t, "the testing phase of LEGION-208")
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
@@ -273,8 +276,10 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		legacyMergeForwardAsked(t, h, phase.Testing)
 		mergeForwardLands(t, h, engine)
 		tester.owes(t, "the testing phase of LEGION-208")
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_HEAD_MERGED_FORWARD")
 		assertIssuePhase(t, h, phase.Testing)
+		testedAs(t, h, "LEGION-208", forwardSHA, true)
 		completion(t, h.complete(completionOf(t, tester, "test", forwardSHA, 2)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
@@ -384,6 +389,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		recordMergeForward(t, h, record.MergeForward{Head: headSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 			Why: record.ConflictRulesUnread, AskedAt: time.Now(), Withdrawn: true})
 		tester.owes(t, "the testing phase of LEGION-208")
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
@@ -439,6 +445,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		holdingTask(t, h, tester, supervise.RequestDeliver{Task: workflow.WakeTask(pods.WakeRoleMessage, "notifications.role.legion-legion-legion-208-tester", workflow.StoppedByRelease),
 			ID: "outbox:wake", Generation: 1})
 		tester.owesNothing(t)
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NO_RUN")
 	})
 
@@ -479,6 +486,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		applyEntryFact(t, h, engine, "tester-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester, Reason: "the process died"})
 		assertIssuePhase(t, h, phase.Held)
 		tester.owesNothing(t)
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
 
@@ -500,6 +508,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, staleEntryCode)
 	})
 
@@ -508,6 +517,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		owedIssue(t, h)
 		_, tester := implemented(t, h)
 		tester.owes(t, "the testing phase of LEGION-208")
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
 	})
@@ -535,6 +545,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 				t.Fatalf("the child moved out of the workflow to %s = %+v, want it in done: the case's own premise", status, child)
 			}
 			tester.owesNothing(t)
+			testedAs(t, h, "LEGION-209", headSHA, true)
 			refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 		})
 	}
@@ -550,6 +561,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the closed root = %+v, want its tree lingering: the case's own premise", root)
 		}
 		tester.owesNothing(t)
+		testedAs(t, h, "LEGION-208", headSHA, true)
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	})
 }
@@ -668,10 +680,11 @@ func implemented(t *testing.T, h *harness) (implementer, tester liveClaim) {
 	return implementer, tester
 }
 
-// tested has tester's pass at headSHA taken, which moves LEGION-208 to reviewing, and has the
-// reviewer take the start that move queued. It answers the reviewer.
+// tested completes tester's handoff at headSHA with that head's check passing, which moves
+// LEGION-208 to reviewing, and has the reviewer take the start that move queued.
 func tested(t *testing.T, h *harness, tester liveClaim) liveClaim {
 	t.Helper()
+	testedAs(t, h, "LEGION-208", headSHA, true)
 	completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 	assertIssuePhase(t, h, phase.Reviewing)
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)

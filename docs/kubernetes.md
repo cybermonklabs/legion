@@ -3730,6 +3730,65 @@ Several projects' daemons can share one database ([Daemon-launched controller](#
 A daemon of the earlier release writes rows whose sequences fall behind their values, in its own project and in the rows of other projects that its controller tick reads for blockers.
 Upgrade, and roll back, every daemon of one database in the same change.
 
+#### Rolling back the release whose testing move follows Dispatch's check states
+
+This release moves an issue out of `testing` by the states Dispatch publishes of the issue's `before_merge` checks, the `check.state_changed` events, and reads no verdict of the tester's: the route still holds a tester's completion to `pass` or `fail`, and the workflow never reads it.
+The daemon keeps the `check_states_serial` of the `test` record a tester's completion names, and the move waits until it holds every state event of the issue through that serial.
+At the head that record names, a check with no state, or with no result while its CI job still runs, holds the move whatever the other checks read; then every check passing moves the issue to the task's next step, `reviewing` in the default steps, and otherwise it goes back with a task naming each check that does not pass, a state Dispatch could not read (`read_failed`) among them.
+
+**Deploy a Dispatch that publishes check states first, then the daemon.**
+A daemon of this release that no `check.state_changed` event reaches holds no state of any check, so each tester's completion waits in `testing`, telling the architect once that the move waits for Dispatch's states at the tested head; the setting `TestingLeavesCI` changes nothing in that.
+A `test` record that carries no `check_states_serial` passes the serial's wait at once.
+
+**The way back is three transactions, run with this release's daemon stopped, before the earlier image is pinned.**
+Run them newest first.
+`20261130205629_phase_return_to` adds `phases.return_to`: on the tester's row, the step its completion names for the task to return to when the states fail the testing step, kept until the states decide.
+The earlier release names the column in no statement, and each row it inserts takes the default, 0.
+Its header's way back is owed to the roll-forward alone: it drops the column and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the column back at 0 on every row:
+
+```sh
+psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+begin;
+alter table phases drop column if exists return_to;
+delete from schema_version where version = 20261130205629;
+commit;
+SQL
+```
+
+What the drop costs is the step a tester's completion named while it still waits for its states: after the roll-forward, a fail of those states returns the task to the first implementation step before the tester.
+Then run the way back of `20261130205628_phase_verdict_gone`.
+That migration keeps `phases.verdict`, which every earlier release reads and writes by name, and gives it the default `''`.
+This release writes nothing to the column, so a daemon of the earlier release, during the roll or after a rollback, reads each phase row this release wrote as one with no verdict and writes its own; a later release drops the column, once no running build reads it.
+Its header's way back is owed to the roll-forward and to that earlier daemon's reads: it empties `phases.verdict`, drops `phases.states_serial`, deletes the keys `head`, `waits_for`, `waiting` and `failing` from each queued notice, and deletes the migration's own row, so the roll-forward's `Migrate` runs the file again and adds the serial back at 0 on every row:
+
+```sh
+psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+begin;
+update phases set verdict = '' where verdict <> '';
+alter table phases drop column if exists states_serial;
+update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
+delete from schema_version where version = 20261130205628;
+commit;
+SQL
+```
+
+Each tester's row then reads as a completion with no verdict, which moves no issue in the earlier release, and none carries the verdict of an earlier completion that release took: a tester whose issue is still in `testing` completes again under that release.
+The tester's `phase-finished` notice of the testing move in this release carries what its `reason` names as fields: `head`, the tested head; `waits_for` and `waiting` for a wait; `failing` for a move back.
+The earlier release decodes a notice strictly and has none of these fields, so a queued notice that kept one would retry for ever there; no notice of the earlier release carries any of them, and the notice keeps its `reason`, which names the same head and checks.
+The `verdict` key needs nothing: the earlier release decodes a notice with no `verdict`, since its field is omitted when empty.
+Then run the way back of `20261130205627_check_state_serials`, which drops the table `check_state_serials` and deletes that migration's row:
+
+```sh
+psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
+begin;
+drop table if exists check_state_serials;
+delete from schema_version where version = 20261130205627;
+commit;
+SQL
+```
+
+The earlier release names no such table, so this third transaction is owed to the roll-forward alone: the serials the roll-forward holds again make a new lowest, and a `test` record whose serial is below it passes the serial's wait.
+
 #### Rolling back the release that runs a closed issue's retro after its close
 
 The release that runs a closed issue's retro after its close is the one whose `packages/daemon/internal/api` carries the contract entry `20261126014218` (`retro-after-close`).
@@ -4594,6 +4653,7 @@ A rollback of a store that the release that backs a production check off a check
 A rollback of a store that the release that lets a message wake go ahead of the other paced wakes migrated runs the way back in the header of `20261125163328_message_wake_pacing.up.sql` first, with every daemon of the database stopped, which makes every catch-up that the wake pacing still holds due at once, takes `paced_turns` off every queued catch-up and clears every claim's message mark; it drops no column and deletes no version row, so that store then reports 20261125163328, whose two columns an earlier release names in no statement.
 A rollback of a store that #5285's release migrated runs the way back of the line above first, since #5285's release carries the release that lets a message wake go ahead and `20261125163328_message_wake_pacing` is the newest of the three migrations, then the ways back in the headers of `20261125023100_pod_replacements.up.sql` and `20261125023041_idle_release_declines_told_pod.up.sql`, newest first ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)), which delete those two versions' rows, and then the steps of the line for the release that backs a production check off, since #5285's release carries that release too.
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
+A rollback of a store that the release with `20261130205629_phase_return_to` migrated runs the ways back in the headers of that migration, `20261130205628_phase_verdict_gone` and `20261130205627_check_state_serials`, the newest first, as [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states) gives them, each of which deletes its version row too.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
@@ -4742,6 +4802,9 @@ It removes the queued notices the earlier daemon cannot decode, drops the column
 20261130161825_check_states_seq adds `issues.check_states_seq`, the cursor of the boot's catch-up of check states, 0 on every row it finds, and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; a rollback to a release before it needs no step for it.
 The way back in the migration's own header, run with this release's daemon stopped before the earlier release starts, drops the column and deletes its version row, so the roll-forward adds it again at 0 and its first catch-up reads each issue's event log from the start.
 That way back runs with the way back of 20261126110300_check_states whenever that one runs: with the cursor kept, the roll-forward's catch-up would read each log only after it.
+20261130205627_check_state_serials adds the table `check_state_serials`, the serials of the `check.state_changed` events the daemon applied, and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), which drops the table and deletes its version row for the roll-forward.
+20261130205628_phase_verdict_gone gives `phases.verdict`, which it keeps for every earlier release, the default `''`, adds `phases.states_serial` and takes the key `verdict` out of each queued notice, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), first, which empties `phases.verdict` and drops `phases.states_serial` for the roll-forward.
+20261130205629_phase_return_to adds `phases.return_to` at its default, 0, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back of its own section, [Rolling back the release whose testing move follows Dispatch's check states](#rolling-back-the-release-whose-testing-move-follows-dispatchs-check-states), first, which drops the column and deletes its version row for the roll-forward.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

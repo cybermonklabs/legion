@@ -117,7 +117,7 @@ func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger 
 		}
 		// A move no completion records (a backward move) says why, as the engine
 		// requires of its notice; the other moves carry the reason unread.
-		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, "the step test's move")
+		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, moveWhy{Reason: "the step test's move"})
 	})
 }
 
@@ -172,11 +172,18 @@ func resultOf(w record.StepRecord) string {
 }
 
 // assertEnd fails unless w is the end of kind/step of issue's generation with result, returning
-// to returned (nil: returning nowhere).
+// to returned (nil: returning nowhere), in the task default (assertEndOf).
 func assertEnd(t *testing.T, w record.StepRecord, kind string, step int, generation uint64, result string, returned *int) {
 	t.Helper()
-	if !isEnd(w) || w.Kind != kind || w.Step != step || w.Generation != generation || resultOf(w) != result || w.Task != "default" {
-		t.Fatalf("write = %+v (result %q), want the end of %s %d of generation %d, %s", w, resultOf(w), kind, step, generation, result)
+	assertEndOf(t, w, "default", kind, step, generation, result, returned)
+}
+
+// assertEndOf is assertEnd in task: the task default of a run with no plan rows, or the task of a
+// run's plan rows.
+func assertEndOf(t *testing.T, w record.StepRecord, task, kind string, step int, generation uint64, result string, returned *int) {
+	t.Helper()
+	if !isEnd(w) || w.Kind != kind || w.Step != step || w.Generation != generation || resultOf(w) != result || w.Task != task {
+		t.Fatalf("write = %+v (result %q), want the end of %s %d of task %s of generation %d, %s", w, resultOf(w), kind, step, task, generation, result)
 	}
 	if (returned == nil) != (w.ReturnedTo == nil) || returned != nil && *returned != *w.ReturnedTo {
 		t.Fatalf("the end of %s %d returns to %v, want %v", kind, step, w.ReturnedTo, returned)

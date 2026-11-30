@@ -661,12 +661,12 @@ var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact the workflow keeps as the newest state of a
-// check at a head, and moves nothing by. A payload of another issue, with no repository, a head
-// that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
-// closed list (cicase.Known), a check with no state or a state of no check cannot be kept as a
-// state, so each is an error and the consumer terminates the event as poison: a fact the workflow
-// cannot read must not pass in silence, as a nil fact would. The payload's pull requests, check
-// version and serial are not read.
+// check at a head and moves a tested issue by. A payload of another issue, with no repository, a
+// head that is no full commit id, a state outside `yes`, `no` and `unknown`, a CI case outside the
+// closed list (cicase.Known), a check with no state, a state of no check, or no serial from 1 up
+// cannot be kept as a state or counted toward a tester's fence, so each is an error and the
+// consumer terminates the event as poison: a fact the workflow cannot read must not pass in
+// silence, as a nil fact would. The payload's pull requests and check version are not read.
 func decodeCheckState(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		Issue  string   `json:"issue"`
@@ -678,6 +678,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Reason string   `json:"reason"`
 		Roles  []string `json:"roles"`
 		CICase string   `json:"ci_case"`
+		Serial int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
@@ -689,11 +690,13 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
 	case !commitHead.MatchString(payload.Head):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case payload.Serial < 1:
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no serial from 1 up (serial %d)", payload.Serial)
 	case !cicase.Known(payload.CICase):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
-		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase}
+		Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles, CICase: payload.CICase, Serial: payload.Serial}
 	if payload.Check == nil {
 		if payload.State != nil {
 			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)

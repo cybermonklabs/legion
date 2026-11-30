@@ -38,7 +38,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -138,7 +138,8 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	if second != secondStart.Entry {
 		t.Fatalf("the tester took entry %d, want the start's %d", second, secondStart.Entry)
 	}
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the fix", Verdict: "pass",
+	testedAs(t, h, "LEGION-208", headSHA, true)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the fix", Verdict: "pass", Commit: headSHA,
 		HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	testers := 0
@@ -305,7 +306,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -339,7 +340,8 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 
 	// The relaunched worker finishes the task it held, and its completion is applied: the issue
 	// moves on to reviewing, and the workflow saw exactly that one tester completion.
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+	testedAs(t, h, "LEGION-208", headSHA, true)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Reviewing)
 	testers := 0
@@ -375,6 +377,7 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 		t.Fatalf("the tester serves entry %d, want the 1 its task carried while the row is on 2", got)
 	}
 
+	testedAs(t, h, "LEGION-208", headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 
@@ -386,8 +389,8 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 			continue
 		}
 		testers++
-		if completed.Commit != headSHA || completed.Verdict != "pass" {
-			t.Fatalf("the completion the workflow saw = %#v, want the pass at %s this turn reported", completed, headSHA)
+		if completed.Commit != headSHA {
+			t.Fatalf("the completion the workflow saw = %#v, want the one at %s this turn reported", completed, headSHA)
 		}
 	}
 	if testers != 1 {
@@ -543,6 +546,7 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
+	testedAs(t, h, "LEGION-208", headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Reviewing)
@@ -586,6 +590,7 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
+	testedAs(t, h, "LEGION-208", headSHA, true)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}
 	completion(t, h.complete(request))
@@ -622,6 +627,7 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
+	testedAs(t, h, "LEGION-208", headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Reviewing)

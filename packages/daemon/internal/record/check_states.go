@@ -87,3 +87,38 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	}
 	return held, nil
 }
+
+// PutCheckStateSerial records that the daemon applied the issue's state event of serial.
+func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error {
+	if serial < 1 {
+		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
+	}
+	if _, err := tx.Exec(ctx, `insert into check_state_serials (issue, serial) values ($1, $2) on conflict do nothing`,
+		issue, serial); err != nil {
+		return fmt.Errorf("put the check states serial %d of %s: %w", serial, issue, err)
+	}
+	return nil
+}
+
+// StatesFenceReached: true where serial is 0, or where the daemon holds serial and every serial
+// from the lowest it holds of the issue through serial. A serial below the lowest it holds is
+// reached too: its event came before the first the daemon applied.
+func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
+	if serial <= 0 {
+		return true, nil
+	}
+	var lowest *int64
+	var through int64
+	if err := tx.QueryRow(ctx, `select min(serial), count(*) filter (where serial <= $2) from check_state_serials where issue = $1`,
+		issue, serial).Scan(&lowest, &through); err != nil {
+		return false, fmt.Errorf("read the check states serials of %s through %d: %w", issue, serial, err)
+	}
+	switch {
+	case lowest == nil:
+		return false, nil
+	case serial < *lowest:
+		return true, nil
+	default:
+		return through == serial-*lowest+1, nil
+	}
+}

@@ -36,6 +36,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	github := newHandoffGitHub(t)
 	facts := &factRecorder{}
 	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.engine = engine
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,

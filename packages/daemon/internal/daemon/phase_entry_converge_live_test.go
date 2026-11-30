@@ -95,10 +95,12 @@ const convergeBase = "main"
 
 // The two heads the proof drives: the implementer's seeded head, which the tester's first entry
 // is for, and the head the implementer pushes once the tester has asked for the work back, which
-// the second testing entry is for and the record holds from then on.
+// the second testing entry is for and the record holds from then on. Each is a full commit id,
+// beginning ce1 and ce2, since the check state the tester's completion is decided by names its
+// head as one.
 const (
-	convergeFirstHead  = "pe1"
-	convergeSecondHead = "pe2"
+	convergeFirstHead  = "ce10000000000000000000000000000000000000"
+	convergeSecondHead = "ce20000000000000000000000000000000000000"
 )
 
 // The reasons the two backward moves of the proof give, each of which the move posts on the issue
@@ -578,6 +580,7 @@ func (r *phaseEntryConvergeLive) theHeldTaskIsRefusedAndTheEntryIsWorked() {
 	r.note("read back: the tester was sent %s (%s), and the state reads phaseEntry %d, givenEntry %d",
 		second.DeliveryID, firstLine(second.Message), phaseEntry, givenEntry)
 
+	testedAs(t, r.st.Pool(), r.key, convergeSecondHead, true)
 	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's work = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}

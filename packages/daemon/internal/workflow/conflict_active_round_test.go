@@ -53,8 +53,9 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 	t.Parallel()
 	pr := record.PullRequest{ConflictingHead: conflictHead, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty}
 	pool := plannedConflictIssue(t, phase.Testing, pr, "implementer", "tester", "reviewer")
+	testedAs(t, pool, readsAfter(time.Minute), "LEGION-208", conflictHead, true)
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: conflictHead,
+		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("phase after the tester passes = %s, want reviewing", got)

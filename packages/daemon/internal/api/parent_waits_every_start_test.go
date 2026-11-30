@@ -125,10 +125,11 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		t.Fatalf("the tester's row is on entry %d, want the return's %d above the stopped %d", entry, stopped+1, stopped)
 	}
 
-	// The return's task reaches the tester, and the completion of its own round is taken.
+	// The return's task reaches the tester, and its completion moves by the head's passing check.
 	if returned := takeStart(t, h, tester.token, parent, claim.RoleTester); returned != stopped+1 {
 		t.Fatalf("the tester took entry %d, want the return's %d", returned, stopped+1)
 	}
+	testedAs(t, h, parent, headSHA, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the head merged with its base",
 		Verdict: "pass", Commit: headSHA, HandoffID: tester.writeHandoff("test", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Reviewing)

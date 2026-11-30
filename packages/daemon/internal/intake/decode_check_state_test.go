@@ -81,8 +81,8 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 // place in the issue's event log. Both forms of the shared fixture decode, the set form with no
 // check and no state. An event of another project's issue is no fact. A payload the workflow
 // cannot read is an error, so the consumer terminates it as poison rather than passing it over in
-// silence. The payload's pull requests, check version and serial are not read, so a payload with
-// no serial decodes.
+// silence: a payload with no serial, or a serial below 1, is one, since the tester's move counts
+// each serial toward its fence. The payload's pull requests and check version are not read.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -96,23 +96,19 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"the check form", "ACME-1", 41, fixture.CheckForm, DispatchCheckState{
 			Key: "ACME-1", Mark: record.EventMark{Seq: 41, At: checkStateEventAt}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
+			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: "", Serial: 1}},
 		{"the set form", "ACME-2", 42, fixture.SetForm, DispatchCheckState{
 			Key: "ACME-2", Mark: record.EventMark{Seq: 42, At: checkStateEventAt}, Repo: "acme/widgets",
 			Head: "2222222222222222222222222222222222222222", Checks: []string{},
-			Check: "", State: "", Reason: "", Roles: []string{}, CICase: ""}},
-		// The fixture's forms carry no role and no CI case, so a decoder that dropped either would
-		// pass both; this form names each.
-		{"the check form with roles and a CI run going on", "ACME-1", 44,
-			withPayloadField(t, withPayloadField(t, fixture.CheckForm, "roles", []string{"implementer", "tester"}), "ci_case", "not_completed"),
+			Check: "", State: "", Reason: "", Roles: []string{}, CICase: "", Serial: 1}},
+		// The fixture's forms carry no role, no CI case and serial 1, so a decoder that dropped the
+		// roles or the case, or took every serial as 1, would pass both; this form names each.
+		{"the check form with roles, a CI run going on and serial 7", "ACME-1", 44,
+			withPayloadField(t, withPayloadField(t, withPayloadField(t, fixture.CheckForm, "roles", []string{"implementer", "tester"}), "ci_case", "not_completed"), "serial", 7),
 			DispatchCheckState{
 				Key: "ACME-1", Mark: record.EventMark{Seq: 44, At: checkStateEventAt}, Repo: "acme/widgets",
 				Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-				Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, CICase: "not_completed"}},
-		{"the check form with no serial", "ACME-1", 45, withPayloadField(t, fixture.CheckForm, "serial", nil), DispatchCheckState{
-			Key: "ACME-1", Mark: record.EventMark{Seq: 45, At: checkStateEventAt}, Repo: "acme/widgets",
-			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1", "k2"},
-			Check: "k1", State: "no", Reason: "fail", Roles: []string{}, CICase: ""}},
+				Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer", "tester"}, CICase: "not_completed", Serial: 7}},
 	} {
 		t.Run(tc.form, func(t *testing.T) {
 			event := checkStateEvent(t, fixture, tc.key, tc.seq, tc.payload)
@@ -148,6 +144,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
 		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9"},
+		{"no serial", withPayloadField(t, fixture.CheckForm, "serial", nil), "serial"},
+		{"serial 0", withPayloadField(t, fixture.CheckForm, "serial", 0), "serial 0"},
+		{"a negative serial", withPayloadField(t, fixture.CheckForm, "serial", -3), "serial -3"},
 		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), the list the
 		// event's schema accepts; a case outside it says nothing the workflow can keep.
 		{"a CI case outside the list", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},

@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261130212544` testing-moves-by-check-states: Dispatch's check
+    states at the tested head decide the testing phase, and the tester's verdict
+    moves nothing. A tester still completes with `pass` or `fail`, which the daemon API holds to that
+    shape and no longer passes to the workflow; the completion names its `test` record, whose
+    `check_states_serial` the daemon keeps on the tester's row. The workflow holds each
+    `check.state_changed` event of an issue it records (the head's set of checks, the check's state
+    and the event's serial, which the decoder now requires from 1 up) in the event's own transaction.
+    The move waits until the daemon holds every state event of the issue through the record's serial;
+    at the head the record names, it then waits while a check of the head's set has no state, or no
+    result while its CI job runs, whatever the other checks read. Once every check holds a state it
+    ends at, the issue goes on to the task's next step, `reviewing` in the default steps, when every
+    check reads yes there, and otherwise back to the step the completion's `returnTo` named, or the
+    first implementation step before the tester, with a task naming each check that does not pass
+    with its state and reason. A wait at the completion tells the architect once, in a
+    `phase-finished` notice whose `reason` names what the move waits for and whose fields `head`,
+    `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
+    state events, every tested issue stays in `testing`. The setting `TestingLeavesCI` (wired off)
+    would leave out the checks a CI job runs. The reviewer's task no longer names `Tester's
+    verdict:`, and a `phase-finished` notice no longer carries `verdict`. A restart of the tester
+    clears its earlier completion. Migrations `20261130205627_check_state_serials`,
+    `20261130205628_phase_verdict_gone` (keeps `phases.verdict` with the default `''`, adds the
+    nullable `phases.states_serial` at 0, strips `verdict` from each queued notice) and
+    `20261130205629_phase_return_to` (the nullable `phases.return_to` at 0); each header holds its
+    way back. Deploy a Dispatch that publishes check states before this daemon.
+time: 2026-11-30T21:23:17Z
+custom:
+    Issue: check-states-move

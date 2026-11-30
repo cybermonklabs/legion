@@ -949,7 +949,26 @@ type PhaseRow struct {
 	// A new generation clears it (Store.ClearGeneration), so a tree sent back to the start
 	// tells again from its own first crossing.
 	CapTold int
-	Verdict string
+	// StatesSerial is, on the tester's row, the check states serial of the record its completion
+	// of testing named (intake.HandoffComplete.StatesSerial): the testing move decides once the
+	// daemon holds every state event of the issue through it (Store.StatesFenceReached), and 0, a
+	// record that carries none, passes that fence at once. Every other row holds 0. The next phase's
+	// start clears it with the rest of the handoff (workflow's clearHandoff).
+	//
+	// The tester's verdict it replaces has no field: phases.verdict stays in the table for the
+	// release before, which reads and writes it in each of its statements over a phase row while
+	// it runs beside this one during a roll or after a rollback, and no statement of this release
+	// names it, so each row this release inserts takes its default, '', which that release reads
+	// as no verdict (migration 20261130205628_phase_verdict_gone). A later release drops it.
+	StatesSerial int64
+	// ReturnTo is, on the tester's row, the step of the issue's running task its completion of
+	// testing named for the task to return to (intake.HandoffComplete.ReturnTo), by its place in
+	// the task, 1 for its first, and 0 where it named none. The testing move reads no verdict and
+	// the check states can arrive after the completion, so the step is kept here with it: the
+	// testing move reads it when the states fail the step (workflow's decideTesting), and a pass
+	// does not use it. Every other row holds 0. The next phase's start clears it with the rest of
+	// the handoff (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	ReturnTo int
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
@@ -2833,6 +2852,15 @@ type Store interface {
 	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
 	// where none is held, and the newest state of each check it holds a state of.
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
+	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
+	// refusing a serial below 1.
+	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
+	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
+	// store holds: true where serial is 0, a handoff that carries none, or where the daemon holds
+	// every serial of the issue from the lowest it holds through serial. A serial below the lowest
+	// held is reached, since its event came before the first the daemon applied; with none held,
+	// no serial above 0 is.
+	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// PullRequest, PullRequestByBranch and PullRequestByNumber read one pull request whole, what it
 	// remembers of its settled heads with it, for a fact's handling that may write the record back
 	// or weighs a settlement against that memory.
@@ -3110,11 +3138,11 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), and each role's handoff, review rounds, verdict and summary. Each role keeps
-	// its claim and the handoff it last named, so a commit an earlier generation reported is never
-	// new again. It answers each issue whose gate rows it deleted, once, in key order, and queues
-	// nothing: the set Dispatch holds for such an issue is the one those rows recorded, so the
-	// caller queues the empty set's publication for each, in tx, through its own store, which is
+	// (DesignTold), and each role's handoff, review rounds, check states serial and summary. Each
+	// role keeps its claim and the handoff it last named, so a commit an earlier generation reported
+	// is never new again. It answers each issue whose gate rows it deleted, once, in key order, and
+	// queues nothing: the set Dispatch holds for such an issue is the one those rows recorded, so
+	// the caller queues the empty set's publication for each, in tx, through its own store, which is
 	// the one that wakes the issue's board lane on commit (workflow.Engine.ClearGeneration, the
 	// daemon's projectRecords). issue is the record as tx holds it.
 	//
