@@ -4125,6 +4125,15 @@ func (i Issue) Standing() pods.Standing {
 // other issue's.
 func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
 
+// HoldsStart says whether the outbox's start row start is the work of the place the issue stands
+// at now: the issue stands in the phase the start names. The outbox asks it before it runs a start
+// (daemon's supervise), after the fence that holds the row to the issue's run, and the supervisor
+// judges the same start again under the machine's lock (supervise.StartWork) by PhaseHolds, on its
+// phase and its run.
+func (i Issue) HoldsStart(start SuperviseRequest) bool {
+	return i.Phase == start.Phase
+}
+
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work
 // of issue, the record of the issue its claim works: the issue is in that phase and, for a task
 // of a run (generation above 0), on that run. An issue the record does not hold (nil) holds every
