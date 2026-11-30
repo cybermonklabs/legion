@@ -47,7 +47,8 @@ function firstPlace(block: HTMLElement): Point {
  *  pressed between its neighbours, it goes as far into the nearest place that is, if one is. A
  *  count past the end of the block's text - a press on words the row draws outside the block,
  *  as a decision's row draws the section under its heading - searches for no word, and lands at
- *  the block's last editable place, the place in it nearest the press. A
+ *  the block's end, the place in it nearest the press: its last editable place, and past the
+ *  atoms that end the block (`afterAtoms`), so a letter typed there goes after them. A
  *  count of 0 for a press with no `after` lands at the start of the block's first paragraph where
  *  atoms open it, before them, as a press inside the first of them counts: the count holds no
  *  atom, so the first thing it counts - a text, a hard break - stands after them, and a paragraph
@@ -103,7 +104,7 @@ function placeAt(block: HTMLElement, at: CaretAt): Point {
     }
     remaining -= size;
   }
-  place ??= lastPlace(block);
+  place ??= afterAtoms(block, lastPlace(block));
   return at.after === "atoms" ? afterAtoms(block, place) : place;
 }
 

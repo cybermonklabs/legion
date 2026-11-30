@@ -78,6 +78,17 @@ function isAtom(element: Element): boolean {
   return element.getAttribute(ROW_WRITTEN) === "";
 }
 
+/** The blocks of a row's words whose end ends the line a press stands on (`pressInWords`): a
+ *  paragraph and a heading, which hold text and atoms alone. */
+const TEXTBLOCK = "p, h1, h2, h3, h4, h5, h6";
+
+/** What a row's words draw that its editor holds no text of: the chips that trail the words, and
+ *  what a drawn diagram adds beside its source, the summary of the disclosure that holds it and
+ *  the line that says why a diagram failed (`refs/mermaid-diagrams.ts`'s `drawBlock`). The editor
+ *  draws its own summary and status line `contenteditable="false"`, which `placeAt` passes. */
+const DRAWN_BESIDE =
+  '[data-node-trail], .dispatch-mermaid-source > summary, .dispatch-mermaid > [role="status"]';
+
 /**
  * Reads the press before the editor replaces the words, as the count of the editor's characters
  * before it: its text, and each hard break and the start of each paragraph after the first as one
@@ -100,8 +111,9 @@ function isAtom(element: Element): boolean {
  * with no `after: "text"`, and the editor puts the caret there, before the break or at the end of
  * the paragraph before. A place inside a hard break stands at the break, and a place at a
  * paragraph's first place stands in that paragraph, after its start. The end of the place's
- * paragraph ends its line whatever block follows it, a code block or a heading too: a press there
- * goes into no text after it, and past at most the atoms the paragraph ends with.
+ * textblock - a paragraph or a heading (`TEXTBLOCK`) - ends its line whatever block follows it, a
+ * code block, a heading or a paragraph: a press there goes into no text after it, and past at most
+ * the atoms that textblock ends with.
  * Where an atom is the last thing counted before a press there, or before a press past everything
  * counted, the press says it fell past that atom (`after: "atoms"`), and the editor puts the
  * caret after the atom, on its line, rather than before it; a press inside the atom still counts
@@ -127,7 +139,9 @@ function isAtom(element: Element): boolean {
  * other press lays the words out. A text with no characters - the link pass leaves one where a
  * reference starts or ends a text (`row-references.ts`'s `linkRowReferences`) - holds nothing to
  * press or count, so the walk passes it: no drawn text begins there, and an atom before it is
- * still the last thing counted.
+ * still the last thing counted. The walk passes too what the row draws that the editor holds no
+ * text of (`DRAWN_BESIDE`): the chips that trail the words, and what a drawn diagram adds beside
+ * its source.
  */
 export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt {
   const doc = words.ownerDocument;
@@ -143,10 +157,12 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
     end.setStartAfter(marked);
     toLineEnd(words, end);
   }
-  // The paragraph the place stands in: its end ends the line the press was on, whatever block
-  // comes after it, a code block or a heading as much as a paragraph.
+  // The textblock the place stands in: its end ends the line the press was on, whatever block
+  // comes after it.
   const container = end.startContainer;
-  const line = (container instanceof Element ? container : container.parentElement)?.closest("p");
+  const line = (container instanceof Element ? container : container.parentElement)?.closest(
+    TEXTBLOCK
+  );
   const walker = doc.createTreeWalker(words, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   // The words as the editor holds them, and the press's place in them once it is passed.
   let held = "";
@@ -160,6 +176,8 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   // Whether a paragraph has been met, so that the next one met is a paragraph after the first.
   let paragraphMet = false;
   for (let drawn = walker.nextNode(); drawn !== null; drawn = walker.nextNode()) {
+    const element = drawn instanceof Element ? drawn : drawn.parentElement;
+    if (element?.closest(DRAWN_BESIDE) != null) continue;
     // Every element but one of `HELD_OTHERWISE` is passed unread, but for a hard break and the
     // start of a paragraph after the first, each counted as the doc above says.
     if (drawn instanceof Element && !drawn.matches(HELD_OTHERWISE)) {
@@ -178,14 +196,12 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
     }
     // A text with no characters holds nothing to press or count.
     if (drawn instanceof Text && drawn.data === "") continue;
-    const element = drawn instanceof Element ? drawn : drawn.parentElement;
-    if (element?.closest("[data-node-trail]") != null) continue;
     const other = element?.closest(HELD_OTHERWISE) ?? null;
     if (other !== null && other === counted) continue;
     if (offset === undefined) {
       if (other?.contains(end.startContainer) === true || end.comparePoint(drawn, 0) >= 0) {
         offset = held.length;
-        // What comes after the end of the place's paragraph is on no line the press was on, so
+        // What comes after the end of the place's textblock is on no line the press was on, so
         // the press goes past at most the atoms it ends with. An atom counts as no character, so
         // after one that opens the words `held` is still empty, and `counted` is that atom.
         if (line != null && !line.contains(drawn)) {
@@ -242,14 +258,15 @@ const NO_SPACE = /[^ \t\n]/u;
  *  drawn in place of the editor's text, or the place right after such an element that a place the
  *  browser answered inside it reads as (`pastAtomEnd`). Such a place is a place in a text with only
  *  spaces after it in that text, or a place right after an element, with nothing after it before a
- *  hard break, the end of the place's paragraph or the words' end but texts of spaces alone and
+ *  hard break, the end of the place's textblock or the words' end but texts of spaces alone and
  *  elements that draw no box, every client rect of no width or none; from a place right after an
  *  element, the walk starts after what that element holds. The line ends right before that hard
- *  break, at the end of that paragraph - the `p` the place stands in - where the words go on after
- *  it, or at the words' end; the chips that trail the words (`data-node-trail`) stand after their
- *  end. The walk lays out each element after the place, in its paragraph, until one draws a box,
- *  the elements inside one that draws none among them, since what an element holds can draw boxes
- *  of its own. Anything else leaves `end` as it is. */
+ *  break, at the end of that textblock - the paragraph or the heading the place stands in
+ *  (`TEXTBLOCK`) - where the words go on after it, or at the words' end; the chips that trail the
+ *  words (`data-node-trail`) stand after their end. The walk lays out each element after the
+ *  place, in its textblock, until one draws a box, the elements inside one that draws none among
+ *  them, since what an element holds can draw boxes of its own. Anything else leaves `end` as it
+ *  is. */
 function toLineEnd(words: HTMLElement, end: Range): void {
   const at = end.startContainer;
   // The node the walk starts after: the place's text, or the last node of the element right
@@ -264,7 +281,7 @@ function toLineEnd(words: HTMLElement, end: Range): void {
     last = element;
     while (last.lastChild !== null) last = last.lastChild;
   }
-  const paragraph = (at instanceof Element ? at : at.parentElement)?.closest("p") ?? null;
+  const paragraph = (at instanceof Element ? at : at.parentElement)?.closest(TEXTBLOCK) ?? null;
   const walker = words.ownerDocument.createTreeWalker(
     words,
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
