@@ -93,6 +93,17 @@ func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 	return set && !at.Before(due) && !startsBelowP0
 }
 
+// DeadlineAt is the moment a project's deadline is kept at for a crossing at at: at rounded up to
+// the microsecond, the daemon's store keeping no finer time. admit's commitDeadline states why, and
+// the replay keeps its deadline at the same moment.
+func DeadlineAt(at time.Time) time.Time {
+	kept := at.Truncate(time.Microsecond)
+	if kept.Before(at) {
+		kept = kept.Add(time.Microsecond)
+	}
+	return kept
+}
+
 // upTo is how many of the moments ts, in order, are at or before at.
 func upTo(ts []time.Time, at time.Time) int {
 	return sort.Search(len(ts), func(i int) bool { return ts[i].After(at) })

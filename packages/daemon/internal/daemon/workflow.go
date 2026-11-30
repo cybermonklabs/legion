@@ -2628,7 +2628,8 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 // waiting first, then twice as long up to most, between attempts, and telling retrying, where
 // given, of each failure and the wait before the next attempt. A failure once ctx has ended is the
 // stop, and tells nothing. The boot's fact, the boot's reads of the signals' sources and of the
-// signal deadline, and each firing of the signal deadline retry by it, each with a line of its own.
+// signal deadline, each firing of the signal deadline and the resume's admission pass
+// (applyResumePass) retry by it, each with a line of its own.
 func retryUntilApplied(ctx context.Context, first, most time.Duration, apply func(ctx context.Context, attempt int) error, retrying func(attempt int, wait time.Duration, err error)) {
 	wait := first
 	for attempt := 1; ; attempt++ {
@@ -3219,7 +3220,8 @@ const (
 )
 
 // signalDeadlineDue is the timer's firing of deadline: it hands it to runSignalDeadline's loop,
-// the newest in place of one the loop has not taken yet, and never waits.
+// the newest in place of one the loop has not taken yet. The timer calls it under its lock
+// (admit.NewDeadlineTimer), so it never waits and never calls the timer.
 func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
 	for {
 		select {

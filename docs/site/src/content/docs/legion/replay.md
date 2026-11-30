@@ -2228,7 +2228,7 @@ No pass takes a slot from a holder because a signal is over its limit, and every
 The rule decides from the signals of the pass, their limits, the cap and the kind of the fact whose pass it is (`record.SlotRule.SignalsLet` and `signals.Decide`).
 An admission pass reads the signals once, from a snapshot that its caller supplies (`admit.Admission.UseSignals`).
 Where the caller supplies none, or says that admission by signals is off, the pass admits under the cap, whatever rule it judges by.
-The daemon's own rule admits by signals in the same way once its caller supplies a snapshot that names a mode, and the daemon supplies none in this version.
+The daemon's own rule admits by signals in the same way: the daemon supplies its live signals as the snapshot, which names the rule's mode once a person turns admission by signals on ([Admission by signals](/legion/legion/admission-signals/)).
 The kind of the pass is an event for every fact but two: the controller's tick, and the signal deadline, `intake.SignalDeadline`, which is the moment at which a signal would cross its limit with no event.
 At the pass of a tick, the rule gives back each slot that `main` gives back, applies the P0 bound and starts each P0 issue that R10 starts, and starts no issue below P0 and returns none to a slot.
 At the pass of an event or of a deadline, it starts the next issue below P0 as the paragraph above says.

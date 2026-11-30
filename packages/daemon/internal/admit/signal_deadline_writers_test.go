@@ -1,10 +1,13 @@
 package admit
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -156,14 +159,17 @@ func deadlineWriters() []deadlineWriter {
 // deadlineWriterSites reads admission's source, its files but its tests, with go/parser, and
 // answers each call of promoteHolds and of signalFactMoved as a writerSite, with where it stands.
 // It fails, naming the place, where commitDeadline is called anywhere but afterSignalPass and
-// signalFactMoved, afterSignalPass anywhere but promoteHolds, where one of the four is taken as a
-// value rather than called, and where a call of promoteHolds or signalFactMoved names its kind or
-// input other than as signals.<Name>.
+// signalFactMoved, afterSignalPass anywhere but promoteHolds, the store's write of the deadline's
+// row (record.Store.PutSignalDeadline) anywhere but commitDeadline, where one of the five is taken
+// as a value rather than called, and where a call of promoteHolds or signalFactMoved names its
+// kind or input other than as signals.<Name>. It reads the daemon module's other packages too, but
+// their tests and testdata (moduleWritesOfTheDeadline).
 func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 	t.Helper()
 	callers := map[string][]string{
-		"commitDeadline":  {"afterSignalPass", "signalFactMoved"},
-		"afterSignalPass": {"promoteHolds"},
+		"commitDeadline":    {"afterSignalPass", "signalFactMoved"},
+		"afterSignalPass":   {"promoteHolds"},
+		"PutSignalDeadline": {"commitDeadline"},
 	}
 	named := map[string]int{"promoteHolds": 3, "signalFactMoved": 2}
 	paths, err := filepath.Glob("*.go")
@@ -207,7 +213,7 @@ func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 					case !called:
 						t.Errorf("%s: %s takes %s as a value, not a call: each writer of the signal deadline is read from its call", at, caller, callee)
 					case isCaller && !slices.Contains(callers[callee], caller):
-						t.Errorf("%s: %s calls %s, which only %s call: it is a writer of the signal deadline with no row of TestSignalDeadlineWriterInventory",
+						t.Errorf("%s: %s calls %s, which only %s call: it writes the signal deadline past the rule commitDeadline keeps, with no row of TestSignalDeadlineWriterInventory",
 							at, caller, callee, strings.Join(callers[callee], " and "))
 					case isSite:
 						arg := "no argument"
@@ -233,7 +239,68 @@ func deadlineWriterSites(t *testing.T) map[writerSite][]string {
 	if read == 0 || len(sites) == 0 {
 		t.Fatalf("read %d files of admission's source and found %d calls of promoteHolds and signalFactMoved, want the package's", read, len(sites))
 	}
+	moduleWritesOfTheDeadline(t)
 	return sites
+}
+
+// moduleWritesOfTheDeadline reads the daemon module's packages other than admission, their files
+// but their tests and testdata, and fails, naming the place, where one of them names
+// PutSignalDeadline anywhere but in its declaration, since only admission's commitDeadline writes
+// the deadline's row. It parses only a file that spells the name, so the walk reads each file's
+// bytes and parses a few, and it fails where no file spells it, since record declares it.
+func moduleWritesOfTheDeadline(t *testing.T) {
+	t.Helper()
+	const write = "PutSignalDeadline"
+	root := filepath.Join("..", "..")
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("find the daemon module's root at %s: %v", root, err)
+	}
+	admission, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatalf("find admission's directory: %v", err)
+	}
+	fset := token.NewFileSet()
+	spelled := 0
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			abs, err := filepath.Abs(path)
+			if err != nil {
+				return err
+			}
+			if abs == admission || path != root && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil || !bytes.Contains(src, []byte(write)) {
+			return err
+		}
+		spelled++
+		file, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			if sel, ok := node.(*ast.SelectorExpr); ok && sel.Sel.Name == write {
+				t.Errorf("%s: package %s names %s, the write of the signal deadline's row, which only admission's commitDeadline calls: a write here passes by the rule commitDeadline keeps",
+					fset.Position(sel.Sel.Pos()), file.Name.Name, write)
+			}
+			return true
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("read the daemon module's source: %v", err)
+	}
+	if spelled == 0 {
+		t.Fatalf("no file of the daemon module's other packages spells %s, want at least record's declaration of it", write)
+	}
 }
 
 // S5: each writer of the project's one signal deadline either leaves a committed deadline that is

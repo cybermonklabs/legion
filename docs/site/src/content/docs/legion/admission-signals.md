@@ -22,6 +22,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
 
 - An issue below P0 starts while every signal that has a limit reads under its limit, and the cap has room.
   A signal holds admission where it reads at or over its limit.
+  A start that takes no slot, or that starts on a slot that a waiter lends, is not held by the signals, as it is not held by the cap.
 
 - A signal with no limit holds nothing.
   A signal that the daemon cannot compute holds nothing either, so the worst case is the cap alone, which is how the daemon admits with the rule off.
@@ -42,6 +43,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   Each pass of a project that is not paused sets the timer again, and so does a report or a turn's start or end that runs no pass.
   A crossing's firing runs its pass even where a tick, or a report or a turn's start or end that runs no pass, comes between the crossing's moment and the firing: none of them can start an issue below P0, so none of them sets the timer again once its moment has come.
   A pass that can start an issue below P0 at or after that moment, such as an event's, takes the firing's place: it starts those issues itself and sets the timer for the next crossing, and the firing it replaced runs no pass.
+  A pass judges at the moment it read the signals, not when it ends: a pass that read them before the crossing's moment leaves the timer to its firing, and it reads the next crossing at that same moment, from what it left.
   The daemon sets the timer again at each boot from the moment it stored, and for the same moment where a firing comes before it.
   The timer never fires on a period.
   While the project is paused, no pass, report or turn sets the timer, a firing starts nothing, and the resume's own pass sets the timer again.

@@ -42,11 +42,13 @@ func (a *Admission) UseLiveSignals(settings SignalSettings, reporting int, arm f
 
 // nextDeadline is the deadline committed after a fact whose pass computed due (set false for none)
 // over committed, and whether it changed: the same where it stands as computed, and otherwise the
-// computed one under a fence one higher, which no firing of an earlier deadline names.
+// computed one under a fence one higher, which no firing of an earlier deadline names. due is
+// taken at the moment the deadline is kept at (signals.DeadlineAt) before it is compared, written
+// or armed (commitDeadline says why).
 func nextDeadline(committed record.SignalDeadline, due time.Time, set bool) (record.SignalDeadline, bool) {
-	next := record.SignalDeadline{Due: due, Set: set, Fence: committed.Fence + 1}
-	if !set {
-		next.Due = time.Time{}
+	next := record.SignalDeadline{Set: set, Fence: committed.Fence + 1}
+	if set {
+		next.Due = signals.DeadlineAt(due)
 	}
 	if committed.Set == next.Set && committed.Due.Equal(next.Due) {
 		return committed, false
@@ -99,7 +101,18 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // committed one, under a fence one higher (nextDeadline), which no firing of an earlier deadline
 // names. A rule turned off leaves none from the next pass of a project not paused.
 //
-// A committed deadline that is set and due at the admission's clock stands, at its moment and
+// Each writer judges at one moment, at: a pass at the moment its gate read the signals
+// (gate.snapshot.At, gateFor), at which it judged the line, and a writer that runs no pass at the
+// moment of its own read of them. Whether the committed deadline is due is judged at it, and so is
+// the next deadline, computed from the inputs as the fact leaves them, the pass's grants and
+// releases among them. A pass whose gate read the signals before a crossing judged nothing of that
+// crossing, though the pass may end after it, as where a kill's hour ends while the pass runs.
+// Judged at its end, the pass would find the deadline due and write over it, or compute the next
+// crossing past a second one that fell while it ran, and the firing of the crossing it never
+// judged would be stale, running no pass. Judged at its gate's moment, it computes that crossing
+// again, which stands for its firing.
+//
+// A committed deadline that is set and due at its writer's moment stands, at its moment and
 // under its fence, unless its writer may start an issue below P0 (signals.KeepsDue, with
 // passGate.startsBelowP0). The firing's own pass and every event's pass may, and write over it. A
 // tick's pass while admission by signals is on, which starts nothing below P0 (signals.Decide),
@@ -113,11 +126,22 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // every writer. A replay of a recorded window keeps its deadline by the same rule (replay's
 // recomputeDeadline).
 //
+// The deadline is compared, written and armed at its moment rounded up to the microsecond
+// (signals.DeadlineAt, in nextDeadline; the replay keeps its deadline at the same moment), the
+// precision of signal_deadlines.due, whose write drops what lies below it. A crossing can fall
+// between two microseconds, as one of the queue's wait under a limit of ten or more decimal digits
+// of hours does (signals.QueueNext). Kept unrounded, its firing would name a moment other than the
+// one committed, and so be stale and run no pass, and each pass would find the committed moment
+// other than the one it computed and raise the fence again. It is rounded up rather than down, so
+// the firing comes at or after the crossing, and its pass judges the crossing as passed.
+//
 // No pass of a paused project writes the deadline, since such a pass returns at the pause before
 // it judges the line (promoteHolds), and a report or a turn edge of a paused project writes nothing
 // (signalFactMoved). A firing while the project is paused is spent with no start, the deadline
 // it fired for still committed, and the resume's own pass (intake.ProjectResumed) computes the
-// deadline again.
+// deadline again. That pass is the one that runs a crossing that came while the project was
+// paused, as no firing will, so the daemon tries it again until it lands (daemon's
+// applyResumePass).
 //
 // The timer (DeadlineTimer) is armed for the deadline written once the fact commits
 // (store.OnCommit, with the arm UseLiveSignals registered), so a fact rolled back neither writes
@@ -128,12 +152,12 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 // deadline's (signals.PassDeadline), only where its fence and moment are the committed deadline's
 // and it is due (deadlineFires): a firing of another fence or moment is stale and runs no pass, and
 // one before its moment is early and runs none.
-func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveReading, gate *passGate) error {
+func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, at time.Time, reading LiveReading, gate *passGate) error {
 	committed, err := a.store.SignalDeadline(ctx, tx, a.project)
 	if err != nil {
 		return err
 	}
-	if signals.KeepsDue(committed.Due, committed.Set, a.now(), gate.startsBelowP0()) {
+	if signals.KeepsDue(committed.Due, committed.Set, at, gate.startsBelowP0()) {
 		return nil
 	}
 	crossing, due := reading.Deadline()
@@ -160,11 +184,11 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // the admission's clock and keeps the mark that runs the pass (record.NoteSignalsMoved) only where
 // they moved against the last committed pass, the record's newest entries of each series
 // (signalsMoved). Where none moved it runs no pass, and hands the reading to commitDeadline as a
-// writer that runs none (gate nil); commitDeadline states what that writer writes. Where admission
-// keeps no live signals, it keeps nothing. While the project is paused it keeps no mark, reads no
-// series and hands nothing to commitDeadline, whether admission by signals is on or off, since no
-// pass of a paused project writes the newest entries it compares with, and the resume's own pass
-// (intake.ProjectResumed) reads the series and writes them.
+// writer that runs none (gate nil), at the moment it read; commitDeadline states what that writer
+// writes. Where admission keeps no live signals, it keeps nothing. While the project is paused it
+// keeps no mark, reads no series and hands nothing to commitDeadline, whether admission by signals
+// is on or off, since no pass of a paused project writes the newest entries it compares with, and
+// the resume's own pass (intake.ProjectResumed) reads the series and writes them.
 //
 // While admission by signals is off, it reads the switch and, where readOff is not nil, the pause
 // and what readOff reads at the admission's clock, no more than the one series the fact moves, and
@@ -214,14 +238,15 @@ func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string
 	if !settings.On {
 		return nil
 	}
-	return a.commitDeadline(ctx, tx, reading, nil)
+	return a.commitDeadline(ctx, tx, at, reading, nil)
 }
 
 // afterSignalPass is what a pass that judged the line under gate keeps once it is done: the line
 // of each start a signal held (S4), and, where admission keeps the live signals, the record of
 // changes of what the pass computed from the reading its gate read (writeSignalChanges), and the
-// reading of the inputs as the pass left them, its grants and releases among them (none read where
-// the gate does not decide by signals), which it hands to commitDeadline under the pass's gate;
+// reading of the inputs as the pass left them, its grants and releases among them, at the moment
+// its gate read the signals (gate.snapshot.At; none read where the gate does not decide by
+// signals), which it hands to commitDeadline under the pass's gate at that moment;
 // commitDeadline states what it writes.
 func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGate, moves *passMoves) error {
 	a.logSignalHolds(ctx, gate, moves)
@@ -235,14 +260,15 @@ func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGat
 	if err := a.writeSignalChanges(ctx, tx, read, len(moves.given) > 0 || len(moves.taken) > 0); err != nil {
 		return err
 	}
+	at := gate.snapshot.At
 	reading := LiveReading{}
 	if gate.bySignals {
 		var err error
-		if reading, err = a.live.Reading(ctx, tx, a.now()); err != nil {
+		if reading, err = a.live.Reading(ctx, tx, at); err != nil {
 			return fmt.Errorf("read the signals after the %s pass: %w", gate.kind, err)
 		}
 	}
-	return a.commitDeadline(ctx, tx, reading, &gate)
+	return a.commitDeadline(ctx, tx, at, reading, &gate)
 }
 
 // logSignalHolds writes, once the fact commits, one line for each series that held each start the
@@ -287,6 +313,7 @@ type deadlineClock interface {
 }
 
 // NewDeadlineTimer is a timer that fires fire at each deadline it is armed for, on the wall clock.
+// It calls fire with the timer's lock held (Arm), so fire must neither wait nor call the timer.
 func NewDeadlineTimer(fire func(record.SignalDeadline)) *DeadlineTimer {
 	return newDeadlineTimer(clock.Real(), fire)
 }
@@ -314,10 +341,15 @@ func (t *DeadlineTimer) Arm(deadline record.SignalDeadline) {
 		return
 	}
 	t.timer = t.clock.AfterFunc(max(deadline.Due.Sub(t.clock.Now()), 0), func() {
+		// The check that deadline is still the one armed and its firing are one step under t.mu,
+		// so no Arm comes between them. Were it to, a newer deadline due at once would fire first
+		// and this older one's firing, stale by then, would take its place in fire's one slot (the
+		// daemon's signalDeadlineDue), leaving the newer deadline never fired. Holding t.mu across
+		// fire deadlocks nothing, since fire never waits and never calls the timer
+		// (NewDeadlineTimer).
 		t.mu.Lock()
-		current := !t.stopped && t.armed == deadline
-		t.mu.Unlock()
-		if current {
+		defer t.mu.Unlock()
+		if !t.stopped && t.armed == deadline {
 			t.fire(deadline)
 		}
 	})

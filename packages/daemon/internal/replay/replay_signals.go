@@ -119,7 +119,8 @@ func givesSuppliedLimit(model LoadModel) bool {
 //     Dispatch last moved them;
 //   - the moments the run writes each limited signal's value at (probes, probed so far, values);
 //   - the deadline that stands and the item of the next moment a modelled signal's input changes;
-//     armed says a pass of the daemon process now running has set the timer;
+//     armed says a pass of the daemon process now running has set the timer, and ran is the kind
+//     of the pass the fact being applied ran, where ranPass says it ran one (apply);
 //   - each change of the deadline, and each slot each pass gave out or took back.
 type runSignals struct {
 	mode        signals.Mode
@@ -147,6 +148,8 @@ type runSignals struct {
 	deadline  *standingDeadline
 	input     *item
 	armed     bool
+	ran       signals.PassKind
+	ranPass   bool
 	deadlines []DeadlineEntry
 	passes    []SlotPass
 }
@@ -350,11 +353,12 @@ func (d *driver) waitingApprovals(at time.Time) int {
 // admits by signals, once a pass of the daemon process now running has armed its timer: the
 // earliest crossing (signals.Earliest) of each signal with a limit in force, and under the
 // back-off the allowance's next rise (signals.NextRise). startsBelowP0 says whether its writer may
-// start an issue below P0: signals.StartsBelowP0 of the kind of a fact's pass (apply), and false
-// for a writer that runs no pass (scheduleInput's item, idleMoved). It leaves the deadline that
-// stands where signals.KeepsDue says so (admit's commitDeadline states the rule), and otherwise
-// sets, moves or drops it, the run recording each change. Either way it then keeps the item of the
-// next moment a modelled signal's input changes with no pass (scheduleInput).
+// start an issue below P0: signals.StartsBelowP0 of the kind of the pass a fact ran (apply), and
+// false for a writer that runs no pass (a fact that ran none, scheduleInput's item, idleMoved). It
+// leaves the deadline that stands where signals.KeepsDue says so (admit's commitDeadline states
+// the rule), and otherwise sets, moves or drops it, the run recording each change. Either way it
+// then keeps the item of the next moment a modelled signal's input changes with no pass
+// (scheduleInput).
 func (d *driver) recomputeDeadline(startsBelowP0 bool) error {
 	s := d.sig
 	if s.mode == signals.Off || !s.armed {
@@ -379,6 +383,7 @@ func (d *driver) recomputeDeadline(startsBelowP0 bool) error {
 		}
 	}
 	crossing, due := signals.Earliest(crossings)
+	crossing.At = signals.DeadlineAt(crossing.At)
 	switch standing := s.deadline; {
 	case !due && standing != nil:
 		standing.it.done, s.deadline = true, nil
@@ -477,6 +482,7 @@ func (d *driver) bootDropsTimer() {
 // timeline's view, and each slot the pass took back and then each it gave out, at the clock's
 // instant, with the pass's kind (run.json's slotPasses).
 func (d *driver) observePass(view admit.PassView) {
+	d.sig.ran, d.sig.ranPass = view.Kind, true
 	d.snap.pass(view)
 	at := d.clock.Instant()
 	for _, taken := range view.Taken {

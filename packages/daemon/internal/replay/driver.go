@@ -589,14 +589,16 @@ func (r replayRepositories) ResolveRepository(resolved string) (workflow.Resolut
 }
 
 // apply applies fact as source's eventID through the chain, on the simulated clock, reads what the
-// daemon's lines say it did, and, the pass having run, computes the project's deadline again
-// (recomputeDeadline), which the pass arms once the daemon process now running has served one. Its
-// writer is the fact's pass, of a tick's kind for intake.ControllerTick and of an event's for every
-// other fact (signals.StartsBelowP0; admit's commitDeadline states the rule). The deadline's own
-// item takes the deadline down before its fact.
+// daemon's lines say it did, and then computes the project's deadline again (recomputeDeadline),
+// which the pass arms once the daemon process now running has served one. Its writer is the pass
+// the fact ran, of the kind the pass observer saw (observePass), or a writer that runs no pass
+// where the fact ran none, as a sweep, a linger's deadline and a fact that wrote nothing run none
+// (signals.StartsBelowP0; admit's commitDeadline states the rule). The deadline's own item takes
+// the deadline down before its fact.
 func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result, error) {
 	began := time.Now()
 	d.released = false
+	d.sig.ranPass = false
 	result, err := intake.ApplyFactWith(d.ctx, d.pool, d.records, source, eventID, fact, d.handlers...)
 	d.facts++
 	d.passTime += time.Since(began)
@@ -612,11 +614,7 @@ func (d *driver) apply(source, eventID string, fact intake.Fact) (intake.Result,
 		}
 	}
 	d.sig.armed = true
-	kind := signals.PassEvent
-	if _, tick := fact.(intake.ControllerTick); tick {
-		kind = signals.PassTick
-	}
-	return result, d.recomputeDeadline(signals.StartsBelowP0(d.sig.mode, kind))
+	return result, d.recomputeDeadline(d.sig.ranPass && signals.StartsBelowP0(d.sig.mode, d.sig.ran))
 }
 
 // factID names one of the replay's own facts uniquely in its run.

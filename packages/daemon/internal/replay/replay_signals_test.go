@@ -345,21 +345,28 @@ func TestTheReplaysTicksAreTickPasses(t *testing.T) {
 	}
 }
 
-// A tick and a turn's end of the stub at a deadline's very instant leave the deadline as it
-// stands (spec R11, S4), as the daemon's commitDeadline does, by the one rule signals.KeepsDue:
-// both run before the deadline's own item at one instant (itemQueue), and neither starts an issue
-// below P0, a tick's pass holding each such start under signals and a turn's end running no pass.
-// On signal-crosses-with-no-event under signals with a limit of 2 kills, the 10:31 tick sets the
-// deadline for 10:40, when 09:40's kill leaves the hour, and it still fires at 10:40 and gives
-// ACME-3 its slot at the deadline's pass: with a tick added at 10:40, and with a turn's end of
-// ACME-1's implementer recorded at 10:40 under a limit on the idle share too, which computes the
-// deadline again at each turn's start and end (idleMoved) and binds nothing, the window holding no
-// record of it. Computed again at 10:40, the crossing has passed, since signals.FirstChange answers
-// only moments after the instant, so no deadline would be due there and the run would drop it.
+// A tick, a turn's end of the stub and a fact that runs no pass, at a deadline's very instant,
+// leave the deadline as it stands (spec R11, S4), as the daemon's commitDeadline does, by the one
+// rule signals.KeepsDue: each runs before the deadline's own item at one instant (itemQueue), and
+// none of them starts an issue below P0, a tick's pass holding each such start under signals, and
+// a turn's end and a fact that runs no pass starting nothing. On signal-crosses-with-no-event
+// under signals with a limit of 2 kills, the 10:31 tick sets the deadline for 10:40, when 09:40's
+// kill leaves the hour, and it still fires at 10:40 and gives ACME-3 its slot at the deadline's
+// pass: with a tick added at 10:40; with a turn's end of ACME-1's implementer recorded at 10:40
+// under a limit on the idle share too, which computes the deadline again at each turn's start and
+// end (idleMoved) and binds nothing, the window holding no record of it; and with a comment on
+// ACME-4 in Dispatch at 10:40 that replies on an ask the record does not hold, whose fact
+// (intake.DispatchAskReply) writes nothing admission reads and so runs no pass (the pass rule's
+// promoteWritten), which the run must take for a writer that runs none, not for an event's pass,
+// or it drops the deadline and ACME-3 waits for the 10:50 event. Computed again at 10:40, the
+// crossing has passed, since signals.FirstChange answers only moments after the instant, so no
+// deadline would be due there and the run would drop it.
 func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 	t.Parallel()
 	due := clock(10, 40)
 	turnEnd := jsonLine(t, due, slog.LevelInfo, turnEndedLine, "claim", "legion-acme-acme-1-implementer", "generation", 1, "delivery", "outbox:3")
+	quiet := privateEvent(t, 9401, 2, "ACME-4", "ACME", "comment.created", due, map[string]any{"kind": "user", "id": "acme-person"},
+		map[string]any{"id": "comment-9401", "ask_id": "ask-9401", "ask_state": "resolved", "ask_waiting_on": ""})
 	pass := func(issue string, at time.Time, action string, kind signals.PassKind) SlotPass {
 		return SlotPass{Issue: issue, At: at, Action: action, PassKind: kind}
 	}
@@ -368,13 +375,19 @@ func TestATickOrATurnsEndAtADeadlinesInstantLeavesItsPass(t *testing.T) {
 		limits map[string]float64
 		ticks  []time.Time
 		lines  []json.RawMessage
+		events map[string][]json.RawMessage
 	}{
-		{"a tick at the deadline's instant", map[string]float64{SignalKills: 2}, []time.Time{due}, nil},
-		{"a turn's end at the deadline's instant", map[string]float64{SignalKills: 2, SignalIdle: 0.5}, nil, []json.RawMessage{turnEnd}},
+		{"a tick at the deadline's instant", map[string]float64{SignalKills: 2}, []time.Time{due}, nil, nil},
+		{"a turn's end at the deadline's instant", map[string]float64{SignalKills: 2, SignalIdle: 0.5}, nil, []json.RawMessage{turnEnd}, nil},
+		{"a fact that runs no pass at the deadline's instant", map[string]float64{SignalKills: 2}, nil, nil,
+			map[string][]json.RawMessage{"ACME-4": {quiet}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w, _ := readFixture(t, "signal-crosses-with-no-event")
 			w.Log = append(w.Log, row.lines...)
+			for key, events := range row.events {
+				w.Events[key] = append(w.Events[key], events...)
+			}
 			in, err := newWindowInputs(w)
 			if err != nil {
 				t.Fatalf("read the window's inputs: %v", err)
