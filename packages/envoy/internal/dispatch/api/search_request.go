@@ -38,14 +38,15 @@ import (
 // broaden is empty for the query as typed, which is what every search runs first and what nearly
 // every search runs alone; it holds the rarest words of a query that matched nothing
 // (searchRarestWords) on the one second run such a query is given, and the statement then
-// searches for those words alone (searchQOpener). excluded is the -word terms the statement ANDs
-// onto that OR (readSearchQuery, excludedWords), set with broaden and empty whenever broaden is:
-// the query as typed needs none of it, because websearch_to_tsquery is already reading each
-// -word in $1 itself. keywordsOnly is the request's own ?keywords_only=true: the search runs the
-// keyword statement and makes no embedding call, whatever embedder the deployment configured
-// (runSearch). trees is whether the caller reads display trees (wantsDisplayTrees), which each
-// hit's snippet is cut and marked into beside its text (scanSearchRows); the answerer's own
-// search reads a hit's title and href alone and asks for none.
+// searches for those words alone (searchQOpener). excluded is the terms the query negates, each a
+// -word or a -"quoted phrase", which the statement ANDs onto that OR (readSearchQuery,
+// excludedWords), set with broaden and empty whenever broaden is: the query as typed needs none of
+// it, because websearch_to_tsquery is already reading each such term in $1 itself. keywordsOnly is
+// the request's own ?keywords_only=true: the search runs the keyword statement and makes no
+// embedding call, whatever embedder the deployment configured (runSearch). trees is whether the
+// caller reads display trees (wantsDisplayTrees), which each hit's snippet is cut and marked into
+// beside its text (scanSearchRows); the answerer's own search reads a hit's title and href alone
+// and asks for none.
 //
 // who is the credential the search acts for, which every statement binds last
 // (searchQueryArguments) so that no read answers a node that credential may not see
@@ -152,8 +153,9 @@ func (p searchParameters) ranksFirstAtACut() bool {
 
 // queryReading is this search's text read as words and operators, which the search route reads
 // once for the whole request (the search handler sets reading from the text it has just
-// validated) and every later reader of it takes from here: the snippet window's first term
-// (searchQueryArguments), the fallback's choice of words (searchRarestWords), the -word terms
+// validated) and every later reader of it takes from here: the text the search embeds and the
+// check that the query has a word at all (runSearch), the snippet window's first term
+// (searchQueryArguments), the fallback's choice of words (searchRarestWords), the excluded terms
 // that fallback ANDs onto its OR (runSearch) and the operators the answer reports. A
 // searchParameters built without one - the answerer's own search (goingSearch), and the
 // package's tests - is read here instead, so the one reading is a saving rather than something
@@ -166,11 +168,14 @@ func (p searchParameters) queryReading() searchReading {
 }
 
 // searchReading is a query read as the words a person wrote and the operators they wrote around
-// them: words are the plain words websearch_to_tsquery ANDs, excluded the -word terms it negates,
-// phrase whether the text quotes a phrase and or whether it holds the OR operator. A quoted
-// phrase's words are words of their own here, since the fallback searches for the rarest of them;
-// the phrase itself stays in the query text, which the statement reads with websearch_to_tsquery
-// whatever this reading says.
+// them: words are the plain words websearch_to_tsquery ANDs, excluded the terms it negates, each
+// a -word or a -"quoted phrase", phrase whether the text quotes a phrase and or whether it holds
+// the OR operator. A quoted phrase's words are words of their own here, since the fallback
+// searches for the rarest of them; the phrase itself stays in the query text, which the statement
+// reads with websearch_to_tsquery whatever this reading says. A negated phrase is one element of
+// excluded, its words joined by single spaces, and none of its words is in words: words, joined
+// by single spaces, is the text the search embeds (runSearch), which must hold no word the person
+// asked to leave out.
 type searchReading struct {
 	words    []string
 	excluded []string
@@ -178,25 +183,84 @@ type searchReading struct {
 	or       bool
 }
 
-// readSearchQuery reads q as searchReading describes: one pass over its whitespace-separated
-// tokens, and the only pass this package makes over a query's text - the snippet window's own
-// first term reads the words this pass leaves (firstTerm). A token holding no letter or digit
-// is no word of anyone's and is left out of both lists, so a stray dash or ampersand never
-// becomes a word of the fallback's own.
+// readSearchQuery reads q as searchReading describes, in one pass over its characters: the only
+// pass this package makes over a query's text (firstTerm reads the words it leaves). It follows
+// websearch_to_tsquery's operators and quotes, not every rule of its punctuation.
+//
+// Outside a phrase, whitespace and a quote end a term. A dash is a negation of the next term
+// that holds a word, or of the next phrase: every dash of a term holding no letter or digit, and
+// each leading dash of a term that holds one, flips it, so an odd count negates and an even one
+// does not (`- beta` and `-beta` exclude beta, `-- beta` reads it as a word). A term holding no
+// letter or digit is no word, so a stray dash or ampersand never becomes a word of the fallback's
+// own or of the text the search embeds; a term's trailing dashes are no part of its word. `or` in
+// any case is the OR operator, unless a dash waits for it, which `or` then cancels; a negation
+// nothing follows is dropped.
+//
+// A quote opens a phrase, which runs to the next quote or to the end of the query; the text
+// before the quote is a term of its own and the text after the closing quote starts a new one, so
+// `alpha"beta gamma"` is the word alpha and a phrase. Inside a phrase - and or are no operators:
+// each piece between whitespace, its dashes at either end dropped, is a word of the phrase. A
+// negated phrase is one excluded term, its words joined by single spaces, so `-"two words" x`
+// reads words [x] and excluded ["two words"], and the search never embeds a word the person
+// excluded.
 func readSearchQuery(q string) searchReading {
 	reading := searchReading{phrase: strings.Count(q, `"`) >= 2}
-	for _, token := range strings.Fields(q) {
+	// dashes is how many dashes wait for the next term that holds a word, or the next phrase.
+	dashes := 0
+	readTerm := func(term string) {
 		switch {
-		case strings.EqualFold(token, "or"):
-			reading.or = true
-		case strings.HasPrefix(token, "-"):
-			if word := strings.Trim(token[1:], `"`); searchHasWordRune(word) {
-				reading.excluded = append(reading.excluded, word)
-			}
+		case strings.EqualFold(term, "or"):
+			reading.or = reading.or || dashes == 0
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
 		default:
-			if word := strings.Trim(token, `"`); searchHasWordRune(word) {
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			word = strings.TrimRight(word, "-")
+			if dashes%2 == 1 {
+				reading.excluded = append(reading.excluded, word)
+			} else {
 				reading.words = append(reading.words, word)
 			}
+			dashes = 0
+		}
+	}
+	readPhrase := func(body string) {
+		negated := dashes%2 == 1
+		dashes = 0
+		var excluded strings.Builder
+		for piece := range strings.FieldsSeq(body) {
+			piece = strings.Trim(piece, "-")
+			switch {
+			case !searchHasWordRune(piece):
+			case !negated:
+				reading.words = append(reading.words, piece)
+			default:
+				if excluded.Len() > 0 {
+					excluded.WriteByte(' ')
+				}
+				excluded.WriteString(piece)
+			}
+		}
+		if excluded.Len() > 0 {
+			reading.excluded = append(reading.excluded, excluded.String())
+		}
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || unicode.IsSpace(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], unicode.IsSpace)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			readPhrase(body)
 		}
 	}
 	return reading
@@ -217,15 +281,29 @@ func (r searchReading) firstTerm() string {
 	return r.words[0]
 }
 
-// excludedWords is the -word terms as the text searchQOpener ANDs onto the fallback's OR of the
-// query's rarest words, since ORing those words back in without them would return the rows a
-// -word left out. Empty when the query excludes nothing. The query as typed needs none of it:
-// websearch_to_tsquery is reading the person's own -word there.
+// excludedWords is the excluded terms as the text searchQOpener ANDs onto the fallback's OR of the
+// query's rarest words, since ORing those words back in without them would return the rows an
+// excluded term left out. Each is written as websearch_to_tsquery reads the person's own: a phrase
+// of several words, the one term that holds a space, as -"two words", so the fallback still
+// leaves out the rows that hold those words as a phrase rather than every row holding either
+// word, and a word as -word. Empty when the query excludes nothing. The query as typed needs none
+// of it: websearch_to_tsquery is reading the person's own terms there.
 func (r searchReading) excludedWords() string {
-	if len(r.excluded) == 0 {
-		return ""
+	var text strings.Builder
+	for _, term := range r.excluded {
+		if text.Len() > 0 {
+			text.WriteByte(' ')
+		}
+		text.WriteByte('-')
+		if strings.Contains(term, " ") {
+			text.WriteByte('"')
+			text.WriteString(term)
+			text.WriteByte('"')
+			continue
+		}
+		text.WriteString(term)
 	}
-	return "-" + strings.Join(r.excluded, " -")
+	return text.String()
 }
 
 // operators names the operator forms this query was read as using, in the order the bar shows

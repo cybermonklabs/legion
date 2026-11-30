@@ -1508,10 +1508,12 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // searchQuery for a request that asked for keywords alone, keyword-degraded is searchQuery because
 // no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and meaning-as-of for searchAsOfMeaningQuery, the one meaning statement it
-// runs in place of meaningStatementFor's three. A broadened second run names its shape followed
-// by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
-// which runs no statement, names searchShapeNone.
+// (searchAsOfQuery), keyword too where an embedder is configured and the query holds no plain
+// word to embed, and meaning-as-of for searchAsOfMeaningQuery, the one meaning statement it runs
+// in place of meaningStatementFor's three. A broadened second run names its shape followed by
+// searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone, or
+// a full search of the present whose query holds no plain word, runs no statement and names
+// searchShapeNone.
 const (
 	searchShapeKeyword         = "keyword"
 	searchShapeKeywordDegraded = "keyword-degraded"
@@ -1735,23 +1737,40 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 }
 
 // runSearch is the search handler's own entry point. parameters.kinds are the kinds it leaves
-// out of the ranking, the count and the page (none for a request naming no kind). The keys a
-// query names are resolved first and the numnode check runs behind them, both before anything
-// else - including before the one
-// model-service call this function ever makes - so a stopword-only or operator-only query never
-// pays for an embedding it would throw away. At a cut the same round trip also reads whether any
-// plain word of the query gives a lexeme (plainto_tsquery of each word, stopWordsOnly), which a
-// search at a cut chooses its post pipeline by (ranksFirstAtACut); a search of the present reads
-// no such value, so it sends numnode alone. A query that names an issue by key answers
-// that issue even when it holds no lexeme any item matches, so numnode cannot refuse it and its
-// round trip is not made: the key forms need no statement at all (searchOwnIssueKeys), and typing
-// a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
-// plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
-// tries meaning search first when an embedder is configured, falling back to keyword-only
-// (runFusedSearchQuery)
-// only when the query's own embedding could not be had - never when the meaning query itself then
-// fails, which is a real failure of this request the caller should see, not something to paper
-// over as a degraded answer.
+// out of the ranking, the count and the page (none for a request naming no kind).
+//
+// A full search of the present whose query holds no plain word once its operators are read off
+// (searchReading.words) - `-beta` alone, or `-"two words"` - answers no results before anything
+// else, with no round trip at all, and names searchShapeNone: a keyword match of the full search
+// needs at least one word of the query (INFRA-5537 RB1), and websearch_to_tsquery reads such a
+// query as every item that lacks the words, which answers nothing the person asked for. No key
+// form is such a query: each holds a plain word. The keystroke request (keywords_only) keeps the
+// match such a query has always had (RB8), and a search at a cut keeps the statements it has
+// always run (below), so neither of them answers such a query here.
+//
+// The keys a query names are resolved next and the numnode check runs behind them, both before
+// any search statement - including before the one model-service call this function ever makes -
+// so a stopword-only or operator-only query never pays for an embedding it would throw away. At a
+// cut the same round trip also reads whether any plain word of the query gives a lexeme
+// (plainto_tsquery of each word, stopWordsOnly), which a search at a cut chooses its post
+// pipeline by (ranksFirstAtACut); a search of the present reads no such value, so it sends
+// numnode alone. A query that names an issue by key answers that issue even when it holds no
+// lexeme any item matches, so numnode cannot refuse it and its round trip is not made: the key
+// forms need no statement at all (searchOwnIssueKeys), and typing a key is what the bar does on
+// every keystroke. Nor does such a query need the lexeme read: the plain word that holds its
+// key's number gives a lexeme, so its words alone choose rightly.
+//
+// It tries meaning search first when an embedder is configured. The text it embeds is the
+// query's plain words joined by single spaces (RB3): every operator is left out, and so is every
+// word an operator negates, so `alpha -beta "gamma delta" OR epsilon` embeds `alpha gamma delta
+// epsilon`. The model reads no operator, and given the text as typed it would read beta as one
+// more word the query is about. A search at a cut whose query holds no plain word, on a
+// deployment with an embedder, has no text to embed: it runs the keyword statement at the cut
+// (runKeywordsOnly) with no model-service call, and its answer is not stamped degraded, since the
+// deployment's meaning search is there and this query asked nothing of it. It falls back to
+// keyword-only (runFusedSearchQuery) only when the query's own embedding could not be had - never
+// when the meaning query itself then fails, which is a real failure of this request the caller
+// should see, not something to paper over as a degraded answer.
 //
 // Each keyword and meaning statement runs under the server's bound (searchStatementBound,
 // beginKeywordScan and beginMeaningScan), the broadened one as well as the first, and an error
@@ -1778,6 +1797,11 @@ func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (mod
 // is then stamped with the edit times and the delete marks of its comments and messages
 // (stampSearchPostMarks), one read by id of the page's own posts.
 func (s *server) runSearch(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
+	reading := parameters.queryReading()
+	if len(reading.words) == 0 && !parameters.keywordsOnly && parameters.versions == nil {
+		parameters.noteShape(ctx, searchShapeNone)
+		return model.SearchResponse{Results: []model.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
+	}
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
 	if err != nil {
 		return model.SearchResponse{}, err
@@ -1792,7 +1816,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 			var lexemes bool
 			err = s.deps.Store.Pool.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				parameters.text, parameters.queryReading().words).Scan(&nodes, &lexemes)
+				parameters.text, reading.words).Scan(&nodes, &lexemes)
 			parameters.stopWordsOnly = !lexemes
 		}
 		if err != nil {
@@ -1804,10 +1828,12 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		}
 	}
 	run := s.runKeywordOnlyDegraded
-	if parameters.keywordsOnly {
+	if parameters.keywordsOnly || (s.deps.Embedder != nil && len(reading.words) == 0) {
+		// A search at a cut is the one full search that comes here with no plain word (the
+		// present's is answered above), and it has no text to embed.
 		run = s.runKeywordsOnly
 	} else if s.deps.Embedder != nil {
-		vector, err := s.embedQuery(ctx, parameters.text)
+		vector, err := s.embedQuery(ctx, strings.Join(reading.words, " "))
 		if err != nil {
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 		} else {
@@ -1828,7 +1854,7 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 		}
 		if len(words) > 0 {
 			parameters.broaden = words
-			parameters.excluded = parameters.queryReading().excludedWords()
+			parameters.excluded = reading.excludedWords()
 			if response, err = run(ctx, parameters); err != nil {
 				return model.SearchResponse{}, searchFailed(ctx, err)
 			}
@@ -1924,7 +1950,8 @@ func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchPa
 }
 
 // runKeywordsOnly runs the keyword statement for a request that asked for keywords alone
-// (keywords_only), naming that shape on the request line first (noteShape).
+// (keywords_only), and for a search at a cut whose query holds no plain word to embed
+// (runSearch), naming that shape on the request line first (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (model.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
 	return s.runFusedSearchQuery(ctx, parameters)
@@ -1934,7 +1961,8 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // or at a cut searchAsOfQuery for whether this search ranks first
 // (searchParameters.ranksFirstAtACut) over those same kinds, assuming nodes > 0 or an issue named
 // by key already, which its callers (runKeywordOnlyDegraded, and runKeywordsOnly for a request
-// that asked for keywords only, both after runSearch's checks) must have established first. The
+// that asked for keywords only or a search at a cut with no plain word to embed, both after
+// runSearch's checks) must have established first. The
 // text is assumed already validated (length, non-empty after trimming); an empty project searches
 // every project, several take the several form, a search naming the date window's end the Until
 // form of either (searchWindow), an empty filter narrows nothing, and the kinds leave at least one

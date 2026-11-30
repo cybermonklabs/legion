@@ -779,6 +779,125 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 	}
 }
 
+// TestSearchEmbedsItsQueryWithoutOperators (INFRA-5537 RB3): the text a search embeds is the
+// query's plain words joined by single spaces, every operator left out and every word an operator
+// negates with it, at the present and at a cut. A full search of the present whose query holds no
+// plain word embeds nothing and answers nothing, where the keystroke request still finds the
+// issue that lacks the word, as the full search did before; at a cut such a query embeds nothing
+// and answers what the keyword statement at the cut answers for it. The related-item check of a
+// new issue embeds its text as it always has, its -beta and all.
+//
+// What a request sent the embedder is what the recording embedder was given from the request's
+// start to the end of every read worker it left running, with every earlier request's read
+// workers ended first: a create's related-item check embeds on a read worker that may outlive
+// the create's answer. The write-time queue never runs here, so no stored text is embedded.
+func TestSearchEmbedsItsQueryWithoutOperators(t *testing.T) {
+	t.Parallel()
+	embedder := &recordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	served.readWorkers = &backgroundWork{}
+	readWorkersEnded := func() {
+		t.Helper()
+		idle := make(chan struct{})
+		go func() {
+			served.readWorkers.wait()
+			close(idle)
+		}()
+		testwait.Receive(t, "the read workers of the requests so far to end", idle)
+	}
+	embeddedBy := func(request func()) []string {
+		t.Helper()
+		readWorkersEnded()
+		embedder.mu.Lock()
+		before := len(embedder.texts)
+		embedder.mu.Unlock()
+		request()
+		readWorkersEnded()
+		embedder.mu.Lock()
+		defer embedder.mu.Unlock()
+		return slices.Clone(embedder.texts[before:])
+	}
+	lacking := createInteractionIssue(t, handler, "QTXT", "Alpha survey of the lagoon", "Soundings of the reef.")
+	holding := createSearchIssue(t, handler, "QTXT", "Beta survey of the lagoon", "Soundings of the shoal.")
+	w := &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder.fakeEmbedder, issue: lacking.Key}
+
+	// (5) The related-item check embeds the new issue's title, a newline and its spec as the
+	// primary document stores it (issue_create.go), which is serialized markdown ending in a
+	// newline (issueEmbeddingText): the title's -beta stays in it, as main embeds it.
+	const checkedTitle, checkedSpec = "Gamma -beta lagoon chart", "Tides of the channel."
+	if got, want := embeddedBy(func() { createSearchIssue(t, handler, "QTXT", checkedTitle, checkedSpec) }),
+		checkedTitle+"\n"+checkedSpec+"\n"; !slices.Equal(got, []string{want}) {
+		t.Errorf("the related-item check of the new issue embedded %q, want %q alone", got, want)
+	}
+
+	// (1) to (3) Each full search of the present embeds its plain words alone. Inside a phrase
+	// a dash is no operator, so `"alpha -beta" gamma` asks for beta as websearch_to_tsquery
+	// reads it ('alpha' <-> 'beta' & 'gamma'), and beta is embedded.
+	for _, row := range []struct{ query, embeds string }{
+		{`alpha -beta "gamma delta" OR epsilon`, "alpha gamma delta epsilon"},
+		{`alpha -"gamma delta"`, "alpha"},
+		{`"gamma delta"`, "gamma delta"},
+		{`alpha OR beta`, "alpha beta"},
+		{`"alpha -beta" gamma`, "alpha beta gamma"},
+	} {
+		var response model.SearchResponse
+		got := embeddedBy(func() { response = searchResponse(t, handler, url.Values{"q": {row.query}}.Encode()) })
+		if !slices.Equal(got, []string{row.embeds}) {
+			t.Errorf("the search for %s embedded %q, want %q alone", row.query, got, row.embeds)
+		}
+		if response.Degraded != "" {
+			t.Errorf("the search for %s answered degraded %q, want its meaning search", row.query, response.Degraded)
+		}
+	}
+
+	// (4) -beta holds no plain word, so the full search embeds nothing and answers nothing. The
+	// keystroke request still reads it as the full search read it before, and finds the issue
+	// that lacks beta: a full search that still matched every item lacking beta fails here.
+	if keystroke := (searchAnswer{SearchResponse: w.searchNow(t, keywords("-beta"))}); keystroke.hit("issue", lacking.Key) == nil ||
+		keystroke.hit("issue", holding) != nil {
+		t.Fatalf("the keystroke search for -beta answers %v, want the issue %s that lacks beta and not %s",
+			searchRowsOf(keystroke.SearchResponse), lacking.Key, holding)
+	}
+	var excluding model.SearchResponse
+	if got := embeddedBy(func() { excluding = searchResponse(t, handler, url.Values{"q": {"-beta"}}.Encode()) }); len(got) != 0 {
+		t.Errorf("the full search for -beta embedded %q, want nothing", got)
+	}
+	if len(excluding.Results) != 0 || excluding.Total != 0 || excluding.Degraded != "" || excluding.Query.Broadened {
+		t.Errorf("the full search for -beta answered %v (total %d, degraded %q, broadened %t), want no result, neither degraded nor broadened",
+			searchRowsOf(excluding), excluding.Total, excluding.Degraded, excluding.Query.Broadened)
+	}
+
+	// (6) At a cut after the issues were written, the search embeds the same words.
+	cut := w.cut(t)
+	w.fill(t, cut)
+	var phrased searchAnswer
+	if got := embeddedBy(func() { phrased = w.searchAt(t, meaning(`alpha -beta "gamma delta" OR epsilon`), cut) }); !slices.Equal(got, []string{"alpha gamma delta epsilon"}) {
+		t.Errorf("the search at the cut embedded %q, want %q alone", got, "alpha gamma delta epsilon")
+	}
+	if phrased.Degraded != "" {
+		t.Errorf("the search at the cut answered degraded %q, want its meaning search", phrased.Degraded)
+	}
+
+	// (7) At the cut, -beta embeds nothing and answers what the keyword statement at the cut
+	// answers for it, the issue that lacks beta among them.
+	var atCut searchAnswer
+	if got := embeddedBy(func() { atCut = w.searchAt(t, meaning("-beta"), cut) }); len(got) != 0 {
+		t.Errorf("the search at the cut for -beta embedded %q, want nothing", got)
+	}
+	keyword := w.searchAt(t, keywords("-beta"), cut)
+	if atCut.hit("issue", lacking.Key) == nil || atCut.hit("issue", holding) != nil {
+		t.Errorf("the search at the cut for -beta answers %v, want the issue %s that lacks beta and not %s",
+			searchRowsOf(atCut.SearchResponse), lacking.Key, holding)
+	}
+	if rows, want := searchRowsOf(atCut.SearchResponse), searchRowsOf(keyword.SearchResponse); !slices.Equal(rows, want) || atCut.Total != keyword.Total {
+		t.Errorf("the search at the cut for -beta answers %v (total %d), want the keyword statement's %v (total %d)",
+			rows, atCut.Total, want, keyword.Total)
+	}
+	if atCut.Degraded != "" {
+		t.Errorf("the search at the cut for -beta answered degraded %q, want none: nothing was asked of the embedder", atCut.Degraded)
+	}
+}
+
 // TestSearchAndWritesRideOutAnAzureOutage drives the real embed.AzureClient against a stand-in
 // Azure endpoint. While it answers 500, search answers its keyword hits and says it is
 // degraded, a comment is still written, and the queue keeps the comment's row pending rather
