@@ -87,7 +87,7 @@ func TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow(t *testin
 		5:  "a marked answer over a marked row of the same second with other facts",
 		6:  "a marked answer over an unmarked row of the same second with other facts",
 		7:  "a write of the release before over a marked row of the same second with other facts",
-		3:  "a write of the release before over a marked row, at an older time (D8)",
+		3:  "a write of the release before over a marked row, at an older time",
 		11: "a marked answer of the same second whose title alone changed",
 	} {
 		if got, _ := owed(number); got != "failure" {

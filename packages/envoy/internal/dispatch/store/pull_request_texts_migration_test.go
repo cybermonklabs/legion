@@ -177,8 +177,8 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 		{"libc C", `encoding 'UTF8' locale 'C'`, true, ""},
 		{"libc en_US.utf8", `encoding 'UTF8' locale 'en_US.utf8'`, true, ""},
 		{"libc en_US.UTF8, production's", `encoding 'UTF8' lc_collate 'en_US.UTF8' lc_ctype 'en_US.UTF8'`, true, ""},
-		{"ICU und", `encoding 'UTF8' locale_provider icu icu_locale 'und' locale 'en_US.utf8'`, true, ""},
-		{"ICU tr-TR", `encoding 'UTF8' locale_provider icu icu_locale 'tr-TR' locale 'en_US.utf8'`, false, "tr-TR"},
+		{"ICU und", `encoding 'UTF8' locale_provider icu icu_locale 'und' locale 'C.utf8'`, true, ""},
+		{"ICU tr-TR", `encoding 'UTF8' locale_provider icu icu_locale 'tr-TR' locale 'C.utf8'`, false, "tr-TR"},
 		{"SQL_ASCII", `encoding 'SQL_ASCII' locale 'C'`, true, "has encoding SQL_ASCII"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

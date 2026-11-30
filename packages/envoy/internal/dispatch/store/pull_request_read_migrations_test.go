@@ -17,7 +17,7 @@ const pullRequestTextsRepositoryIDsVersion = 20261130131134
 // the mark of a row a read wrote to the repository ids of the texts, in version order.
 var pullRequestReadMigrations = []int{
 	pullRequestHeadsGitHubReadVersion, 20261130131123, pullRequestHeadsOlderReadVersion,
-	pullRequestTextsVersion, pullRequestHeadsReadStartVersion, 20261130131127,
+	pullRequestTextsVersion, pullRequestHeadsReadStartVersion, attributionReadingVersion,
 	pullRequestHeadsReadOrderVersion, 20261130131129, 20261130131130, 20261130131131,
 	20261130131132, 20261130131133, pullRequestTextsRepositoryIDsVersion,
 }
