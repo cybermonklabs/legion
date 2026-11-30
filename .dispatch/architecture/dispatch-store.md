@@ -100,7 +100,7 @@ Eleven migrations, each one marked `-- pgmigrate:non-transactional` `CREATE INDE
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261129182418_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261130162127_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
@@ -110,6 +110,7 @@ A table with content of a project has row security enabled, not forced, and one 
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
 The readers of the settings (`dispatch_viewer_sees()` and the others) fail closed, so a bare connection of the request pool reads no row of a table with a policy.
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
+`store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, whose far end its writer may not see.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.

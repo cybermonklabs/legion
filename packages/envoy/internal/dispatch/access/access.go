@@ -448,7 +448,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
 // The switch to private refuses while a direct message is one of them (api's
-// privateProjectIncomplete).
+// privateProjectIncomplete). A NULL party in the list names nobody either: it is a party no viewer
+// but the server's sees once a project is private, and an open viewer reads it while none is.
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)
@@ -456,11 +457,12 @@ func PartyClause(partiesExpr, viewerParam string) string {
 				or (%[3]s and (not %[6]s or coalesce(cardinality(%[1]s), 0) > 0))
 				or (not %[3]s and coalesce(cardinality(%[1]s), 0) > 0 and not exists (
 					select 1 from unnest(%[1]s) party
-					where party not like 'session:%%'
+					where party is null or party not like 'session:%%'
 					offset 0)))
 			and not exists (
 				select 1 from unnest(%[1]s) party
-				where party like 'session:%%' and not (%[5]s and %[7]s)
+				where (party is null and not (%[3]s and not %[6]s))
+					or (party like 'session:%%' and not (%[5]s and %[7]s))
 				offset 0)))`,
 		partiesExpr, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), viewerParam,
 		SessionClause("substr(party, 9)", viewerParam), ViewerFlag(viewerParam, "private"),

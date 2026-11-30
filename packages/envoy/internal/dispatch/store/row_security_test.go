@@ -355,59 +355,63 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 
 	// Every other function on main, each run as its invoker (plan D5): a trigger function's writes
 	// stay within the row the request wrote, and a helper reads what its caller may read.
-	"artifact_review_content_sha256_insert":     invoker,
-	"artifact_review_content_sha256_update":     invoker,
-	"artifact_reviews_event_seq":                invoker,
-	"artifact_reviews_own_row":                  invoker,
-	"artifact_version_text_sha256":              invoker,
-	"artifact_versions_document_search":         invoker,
-	"artifact_versions_issues_search":           invoker,
-	"artifact_versions_search":                  invoker,
-	"artifacts_ref_key":                         invoker,
-	"ask_search_suffix":                         invoker,
-	"asks_default_approval_requested_version":   invoker,
-	"asks_normalize_approval_documents":         invoker,
-	"asks_search":                               invoker,
-	"asks_search_term_queue":                    invoker,
-	"asks_written_version":                      invoker,
-	"block_grammar_owe":                         invoker,
-	"block_id_key":                              invoker,
-	"block_pointer_targets":                     invoker,
-	"block_ref_listed":                          invoker,
-	"block_schema_changed":                      invoker,
-	"broker_revocations_notify":                 invoker,
-	"comment_side_table_watermark":              invoker,
-	"comment_watermark_bump":                    invoker,
-	"comments_search":                           invoker,
-	"comments_search_term_queue":                invoker,
-	"comments_watermark":                        invoker,
-	"comments_written_version":                  invoker,
-	"delivery_change_log":                       invoker,
-	"delivery_pull_requests_changed":            invoker,
-	"delivery_run_jobs_changed":                 invoker,
-	"delivery_runs_changed":                     invoker,
-	"delivery_session_groups_changed":           invoker,
-	"delivery_settings_changed":                 invoker,
-	"document_block_versions_owe":               invoker,
-	"document_edit_notices_notify":              invoker,
-	"document_search_term_queue":                invoker,
-	"embeddings_enqueue":                        invoker,
-	"embeddings_enqueue_issue":                  invoker,
-	"embeddings_enqueue_issue_spec":             invoker,
-	"embeddings_enqueue_window":                 invoker,
-	"embeddings_label_project_key":              invoker,
-	"embeddings_owner_project_key":              invoker,
-	"events_notify":                             invoker,
-	"events_session_title":                      invoker,
-	"github_read_attempts_notify":               invoker,
-	"issue_embedding_spec":                      invoker,
-	"issue_embedding_text":                      invoker,
-	"issue_search_vector":                       invoker,
-	"issues_open_notify":                        invoker,
-	"issues_search":                             invoker,
-	"issues_search_term_queue":                  invoker,
-	"item_blocks_owe":                           invoker,
-	"legion_observations_current":               invoker,
+	"artifact_review_content_sha256_insert":   invoker,
+	"artifact_review_content_sha256_update":   invoker,
+	"artifact_reviews_event_seq":              invoker,
+	"artifact_reviews_own_row":                invoker,
+	"artifact_version_text_sha256":            invoker,
+	"artifact_versions_document_search":       invoker,
+	"artifact_versions_issues_search":         invoker,
+	"artifact_versions_search":                invoker,
+	"artifacts_ref_key":                       invoker,
+	"ask_search_suffix":                       invoker,
+	"asks_default_approval_requested_version": invoker,
+	"asks_normalize_approval_documents":       invoker,
+	"asks_search":                             invoker,
+	"asks_search_term_queue":                  invoker,
+	"asks_written_version":                    invoker,
+	"block_grammar_owe":                       invoker,
+	"block_id_key":                            invoker,
+	"block_pointer_targets":                   invoker,
+	"block_ref_listed":                        invoker,
+	"block_schema_changed":                    invoker,
+	"broker_revocations_notify":               invoker,
+	"comment_side_table_watermark":            invoker,
+	"comment_watermark_bump":                  invoker,
+	"comments_search":                         invoker,
+	"comments_search_term_queue":              invoker,
+	"comments_watermark":                      invoker,
+	"comments_written_version":                invoker,
+	"delivery_change_log":                     invoker,
+	"delivery_pull_requests_changed":          invoker,
+	"delivery_run_jobs_changed":               invoker,
+	"delivery_runs_changed":                   invoker,
+	"delivery_session_groups_changed":         invoker,
+	"delivery_settings_changed":               invoker,
+	"document_block_versions_owe":             invoker,
+	"document_edit_notices_notify":            invoker,
+	"document_search_term_queue":              invoker,
+	"embeddings_enqueue":                      invoker,
+	"embeddings_enqueue_issue":                invoker,
+	"embeddings_enqueue_issue_spec":           invoker,
+	"embeddings_enqueue_window":               invoker,
+	"embeddings_label_project_key":            invoker,
+	"embeddings_owner_project_key":            invoker,
+	"events_notify":                           invoker,
+	"events_session_title":                    invoker,
+	"github_read_attempts_notify":             invoker,
+	"issue_embedding_spec":                    invoker,
+	"issue_embedding_text":                    invoker,
+	"issue_search_vector":                     invoker,
+	"issues_open_notify":                      invoker,
+	"issues_search":                           invoker,
+	"issues_search_term_queue":                invoker,
+	"item_blocks_owe":                         invoker,
+	"legion_observations_current":             invoker,
+	// The merge-window statement trigger: only the delivery intake and WindowReconcile write the
+	// five merge-window tables, on the system store, so the request role never writes them; it
+	// inspects only its own statement's changed transition table and calls pg_notify.
+	"merge_window_notify":                       invoker,
 	"messages_search":                           invoker,
 	"messages_search_term_queue":                invoker,
 	"owner_lock":                                invoker,
@@ -554,4 +558,78 @@ func TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole(t *testing.
 	if len(absent) > 0 {
 		t.Errorf("the reviewed list names %d functions the migrated database does not hold: %s", len(absent), strings.Join(absent, ", "))
 	}
+}
+
+// TestTheConversationRulesFailClosedAndFoldTheStoredLogin (plan D2, D4): dispatch_party_visible
+// answers false for a party list that holds a NULL party, as for any party the viewer does not
+// see, with no viewer setting at all (every reader at its fail-closed default) and for an open
+// viewer of a deployment that holds a private project; and dispatch_broadcast_visible folds the
+// stored author's login (dispatch_canonical_login) before it compares it with the viewer's person,
+// as the message rule does, so a limited member reads its own broadcast whose author was stored
+// in another spelling. Each row runs as dispatch_app in a transaction it rolls back.
+func TestTheConversationRulesFailClosedAndFoldTheStoredLogin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	answer := func(t *testing.T, settings map[string]string, setup, statement string, args ...any) bool {
+		t.Helper()
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if setup != "" {
+			if _, err := tx.Exec(ctx, setup); err != nil {
+				t.Fatalf("seed (%s): %v", setup, err)
+			}
+		}
+		for name, value := range settings {
+			if _, err := tx.Exec(ctx, `select set_config($1, $2, true)`, name, value); err != nil {
+				t.Fatalf("set %s: %v", name, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, requestRole); err != nil {
+			t.Fatalf("set the role %s: %v", requestRole, err)
+		}
+		var got bool
+		if err := tx.QueryRow(ctx, statement, args...).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return got
+	}
+	openPrivate := map[string]string{"dispatch.viewer_person": "bob@example.com", "dispatch.viewer_open": "true", "dispatch.viewer_private": "true"}
+	for _, row := range []struct {
+		name     string
+		settings map[string]string
+		parties  string
+		want     bool
+	}{
+		{"a_null_party_with_no_setting", nil, `array[null::text]`, false},
+		{"a_null_party_beside_a_person_to_an_open_viewer_while_a_project_is_private", openPrivate, `array['person:dave@example.com', null::text]`, false},
+		{"a_null_party_to_an_open_viewer_while_a_project_is_private", openPrivate, `array[null::text]`, false},
+		{"a_person_party_to_an_open_viewer_while_a_project_is_private", openPrivate, `array['person:dave@example.com']`, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := answer(t, row.settings, "", `select dispatch_party_visible(`+row.parties+`)`); got != row.want {
+				t.Errorf("dispatch_party_visible(%s) = %t under %v, want %t: a NULL party is one the viewer does not see", row.parties, got, row.settings, row.want)
+			}
+		})
+	}
+	t.Run("a_limited_members_own_broadcast_stored_in_another_spelling", func(t *testing.T) {
+		const broadcast = "00000000-0000-4000-8000-0000000000b1"
+		const author = `{"kind": "user", "id": " Lena@Example.com "}`
+		seed := `insert into broadcasts (id, author, body, delivery) values ('` + broadcast + `', '` + author + `', 'A note to every session.', 'btw')`
+		const rule = `select dispatch_broadcast_visible($1::uuid, $2::jsonb)`
+		limited := map[string]string{"dispatch.viewer_person": "lena@example.com", "dispatch.viewer_open": "false", "dispatch.viewer_private": "true"}
+		if got := answer(t, limited, seed, rule, broadcast, author); !got {
+			t.Errorf("lena, a limited member, does not read her own broadcast whose author is stored as %s: the rule compares the stored login unfolded", author)
+		}
+		if got := answer(t, limited, "", rule, broadcast, author); !got {
+			t.Errorf("lena does not pass the insert of her own broadcast, whose author names her as %s: the rule compares the new row's login unfolded", author)
+		}
+		other := map[string]string{"dispatch.viewer_person": "liam@example.com", "dispatch.viewer_open": "false", "dispatch.viewer_private": "true"}
+		if got := answer(t, other, seed, rule, broadcast, author); got {
+			t.Errorf("liam, a limited member who did not send it, reads lena's broadcast")
+		}
+	})
 }

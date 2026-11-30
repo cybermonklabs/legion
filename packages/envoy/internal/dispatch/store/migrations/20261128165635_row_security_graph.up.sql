@@ -6,9 +6,13 @@
 -- value (to_kind value) is no node. Neither policy reads the other's table under row security.
 -- Class R: a reference through its from item and its to item, judged by dispatch_ref_visible (an
 -- issue by key, a document by id on the from side and by ref_key on the to side, an ask, a comment
--- and a message by id, a document's block by node id, and a kind that holds no project passes an
--- open viewer). Class WF: a workflow node through dispatch_workflow_node_visible (the issue it is
--- part of, read as the owner, else its maker alone), and a workflow tuple through its node
+-- and a message by id, a document's block by node id, a component by its project, an item's block
+-- by its item, and a kind that holds no project passes an open viewer). A request writes the
+-- references and the mention and pointer tuples its own text derives as the owner, inside its
+-- transaction (store.QueueAsOwner), so a citation of a key nobody holds or of an object the writer
+-- does not see is written and removed as on main, and these policies judge what it reads. Class
+-- WF: a workflow node through dispatch_workflow_node_visible (the issue it is part of, read as the
+-- owner, else its maker alone), and a workflow tuple through its node
 -- (dispatch_workflow_tuple_visible). Class PR: a priority node passes an open viewer, since a
 -- priority belongs to no project, and a priority tuple each of its ends through
 -- dispatch_priority_tuple_visible (a priority an open viewer, an issue through

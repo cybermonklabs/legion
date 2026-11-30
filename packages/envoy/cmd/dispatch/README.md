@@ -2498,7 +2498,7 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261129182418_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261130162127_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence: they count every project, and only the release before this one uses them (`20261128230939`, below).
@@ -2540,9 +2540,18 @@ So a policy's condition, outside a `security definer` function, names no withhel
 `store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
 It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
 It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
-Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, and the citations that refuse a document's removal.
+Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, and the delete of a removed document's references.
 Each answers from such a read only what the viewer sees: a hidden target answers as a missing one, and a refusal lists only the keys the viewer sees.
-`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner` that its list does not name.
+
+**A write's citations are written as the owner, inside its own write phase.**
+`refs`' policy passes a reference only where the viewer sees both ends, and `graph_tuples`' a tuple only where it sees both nodes, so under the request role a write whose text cites a key nobody holds or an object its writer does not see would be refused, and an edit that drops such a citation would leave its row behind for that object's viewers.
+`store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
+`Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
+A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
+Its callers write only the rows a write derives from its own text: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`), and a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), in a statement of their own while the write's other facts stay under the request role.
+A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
+None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
+`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
 Under row security Postgres uses no index for a condition that calls a function that is not leakproof on a table with a policy, and only a superuser may mark a function leakproof.
@@ -2583,7 +2592,7 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 
 - `20261128165628_row_security_functions` makes the readers of the settings and the rules that run as their owner.
 
-- `20261128165629` to `20261128165638`, one for each group of classes, and later `20261128230940_row_security_merged_tables` and `20261129072917_row_security_doc_retired_clients` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout`.
+- `20261128165629` to `20261128165638`, one for each group of classes, and later `20261128230940_row_security_merged_tables`, `20261129072917_row_security_doc_retired_clients` and `20261130162054_row_security_merge_window` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout`.
   `20261128230940` sets its own `lock_timeout` of 500 ms, since the counting triggers take its coverage tables in both orders.
 
 - `20261128165639_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
@@ -2595,7 +2604,7 @@ Each changes no value a reader had, and its census answers `0`, with its reason 
 - `20261129162727`, `20261129162728` and `20261129162729` index `components (project_key, parent)`, `component_depends (project_key, to_id)` and `issue_component_members (project_key, component_id)`, and `20261129165555`, `20261129165556` and `20261129165557` index `ask_block_refs`, `comment_block_refs` and `message_block_refs` on `(to_kind, to_id, <item>_id)`.
   Each is `-- pgmigrate:non-transactional` with one `create index concurrently if not exists` alone, so no build holds `SHARE` on a component or block-link table against the writes of the release before this one.
 
-- `20261129182418_dispatch_app_role`, the role above, last.
+- `20261130162127_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;

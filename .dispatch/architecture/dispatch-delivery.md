@@ -10,6 +10,7 @@ The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/
 
 The delivery tables are rows of repositories, and their policies read the repository rule (`dispatch_repo_visible`).
 A viewer reads a repository that an issue of a project it sees resolves to, along that issue's parent chain within its project, or that project's default repository, and an open viewer also reads a repository no issue resolves to; a row that names an issue is read through that issue.
+The rule compares repositories without case, as GitHub does: it reads the lower case form an issue and a project store, and the delivery tables keep GitHub's own spelling.
 With no private project every open viewer reads every row.
 The intakes, the reconcile and attribution write on the system store, as the owner.
 The results path's reads on the request store compare a repository without case (`lower(repo)`), which is not leakproof, so each finds its keys through a function that runs as its owner, given a row the caller read, and applies the table's policy (`dispatch_pull_request_head_of`, `dispatch_pull_request_heads_at_commit`, `dispatch_pull_request_heads_merged_from`, `dispatch_issue_links_at_url`).
