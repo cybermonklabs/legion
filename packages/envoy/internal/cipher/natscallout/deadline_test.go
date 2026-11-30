@@ -33,7 +33,7 @@ const raisedBudget = 2500 * time.Millisecond
 // a shorter budget would look like caution; with it, an answer the budget would have stopped is
 // shown to cost the connection, and the server's log is shown to name it.
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
-	// Not parallel: it writes the package variable decideBudget itself, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: it writes decideBudget itself, a package variable a replica reads
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	account := "system:serviceaccount:example-ns:example-daemon"

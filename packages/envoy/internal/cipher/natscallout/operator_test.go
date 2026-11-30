@@ -234,6 +234,9 @@ var (
 	retiredHoldBucketKV = "$KV.envoy_maintenance.hold"
 )
 
+// rigBuckets is every bucket makeStreams makes.
+var rigBuckets = slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected)
+
 // makeStreams makes, as the admin, every bucket the operator's grant names, envoy_sessions holding
 // entries of entryBytes random bytes each, three copies of it and one of the others, and
 // ENVOY_NOTIFICATIONS capped at maxConsumers (0 for the server's default), and returns the admin's
@@ -243,7 +246,7 @@ var (
 func (r *operatorRig) makeStreams(t *testing.T, entries, entryBytes, maxConsumers int) nats.JetStreamContext {
 	t.Helper()
 	admin, js := r.admin(t)
-	for _, bucket := range slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected) {
+	for _, bucket := range rigBuckets {
 		replicas := 1
 		if bucket == bus.SessionBucket {
 			replicas = 3
@@ -501,8 +504,6 @@ func (o *operatorConn) outcome(t *testing.T, subject string, body any) error {
 		switch {
 		case res.msg != nil:
 			return fmt.Errorf("%s was answered: %s", subject, res.msg.Data)
-		case res.err == nil:
-			return fmt.Errorf("%s was answered with no message", subject)
 		case errors.Is(res.err, nats.ErrNoResponders):
 			return fmt.Errorf("%s was admitted by the server with no responders (%w)", subject, res.err)
 		default:
@@ -571,8 +572,8 @@ func putProtectedKey(t *testing.T, js nats.JetStreamContext, key string) protect
 
 // checkUnchanged reads the key's last stored message once and, where it is not the admin's put,
 // fails the test naming the key and what was stored over it, going on, so a test checking two keys
-// names both. Its caller calls it only once every write aimed at the key has had its outcome
-// (outcome), so the key can no longer change by them.
+// names both. Its caller reads the key once no write can reach it, because each write that could,
+// or the create of the stream that would carry it there, has had its outcome (outcome).
 func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	msg, err := js.GetLastMsg(kvBucket(bus.SessionBucket), k.subject)

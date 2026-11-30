@@ -55,7 +55,7 @@ func (h countingHandler) WithGroup(name string) slog.Handler {
 // goroutine that made it, before its answer or after, each refusal's line would be a record of its
 // own waiting on the log, holding its goroutine.
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads
 	withLiveness(t, 10*time.Millisecond, 10*time.Second)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
@@ -82,7 +82,7 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 // are zero, so every request is dropped; the second drop is made once the reporter's write of the
 // first is stuck on the log, and reaches the metric all the same.
 func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	withWaitingBound(t, 0)
 	withRefusingBound(t, 0)
 	keys := testnats.NewCalloutKeys(t)
@@ -111,7 +111,7 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 // answers Dropped with an error. The tick is an hour here, so no tick counts them; delivery of the
 // first request is held, and the two sent behind it find the one-request limit full.
 func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
-	// Not parallel: holdDeliveries writes holdDelivery; withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: holdDeliveries writes holdDelivery; withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	withWaitingBound(t, 0)
 	withRefusingBound(t, 0)
 	withLiveness(t, time.Hour, 2*time.Hour)

@@ -60,7 +60,7 @@ func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
 // refused in the slot, and a live session connecting after it must be admitted inside half a
 // second, with the replica then holding nothing.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withDecisionSlots writes concurrentDecisions, a package variable a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)

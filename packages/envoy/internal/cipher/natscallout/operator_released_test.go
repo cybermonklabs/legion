@@ -136,8 +136,10 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 // subject from the stream's own sender.
 //
 // Run by hand, the control is Measure() as it was, holding STREAM.CREATE.ENVOY_MEASURE and
-// envoy-measure.>: the create is answered, the publish is acknowledged and republished onto the
-// key, and the test fails naming both and the key.
+// envoy-measure.>: the create is answered, and the publish is acknowledged and republished onto
+// the key. The test fails naming both, and names the key once the republish is stored: the KV
+// stream stores the republished message on its own goroutine after the acknowledgement, so the one
+// read right after it can miss the message.
 func TestTheMeasureUserMakesNoStream(t *testing.T) {
 	t.Parallel()
 	adminSeed, adminKey := testnats.User(t)

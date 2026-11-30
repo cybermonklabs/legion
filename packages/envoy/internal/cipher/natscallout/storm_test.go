@@ -123,7 +123,7 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 // that service: one it never decided is one it dropped without a word, which neither its log nor
 // its decided nonces could show.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
-	// Not parallel: it writes the package variable decideBudget itself, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: it writes decideBudget itself, a package variable a replica reads
 	connections := 500
 	if raceEnabled {
 		connections = 200
@@ -727,7 +727,7 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // waiting, so the storm is the regime a storm past the deployed bounds is, and each refusal's work
 // is scaled up (withRefusalWork).
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, refusalCost)
 	withDecisionSlots(t, 2)
 	withWaitingBound(t, 16)
@@ -749,7 +749,7 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 // storm sends past the waiting bound and refuses those clients itself, and its count holds every one
 // of them.
 func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, testnats.CalloutAuthTimeout*time.Second+500*time.Millisecond)
 	withDecisionSlots(t, 2)
 	withWaitingBound(t, 16)
@@ -774,7 +774,7 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 // waiting, as a flood outruns the cores of a replica, and what goes past them is refused off the
 // delivery goroutine.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withWaitingBound writes maxWaiting; withRefusalWork writes refusalWork, package variables a replica reads
 	withRefusalWork(t, refusalCost)
 	withDecisionSlots(t, 1)
 	withWaitingBound(t, 16)

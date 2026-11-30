@@ -221,11 +221,12 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	created := streamConfig(t, adminNC, sessions)
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
-	// The fourth token lives 2 s, so the held user's expiry closes the connection below; every
+	// The fourth token lives heldLife, so the held user's expiry closes the connection below; every
 	// other one lives an hour. unsignedServiceToken writes the expiry in whole seconds, so the
 	// user expires 1 to 2 s after its token is read, and the steps between the decision and the
 	// row turning released take tens of milliseconds.
-	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, time.Hour, time.Hour, 2 * time.Second, time.Hour}}
+	const heldLife = 2 * time.Second
+	reader := &tokenLives{account: operatorAccount, lives: []time.Duration{time.Hour, time.Hour, time.Hour, heldLife, time.Hour}}
 	operator := r.connectOperator(t, reader)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 	snapshot := map[string]any{"deliver_subject": operator.NewRespInbox(), "no_consumers": true, "chunk_size": snapshotChunk}
@@ -288,7 +289,10 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.reconnect(t)
 	short := r.decisions.after(t, operatorName, seen)
 	requireOperatorDecision(t, short, natsgrant.OperatorPhaseHeld)
-	require.Less(t, short.Expires.Sub(short.done), 5*time.Second, "the held user outlived its token")
+	// The bound is heldLife and a 1 s margin: a user that outlives its token by a second fails it.
+	// A correct run stays under heldLife: unsignedServiceToken cuts the expiry to whole seconds
+	// when the token is read, the decision's Expires is the token's, and done comes after that read.
+	require.Less(t, short.Expires.Sub(short.done), heldLife+time.Second, "the held user outlived its token")
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	drain(operator.reconnected)
 	testwait.Receive(t, "the held connection closed and reconnected at its user's expiry", operator.reconnected)
@@ -567,7 +571,7 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 		// name until the empty stream appears, about ten seconds after the stall, and the read's
 		// STREAM.INFO then fails naming it.
 		others := []string{bus.Stream}
-		for _, bucket := range slices.Concat(copiedBuckets, []string{sessionConsumers}, otherProtected) {
+		for _, bucket := range rigBuckets {
 			if bucket != bus.SessionBucket {
 				others = append(others, kvBucket(bucket))
 			}

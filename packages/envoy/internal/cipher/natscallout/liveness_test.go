@@ -43,7 +43,7 @@ func TestLivezIsLiveWithNoService(t *testing.T) {
 // decided, and the heartbeat, which beats only when it can take a slot, goes stale. The control
 // is the same service idle, which stays live for as long as the stalled one takes to go stale.
 func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
-	// Not parallel: withDecisionSlots writes concurrentDecisions; withLiveness writes livenessBound, livenessTick, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withLiveness writes livenessBound, livenessTick, package variables a replica reads
 	withLiveness(t, 20*time.Millisecond, 200*time.Millisecond)
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
@@ -91,7 +91,7 @@ func TestCloseEndsTheHeartbeatBeforeItReturns(t *testing.T) {
 // three run. Under -race a replica that read the package's variables from those goroutines fails
 // this test with a data race; a plain build cannot see one.
 func TestARunningReplicaReadsNoSettingATestChanges(t *testing.T) {
-	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	withLiveness(t, 10*time.Millisecond, time.Second)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)

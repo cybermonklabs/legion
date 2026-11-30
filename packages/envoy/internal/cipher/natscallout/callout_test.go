@@ -286,7 +286,7 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 // line; the late one, inside the same minute, is in the line the replica writes as it closes, at
 // error too.
 func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
-	// Not parallel: holdDeliveries writes holdDelivery, package variables a replica reads (batch B, INFRA-6803, makes them replica settings)
+	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
 	keys := testnats.NewCalloutKeys(t)
 	config := keys
