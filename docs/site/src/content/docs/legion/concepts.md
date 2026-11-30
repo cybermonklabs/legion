@@ -139,7 +139,8 @@ admission to close. The architect:
 The architect writes code only in a step that it does itself: a step of its plan such as
 `implementer:owner`, or the one step `implementer:owner` of an issue that a project's experiment
 drew into the group `owner-alone` ([The plan of an issue](#the-plan-of-an-issue)).
-There it writes, commits and pushes the issue's code itself; every other code change is a phase worker's.
+There it writes, commits and pushes the issue's code itself, as it does in a merge of the base
+forward that the daemon asks of it; every other code change is a phase worker's.
 A child issue runs the steps its own plan names, or the default steps, as its root does, with a
 pull request of its own where those steps open one, inside the same tree.
 An issue closes at its merge where it has a pull request, and at the end of its retro where it has none.
