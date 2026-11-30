@@ -487,6 +487,73 @@ test("parent-status-choice: a choice that keeps trying offline lets the question
   }
 });
 
+// INFRA-5613 R1, the tester's red row at 80885a87: the question closes while a chosen change is
+// out, and the change goes on. A board move through the question is that change and then the
+// card's place, a PATCH of its `rank` and, for a drop into another lane, its `priority`, sent once
+// the change lands (`placeAfterChange`, board-moves.ts). Here the reader drags a parent's card
+// from the No priority lane into the P0 lane's Backlog, chooses Move them with it, and presses
+// Escape while that change is held at the route; then the change lands. Left open, the same
+// question places the card in the P0 lane once the change lands. At 80885a87 the priority
+// assertion fails: the closed question ends the move as `writing`, and the board places the card
+// only on `changed` (`asked`, `checked`), so no PATCH follows the landing and the drop's lane is
+// lost.
+test("parent-status-choice: a lane drop whose question closed while its chosen change was out still takes the lane's priority once the change lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  // The P0 lane is drawn for the issue in it.
+  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+  await patchIssue(anchor.key, { priority: 0, status: "todo" });
+  const tree = await seedTree("Lane");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    // The chosen change, which is no dry run, waits at the route until the row lets it through.
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/issues/${parent}/status-change`, async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && !(request.postDataJSON() as StatusChangeInput).dry_run) {
+        await held.promise;
+      }
+      return route.fallback();
+    });
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const card = page
+      .getByRole("region", { name: "No priority lane" })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    const p0Backlog = page
+      .getByRole("region", { name: "P0 lane" })
+      .getByRole("region", { name: "Backlog", exact: true });
+    await mouseDrag(page, card, p0Backlog);
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+
+    // Escape closes the question while the change is out, and the change goes on and lands.
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
+    held.resolve();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+
+    // The card takes the lane it was dropped in, as it does from the question left open.
+    await expect
+      .poll(async () => (await getIssue(parent)).priority, {
+        message: "the drop's lane was never written once the change landed",
+        timeout: 10_000,
+      })
+      .toBe(0);
+    await expect(
+      p0Backlog.getByRole("article", { name: `${parent} ${tree.parent.title}` })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 // INFRA-5613 R1: a card the board knows no parent or open child of moves with no dry run of the
 // rule's (`cardHasParentOrOpenChild`), and Dispatch's rule can refuse its PATCH all the same
 // (`409 PARENT_STATUS_CONFLICT`): here a child in work is linked under the card once the board has
