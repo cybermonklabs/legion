@@ -23,40 +23,51 @@ import (
 
 // Backfill records, at boot, the conversations the daemon's agents had before their registrations
 // were recorded, each found by the title its session gave itself (Title). A conversation is
-// recorded, as a scanned one, only when its session is no subagent's, its title names an issue role
-// and issue (never the controller's), and the session itself claimed that role's token for this
-// project in its last envoy-role-claim entry. A subagent's session is told two ways, under session
-// files (Files) and in Oh My Pi's session table (Table) alike. One is where it lies: Oh My Pi lays
-// out a subagent's session inside a directory named after its parent session's file minus
-// `.jsonl`, so the path of the directory it lies in plus `.jsonl` is its parent's session (oh-my-pi
-// packages/coding-agent/src/session/session-manager.ts, resolveBreadcrumbToInteractiveRoot; Legion's
-// own reader of that layout is transcriptSaysSubagent in packages/pi-shared/src/subagent-session.ts).
-// Only a subagent's session lies there. A fork of an agent's session (SessionManager.fork) is
-// written to the sessions directory, beside the session it came from; a move to another working
-// directory (moveTo) to that directory's sessions folder, under the same id; and a move off a lost
-// lease (#moveOffSessionFile) to a sibling file beside the one it left, under a new id. None of
-// them lies in a session's directory, so none is skipped as a subagent's. The other is a header
-// that names a seanceSource, which Oh My Pi's forkFrom sets only on a seance fork
-// (session-manager.ts at v18.18.6-sami.20261127-055727). It tells a seance consult that no longer
-// lies in its parent's directory: under the session table, a consult whose parent session lost its
-// lease follows it by forking to a session of its own beside the parent's file
-// (#runParentMoveFollow), whose header keeps the consult's seanceSource. Neither a subagent's title
-// nor its role claim tells it from an agent's own session: a seance consult is a subagent's session
-// forked from the session it consults, and copies that session's title and entries, its
-// envoy-role-claim among them. Nor does its parentSession header, which Oh My Pi also sets on a
-// fork, on a branch into a new file and on a move to a sibling file of an agent's own session.
-// Every other conversation is skipped with one log line naming its path and why, a subagent's that
-// either mark tells whatever its title and role claim say. A conversation already recorded is
-// never rewritten (store.Store.ScanConversation). A seance fork is not the only fork a subagent
-// gets: /tan (packages/coding-agent/src/modes/controllers/tan-command-controller.ts) forks the
-// agent's session with forkFrom and no seance flag into that session's own directory, as
-// `Tan-<id>.jsonl`, and runs the clone as a task. The clone's header names no seanceSource, so only
-// where it lies tells it: while it lies in its parent's directory it is skipped as a subagent's.
-// Under the session table, a clone whose parent session lost its lease follows it as a seance
-// consult does (#runParentMoveFollow) and can fork beside the parent's file (#moveOffSessionFile),
-// its header still naming no seanceSource. Then neither mark tells it from an agent's own session,
-// and it is recorded as a scanned conversation of the role whose claim it copied, which
-// store.Store.RoleConversations ranks below every registered conversation of that role.
+// recorded, as a scanned one, only when neither of two marks tells its session a subagent's (where
+// it lies: inside a session's directory; or a header that names a seanceSource), its title names
+// an issue role and issue (never the controller's), and the session itself claimed that role's
+// token for this project in its last envoy-role-claim entry. Every other conversation is skipped
+// with one log line naming its path and why, a subagent's that either mark tells whatever its title
+// and role claim say. A conversation already recorded is never rewritten
+// (store.Store.ScanConversation). Both marks are read under session files (Files) and in Oh My
+// Pi's session table (Table) alike.
+//
+// One mark is where a session lies: Oh My Pi lays out a subagent's session inside a directory
+// named after its parent session's file minus `.jsonl`, so the path of the directory it lies in
+// plus `.jsonl` is its parent's session (oh-my-pi
+// packages/coding-agent/src/session/session-manager.ts, resolveBreadcrumbToInteractiveRoot;
+// Legion's own reader of that layout is transcriptSaysSubagent in
+// packages/pi-shared/src/subagent-session.ts). Only a subagent's session lies there. The other is
+// a header that names a seanceSource, which Oh My Pi's forkFrom sets only on a seance fork
+// (session-manager.ts at v18.18.6-sami.20261127-055727). Neither a subagent's title nor its role
+// claim tells it from an agent's own session: a seance consult is a subagent's session forked from
+// the session it consults, and copies that session's title and entries, its envoy-role-claim among
+// them. Nor does its parentSession header, which Oh My Pi also sets on a fork, on a branch into a
+// new file and on a move to a sibling file of an agent's own session. A /tan clone
+// (packages/coding-agent/src/modes/controllers/tan-command-controller.ts) is a subagent's session
+// too: /tan forks the agent's session with forkFrom and no seance flag into that session's own
+// directory, as `Tan-<id>.jsonl`, and runs the clone as a task, so its header names no
+// seanceSource and only where it lies marks it.
+//
+// An agent's own fork, moveTo move and lost-lease move lie in no session's directory and name no
+// seanceSource, so their titles and role claims decide them, as they decide any agent's own
+// session: a fork (SessionManager.fork) is written to the sessions directory, beside the session it
+// came from; a move to another working directory (moveTo) to that directory's sessions folder,
+// under the same id; and a move off a lost lease (#moveOffSessionFile) to a sibling file beside the
+// one it left, under a new id.
+//
+// Under the session table, a seance consult or /tan clone whose parent session lost its lease
+// follows the parent (#runParentMoveFollow), waiting briefly for it to go on in a sibling in this
+// process; under session files no subagent's session follows its parent. When the parent moved
+// off in this process, the consult or clone moves under that sibling's directory at the same
+// relative path, keeping its id, so it still lies in a session's directory and is skipped there by
+// where it lies. Only when the parent did not go on in this process (another process holds or
+// moved it, and nothing records where) does it fork to a session of its own beside the parent's
+// file (#moveOffSessionFile), its header naming the parent as parentSession. A forked seance
+// consult keeps its seanceSource and is skipped by it. A forked /tan clone names no seanceSource,
+// so it escapes both marks and is recorded as a scanned conversation of the role whose claim it
+// copied, which store.Store.RoleConversations ranks below every registered conversation of that
+// role.
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
@@ -71,8 +82,8 @@ type Backfill struct {
 // tell that. Each other session's title comes from the row's title column or its content's head
 // (ompsessions.Titles), and its role claim from its whole content, read only for a session whose
 // title and header qualify it. A content whose header names a seanceSource is a subagent's session
-// too (Backfill), skipped before its role claim is weighed: a seance consult that followed its
-// parent session's lease loss lies beside the parent's file, in no session's directory.
+// too (Backfill), skipped before its role claim is weighed: a seance consult forked beside its
+// parent session's file after the parent lost its lease lies in no session's directory.
 func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 	titled, err := ompsessions.Titles(ctx, conn)
 	if err != nil {
