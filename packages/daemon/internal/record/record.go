@@ -1034,8 +1034,8 @@ func standsAtStep(p phase.Phase) bool {
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the agent that works it, as RunningStep
 // says, not held. It is the one reading of a row: the running steps (RunningOf), the step a stop
-// ended (Postgres.StoppedStep) and the step that waited longest for its agent
-// (Postgres.AgentWaiter) each read it.
+// ended (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters)
+// each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -3545,9 +3545,15 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
-	// AgentWaiter is the running task whose step has waited longest for agent (its wait agent, by
-	// the moment it began, then by task id), "" where no step waits for it.
+	// AgentWaiters is each step of a running task that waits for its agent, the one that has waited
+	// longest first (by the moment its wait began, then by task id).
+	AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error)
+	// AgentWaiter is the running task whose step has waited longest for agent (the first of
+	// AgentWaiters whose agent is agent), "" where no step waits for it.
 	AgentWaiter(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Agent) (string, error)
+	// IssuesWithAgentWaiters is each of keys whose run holds a step that waits for its agent, in
+	// one query for all of keys.
+	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
 	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
 	// state.

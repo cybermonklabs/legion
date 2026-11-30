@@ -311,7 +311,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.clearHandoff(ctx, tx, parent.Key, role); err != nil {
 		return false, err
 	}
-	if err := e.start(ctx, tx, s, role, stepStart{report: startReport(parent, last, pr), from: phase.Held}); err != nil {
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held}); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have

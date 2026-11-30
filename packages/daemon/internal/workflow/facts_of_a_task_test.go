@@ -135,7 +135,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				return ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), "b")
 			}, state: record.TaskStopped, place: stepPlace(2)},
 		{name: "the opening of a pull request", at: phase.Reviewing, a: aTesting, b: bReviewing,
-			fact:  given(intake.PullRequestOpened{Repo: repo, Number: 47, Branch: branch, HeadSHA: "head-b2", HeadRepo: repo, Base: "main", UpdatedAt: at}),
+			fact:  given(intake.PullRequestOpened{Repo: repo, Number: 47, Branch: branch, HeadSHA: "head-b2", Base: "main", UpdatedAt: at}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a synchronize", at: phase.Reviewing, a: aTesting, b: bReviewing,
 			fact:  given(intake.PullRequestSynchronized{Repo: repo, Number: 45, Branch: branch, Before: "head-b", HeadSHA: "head-b2", UpdatedAt: at}),

@@ -48,15 +48,6 @@ func (p PullRequest) HeadIn(repository string, renames ghrepo.Renames) bool {
 	return p.Head.Repo != nil && renames.Same(p.Head.Repo.FullName, repository)
 }
 
-// HeadRepository is the repository the pull request's head lives in, as GitHub names it
-// (head.repo.full_name), and "" when GitHub no longer has it (a deleted fork).
-func (p PullRequest) HeadRepository() string {
-	if p.Head.Repo == nil {
-		return ""
-	}
-	return p.Head.Repo.FullName
-}
-
 // OpenPullRequestOn is the open pull request on branch of the client's repository, whose owner is
 // owner (GET /pulls?head=<owner>:<branch>&state=open), and whether there is one. The list's filter
 // is not taken on trust: a listed pull request counts only when its head.ref is branch, the same
