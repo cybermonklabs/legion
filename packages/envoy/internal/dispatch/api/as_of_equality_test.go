@@ -804,6 +804,20 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	return ""
 }
 
+// searchAnswerFreshMembers are the members of a search answer that each read makes afresh: the
+// request's own time (took_ms) and the id of the search's own record (search_id). Two reads of
+// one search compare only once each document has neither (dropFreshSearchMembers).
+var searchAnswerFreshMembers = []string{"took_ms", "search_id"}
+
+// dropFreshSearchMembers drops each of searchAnswerFreshMembers from each of docs.
+func dropFreshSearchMembers(docs ...any) {
+	for _, member := range searchAnswerFreshMembers {
+		for _, doc := range docs {
+			dropMember(doc, []string{member})
+		}
+	}
+}
+
 // movedSinceTheCut reports whether present, a read after the writes that followed the cut, is not
 // then, the same read at the cut, but for the request's own time (took_ms) and a search's record
 // id (search_id), which each search makes afresh.
@@ -816,10 +830,7 @@ func movedSinceTheCut(then, present asOfAnswer) bool {
 	if thenErr != nil || presentErr != nil {
 		return !bytes.Equal(then.body, present.body)
 	}
-	for _, member := range []string{"took_ms", "search_id"} {
-		dropMember(thenDoc, []string{member})
-		dropMember(presentDoc, []string{member})
-	}
+	dropFreshSearchMembers(thenDoc, presentDoc)
 	return !reflect.DeepEqual(thenDoc, presentDoc)
 }
 
@@ -968,10 +979,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 	problems = append(problems, c.deletedBodies(asOfDoc)...)
 	problems = append(problems, absentButGiven(asOfDoc, absent)...)
 
-	for _, member := range []string{"took_ms", "search_id"} {
-		dropMember(thenDoc, []string{member})
-		dropMember(asOfDoc, []string{member})
-	}
+	dropFreshSearchMembers(thenDoc, asOfDoc)
 	broadenedAtTheCut(thenDoc)
 	if c.world.removed != "" {
 		var held int

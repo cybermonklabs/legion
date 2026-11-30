@@ -700,6 +700,14 @@ function PaletteDialog({
   // its group.
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const shown = showHits ? search.data : undefined;
+  // Each hit's place in `results`, its first where it is there twice, as `indexOf` finds it, read
+  // once here rather than searched for again for every row.
+  const placeOf = new Map<SearchResult, number>();
+  for (const [place, result] of results.entries()) {
+    if (!placeOf.has(result)) {
+      placeOf.set(result, place);
+    }
+  }
   const hitGroups =
     shown === undefined
       ? []
@@ -709,7 +717,7 @@ function PaletteDialog({
             (result): ResultRow => ({
               id: optionId(result),
               kind: "result",
-              rank: shown.offset + results.indexOf(result) + 1,
+              rank: shown.offset + (placeOf.get(result) ?? -1) + 1,
               result,
               searchId: shown.search_id,
             })

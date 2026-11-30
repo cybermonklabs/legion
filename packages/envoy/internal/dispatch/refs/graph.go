@@ -598,11 +598,7 @@ type TargetName struct {
 // message that resolves to nothing, whose post targets does not name too, costs one statement
 // more per kind of post, which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	rows := make([]edgeRow, len(targets))
-	for index, target := range targets {
-		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
-	}
-	nodes, err := resolveNodes(ctx, q, who, true, rows)
+	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -646,11 +642,7 @@ type TargetNode struct {
 // It applies the node rule alone: whether who may see the project a node belongs to is the
 // project rule's (access), which a caller that reads across projects asks beside it.
 func TargetNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
-	rows := make([]edgeRow, len(targets))
-	for index, target := range targets {
-		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
-	}
-	nodes, err := resolveNodes(ctx, q, who, byRefKey, rows)
+	nodes, err := resolveTargets(ctx, q, who, byRefKey, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -661,6 +653,17 @@ func TargetNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool,
 		}
 	}
 	return resolved, nil
+}
+
+// resolveTargets resolves each of targets for who as the other end of an edge (resolveNodes),
+// byRefKey saying how a target names an artifact: the one read TargetNames and TargetNodes each
+// make their answer from, keyed by each target's kind and id.
+func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
+	rows := make([]edgeRow, len(targets))
+	for index, target := range targets {
+		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
+	}
+	return resolveNodes(ctx, q, who, byRefKey, rows)
 }
 
 // deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last

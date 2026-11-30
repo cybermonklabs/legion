@@ -206,10 +206,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 		}
 		return ""
 	}
-	for _, member := range []string{"took_ms", "search_id"} {
-		dropMember(wantDoc, []string{member})
-		dropMember(gotDoc, []string{member})
-	}
+	dropFreshSearchMembers(wantDoc, gotDoc)
 	if difference, found := firstDifference("", wantDoc, gotDoc); found {
 		return difference
 	}

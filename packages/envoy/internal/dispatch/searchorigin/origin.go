@@ -81,10 +81,20 @@ func ForAnswerRun(asking *http.Request) Origin {
 }
 
 // of is the origin of a search from source for the caller the authentication layer noted on r
-// and r's User-Agent, each cut as r's line cuts it.
+// (Caller) and r's User-Agent, each cut as r's line cuts it.
 func of(r *http.Request, source string) Origin {
-	kind, id := accesslog.Caller(r.Context())
-	return Origin{source: source, callerKind: kind, callerID: accesslog.Clip(id), client: accesslog.Clip(r.UserAgent())}
+	kind, id := Caller(r.Context())
+	return Origin{source: source, callerKind: kind, callerID: id, client: accesslog.Clip(r.UserAgent())}
+}
+
+// Caller is the caller of the request ctx serves as a search's origin names it, and so as the
+// search's record names it: the kind the authentication layer noted on the request's line
+// (accesslog.Caller), and the id cut as that line cuts it (accesslog.Clip). A reader that compares
+// its caller with a record's, as api's opened-hit route does, reads it here, so the two are cut
+// alike.
+func Caller(ctx context.Context) (kind, id string) {
+	kind, id = accesslog.Caller(ctx)
+	return kind, accesslog.Clip(id)
 }
 
 // WithAnswerer is ctx carrying origin, which FromRoute then answers for a search a route serves on

@@ -17,8 +17,8 @@ var searchPipelineBase = searchPipelineInputs{
 }
 
 // searchPipelineChanges is one change of each input of the pipeline version, by the field it
-// changes: the build's commit and each setting search reads. A field of searchPipelineInputs added
-// for a setting a sibling makes search read adds its row here.
+// changes: the build's commit and each setting search reads. A field added to
+// searchPipelineInputs for a new setting search reads adds its row here.
 var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 	"BuildCommit": func(inputs *searchPipelineInputs) { inputs.BuildCommit = "fedcba9876543210fedcba9876543210fedcba98" },
 	"EmbedderIdentity": func(inputs *searchPipelineInputs) {

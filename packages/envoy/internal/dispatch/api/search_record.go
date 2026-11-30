@@ -179,7 +179,7 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 }
 
 // searchTrace is one search's record as the search builds it: its id and its start, made where
-// the search entered; what runSearch took (taken: the origin, the words, the filters and the
+// the search entered; what runSearch took (take: the origin, the words, the filters and the
 // page); what each part of the search added (the steps, the shape, the fallback reason, the vector
 // set, the results); and how it ended. One goroutine builds it - the route's handler, or the
 // answer run that called runSearch - and the store reads it only once that goroutine is done with
@@ -187,9 +187,10 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 type searchTrace struct {
 	id      string
 	started time.Time
-	// taken is whether runSearch took the search: a valid origin, before its first statement. A
-	// trace runSearch did not take - a request refused before it, a zero origin - stores nothing.
-	taken        bool
+	// origin is where the search came from, which runSearch takes only once it has refused the
+	// zero Origin, before its first statement, so a valid one says runSearch took the search. A
+	// trace runSearch did not take - a request refused before it, a zero origin - keeps the zero
+	// Origin and stores nothing (storeSearchRecord).
 	origin       searchorigin.Origin
 	words        string
 	filters      searchRecordFilters
@@ -204,20 +205,26 @@ type searchTrace struct {
 	embedder    string
 	textVersion int
 	embedUS     *int64
-	// results, total and broadened are what the search answered, and stay empty where it failed.
-	results   []model.SearchResult
-	total     *int
-	broadened bool
-	status    string
-	totalUS   int64
+	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
+	// order, the two arrays the record stores; with total and broadened they are what the search
+	// answered, and stay empty where it failed. The two are never nil, a failed search's included
+	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
+	resultKinds []string
+	resultIDs   []string
+	total       *int
+	broadened   bool
+	status      string
+	totalUS     int64
 	// httpStatus is the status a route's handler wrote (searchRouteRecord.finish), nil for an
 	// answerer search.
 	httpStatus *int
 }
 
-// newSearchTrace is the trace of a search entering now, under an id of its own.
+// newSearchTrace is the trace of a search entering now, under an id of its own, with no result
+// (searchTrace.resultKinds).
 func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9)}
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
+		resultKinds: []string{}, resultIDs: []string{}}
 }
 
 // searchTraceKey carries a search's trace on its context.
@@ -248,7 +255,7 @@ func (t *searchTrace) recordID() string {
 // take records that runSearch took the search, from origin, with parameters' words, filters and
 // page.
 func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
-	t.taken, t.origin = true, origin
+	t.origin = origin
 	t.words, t.filters = parameters.text, searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
 }
@@ -321,13 +328,17 @@ func (t *searchTrace) noteVectorSet(identity string) {
 	}
 }
 
-// settle records how runSearch ended on ctx: its status, and where it answered, the results, the
-// total and whether it broadened.
+// settle records how runSearch ended on ctx: its status, and where it answered, each result's
+// kind and id, the total and whether it broadened.
 func (t *searchTrace) settle(ctx context.Context, response model.SearchResponse, err error) {
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
 		total := response.Total
-		t.results, t.total, t.broadened = response.Results, &total, response.Query.Broadened
+		t.total, t.broadened = &total, response.Query.Broadened
+		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
+		for index, result := range response.Results {
+			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
+		}
 	}
 }
 
@@ -388,9 +399,9 @@ const searchRecordInsert = `
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25)`
 
 // storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
-// with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take
-// stores nothing. A record that cannot be stored is counted (searchRecordFailuresMetric) and
-// logged, and changes nothing the search answered.
+// with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take, whose
+// origin is still the zero one (searchTrace.origin), stores nothing. A record that cannot be stored
+// is counted (searchRecordFailuresMetric) and logged, and changes nothing the search answered.
 //
 // The store is never the search's own work: it is a goroutine of the server's background work
 // (backgroundWork.goDetached), which shutdown waits for, so the caller does not wait for it and a
@@ -411,7 +422,7 @@ const searchRecordInsert = `
 // caller is past its last statement when it stores (runSearch has returned, or the handler has
 // written its answer).
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
-	if !trace.taken {
+	if !trace.origin.Valid() {
 		return
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
@@ -421,8 +432,8 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
 			s.searchRecordFailures.Inc()
-			// The record's id and the error alone: the words, the caller and the client are what a
-			// server log must not hold (the request log keeps no query text, accesslog).
+			// The record's id, its source and the error: the words, the caller and the client are
+			// what a server log must not hold (the request log keeps no query text, accesslog).
 			slog.Warn(searchRecordFailureMessage, "search", trace.id, "source", trace.origin.Source(), "error", err)
 		}
 	})
@@ -438,10 +449,6 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	if err != nil {
 		return err
 	}
-	kinds, ids := make([]string, len(trace.results)), make([]string, len(trace.results))
-	for index, result := range trace.results {
-		kinds[index], ids[index] = result.Kind, result.ID
-	}
 	var fallback, embedder *string
 	var textVersion *int
 	if trace.fallback != "" {
@@ -454,8 +461,8 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
-		trace.shape, kinds, ids, fallback, embedder, textVersion, string(steps), trace.totalUS, trace.embedUS,
-		trace.status, trace.httpStatus, pipeline)
+		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
+		trace.embedUS, trace.status, trace.httpStatus, pipeline)
 	return err
 }
 
@@ -483,8 +490,8 @@ func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *sear
 // and the status it wrote: 200 for a handler that wrote a body and no status, and
 // accesslog.StatusClientClosed where the search was canceled by its client going away, which is
 // the status the request's line names (closedByClient). A request refused before runSearch took
-// it (a 400 of its parameters, SEARCH_NOT_FILLED at a cut, a zero origin) stores nothing
-// (storeSearchRecord).
+// it (a 400 of its parameters, 409 AS_OF_SEARCH_NOT_FILLED at a cut, a zero origin) stores
+// nothing (storeSearchRecord).
 func (rec *searchRouteRecord) finish() {
 	trace := rec.trace
 	trace.totalUS = time.Since(trace.started).Microseconds()

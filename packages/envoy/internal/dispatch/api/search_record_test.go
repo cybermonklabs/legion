@@ -37,9 +37,10 @@ import (
 )
 
 // The search record (search_record.go): each search runSearch handles stores one row of
-// search_records, read back here from the store itself, as the read route of a later change will
-// read it. A record is stored on the server's background work once its search is over, so every
-// test waits for that work (served.detached.wait) before it reads one.
+// search_records, read back here from the store itself rather than through the read route
+// (search_records_read.go), which its own tests read. A record is stored on the server's
+// background work once its search is over, so every test waits for that work
+// (served.detached.wait) before it reads one.
 
 // directSearchOrigin is the origin of a search a test runs through runSearch itself, as the
 // package's tests of the statements do: GET /api/v1/search's, for a request no credential named.
@@ -751,15 +752,7 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RANKS", "name": "Ranks"}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
-	}
-	for _, title := range []string{"Quillbeacon harbour wall", "Quillbeacon tide tables", "Quillbeacon pelican census",
-		"Quillbeacon storm shutters", "Quillbeacon lamp oil", "Quillbeacon fog signal"} {
-		if issue := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "RANKS", "title": title, "spec": "Notes on " + strings.ToLower(title) + "."}, "alice"); issue.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, issue.Code, issue.Body.String())
-		}
-	}
+	createSixIssuesNaming(t, handler, "RANKS", "Quillbeacon")
 	response := serveSearch(handler, searchAs("/api/v1/search?q=quillbeacon&offset=2&limit=3", "alice", ""))
 	id := searchIDOf(t, "the search at offset 2", response)
 	answer := decodeBody[model.SearchResponse](t, response)

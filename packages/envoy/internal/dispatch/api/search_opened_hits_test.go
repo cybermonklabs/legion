@@ -81,15 +81,15 @@ func requireOpenedHitRefused(t *testing.T, what string, response *httptest.Respo
 	}
 }
 
-// createLanternwickIssues makes a project of six issues whose titles and specs all name the word
-// lanternwick, so a search for it has more than one page of three.
-func createLanternwickIssues(t *testing.T, handler http.Handler, project string) {
+// createSixIssuesNaming makes a project of six issues whose titles and specs all name word, so a
+// search for it has more than one page of three.
+func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word string) {
 	t.Helper()
 	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	for _, title := range []string{"Lanternwick harbour wall", "Lanternwick tide tables", "Lanternwick pelican census",
-		"Lanternwick storm shutters", "Lanternwick lamp oil", "Lanternwick fog signal"} {
+	for _, topic := range []string{"harbour wall", "tide tables", "pelican census", "storm shutters", "lamp oil", "fog signal"} {
+		title := word + " " + topic
 		if issue := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, "spec": "Notes on " + strings.ToLower(title) + "."}, "alice"); issue.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, issue.Code, issue.Body.String())
 		}
@@ -120,7 +120,7 @@ func searchPage(t *testing.T, handler http.Handler, target string, want int) (st
 func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createLanternwickIssues(t, handler, "OPENED")
+	createSixIssuesNaming(t, handler, "OPENED", "Lanternwick")
 	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 3)
 	later, laterHits := searchPage(t, handler, "/api/v1/search?q=lanternwick&offset=3&limit=3", 1)
 	served.detached.wait()
@@ -181,7 +181,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createLanternwickIssues(t, handler, "EARLY")
+	createSixIssuesNaming(t, handler, "EARLY", "Lanternwick")
 	release := holdLock(t, database, "lock table search_records in share mode")
 	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
 	awaitLockWaiters(t, database, 1)

@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 // The opened hit (INFRA-5536): one row of search_opened_hits for each hit a person opens from a
@@ -76,18 +76,17 @@ func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 // a search of another caller (SEARCH_RECORD_NOT_YOURS) and a hit the record does not hold at
 // input's rank (OPENED_HIT_NOT_AT_RANK).
 //
-// The caller is the one the authentication layer noted on the request's access-log line
-// (accesslog.Caller), as the search's origin named its own (searchorigin.FromRoute): the record
-// keeps its caller id cut as the line cuts it, so the caller's id is cut the same way before the
-// two are compared. The rank is read against the record's page: the hit at rank r is the record's
-// result r - page_offset, counted from 1.
+// The caller is the one the authentication layer noted on the request's access-log line, as the
+// search's origin names its own and so as its record keeps it (searchorigin.Caller): its id cut as
+// the line cuts it, so the two compare as they are. The rank is read against the record's page:
+// the hit at rank r is the record's result r - page_offset, counted from 1.
 //
 // The read and the insert are one transaction of the shared pool (s.begin), so the keyed layer
 // marks the request's Idempotency-Key committed with the row (markRequestKeyCommitted), and the
 // read holds the record's key (for key share), so the sweep cannot delete the record between the
 // two and fail the insert's reference to it.
 func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
-	callerKind, callerID := accesslog.Caller(ctx)
+	callerKind, callerID := searchorigin.Caller(ctx)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return searchOpenedHit{}, err
@@ -106,7 +105,7 @@ func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input 
 	if err != nil {
 		return searchOpenedHit{}, fmt.Errorf("read search record %s: %w", search, err)
 	}
-	if recordKind != callerKind || recordID != accesslog.Clip(callerID) {
+	if recordKind != callerKind || recordID != callerID {
 		return searchOpenedHit{}, errorf(apicode.SearchRecordNotYours,
 			"search record %s is another caller's search: a hit is recorded only for the caller's own search", search)
 	}

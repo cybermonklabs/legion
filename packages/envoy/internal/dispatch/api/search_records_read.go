@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The read of the search records (INFRA-5536): GET /api/v1/search-records and its /api/v2 path list
@@ -57,18 +58,13 @@ var realCallerClientPrefixes = []string{"dispatch/", "pi-envoy/", "claude-envoy/
 // (starts_with), so neither _ nor % in a client reads as a pattern.
 func realCallerSQL(alias string) string {
 	clauses := []string{
-		alias + ".source = " + sqlText(searchorigin.AnswererSource),
-		alias + ".caller_kind = " + sqlText(accesslog.KindUser),
+		alias + ".source = " + store.QuoteLiteral(searchorigin.AnswererSource),
+		alias + ".caller_kind = " + store.QuoteLiteral(accesslog.KindUser),
 	}
 	for _, prefix := range realCallerClientPrefixes {
-		clauses = append(clauses, "starts_with("+alias+".client, "+sqlText(prefix)+")")
+		clauses = append(clauses, "starts_with("+alias+".client, "+store.QuoteLiteral(prefix)+")")
 	}
 	return "(" + strings.Join(clauses, " or ") + ")"
-}
-
-// sqlText is text as a SQL string literal, its quotes doubled.
-func sqlText(text string) string {
-	return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at

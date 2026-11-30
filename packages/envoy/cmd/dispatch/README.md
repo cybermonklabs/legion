@@ -4928,7 +4928,7 @@ No two overlap, so their sum is at most `total_us`, which for a route search is 
 A route search's record is stored once its handler has written its answer, with the status it wrote, and an answerer search's when `runSearch` returns, each in one insert on the server's background work, which a shutdown waits for (`storeSearchRecord`).
 So no answer waits on the insert, a search whose client went away still stores its record, and a search at a past time stores its own now (Reads at a past time, below).
 A request refused before `runSearch` takes it, a `400` of its parameters or `409 AS_OF_SEARCH_NOT_FILLED`, stores none.
-A record that cannot be stored is counted in `envoy_dispatch_search_record_failures_total` (`/metrics`, Routes below) and logged at WARN with its id and source alone (`dispatch: a search's record could not be stored; the search answered as it would have`), and the search answers as it would have.
+A record that cannot be stored is counted in `envoy_dispatch_search_record_failures_total` (`/metrics`, Routes below) and logged at WARN with its id, its source and the store's error (`dispatch: a search's record could not be stored; the search answered as it would have`), and the search answers as it would have.
 The three search routes stay reads (`readWritesNothing`), so a read-only token still searches and its searches are recorded too: the record's insert is one of the writes a read may make (`read_classes.go`).
 
 Every signed-in caller reads the records through `GET /api/v1/search-records`, one row of the table served at `/api/v2/search-records` too, so `dispatch api` reads it at `/api/v1`.

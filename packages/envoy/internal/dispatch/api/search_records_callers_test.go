@@ -152,8 +152,8 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 					expectation.kind, expectation.client, expectation.keywordsOnly)
 			case !item.RealCaller:
 				t.Errorf("%s (%s %q) is kept by real_callers=true and names real_caller false", id, item.CallerKind, item.Client)
-			case item.Status != stored.Status || !equalPointers(item.FallbackReason, stored.FallbackReason) ||
-				!equalPointers(item.EmbedUS, stored.EmbedUS) || item.LessEmbedUS != lessEmbed || item.TotalUS != stored.TotalUS:
+			case item.Status != stored.Status || !sameLegionValue(item.FallbackReason, stored.FallbackReason) ||
+				!sameLegionValue(item.EmbedUS, stored.EmbedUS) || item.LessEmbedUS != lessEmbed || item.TotalUS != stored.TotalUS:
 				t.Errorf("%s (%s %q) is listed with status %s, fallback %v, embed_us %v, less_embed_us %d of total_us %d; its record holds %s, %v, %v, %d of %d",
 					id, item.CallerKind, item.Client, item.Status, deref(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
 					stored.Status, deref(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
@@ -178,12 +178,4 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			}
 		}
 	})
-}
-
-// equalPointers reports whether two optional values are both absent, or both present and equal.
-func equalPointers[T comparable](left, right *T) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return *left == *right
 }
