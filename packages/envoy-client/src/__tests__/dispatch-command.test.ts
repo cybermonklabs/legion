@@ -799,17 +799,7 @@ describe("a bare - given to a text flag", () => {
   test("an enum flag is a text flag", () => {
     expect(
       parseCommand(
-        [
-          "result",
-          "--issue",
-          "DSP-1",
-          "--check",
-          "k1",
-          "--verdict",
-          "-",
-          "--commit",
-          commit,
-        ],
+        ["result", "--issue", "DSP-1", "--check", "k1", "--verdict", "-", "--commit", commit],
         noFiles
       )
     ).toEqual({
