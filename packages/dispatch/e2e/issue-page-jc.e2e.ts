@@ -737,6 +737,67 @@ test("Enter on a row of the Conversation outline opened at a block's address kee
   });
 });
 
+// R9: a row's editor follows no change of the address made after it binds either: on the
+// Conversation outline opened at the address of a block, a press opens a statement's editor with
+// the caret in the word pressed, and then the address changes to another block of the same
+// document, the statement whose words link another issue, by a `hashchange` the router does not
+// navigate on (`history.replaceState`, then the event), which only the row editor's own listener
+// hears (`ProofDocument.tsx`'s `follow`). The caret stays in the word it was put in, in the
+// edited block, and the page stays where it stood. An assignment to `location.hash` is a
+// followed link: the view lands on the newly addressed row, as R9 says, and the editing ends.
+// Read at 1440 px with the mouse and at 390 px with a finger, once the page has stopped moving.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, one load of the outline read
+// once it has gone quiet, a press, and a change of the address, each read once the page has
+// stopped moving.
+test("a row's editor opened at a block's address follows no later change of the address @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    await openOutlineAtAddress(page, seeded);
+    const statement = nodeRow(page, seeded.pressed.statement).first();
+    const { at, word } = PRESSED.statement;
+    await pressAt(page, await wordPoint(page, statement, PRESSED.statement, "statement"), phone);
+    await expect
+      .poll(() => caretWord(page, "selection"), {
+        message: `a press ${at} characters into "${word}" of the statement put the caret elsewhere`,
+      })
+      .toEqual({ offset: at, word });
+    const before = await settledScrollTop(page);
+    await page.evaluate((block) => {
+      const from = window.location.href;
+      window.history.replaceState(window.history.state, "", `#b-${block}`);
+      window.dispatchEvent(
+        new HashChangeEvent("hashchange", { newURL: window.location.href, oldURL: from })
+      );
+    }, LINKING.statement);
+    await expect
+      .poll(() => page.evaluate(() => window.location.hash), {
+        message: "the address did not change to the other statement",
+      })
+      .toBe(`#b-${LINKING.statement}`);
+    const moved = (await settledScrollTop(page)) - before;
+    expect(
+      await caretInRowBlock(page, PRESSED.statement.block),
+      "a later change of the address took the caret out of the edited block"
+    ).toBe(true);
+    expect(
+      await caretWord(page, "selection"),
+      "a later change of the address moved the caret in the edited block"
+    ).toEqual({ offset: at, word });
+    expect(
+      Math.abs(moved),
+      `a later change of the address, with a row's editor open, moves the page ${moved} px`
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(() => caretInNode(page), { message: "Escape left the caret in the statement" })
+      .toBe(false);
+  });
+});
+
 /** The block a press near its document's end is made on: the one statement of a spec that holds
  *  nothing else but its summary, the last statement of a longer spec, and the one task of a plan,
  *  which the Plan view's steps draw. */
