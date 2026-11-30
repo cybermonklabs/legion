@@ -99,7 +99,8 @@ func TestApplyOperationListContentJoinsTheAnchorsList(t *testing.T) {
 }
 
 // A move of a list item anchored outside every list is still the move no list can take: the item
-// cannot stand at document level.
+// cannot stand in the decision whose paragraph the anchor names, where a move of any other block
+// lands.
 func TestApplyOperationMoveOfAListItemOutsideEveryListIsRefused(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(listAnchorFixture)

@@ -15,7 +15,11 @@ body: |-
   for an emptied question whose paragraph holds an image names that insert as the way to write
   the question beside the image where the ask keeps its content rule, and the document editor
   where the decision breaks its content rule, since the insert would leave it broken and is
-  refused.
+  refused. A `move` lands where an `insert` anchored on the same block lands, so a block moved
+  beside a paragraph of a requirement or a `plan_task` lands in that block, next to the paragraph,
+  where it was moved beside the whole typed block, and a moved block that parent's content rule
+  cannot hold there is refused with `400 INSERT_DOES_NOT_FIT`, nothing written, while a list item
+  still moves among the items of the innermost list holding its anchor.
 time: 2026-11-17T03:40:00Z
 custom:
     Issue: pr6307

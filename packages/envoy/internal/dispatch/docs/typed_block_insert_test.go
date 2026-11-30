@@ -2,6 +2,7 @@ package docs
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -542,4 +543,340 @@ func parentIDOfBlock(t *testing.T, tree *pmdoc.Node, childID string) string {
 		t.Fatalf("no block carrying an id holds the block %q", childID)
 	}
 	return id
+}
+
+// typedMoveFixture holds the paragraph the rows move, a requirement and a plan task each holding
+// one paragraph, and a paragraph at the document's own level.
+const typedMoveFixture = "Moved.\n\n" +
+	":::requirement{#r1}\nThe read succeeds.\n:::\n\n" +
+	":::plan_task{#t1 steps=\"implementer reviewer\"}\nDo the change.\n:::\n\n" +
+	"After.\n"
+
+// anchorOnBlock is a move's anchor naming the block whose text holds text by its id, and
+// anchorAs one written as it is: a quote, or a typed block's own block:<id>.
+func anchorOnBlock(text string) func(*testing.T, *pmdoc.Node) string {
+	return func(t *testing.T, tree *pmdoc.Node) string {
+		t.Helper()
+		return "block:" + blockIDOfText(t, tree, text)
+	}
+}
+
+func anchorAs(anchor string) func(*testing.T, *pmdoc.Node) string {
+	return func(*testing.T, *pmdoc.Node) string { return anchor }
+}
+
+// A move lands where an insert anchored on the same block lands: beside that block, inside the
+// typed block holding it, whether the anchor names the block or quotes its text, after it or
+// before it, in a requirement and in a plan task. A move anchored on a block at the document's own
+// level, or on a typed block's own block, lands beside that block among the document's blocks.
+func TestAMoveLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		anchor func(*testing.T, *pmdoc.Node) string
+		before bool
+		// old and new are the stretch of the fixture's rendering, Moved. taken out, the move rewrites.
+		old, new string
+	}{
+		{
+			name: "after a requirement's paragraph, by its block", anchor: anchorOnBlock("The read succeeds."),
+			old: "The read succeeds.\n:::\n", new: "The read succeeds.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a requirement's paragraph, by its block", anchor: anchorOnBlock("The read succeeds."), before: true,
+			old: "{#r1}\nThe read succeeds.\n", new: "{#r1}\nMoved.\n\nThe read succeeds.\n",
+		},
+		{
+			name: "after a requirement's paragraph, by a quote of it", anchor: anchorAs("read succeeds"),
+			old: "The read succeeds.\n:::\n", new: "The read succeeds.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a requirement's paragraph, by a quote of it", anchor: anchorAs("read succeeds"), before: true,
+			old: "{#r1}\nThe read succeeds.\n", new: "{#r1}\nMoved.\n\nThe read succeeds.\n",
+		},
+		{
+			name: "after a plan task's paragraph, by its block", anchor: anchorOnBlock("Do the change."),
+			old: "Do the change.\n:::\n", new: "Do the change.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a plan task's paragraph, by its block", anchor: anchorOnBlock("Do the change."), before: true,
+			old: "}\nDo the change.\n", new: "}\nMoved.\n\nDo the change.\n",
+		},
+		{
+			name: "after a plan task's paragraph, by a quote of it", anchor: anchorAs("the change"),
+			old: "Do the change.\n:::\n", new: "Do the change.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a plan task's paragraph, by a quote of it", anchor: anchorAs("the change"), before: true,
+			old: "}\nDo the change.\n", new: "}\nMoved.\n\nDo the change.\n",
+		},
+		{
+			name: "after a paragraph at the document's level", anchor: anchorOnBlock("After."),
+			old: "After.\n", new: "After.\n\nMoved.\n",
+		},
+		{
+			name: "after a requirement's own block", anchor: anchorAs("block:r1"),
+			old: "The read succeeds.\n:::\n\n", new: "The read succeeds.\n:::\n\nMoved.\n\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(typedMoveFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, ok := strings.CutPrefix(before, "Moved.\n\n")
+			if !ok || !strings.Contains(rest, test.old) {
+				t.Fatalf("the fixture renders %q, which opens with no Moved. or holds no %q", before, test.old)
+			}
+			op := model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Moved."), After: test.anchor(t, tree)}
+			if test.before {
+				op.After, op.Before = "", op.After
+			}
+			out, err := applyAlone(tree, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, err := renderTree(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Replace(rest, test.old, test.new, 1); markdown != want {
+				t.Fatalf("after the move = %q, want %q", markdown, want)
+			}
+		})
+	}
+}
+
+// refusedMoveFixture holds a heading, which the rows move, a requirement holding one paragraph,
+// and a list of two items.
+const refusedMoveFixture = "## Latency\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\n- one\n- two\n"
+
+// A moved block the content rule of the block it lands in cannot hold there is refused as an
+// insert of it there is, with ErrInsertDoesNotFit naming the move, its anchor, the block it lands
+// in, that block's rule and what breaks it, and the anchor on that block itself, which lands the
+// moved block outside it: a heading beside a requirement's paragraph, by its block or by a quote of
+// it, after it or before it, and a heading before a list item's text, where the anchor on the item
+// lands it before the whole list. The refusal is the batch's, which writes nothing.
+func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
+	t.Parallel()
+	requirement := func(*testing.T, *pmdoc.Node) string { return "r1" }
+	for _, test := range []struct {
+		name   string
+		anchor func(*testing.T, *pmdoc.Node) string
+		before bool
+		// holder is the id of the block the heading would land in, holderType its type and noun
+		// how the refusal names it, rule its content rule, broken what of it the heading breaks,
+		// and outside where the anchor on that block lands the heading.
+		holder           func(*testing.T, *pmdoc.Node) string
+		holderType, noun string
+		rule             pmdoc.BlockContentRule
+		broken, outside  string
+	}{
+		{
+			name: "a heading after a requirement's paragraph, by its block", anchor: anchorOnBlock("The read succeeds."),
+			holder: requirement, holderType: "requirement", noun: "requirement block",
+			rule: pmdoc.BlockContentParagraphs, broken: "a heading", outside: "beside it",
+		},
+		{
+			name: "a heading before a requirement's paragraph, by a quote of it", anchor: anchorAs("read succeeds"), before: true,
+			holder: requirement, holderType: "requirement", noun: "requirement block",
+			rule: pmdoc.BlockContentParagraphs, broken: "a heading", outside: "beside it",
+		},
+		{
+			name: "a heading before a list item's text", anchor: anchorOnBlock("two"), before: true,
+			holder:     func(t *testing.T, tree *pmdoc.Node) string { return listItemBlockID(t, tree, "two") },
+			holderType: "list_item", noun: "list item",
+			rule: "paragraph block*", broken: "a heading before its text", outside: "before the list holding it",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(refusedMoveFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			anchor, holder := test.anchor(t, tree), test.holder(t, tree)
+			op, field := model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Latency"), After: anchor}, "after"
+			if test.before {
+				op.After, op.Before, field = "", anchor, "before"
+			}
+			batch, err := applyOperations(tree, []model.EditOp{op})
+			var refusal *ErrInsertDoesNotFit
+			if !errors.As(err, &refusal) {
+				t.Fatalf("move of a heading %s %q: error = %v, want ErrInsertDoesNotFit", field, anchor, err)
+			}
+			if refusal.Op != "move" || refusal.Field != field || refusal.Anchor != anchor || refusal.HolderType != test.holderType ||
+				refusal.HolderID != holder || refusal.Rule != test.rule || refusal.Broken != test.broken {
+				t.Fatalf("refusal = %+v, want move %s %q in the %s %q under %s, broken by %s", refusal, field, anchor, test.holderType, holder, test.rule, test.broken)
+			}
+			if !isEditRefusal(err) {
+				t.Fatalf("isEditRefusal(%v) = false: the route would bury the refusal", err)
+			}
+			want := fmt.Sprintf("operation 0: move %s %q lands inside the %s %q, whose content rule, %s, cannot hold %s there; anchor the move on the %s itself (%s: %q) to land the block %s",
+				field, anchor, test.noun, holder, test.rule, test.broken, test.noun, field, "block:"+holder, test.outside)
+			if err.Error() != want {
+				t.Fatalf("refusal = %q, want %q", err.Error(), want)
+			}
+			if batch.tree != nil {
+				t.Fatalf("the refused batch wrote a tree")
+			}
+			if after, err := renderTree(tree); err != nil || after != before {
+				t.Fatalf("the refused move left the document %q, %v; want %q", after, err, before)
+			}
+		})
+	}
+}
+
+// A move anchored on a list item's text lands in that item, beside its text, and one anchored on a
+// quote's paragraph lands in the quote, as an insert there does
+// (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor). The item holding a second block is
+// written with a blank line inside it, which reads back as a spread item, and the move stores it
+// so: what it writes reads back as itself.
+func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, text string
+		before     bool
+		// old and new are the stretch of the fixture's rendering, Moved. taken out, the move rewrites.
+		old, new string
+	}{
+		{name: "after an item's text", text: "one", old: "- one\n- two\n", new: "- one\n\n  Moved.\n- two\n"},
+		{name: "before an item's text", text: "two", before: true, old: "- one\n- two\n", new: "- one\n- Moved.\n\n  two\n"},
+		{name: "after a quote's paragraph", text: "Quoted.", old: "> Quoted.\n", new: "> Quoted.\n>\n> Moved.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput("Moved.\n\n" + listAndQuoteFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest, ok := strings.CutPrefix(before, "Moved.\n\n")
+			if !ok || !strings.Contains(rest, test.old) {
+				t.Fatalf("the fixture renders %q, which opens with no Moved. or holds no %q", before, test.old)
+			}
+			op := model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "Moved."), After: "block:" + blockIDOfText(t, tree, test.text)}
+			if test.before {
+				op.After, op.Before = "", op.After
+			}
+			out, err := applyAlone(tree, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, err := renderTree(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Replace(rest, test.old, test.new, 1); markdown != want {
+				t.Fatalf("after the move = %q, want %q", markdown, want)
+			}
+			if err := pmdoc.RefuseMisreadWrite(tree, out); err != nil {
+				t.Fatalf("the moved document reads back otherwise: %v", err)
+			}
+		})
+	}
+}
+
+// listMoveFixture holds a list whose first item holds a nested list, a callout holding a list, and
+// a paragraph at the document's own level.
+const listMoveFixture = "- alpha\n  - xray\n  - yankee\n- bravo\n\n" +
+	":::callout{#c1 kind=\"note\"}\n- one\n- two\n:::\n\n" +
+	"After.\n"
+
+// A move of a list item, written against the paragraph a listing shows it as, moves the item among
+// the items of the innermost list holding its anchor, beside the item the anchor stands in,
+// whether the anchor names that item's text by its block or quotes it, and whether that list
+// stands in another list or in a typed block: a list item stands in a list alone.
+func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		anchor func(*testing.T, *pmdoc.Node) string
+		before bool
+		// edits are the stretches of the fixture's rendering the move rewrites, old to new, in turn.
+		edits [][2]string
+	}{
+		{
+			name: "after a nested item's text, by a quote of it", anchor: anchorAs("xray"),
+			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - bravo\n  - yankee\n"}},
+		},
+		{
+			name: "before a nested item's text, by its block", anchor: anchorOnBlock("xray"), before: true,
+			edits: [][2]string{{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - bravo\n  - xray\n  - yankee\n"}},
+		},
+		{
+			name: "after the text of an item of a callout's list", anchor: anchorOnBlock("one"),
+			edits: [][2]string{
+				{"- alpha\n  - xray\n  - yankee\n- bravo\n", "- alpha\n  - xray\n  - yankee\n"},
+				{"- one\n- two\n", "- one\n- bravo\n- two\n"},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(listMoveFixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, edit := range test.edits {
+				if !strings.Contains(want, edit[0]) {
+					t.Fatalf("the fixture renders %q, which holds no %q", want, edit[0])
+				}
+				want = strings.Replace(want, edit[0], edit[1], 1)
+			}
+			op := model.EditOp{Op: "move", Block: blockIDOfText(t, tree, "bravo"), After: test.anchor(t, tree)}
+			if test.before {
+				op.After, op.Before = "", op.After
+			}
+			out, err := applyAlone(tree, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown, err := renderTree(out); err != nil || markdown != want {
+				t.Fatalf("after the move = %q, %v; want %q", markdown, err, want)
+			}
+		})
+	}
+}
+
+// A delete of a typed block keeps a block an earlier move of the same edit landed inside it, as it
+// keeps the blocks an earlier insert wrote there (TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt):
+// a paragraph moved into a requirement that the edit then deletes stays where the requirement stood.
+func TestADeleteKeepsABlockAnEarlierMoveLandedInsideItsTypedBlock(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput(typedMoveFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := renderTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const requirement = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n"
+	if !strings.HasPrefix(before, "Moved.\n\n"+requirement) {
+		t.Fatalf("the fixture renders %q, which opens with no Moved. and requirement", before)
+	}
+	batch, err := applyOperations(tree, []model.EditOp{
+		{Op: "move", Block: blockIDOfText(t, tree, "Moved."), After: "The read succeeds."},
+		{Op: "delete", Block: "r1"},
+	})
+	if err != nil {
+		t.Fatalf("move, then delete = %v, want both applied", err)
+	}
+	want := strings.Replace(before, requirement, "", 1)
+	if markdown, err := renderTree(batch.tree); err != nil || markdown != want {
+		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, want)
+	}
 }

@@ -176,3 +176,178 @@ func TestAnInsertAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 		}
 	}
 }
+
+// typedMoveSpec is a spec holding the paragraph the rows move, a requirement, r1, holding one
+// paragraph, a heading, and a closing paragraph at the document's own level; typedMovePlan is a
+// plan holding the paragraph the rows move and a plan task, t1, holding one paragraph.
+const (
+	typedMoveSpec = "Moved.\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\n## Latency\n\nAfter.\n"
+	typedMovePlan = "Moved.\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
+)
+
+// moveBeside posts one move of the block holding moved alone, in field, "after" or "before", of
+// anchor, as the session; a block: anchor names its id by the text its block holds alone.
+func moveBeside(t *testing.T, handler http.Handler, artifactID, moved, field, anchor string) (int, string, string) {
+	t.Helper()
+	if text, ok := strings.CutPrefix(anchor, "block:"); ok {
+		anchor = "block:" + paragraphIDOf(t, handler, artifactID, text)
+	}
+	return postEdits(t, handler, artifactID, []map[string]any{{
+		"op": "move", "block": paragraphIDOf(t, handler, artifactID, moved), field: anchor,
+	}})
+}
+
+// A move anchored on a paragraph inside a typed block lands next to that paragraph, inside the
+// typed block, as an insert anchored there does: before it or after it, by its block: anchor or by
+// a quote of it, in a requirement of the spec and in a plan task of a plan document. For the
+// requirement, the coverage reading finds the moved words in it.
+func TestAMoveAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// plan is true where the move is in the plan's task rather than in the spec's requirement.
+		plan bool
+		// field and anchor are the move's anchor, where block:<text> names the block holding text
+		// alone by its id.
+		field, anchor string
+		// holds is the stretch of the document that holds the moved paragraph inside its typed block.
+		holds string
+	}{
+		{
+			name: "before a requirement's paragraph, by its block", field: "before", anchor: "block:The read succeeds.",
+			holds: ":::requirement{#r1}\nMoved.\n\nThe read succeeds.\n:::\n",
+		},
+		{
+			name: "after a requirement's paragraph, by its block", field: "after", anchor: "block:The read succeeds.",
+			holds: ":::requirement{#r1}\nThe read succeeds.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a requirement's paragraph, by a quote of it", field: "before", anchor: "read succeeds",
+			holds: ":::requirement{#r1}\nMoved.\n\nThe read succeeds.\n:::\n",
+		},
+		{
+			name: "after a requirement's paragraph, by a quote of it", field: "after", anchor: "read succeeds",
+			holds: ":::requirement{#r1}\nThe read succeeds.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a plan task's paragraph, by its block", plan: true, field: "before", anchor: "block:Do the change.",
+			holds: "\"}\nMoved.\n\nDo the change.\n:::\n",
+		},
+		{
+			name: "after a plan task's paragraph, by its block", plan: true, field: "after", anchor: "block:Do the change.",
+			holds: "\"}\nDo the change.\n\nMoved.\n:::\n",
+		},
+		{
+			name: "before a plan task's paragraph, by a quote of it", plan: true, field: "before", anchor: "the change",
+			holds: "\"}\nMoved.\n\nDo the change.\n:::\n",
+		},
+		{
+			name: "after a plan task's paragraph, by a quote of it", plan: true, field: "after", anchor: "the change",
+			holds: "\"}\nDo the change.\n\nMoved.\n:::\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler := newTestHandler(t)
+			issue := createInteractionIssue(t, handler, "TYPED", "Move into a typed block", typedMoveSpec)
+			artifactID := issue.PrimaryArtifactID
+			if test.plan {
+				artifactID = createIssueDocument(t, handler, issue.Key, "plan.md", typedMovePlan).ID
+			}
+			if status, code, refusal := moveBeside(t, handler, artifactID, "Moved.", test.field, test.anchor); status != http.StatusOK {
+				t.Fatalf("move %s %q: status=%d code=%q error=%q, want 200", test.field, test.anchor, status, code, refusal)
+			}
+			markdown := documentMarkdown(t, handler, artifactID)
+			if !strings.Contains(markdown, test.holds) || strings.HasPrefix(markdown, "Moved.") {
+				t.Fatalf("document after the move = %q, want the typed block to hold it: %q", markdown, test.holds)
+			}
+			if test.plan {
+				return
+			}
+			if r1 := requirementOf(t, readCoverage(t, handler, issue.Key), "r1"); !strings.Contains(r1.Text, "Moved.") {
+				t.Fatalf("coverage after the move: r1 = %+v, want it holding the moved words", r1)
+			}
+		})
+	}
+}
+
+// A move of a block the content rule of the typed block it lands in cannot hold there is refused
+// 400 INSERT_DOES_NOT_FIT, naming the move, its anchor, the block, its rule and what breaks it,
+// and the anchor on the block itself that lands the moved block beside it; the document keeps its
+// text and its versions. Nothing settles the spec while the row runs, so its versions are the ones
+// the row read.
+func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, field, anchor string
+		wants               []string
+	}{
+		{
+			name: "a heading after a requirement's paragraph, by its block", field: "after", anchor: "block:The read succeeds.",
+			wants: []string{`operation 0: move after "block:`, `lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`},
+		},
+		{
+			name: "a heading before a requirement's paragraph, by a quote of it", field: "before", anchor: "read succeeds",
+			wants: []string{`operation 0: move before "read succeeds" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (before: "block:r1") to land the block beside it`},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+			issue := createInteractionIssue(t, handler, "TYPED", "Refused move", typedMoveSpec)
+			before, versions := documentMarkdown(t, handler, issue.PrimaryArtifactID), len(documentVersions(t, handler, issue.PrimaryArtifactID))
+			status, code, refusal := moveBeside(t, handler, issue.PrimaryArtifactID, "## Latency", test.field, test.anchor)
+			if status != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" {
+				t.Fatalf("move of a heading %s %q: status=%d code=%q error=%q, want 400 INSERT_DOES_NOT_FIT", test.field, test.anchor, status, code, refusal)
+			}
+			for _, want := range test.wants {
+				if !strings.Contains(refusal, want) {
+					t.Fatalf("refusal = %q, want it to say %q", refusal, want)
+				}
+			}
+			if after := documentMarkdown(t, handler, issue.PrimaryArtifactID); after != before {
+				t.Fatalf("document after the refused move = %q, want %q unchanged", after, before)
+			}
+			if after := len(documentVersions(t, handler, issue.PrimaryArtifactID)); after != versions {
+				t.Fatalf("versions after the refused move = %d, want %d", after, versions)
+			}
+		})
+	}
+}
+
+// A move of a list item, by the paragraph GET …/blocks lists it as, lands among the items of the
+// innermost list holding its anchor, beside the item the anchor stands in: after a nested item's
+// text, the moved item is the nested list's.
+func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TYPED", "Move a list item", "- alpha\n  - xray\n  - yankee\n- bravo\n\nAfter.\n")
+	if status, code, refusal := moveBeside(t, handler, issue.PrimaryArtifactID, "bravo", "after", "block:xray"); status != http.StatusOK {
+		t.Fatalf("move of an item after a nested item's text: status=%d code=%q error=%q, want 200", status, code, refusal)
+	}
+	if markdown, want := documentMarkdown(t, handler, issue.PrimaryArtifactID), "- alpha\n  - xray\n  - bravo\n  - yankee\n\nAfter.\n"; markdown != want {
+		t.Fatalf("document after the move = %q, want %q", markdown, want)
+	}
+}
+
+// A move anchored on a block at the document's own level lands beside it there: after a paragraph,
+// and after a typed block named by its own id rather than by a block inside it.
+func TestAMoveAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TYPED", "Top-level move", typedMoveSpec)
+	artifactID := issue.PrimaryArtifactID
+	if status, code, refusal := moveBeside(t, handler, artifactID, "Moved.", "after", "block:After."); status != http.StatusOK {
+		t.Fatalf("move after a top-level paragraph: status=%d code=%q error=%q, want 200", status, code, refusal)
+	}
+	if markdown := documentMarkdown(t, handler, artifactID); !strings.HasSuffix(markdown, "\nAfter.\n\nMoved.\n") {
+		t.Fatalf("document after the move after a top-level paragraph = %q, want it ending After. and Moved.", markdown)
+	}
+	status, code, refusal := postEdits(t, handler, artifactID, []map[string]any{{
+		"op": "move", "block": paragraphIDOf(t, handler, artifactID, "Moved."), "after": "block:r1",
+	}})
+	if status != http.StatusOK {
+		t.Fatalf("move after the requirement's own block: status=%d code=%q error=%q, want 200", status, code, refusal)
+	}
+	if markdown, want := documentMarkdown(t, handler, artifactID), ":::requirement{#r1}\nThe read succeeds.\n:::\n\nMoved.\n\n## Latency\n\nAfter.\n"; markdown != want {
+		t.Fatalf("document after the move after the requirement's own block = %q, want %q", markdown, want)
+	}
+}

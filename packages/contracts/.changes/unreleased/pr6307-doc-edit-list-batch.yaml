@@ -13,6 +13,9 @@ body: |-
   parent (the innermost typed block, list item or blockquote holding it, or the document), that
   markdown that parent's content rule cannot hold there is `INSERT_DOES_NOT_FIT` with nothing
   written, and that an insert beside a typed block anchors on the typed block's own `block:<id>`.
+  It says a move lands the same way, that a moved block that parent's content rule cannot hold
+  there is `INSERT_DOES_NOT_FIT` too, and that a list item moves among the items of the innermost
+  list holding its anchor.
   `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the same text.
 time: 2026-11-18T19:45:00Z
 custom:

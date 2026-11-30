@@ -736,16 +736,17 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 	}
 }
 
-// MoveBlock returns a copy of doc with the block carrying blockID relocated to the
-// document-level boundary before or after the top-level block containing target. That is not
-// where an insert anchored there lands: an insert goes beside the anchor's block inside that
-// block's own parent, a typed block, list item or blockquote (BlockBoundary), where a move goes
-// among the document's own blocks. A list item is relocated inside the innermost list holding
-// target instead (moveListItem), the list an insert of list content anchored there joins
-// (ListBoundary) unless a typed block or a quote between that list and target holds the content.
-// An empty target at the document start or end selects that edge. A target inside the moved
-// block is ErrMoveInsideItself; a block that cannot stand at document level is ErrSchema. It
-// validates doc first (ValidateDocument).
+// MoveBlock returns a copy of doc with the block carrying blockID relocated where an insert
+// anchored on target lands (BlockBoundary): before or after the block containing target, among the
+// children of that block's own parent - the innermost typed block, list item or blockquote holding
+// it, or the document where none does - so a block moved beside a requirement's paragraph lands in
+// that requirement, beside the paragraph. An empty target at the document start or end selects
+// that edge. A list item is relocated inside the innermost list holding target instead
+// (moveListItem), the list an insert of list content anchored there joins (ListBoundary) unless a
+// typed block or a quote between that list and target holds the content. A target inside the moved
+// block is ErrMoveInsideItself; a moved block the parent's content rule cannot hold where it lands
+// is a *MoveDoesNotFitError; a block that stands among no parent's blocks, such as a list item no
+// list takes, is ErrSchema. It validates doc first (ValidateDocument).
 func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
 	valid, err := ValidateDocument(doc, "MoveBlock")
 	if err != nil {
@@ -772,50 +773,90 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
-		return nil, fmt.Errorf("%w: %s %q cannot stand at document level; move its enclosing block", ErrSchema, node.Type, blockID)
+		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
-	anchorIndex := -1
-	position := 0
-	for index, block := range doc.Children {
-		end := position + nodeSize(block)
-		if target.From >= position && target.To <= end {
-			anchorIndex = index
-			break
-		}
-		position = end
-	}
-	if anchorIndex < 0 {
-		return nil, ErrTargetNotFound
+	boundary, holderPath, err := d.boundary("MoveBlock", target, after, false)
+	if err != nil {
+		return nil, err
 	}
 	out := cloneNode(doc)
-	if len(path) == 1 && path[0] == anchorIndex {
+	holder := nodeAtPath(out, holderPath)
+	// The anchor is the child of holder whose range holds target, which the boundary stands before
+	// or after. It is found again by identity once the block is out, since that removal can shift
+	// it: the block may have stood before it in holder, or in a list or quote the removal empties.
+	anchorIndex := boundary.Index
+	if after {
+		anchorIndex--
+	}
+	anchor := holder.Children[anchorIndex]
+	block := nodeAtPath(out, path)
+	if anchor == block {
 		return out, nil
 	}
-	anchor := out.Children[anchorIndex]
-	block := nodeAtPath(out, path)
-	removeAtPath(out, path)
-	insertIndex := -1
-	for index, child := range out.Children {
-		if child == anchor {
-			insertIndex = index
-			break
-		}
+	var top *Node
+	if len(holderPath) > 0 {
+		top = out.Children[holderPath[0]]
 	}
-	if insertIndex < 0 {
+	removeAtPath(out, path)
+	index := childIndex(holder, anchor)
+	if index == len(holder.Children) {
 		return nil, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
 	if after {
-		insertIndex++
+		index++
 	}
-	children := make([]*Node, 0, len(out.Children)+1)
-	children = append(children, out.Children[:insertIndex]...)
-	children = append(children, block)
-	children = append(children, out.Children[insertIndex:]...)
-	out.Children = children
+	children := slices.Concat(holder.Children[:index], []*Node{block}, holder.Children[index:])
+	if err := movedBlockFits(boundary.Holder, holder, children); err != nil {
+		return nil, err
+	}
+	holder.Children = children
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
+	// A list item that takes a block beside its text is written with a blank line between the two,
+	// which reads back as a spread item in a spread list, so the document-level block holding that
+	// item takes the spread its markdown reads back with, as an insert's does there.
+	if holder.Type == "list_item" {
+		landed := childIndex(out, top)
+		out = AgreeWithReadBack(doc, out, landed, landed, false)
+	}
 	return out, nil
+}
+
+// MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: Rule
+// is that parent's content rule (ContentBreak) and Broken what of its children breaks it, and
+// HolderType and HolderID are the parent's type and id. It is ErrSchema.
+type MoveDoesNotFitError struct {
+	HolderType, HolderID string
+	Rule                 BlockContentRule
+	Broken               string
+}
+
+func (e *MoveDoesNotFitError) Error() string {
+	return fmt.Sprintf("%v: the moved block lands inside the %s %q, whose content rule, %s, cannot hold %s there", ErrSchema, blockNoun(e.HolderType), e.HolderID, e.Rule, e.Broken)
+}
+
+func (e *MoveDoesNotFitError) Unwrap() error { return ErrSchema }
+
+// movedBlockFits is the refusal of a move that leaves holder, the parent it lands in, holding
+// children where holder's content rule cannot hold them: a *MoveDoesNotFitError naming the rule
+// and what breaks it, as an insert there is refused. before is that parent in the tree the move
+// reads, nil for the document, which holds a move by no such rule. A parent that already broke its
+// rule before the move, an ask a browser edit left so, is no reason to refuse it: Validate keeps
+// such an ask, and the caller's ask check weighs the one the move leaves (AskContentError).
+func movedBlockFits(before, holder *Node, children []*Node) error {
+	if before == nil {
+		return nil
+	}
+	if rule, broken := ContentBreak(before, before.Children); rule == "" || broken != "" {
+		return nil
+	}
+	rule, broken := ContentBreak(holder, children)
+	if broken == "" {
+		return nil
+	}
+	id, _ := holder.Attrs[BlockIDAttr].(string)
+	return &MoveDoesNotFitError{HolderType: holder.Type, HolderID: id, Rule: rule, Broken: broken}
 }
 
 // moveListItem relocates a list item to the boundary inside the innermost list holding target
@@ -825,14 +866,15 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 // (ListBoundary); where one does, such an insert stays in that block, and the moved item still
 // joins the list, since a list item stands in a list alone. It reports relocated=false for a
 // block that is no list item, for a target in no list, and for an empty target, which names a
-// document edge rather than a block: each of those takes the document-level move instead.
+// document edge rather than a block: each of those lands where an insert anchored there lands
+// (MoveBlock).
 //
 // The block a caller names is the one a listing shows it (documentBlocks), and a list's items are
 // listed by the paragraph each holds rather than by the item itself, so a move of an item is
 // written against that paragraph's id. Such a paragraph is read as its item, but only where it is
 // the item's whole content: an item that also holds a nested list would otherwise carry that list
-// along, which is not what a caller naming one paragraph asked for, and that move keeps the
-// document-level placement it has today.
+// along, which is not what a caller naming one paragraph asked for, so that move takes the
+// paragraph alone.
 func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
 	if target.From == target.To {
 		return nil, false, nil

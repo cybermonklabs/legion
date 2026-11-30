@@ -357,8 +357,8 @@ func TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel(t *testing.T) {
 }
 
 // A list item moved onto an anchor inside a list is relocated inside that list, beside the item
-// holding the anchor: the boundary an insert of list content takes there. The document-level move
-// could not take the item at all.
+// holding the anchor: the boundary an insert of list content takes there. The boundary any other
+// block takes there, beside the anchor inside the item holding it, could not take the item at all.
 func TestMoveBlockRelocatesAListItemInsideTheAnchorsList(t *testing.T) {
 	sequentialBlockIDs(t)
 	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
@@ -400,7 +400,7 @@ func TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt(t *testing.T) {
 // A caller names a list's item by the paragraph a listing shows it as (documentBlocks lists no
 // list_item of its own), so a move written against that paragraph moves the item. An item that
 // holds more than that paragraph is not taken that way: moving it by the paragraph's id would
-// carry the nested list nobody named, so it keeps the document-level move.
+// carry the nested list nobody named, so the paragraph moves alone.
 func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	sequentialBlockIDs(t)
 	// b1 top list, b2 item a, b3 its paragraph, b4 nested list, b5 item x, b6 its paragraph,
@@ -417,7 +417,7 @@ func TestMoveBlockTakesTheItemAParagraphIsTheWholeOf(t *testing.T) {
 	assertRenderedMarkdown(t, out, "- a\n  - x\n  - b\n  - y\n")
 
 	// Item a holds its paragraph and the nested list, so naming its paragraph names that
-	// paragraph alone, which cannot stand at document level between two list items.
+	// paragraph alone, and taking it out would leave item a opening with its nested list.
 	if _, err := MoveBlock(doc, "b3", anchor, true); !errors.Is(err, ErrSchema) {
 		t.Fatalf("moving the paragraph of an item that holds a nested list = %v, want ErrSchema", err)
 	}

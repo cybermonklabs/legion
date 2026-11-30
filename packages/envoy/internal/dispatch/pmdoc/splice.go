@@ -79,7 +79,8 @@ type Boundary struct {
 // list holds items alone - and one anchored in a table lands after the whole table, whose cells
 // hold one paragraph each. The zero ValidDocument wants a document.
 func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error) {
-	return d.boundary("BlockBoundary", target, after, false)
+	boundary, _, err := d.boundary("BlockBoundary", target, after, false)
+	return boundary, err
 }
 
 // ListBoundary is BlockBoundary for list content (ListContent), which joins the list its anchor
@@ -94,38 +95,43 @@ func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error)
 // target inside its parent, ListBoundary is BlockBoundary. The zero ValidDocument wants a
 // document.
 func (d ValidDocument) ListBoundary(target Range, after bool) (Boundary, error) {
-	return d.boundary("ListBoundary", target, after, true)
+	boundary, _, err := d.boundary("ListBoundary", target, after, true)
+	return boundary, err
 }
 
-// boundary is BlockBoundary, or ListBoundary where list is true. It goes down the blocks holding
-// target, each the first of its parent's children whose range holds it (childBlock), until no
-// child of the block holds it or the block holds no children: each parent on the way whose
-// children hold target moves the boundary in among them (holdsInsert), so the last is the
-// innermost's. For list content, a list the descent stops at, target being that list's own block,
-// takes the content as its first or last item.
-func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, error) {
+// boundary is BlockBoundary, or ListBoundary where list is true, with the path of its Holder in
+// d's tree, nil for the document. It goes down the blocks holding target, each the first of its
+// parent's children whose range holds it (childBlock), until no child of the block holds it or the
+// block holds no children: each parent on the way whose children hold target moves the boundary in
+// among them (holdsInsert), so the last is the innermost's. For list content, a list the descent
+// stops at, target being that list's own block, takes the content as its first or last item.
+func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, []int, error) {
 	if d.doc == nil {
-		return Boundary{}, wantsDocument(method)
+		return Boundary{}, nil, wantsDocument(method)
 	}
 	index, start, end, err := childBlock(d.doc, 0, target)
 	if err != nil {
-		return Boundary{}, err
+		return Boundary{}, nil, err
 	}
 	boundary := besideChild(nil, index, start, end, after)
+	// path only grows, so a holder path taken from it keeps its elements as the descent goes on.
+	var holder []int
+	path := []int{index}
 	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
 		content := Range{From: from + 1, To: to - 1}
 		if index, start, end, err = childBlock(node, content.From, target); err != nil {
 			if list && isList(node) {
-				boundary = insideList(node, content, after)
+				boundary, holder = insideList(node, content, after), path
 			}
 			break
 		}
 		if holdsInsert(node, list) {
-			boundary = besideChild(node, index, start, end, after)
+			boundary, holder = besideChild(node, index, start, end, after), path
 		}
 		node, from, to = node.Children[index], start, end
+		path = append(path, index)
 	}
-	return boundary, nil
+	return boundary, holder, nil
 }
 
 // holdsInsert reports whether node is a parent an insert anchored on one of its children joins:
