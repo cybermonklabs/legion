@@ -5161,7 +5161,8 @@ Each item below names a status and code, then its meaning.
 
 - `400 REQUEST_BODY_UNREADABLE`
 
-  The client did not finish sending the body the layer reads before the handler; nothing ran and the key was not claimed, so the same key may be sent again.
+  The body the layer reads before the handler broke off before its end, for a reason other than that read's deadline: nothing ran and the key was not claimed, so the same key may be sent again.
+  For a caller Dispatch resolves, a body that read's idle deadline or its ceiling cut is `503 BODY_STALLED` or `503 BODY_TOO_SLOW` instead (Input errors, below).
 
 A 5xx, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write, which makes that next attempt `409 KEY_COMMITTED` at once.
@@ -5189,7 +5190,7 @@ a broadcast answers once its messages are committed, with its deliveries behind 
 The layer reads a keyed body before its handler runs, spooling at most the route's own limit:
 26 MiB for the upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts`, `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`), 1,576,960 bytes for the handoff write (`POST /api/v1/issues/{key}/handoffs/{phase}`, `POST /api/v2/issues/{key}/handoffs`), 1 MiB for every other.
 A body past it is answered its route's `413` by the layer itself, and the handler does not run.
-A body the client did not finish sending is `400 REQUEST_BODY_UNREADABLE`;
+For a caller Dispatch resolves, a body the spool's idle deadline or its ceiling cut is `503 BODY_STALLED` or `503 BODY_TOO_SLOW`, and a body that broke off in any other way is still `400 REQUEST_BODY_UNREADABLE`;
 one Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
@@ -8183,7 +8184,9 @@ Each item below names a status and code, then its meaning.
   a request whose caller does not resolve takes nothing and is answered its own refusal.
   A transaction a request opens while every slot is held, a write's or a `GET`'s whose handler opens one there, waits for one at most 15 seconds from the request's arrival (`docs.WriteWaitBound`), and is answered this code past that, unless a deadline of the handler's own ends the wait first, which the handler answers as its own (the reference closure's `503 REFERENCES_TIMEOUT`); a free slot is taken without a wait however long the request has run.
   A caller that closes its request while it waits is answered this code too, and its line reads `499`, as for any request its client closed.
-  Nothing was written, and the caller sends the request again.
+  Refused at its entry, the request wrote nothing.
+  Refused at one of its transactions, it keeps what its earlier transactions committed: a status change runs each step in a transaction of its own and lists the steps that committed in its refusal's `changed`.
+  The caller sends the request again.
 
 - `503 BODY_STALLED`
 
@@ -8343,7 +8346,7 @@ Each item below names a status and code, then its meaning.
 - `503 DOC_SERVICE_UNAVAILABLE`
 
   The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
-  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's document write whose operations were still running 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends those operations there, so the write commits nothing.
+  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's document write whose operations were still running 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends those operations there, so the transaction they run in commits nothing; a request that committed an earlier transaction keeps it.
   None of these is a fault of the server's, which `500 INTERNAL` would name.
   The call is sent again, never rebuilt.
 

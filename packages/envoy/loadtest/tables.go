@@ -272,7 +272,8 @@ func renderTables(steps []stepData) string {
 
 // refusalCells are the three cells of a refusalSummary: the refusal codes in refusalCodes' order,
 // the connection failures (connect timeout / refused / reset / response timeout) and the refusal
-// latency p50 / p99. Each is "-" in a summary.json that predates refusals.
+// latency p50 / p99. Each is "-" in a summary.json that predates refusals, and a code's count is
+// "-" in one that predates that code, which counted its answers in other_non_2xx.
 func refusalCells(r refusalSummary) (codes, conn, ms string) {
 	if r.Codes == nil {
 		return "-", "-", "-"
@@ -280,7 +281,10 @@ func refusalCells(r refusalSummary) (codes, conn, ms string) {
 	counts := func(m map[string]int, keys []string) string {
 		cells := make([]string, len(keys))
 		for i, k := range keys {
-			cells[i] = num(float64(m[k]), 0)
+			cells[i] = "-"
+			if n, ok := m[k]; ok {
+				cells[i] = num(float64(n), 0)
+			}
 		}
 		return strings.Join(cells, " / ")
 	}
@@ -289,12 +293,13 @@ func refusalCells(r refusalSummary) (codes, conn, ms string) {
 
 func eventsTable(md *markdown, steps []stepData) {
 	md.line("## Events, delivery and requests\n")
+	codes := strings.Join(refusalCodes, " / ")
 	md.header("step", "start (UTC)", "sessions", "events/s target / offered / committed", "write errors non-2xx / transport",
-		"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "write connect timeout / refused / reset / response timeout",
+		"write refusals "+codes, "write connect timeout / refused / reset / response timeout",
 		"write refusal ms p50 / p99",
 		"delivery ms from arrival p50 / p99", "delivery ms from commit p50 / p99", "issue-topic receipts got / expected",
 		"req/s target / sent", "req 2xx", "req ms p50 / p99",
-		"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "req connect timeout / refused / reset / response timeout",
+		"req refusals "+codes, "req connect timeout / refused / reset / response timeout",
 		"req refusal ms p50 / p99", "requests dropped at the in-flight cap")
 	below, exited, unread := false, false, false
 	for _, s := range steps {

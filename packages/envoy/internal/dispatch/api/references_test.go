@@ -464,6 +464,49 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	})
 }
 
+// With every slot of the write limit held, an issue's references read waits for a slot at its
+// transaction (boundedClosure's server.begin) until the closure's own context ends the wait, and
+// answers that bound's 503 REFERENCES_TIMEOUT, not the limit's SERVICE_BUSY: writeLimiter.take
+// joins the context's deadline to its refusal, and closureBoundHit reads it there. The closure's
+// context ends referencesClosureBound and a second after the read starts, well inside the
+// docs.WriteWaitBound the request has from its start, so only that context can end the wait, and
+// the answer comes no earlier than it. The control is the read before the slots are held: the
+// same request answers 200.
+func TestIssueReferencesAnswerTheirOwnBoundWhileEveryWriteSlotIsHeld(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
+		t.Fatalf("references with a slot free: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	slots := served.writes.semaphore()
+	if !slots.TryAcquire(apiWriteLimit) {
+		t.Fatalf("the test could not hold all %d slots of the write limit", apiWriteLimit)
+	}
+	t.Cleanup(func() { slots.Release(apiWriteLimit) })
+	type answer struct {
+		response *httptest.ResponseRecorder
+		took     time.Duration
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		began := time.Now()
+		response := issueReferencesRequest(t, handler, issue.Key, "")
+		answered <- answer{response: response, took: time.Since(began)}
+	}()
+	got := testwait.Receive(t, "the answer of references with every write slot held", answered)
+	if got.response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("references with every write slot held: status=%d body=%s, want 503", got.response.Code, got.response.Body.String())
+	}
+	if refusal := decodeBody[apiErrorBody](t, got.response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, referencesClosureBound.String()) {
+		t.Errorf("references with every write slot held answered %s, want REFERENCES_TIMEOUT naming the %s bound", got.response.Body.String(), referencesClosureBound)
+	}
+	if bound := referencesClosureBound + time.Second; got.took < bound {
+		t.Errorf("references with every write slot held answered %s after the request began, before the %s its closure's context gives the wait", got.took, bound)
+	}
+}
+
 // requestSpan is a tracer on the server's pool (testServerOptions.tracer) that reads one bounded
 // closure read on the server's own statements, from the hooks pgx calls as each starts and ends:
 // from the read's first budget statement after arm (setStatementBudget, which closureBudget sends

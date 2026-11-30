@@ -193,6 +193,49 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
 });
 
+/** How a write ends whose first attempt Dispatch answers `first` and whose second it answers with
+ *  a 2xx, on a held clock moved past the longest wait between the two: the attempts it made, and
+ *  what it resolved or rejected with. */
+async function endAfterFirst(first: ApiError): Promise<{ attempts: number; ended: unknown }> {
+  jest.useFakeTimers();
+  try {
+    let attempts = 0;
+    const ending = writeUnderKey(
+      () => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(first) : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    const ended = await ending;
+    return { attempts, ended };
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+// A `503 BODY_TOO_SLOW` is Dispatch's verdict on that send: the body had not arrived whole a minute
+// after Dispatch began reading it, nothing of the request ran, and the same send over the same link
+// meets the same minute. So the write ends with it after one send, as Dispatch's refusal rather
+// than a write that may have landed. A `503 BODY_STALLED` is no verdict: the body stopped arriving,
+// which the next attempt can get past, so the write is sent again under its key.
+test("a 503 BODY_TOO_SLOW ends the write after one send, and a 503 BODY_STALLED is sent again", async () => {
+  const tooSlow = new ApiError(503, { code: "BODY_TOO_SLOW", error: "send it over a faster link" });
+  const slow = await endAfterFirst(tooSlow);
+  expect(slow.attempts).toBe(1);
+  expect(slow.ended).toBe(tooSlow);
+  expect(refusedByDispatch(slow.ended)).toBe(true);
+
+  const stalled = await endAfterFirst(
+    new ApiError(503, { code: "BODY_STALLED", error: "the body stopped arriving" })
+  );
+  expect(stalled.attempts).toBe(2);
+  expect(stalled.ended).toEqual({ key: "CORE-1" });
+});
+
 // The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch
 // keeps nothing under one for it and making it again is the same change: a tab that slept past
 // the key's lifetime still makes it. A key a `POST` went out under is the write the guard is

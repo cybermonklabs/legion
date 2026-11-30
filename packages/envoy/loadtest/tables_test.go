@@ -399,21 +399,26 @@ func TestTablesMarkAFailedTransactionIDRead(t *testing.T) {
 
 func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
-	refusals := func(o, d, r, e, ct, cr, rs, rt int, ms stat) refusalSummary {
+	refusals := func(codes map[string]int, ct, cr, rs, rt int, ms stat) refusalSummary {
 		return refusalSummary{
-			Codes:              map[string]int{"OVERLOADED": o, "DATABASE_BUSY": d, "REQUEST_TIMEOUT": r, "EDIT_QUEUE_FULL": e},
+			Codes:              codes,
 			ConnectionFailures: map[string]int{connectTimeout: ct, connectRefused: cr, connReset: rs, responseTimeout: rt},
 			RefusalMs:          ms,
 		}
 	}
 	sched := schedule{{Factor: 1, DurationS: 60}, {Factor: 5, DurationS: 60}, {Factor: 1, DurationS: 120}}
+	writeRefusals := map[string]int{"OVERLOADED": 3, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 0, "EDIT_QUEUE_FULL": 2,
+		"SERVICE_BUSY": 6, "BODY_STALLED": 1, "BODY_TOO_SLOW": 0, "DOC_SERVICE_UNAVAILABLE": 2}
+	// The requests' codes stand for a summary.json from before the last four codes were counted:
+	// it holds no key for them, and their cells read "-", not a count of 0.
+	requestRefusals := map[string]int{"OVERLOADED": 1200, "DATABASE_BUSY": 30, "REQUEST_TIMEOUT": 7, "EDIT_QUEUE_FULL": 0}
 	cur := summary{
 		Config: summaryConfig{Step: "burst", EventsPerS: 4, RequestsPerS: 60, Sessions: 400, Schedule: sched},
-		Events: eventsSummary{OfferedPerS: 7.9, CommittedPerS: 7.5, Refusals: refusals(3, 1, 0, 2, 4, 0, 1, 2, stat{N: 6, P50: 2, P99: 950})},
+		Events: eventsSummary{OfferedPerS: 7.9, CommittedPerS: 7.5, Refusals: refusals(writeRefusals, 4, 0, 1, 2, stat{N: 15, P50: 2, P99: 950})},
 		Requests: requestsSummary{Sent: 100, OK2xx: 90, SentPerS: 119,
-			Refusals: refusals(1200, 30, 7, 0, 0, 5, 0, 1, stat{N: 1237, P50: 1, P99: 4}),
+			Refusals: refusals(requestRefusals, 0, 5, 0, 1, stat{N: 1237, P50: 1, P99: 4}),
 			Routes: map[string]routeSummary{
-				"browser GET /api/v1/issues/{key}": {Count: 100, Failures: 10, LatencyMs: stat{N: 100, P50: 5, P99: 80}, Refusals: map[string]int{"OVERLOADED": 8, "REQUEST_TIMEOUT": 2}},
+				"browser GET /api/v1/issues/{key}": {Count: 100, Failures: 12, LatencyMs: stat{N: 100, P50: 5, P99: 80}, Refusals: map[string]int{"OVERLOADED": 8, "REQUEST_TIMEOUT": 2, "SERVICE_BUSY": 2}},
 			}},
 		Metrics: metricsSummary{
 			Scraped: 49, Skipped: 1,
@@ -443,9 +448,13 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 	md := renderTables([]stepData{{name: "burst", sum: cur}, {name: "old", sum: old}, {name: "stuck", sum: notRecovered}})
 
 	events := section(md, "Events, delivery and requests")
+	const (
+		writeCodes = "write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / SERVICE_BUSY / BODY_STALLED / BODY_TOO_SLOW / DOC_SERVICE_UNAVAILABLE"
+		reqCodes   = "req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / SERVICE_BUSY / BODY_STALLED / BODY_TOO_SLOW / DOC_SERVICE_UNAVAILABLE"
+	)
 	for _, header := range []string{
-		"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "write connect timeout / refused / reset / response timeout",
-		"write refusal ms p50 / p99", "req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL",
+		writeCodes, "write connect timeout / refused / reset / response timeout",
+		"write refusal ms p50 / p99", reqCodes,
 		"req connect timeout / refused / reset / response timeout", "req refusal ms p50 / p99",
 	} {
 		if !strings.Contains(events, "| "+header+" |") {
@@ -453,14 +462,14 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"events/s target / offered / committed":                                         "8.00 / 7.90 / 7.50",
-		"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL": "3 / 1 / 0 / 2",
-		"write connect timeout / refused / reset / response timeout":                    "4 / 0 / 1 / 2",
-		"write refusal ms p50 / p99":                                                    "2 / 950",
-		"req/s target / sent":                                                           "120.0 / 119.0",
-		"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL":   "1,200 / 30 / 7 / 0",
-		"req connect timeout / refused / reset / response timeout":                      "0 / 5 / 0 / 1",
-		"req refusal ms p50 / p99":                                                      "1 / 4",
+		"events/s target / offered / committed": "8.00 / 7.90 / 7.50",
+		writeCodes:                              "3 / 1 / 0 / 2 / 6 / 1 / 0 / 2",
+		"write connect timeout / refused / reset / response timeout": "4 / 0 / 1 / 2",
+		"write refusal ms p50 / p99":                                 "2 / 950",
+		"req/s target / sent":                                        "120.0 / 119.0",
+		reqCodes:                                                     "1,200 / 30 / 7 / 0 / - / - / - / -",
+		"req connect timeout / refused / reset / response timeout":   "0 / 5 / 0 / 1",
+		"req refusal ms p50 / p99":                                   "1 / 4",
 	}
 	for column, cell := range want {
 		if got := cellOf(t, events, "burst", column); got != cell {
@@ -468,11 +477,11 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 		}
 	}
 	for column, cell := range map[string]string{
-		"events/s target / offered / committed":                                         "4.00 / 0.00 / 0.00",
-		"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL": "-",
-		"write connect timeout / refused / reset / response timeout":                    "-",
-		"write refusal ms p50 / p99":                                                    "-",
-		"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL":   "-",
+		"events/s target / offered / committed": "4.00 / 0.00 / 0.00",
+		writeCodes:                              "-",
+		"write connect timeout / refused / reset / response timeout": "-",
+		"write refusal ms p50 / p99":                                 "-",
+		reqCodes:                                                     "-",
 	} {
 		if got := cellOf(t, events, "old", column); got != cell {
 			t.Errorf("the %s cell of a step without refusals or a schedule: %q, want %q", column, got, cell)
@@ -480,7 +489,7 @@ func TestTablesRenderRefusalsPoolsAndRecovery(t *testing.T) {
 	}
 
 	routes := section(md, "Requests by route")
-	if !strings.Contains(routes, "| 5 / 80 (10/100; OVERLOADED 8, REQUEST_TIMEOUT 2) |") {
+	if !strings.Contains(routes, "| 5 / 80 (12/100; OVERLOADED 8, REQUEST_TIMEOUT 2, SERVICE_BUSY 2) |") {
 		t.Errorf("the route table lacks the route's refusals:\n%s", routes)
 	}
 

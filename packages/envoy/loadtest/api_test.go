@@ -162,6 +162,10 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 	tally.add(false, "", 503, "DATABASE_BUSY", 900)
 	tally.add(false, "", 503, "REQUEST_TIMEOUT", 3000)
 	tally.add(false, "", 429, "EDIT_QUEUE_FULL", 1)
+	tally.add(false, "", 503, "SERVICE_BUSY", 3)
+	tally.add(false, "", 503, "BODY_STALLED", 20000)
+	tally.add(false, "", 503, "BODY_TOO_SLOW", 60000)
+	tally.add(false, "", 503, "DOC_SERVICE_UNAVAILABLE", 5)
 	tally.add(false, "", 404, "ISSUE_NOT_FOUND", 7)
 	tally.add(false, "", 500, "", 8)
 	tally.add(true, connectTimeout, 0, "", 5000)
@@ -169,7 +173,8 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 	tally.add(true, connReset, 200, "", 10)
 	tally.add(true, "", 0, "", 0) // an upload whose spec read answered without a token
 	s := tally.summary()
-	for code, want := range map[string]int{"OVERLOADED": 2, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 1, "EDIT_QUEUE_FULL": 1} {
+	for code, want := range map[string]int{"OVERLOADED": 2, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 1, "EDIT_QUEUE_FULL": 1,
+		"SERVICE_BUSY": 1, "BODY_STALLED": 1, "BODY_TOO_SLOW": 1, "DOC_SERVICE_UNAVAILABLE": 1} {
 		if s.Codes[code] != want {
 			t.Errorf("%s: %d, want %d", code, s.Codes[code], want)
 		}
@@ -182,9 +187,10 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 			t.Errorf("%s: %d (present %t), want %d", class, n, ok, want)
 		}
 	}
-	// The refusal latency is over the 429 and 503 answers only: 1, 2, 4, 900, 3000.
-	if s.RefusalMs.N != 5 || s.RefusalMs.P50 != 4 || s.RefusalMs.P99 != 900 {
-		t.Errorf("refusal ms %+v, want 5 values, p50 4, p99 900", s.RefusalMs)
+	// The refusal latency is over the 429 and 503 answers only: 1, 2, 3, 4, 5, 900, 3000, 20000,
+	// 60000.
+	if s.RefusalMs.N != 9 || s.RefusalMs.P50 != 5 || s.RefusalMs.P99 != 20000 {
+		t.Errorf("refusal ms %+v, want 9 values, p50 5, p99 20000", s.RefusalMs)
 	}
 }
 

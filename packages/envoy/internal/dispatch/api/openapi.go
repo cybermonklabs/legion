@@ -1023,8 +1023,11 @@ var callerCodes = []apicode.Code{
 // route meets beside its own refusals: DOC_SERVICE_UNAVAILABLE on a route that declares no
 // document refusal, which it answers only a call whose own context ended - its client gone, or
 // the server shutting down (endedWithACancelledContext) - and SERVICE_BUSY on a read whose handler
-// opens a transaction and waits past docs.WriteWaitBound for a slot of the write limit
-// (writeLimiter.take).
+// opens a transaction and finds no slot of the write limit free within docs.WriteWaitBound of its
+// request's start (writeLimiter.take). A read whose handler ends that wait by a deadline of its
+// own first answers that deadline's refusal instead: the references read waits at most its
+// closure's context, referencesClosureBound and a second, and answers the REFERENCES_TIMEOUT its
+// row declares (boundedClosure, closureBoundHit).
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {

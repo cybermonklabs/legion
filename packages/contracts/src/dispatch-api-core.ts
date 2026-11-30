@@ -280,7 +280,13 @@ export const anchorPositionFields = {
    *  document, named by the code the API answers that error with elsewhere. The read itself still
    *  answers. */
   anchor_block_error: z
-    .enum(["DOC_SERVICE_UNAVAILABLE", "DOC_SCHEMA", "DOCUMENT_UNLOADABLE", "INTERNAL"])
+    .enum([
+      "DOC_SERVICE_UNAVAILABLE",
+      "DOC_SCHEMA",
+      "DOC_NEWER_CONTENT",
+      "DOCUMENT_UNLOADABLE",
+      "INTERNAL",
+    ])
     .optional(),
 };
 

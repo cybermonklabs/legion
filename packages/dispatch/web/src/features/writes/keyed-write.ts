@@ -172,11 +172,12 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
 const refusedAfterUnanswered = new WeakSet<ApiError>();
 
 /**
- * Whether `refusal`, which ended a write, is Dispatch's verdict that it made nothing: a 4xx it
- * answered with no earlier attempt of the write that may have landed unseen, since
- * `writeUnderKey` makes the write again after every other answer. Dispatch commits nothing of such
- * a write, so it publishes no live event for it (`EndReadHold`). An attempt may have landed unseen
- * where the page had no answer to it in this try of the write, or an answer that can come after
+ * Whether `refusal`, which ended a write, is Dispatch's verdict that it made nothing: a 4xx, or a
+ * `503 BODY_TOO_SLOW` (`retryAfter`), it answered with no earlier attempt of the write that may
+ * have landed unseen, since `writeUnderKey` makes the write again after every other answer.
+ * Dispatch commits nothing of such a write, so it publishes no live event for it (`EndReadHold`).
+ * An attempt may have landed unseen where the page had no answer to it in this try of the write,
+ * or an answer that can come after
  * Dispatch acted on it (a 5xx or a 408, `mayHaveReachedServer`: a proxy in front of Dispatch can
  * time a request out after it forwarded it), and where an earlier try sent anything under the
  * write's key (`carried`): a lapse stops a try, and the page takes the write up in a try of its own
@@ -261,7 +262,13 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
  *  wait short. `undefined` for an answer that is Dispatch's verdict, or an error of the page's
  *  own, which ends the write at once. A `401` is no verdict either: the person's session lapsed,
  *  Dispatch ran nothing and keeps nothing under the key, and the write waits for them to sign in
- *  again (`Writes.signedIn`), asked again meanwhile in case the page is still signed in. */
+ *  again (`Writes.signedIn`), asked again meanwhile in case the page is still signed in. A
+ *  `503 BODY_TOO_SLOW` is a verdict, on this send: Dispatch read the body for its whole minute and
+ *  it had still not arrived, so nothing of the request ran, and the same send over the same link
+ *  meets the same minute - Dispatch asks for a faster link or smaller writes, which no attempt
+ *  again can give. A `503 BODY_STALLED` is no verdict: the body stopped arriving, which the next
+ *  attempt can get past, and the page cuts an attempt's silence (`KEYED_SEND_ATTEMPT_MS`) before
+ *  Dispatch does. */
 function retryAfter(
   error: unknown,
   backoff: number
@@ -275,6 +282,7 @@ function retryAfter(
   }
   if (isUnauthorized(error)) return { grows: true, ms: backoff, wakes: false };
   if (!(error instanceof ApiError) || !retriesUnderKey(error.status, error.code)) return undefined;
+  if (error.status === 503 && error.code === "BODY_TOO_SLOW") return undefined;
   // Dispatch said when to come back: the first request under the key is still running, it is
   // turning requests away for now (`429`), or it was too busy for this one (`503 DATABASE_BUSY`,
   // `503 REQUEST_TIMEOUT`, `busyRetryAfterMs`). Nothing the page learns elsewhere changes that,
@@ -368,8 +376,9 @@ export class OneRequestPerWriteError extends Error {
  * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
  * connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`), a 2xx was
  * not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told to `unauthorized`),
- * or Dispatch answered a 5xx, a 408, a 429 or `409 KEY_IN_FLIGHT` (`retriesUnderKey`) - is made
- * again after 1 s, 2 s, 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A
+ * or Dispatch answered a 5xx but `503 BODY_TOO_SLOW`, a 408, a 429 or `409 KEY_IN_FLIGHT`
+ * (`retriesUnderKey`, `retryAfter`) - is made again after 1 s, 2 s, 4 s … never more than 30 s
+ * apart, or after Dispatch's `Retry-After`. A
  * `401` is a lapse only while the page's sign-in check does not contradict it: a second `401` in a
  * row, each after the check said the person is still signed in, is Dispatch's verdict and refuses
  * the write (the first may be a session that rotated between the two). Only the page learning
@@ -381,8 +390,9 @@ export class OneRequestPerWriteError extends Error {
  * Dispatch, the key makes it act once. Resolves with the 2xx, or `null` for a write that landed
  * with no answer to give - `409 KEY_COMMITTED`, or a replay that did not keep the first answer -
  * and for a `DELETE` an earlier attempt of which may have landed and which Dispatch now answers
- * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx, its refusal; an
- * error of the page's own. Every attempt must make the same request, the one the write was
+ * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx or a
+ * `503 BODY_TOO_SLOW`, its refusal; an error of the page's own. Every attempt must make the same
+ * request, the one the write was
  * `planned` as if it was (`OneRequestPerWriteError`). `signal` stops the trying between attempts -
  * a wait ends at once, an attempt in flight is let finish, since it may already have reached
  * Dispatch and its answer is still the write's - and the write then rejects with
