@@ -1180,12 +1180,16 @@ func rangeChunks(ranges []rangeTarget, least, limit int) []int {
 
 // foldAndWrite folds p's ranges and days in the byte order of their keys on up to workers
 // goroutines at once, and writes them in tx as writeFigures writes a whole fold, while they are
-// folded: each chunk of the ranges (rangeChunks) is upserted once its folds are done, while the
-// workers fold the chunks after it and then the days (foldInChunks), and once every range is
-// upserted the gone ranges, the days and the gone days follow (writeAfterRanges). So the range
-// upserts take the rows writeFigures would take, in its order, cut at other boundaries. The first
-// error of a statement ends the folds, and is returned.
+// folded: it takes the project's figures lock first (lockProjectFigures), then each chunk of the
+// ranges (rangeChunks) is upserted once its folds are done, while the workers fold the chunks after
+// it and then the days (foldInChunks), and once every range is upserted the gone ranges, the days
+// and the gone days follow (writeAfterRanges). So the range upserts take the rows writeFigures
+// would take, in its order, cut at other boundaries. The first error of a statement ends the
+// folds, and is returned.
 func (p *figurePlan) foldAndWrite(ctx context.Context, tx pgx.Tx, scope figureScope, workers int) error {
+	if err := lockProjectFigures(ctx, tx, scope.project); err != nil {
+		return err
+	}
 	ends := rangeChunks(p.ranges, rangeChunkLeast, statementRows)
 	writes := figureWrites{goneRanges: p.goneRanges, goneDays: p.goneDays}
 	held := make([]rangeFigureRow, 0, min(len(p.ranges), statementRows))
@@ -1557,14 +1561,38 @@ func (w *figureWrites) sortByKey() {
 }
 
 // writeFigures writes w's rows of scope's project's stored figures in tx, each list sorted by its
-// keys: the range rows (upsertRangeFigures), then the gone ranges, the day rows and the gone days
-// (writeAfterRanges).
+// keys, once it holds the project's figures lock (lockProjectFigures): the range rows
+// (upsertRangeFigures), then the gone ranges, the day rows and the gone days (writeAfterRanges).
 func writeFigures(ctx context.Context, tx pgx.Tx, scope figureScope, w figureWrites) error {
+	if err := lockProjectFigures(ctx, tx, scope.project); err != nil {
+		return err
+	}
 	w.sortByKey()
 	if err := upsertRangeFigures(ctx, tx, scope, w.ranges); err != nil {
 		return err
 	}
 	return writeAfterRanges(ctx, tx, scope, w)
+}
+
+// lockProjectFigures takes, in tx, project's figures lock, which it holds to its end: the
+// advisory lock every writer of the project's stored figures takes before its first stored row of
+// them (writeFigures, figurePlan.foldAndWrite), the flip of a rebuild takes for every project it
+// writes figures of before its first (flipStatements), and the triggers of the rebuild's queue take
+// before an end day of the project's figures is queued for the rebuild that is building (migration
+// 20261120072042, eval_rebuild_queue_figures_lock). So one open transaction at a time writes a
+// project's stored rows and queues their end days, and every other one waits for it before it
+// takes a row or an end day of them. Without it, two writers of one project's figures could wait
+// for each other: a readings write and the flip both write a logged eval's stored rows, each
+// statement in the byte order of their keys but its upserts and deletes in statements of their
+// own, and the flip its stored rows before its new ones; and the queued end days name no eval, so
+// any two writers of the project queue the same ones, in no order and over several statements.
+// Its key is two integers, which no single-key lock (lockEvals) shares, the first the name of the
+// lock's kind.
+func lockProjectFigures(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('eval_figures'), hashtext($1))`, project); err != nil {
+		return fmt.Errorf("take the figures lock of %s: %w", project, err)
+	}
+	return nil
 }
 
 // upsertRangeFigures upserts rows, range rows of scope's project's stored figures in the byte order

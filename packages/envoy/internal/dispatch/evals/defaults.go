@@ -48,7 +48,8 @@ import (
 //     stored figures in a transaction of its own (lockLogged). The commit of a refresher's page,
 //     the transaction of a settings rewrite and the fold of the first paints after them
 //     (foldMarkedFirstPaints) take none: the day rows and stored figures they write are of
-//     computed evals, whose rows are the refresher's alone.
+//     computed evals, whose rows are the refresher's alone. A rebuild's flip takes none either,
+//     and writes the stored figures of logged evals too, under the lock of step 5.
 //  2. eval_days: its rows, in the byte order of their keys (writeDays); or, in the boot's rename
 //     pass, the whole table in share row exclusive mode, before any other lock of the pass's line
 //     of the eval tables (store's repoRenameLines).
@@ -57,7 +58,16 @@ import (
 //     day row (recordOwners), and the rename pass writes them behind eval_days' lock.
 //  4. eval_day_members and eval_days_owed, in either order: only the refresher, whose lease runs
 //     one pass at a time, and the rename pass, behind eval_days' lock, write them.
-//  5. The stored figures (eval_range_figures, eval_day_figures).
+//  5. The stored figures (eval_range_figures, eval_day_figures) of a project and the end days of
+//     them queued for the rebuild that is building (eval_rebuild_reverify, family `figures`):
+//     first the project's figures lock (lockProjectFigures), held to the commit, and then its
+//     stored rows and queued end days. Every writer of the stored figures takes it before its first
+//     stored row of the project (writeFigures, figurePlan.foldAndWrite), a rebuild's flip takes it
+//     for every project it staged figures of before its first (flipStatements), and the queue's
+//     trigger takes it before each end day it queues, whoever queues it (migration
+//     20261120072042), the rebuild's own queue of the days it builds again (queueFigureEnds)
+//     among them. Only transactions of the refresher take the lock of more than one project, such
+//     as a page's commit, the flip and the rebuild's queue.
 //  6. eval_days_defaults, in the byte order of its keys, each row a transaction moves locked before
 //     it writes any: publishDefaults locks every published row (readPublishedDefaults), and the
 //     rename pass those of every pair's old name in one statement (store's lockRenamedDefaults).
@@ -70,18 +80,31 @@ import (
 //     and so ahead of its owner and member writes too, as step 6 says: a rebuild's stage writes no
 //     mark either.
 //
-// The commit of a move and the transaction of a settings rewrite write marks (7) and fold no first
-// paint: the stored figures a page's commit writes are those of the days its spans write (5),
-// before its marks. The fold of the first paints after them (foldMarkedFirstPaints), a batch of a
-// stale cut's refold and the boot's fold (FoldFirstPaintsAtBoot) write the stored figures (5) and
-// then the mark (7): every writer of both is the refresher, or the boot under its lease, which runs
-// one pass at a time (a rewrite and the fold after it run in the pass's page, as the commit of a
-// move and the fold after it do), or a write that marks its own eval's cuts in its transaction,
-// before it folds a first paint (a readings write past inlineFoldDaySeries, foldWrittenPaints) or
-// with no fold (a register write that moves the eval's fold key), and the rename pass marks and no
-// stored figure. Such a readings write folds its own logged eval's stored rows alone, which the
-// fold after a commit, of computed evals alone, never writes, so the two wait on no common row in a
-// cycle.
+// The writers that take more than one step take them in that order: a readings write its eval's
+// lock, its day rows and its eval's stored figures, and, past inlineFoldDaySeries, the marks of the
+// cuts its rows reach after those figures (1, 2, 5, 7: foldWrittenPaints); a register write its
+// eval's lock, the day rows it relists and, where it moves a logged eval's fold key, the marks of
+// the eval's cuts (1, 2, 7); the zero fill its evals' locks, their rows and their stored figures
+// (1, 2, 5); the commit of a page the rows, owner rows and members of its spans, then their stored
+// figures, then the defaults and the marks of the move it publishes (2 to 7); the transaction of a
+// settings rewrite its rows, owner rows and members and then its marks, and no stored figure (2
+// to 4, 7); the fold of the first paints after a commit, a stale cut's first-paint batch
+// (FoldFirstPaint) and each other batch of its refold the locks of the logged evals they fold, the
+// stored figures of the cut and then its mark (1, 5, 7); a batch of a figures walk the locks of
+// the project's logged evals and then its stored figures (1, 5); a rebuild's flip its day rows,
+// owner rows and members and then its stored figures (2 to 5); and the rename pass steps 2, 6, 7,
+// 3 and 4, as steps 6 and 7 say.
+//
+// So no two of them wait for each other in a cycle. At step 5 the figures lock lets one open
+// transaction at a time hold a project's stored rows or queued end days, and one that waits for it
+// holds no row or end day of the project, nor any lock of steps 6 or 7; and no two transactions
+// that take the locks of more than one project run at once, since only the refresher's do, one pass
+// at a time. The rebuild takes end days it has folded again off its queue with no lock, in
+// transactions that take no lock a writer of the stored figures holds, so an insert of such an end
+// day waits only for that transaction's commit. A readings write past inlineFoldDaySeries and the
+// refresher's fold of a first paint of one of its cuts, of another eval's rows, both write the
+// stored figures and then a mark of the cut, so neither holds a mark while it waits for the
+// figures lock the other holds.
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published

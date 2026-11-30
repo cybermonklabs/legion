@@ -1,10 +1,12 @@
 package evals
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -860,4 +862,206 @@ func TestTwoWritersLockingEvalsWhoseKeysCollideNeverDeadlock(t *testing.T) {
 	}
 	requireNoDeadlock(t, "the writer of "+a+" and "+b, testwait.Receive(t, "the first colliding-key writer", first))
 	requireNoDeadlock(t, "the writer of "+b+" and "+c, testwait.Receive(t, "the second colliding-key writer", second))
+}
+
+// The writers of a project's stored figures take its figures lock before their first stored row of
+// it (lockProjectFigures), and so do a rebuild's flip and every statement that queues an end day of
+// the project's figures for the rebuild that is building, so one open transaction at a time holds
+// the project's stored rows and queued end days (defaults.go's lock order, step 5). The two tests
+// below run, while a rebuild is building, two writers of one project's stored figures at once, the
+// first paused at the step after which it holds what the second, in an order that breaks the lock
+// order, would hold while it waits for the first.
+
+// beginFiguresRebuild begins, with plain SQL, a rebuild that is building, of r's build, whose
+// figures walk of project has folded every end day through through, as the walk stands once it
+// is done and before the flip: from then on the triggers of the stored figures queue for it every
+// end day a statement writes of the project's figures (eval_rebuild_reverify). It answers the
+// rebuild as readRebuild would read it.
+func (r *refresherRig) beginFiguresRebuild(t *testing.T, project string, through time.Time) *rebuildState {
+	t.Helper()
+	var id int64
+	if err := r.database.Pool.QueryRow(t.Context(), `insert into eval_rebuilds (reason, built_by) values ($1, $2) returning id`, rebuildRelease, r.build).Scan(&id); err != nil {
+		t.Fatalf("begin a rebuild: %v", err)
+	}
+	next := through.AddDate(0, 0, 1)
+	r.exec(t, "record the rebuild's figures walk done", `insert into eval_rebuild_walks (rebuild_id, family, project_key, next_day) values ($1, $2, $3, $4)`,
+		id, walkFigures, project, next)
+	return &rebuildState{id: id, reason: rebuildRelease, build: r.build, walks: map[walkKey]*time.Time{{family: walkFigures, project: project}: &next}}
+}
+
+// requireQueuedOnTheFiguresLock fails the test unless a backend waits, not granted, on project's
+// figures lock (lockProjectFigures: the two-key advisory lock of hashtext('eval_figures') and the
+// hashtext of the project, which pg_locks shows as classid, objid and objsubid 2) behind a backend
+// that holds it and itself waits behind holder: a race's second writer, what names, queued on the
+// lock behind the paused first. It reads pg_locks through holder's own connection, as
+// requireQueuedOnTheEvalLock does.
+func requireQueuedOnTheFiguresLock(t *testing.T, holder pgx.Tx, project, what string) {
+	t.Helper()
+	var queued bool
+	if err := holder.QueryRow(context.Background(), `
+		select exists (
+			select 1
+			from pg_locks waiter
+			join pg_locks held on held.locktype = waiter.locktype and held.database = waiter.database
+			  and held.classid = waiter.classid and held.objid = waiter.objid and held.objsubid = waiter.objsubid
+			where waiter.locktype = 'advisory' and not waiter.granted and held.granted
+			  and waiter.database = (select oid from pg_database where datname = current_database())
+			  and waiter.classid = (hashtext('eval_figures')::bigint & 4294967295)::oid
+			  and waiter.objid = (hashtext($1)::bigint & 4294967295)::oid
+			  and waiter.objsubid = 2
+			  and held.pid = any(pg_blocking_pids(waiter.pid))
+			  and pg_backend_pid() = any(pg_blocking_pids(held.pid)))
+	`, project).Scan(&queued); err != nil {
+		t.Fatalf("read the waits on the figures lock of %s: %v", project, err)
+	}
+	if !queued {
+		t.Errorf("%s did not wait on the figures lock of %s while the paused writer held it", what, project)
+	}
+}
+
+// TestAReadingsWritePastItsInlineBoundAndTheFoldOfAFirstPaintNeverDeadlockDuringARebuild: over
+// EVAL's logged review-latency (seedLoggedQuantile), settled at the database's clock, the project's
+// own cut marked stale naming review-latency, its first paint owed, and its stored ranges put a
+// second older so its fold rewrites them, with a rebuild building whose figures walk of EVAL is
+// done: the refresher's fold of that first paint (FoldFirstPaint), and a readings write of the
+// logged eval backfill whose days and series pass what a write folds in its own transaction
+// (inlineFoldDaySeries), its rows in the project's own cut and acme/web's, at once. The fold is
+// paused at its first stored day row, having written its ranges and queued their end days for the
+// rebuild; the readings write then waits for EVAL's figures lock behind it
+// (requireQueuedOnTheFiguresLock), holding no mark. Both land: the readings write folded the first
+// paint of acme/web's cut, whose mark it made, and recorded it with that mark, and left the
+// project's own cut, whose mark it merged with review-latency's, owing its first paint; and every
+// stored row of each fold's first paint is the fold of the day rows that stand (expectPaintTruth).
+// Red where the readings write marks its cuts before it folds their first paints: it holds the
+// own cut's mark while it waits for the figures lock, and the fold, let on, waits for that mark to
+// record its first paint, a deadlock; and where the queued end days take no lock of their own: the
+// readings write then waits on the fold's queued end days, not on the figures lock.
+func TestAReadingsWritePastItsInlineBoundAndTheFoldOfAFirstPaintNeverDeadlockDuringARebuild(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	r.seedLoggedQuantile(t)
+	today := r.settleAtTheDatabasesClock(t)
+	through := r.figuresFolded(t)[r.project]
+	own, web := staleCut{project: r.project}, staleCut{project: r.project, repo: "acme/web"}
+	const slug, count = "backfill", 30
+	latency, backfill := EvalID(r.project, "review-latency"), EvalID(r.project, slug)
+	readings := func(day time.Time) []json.RawMessage {
+		rows := make([]json.RawMessage, count)
+		for index := range rows {
+			fields := map[string]any{"series": fmt.Sprintf("s%02d", index), "row_kind": "run", "row_key": fmt.Sprintf("%s-%d", day.Format(time.DateOnly), index),
+				"value": float64(index) + 0.5, "measured_at": day.Add(time.Duration(index) * time.Minute)}
+			if index%2 == 0 {
+				fields["attributes"] = map[string]any{"repo": web.repo}
+			}
+			rows[index] = row(t, fields)
+		}
+		return rows
+	}
+	r.write(t, slug, alice, readings(today.AddDate(0, 0, -1))...)
+	back := today.AddDate(0, 0, -backfillDays)
+	spans := daySpans{backfill: {{first: back, last: today.AddDate(0, 0, -2)}}}
+	if size := daySeries(spans, r.entries(t, backfill)[0], through); size <= inlineFoldDaySeries {
+		t.Fatalf("the backfill's days and series are %d, and the check needs more than the %d a write folds itself", size, inlineFoldDaySeries)
+	}
+	r.exec(t, "mark the project's own cut stale naming review-latency, its first paint owed", `
+		insert into eval_figure_cuts_stale (project_key, repo, generation, evals) values ($1, $2, 1, array[$3::text])`, own.project, own.repo, latency)
+	r.exec(t, "put review-latency's stored ranges of the cut a second older", `
+		update eval_range_figures set oldest_updated_at = oldest_updated_at - interval '1 second' where project_key = $1 and repo = $2 and eval_id = $3`,
+		own.project, own.repo, latency)
+	r.beginFiguresRebuild(t, r.project, through)
+	holder := pauseInserts(t, r.rig, "eval_day_figures", fmt.Sprintf("new.eval_id = '%s'", latency))
+	foldErr, writeErr := race(t, holder,
+		func(ctx context.Context) error {
+			_, err := FoldFirstPaint(ctx, r.database.Pool, r.build, own.project, own.repo)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, err := r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: slug, Rows: readings(back), Caller: alice, BuiltBy: r.build})
+			return err
+		},
+		func() { requireQueuedOnTheFiguresLock(t, holder, r.project, "the readings write") })
+	requireNoDeadlock(t, "the fold of the first paint", foldErr)
+	requireNoDeadlock(t, "the readings write", writeErr)
+	if t.Failed() {
+		return
+	}
+	marks := r.staleMarks(t)
+	if mark := marks[web]; mark.ready == nil || !mark.ready.Equal(through) || !slices.Equal(mark.evals, []string{backfill}) {
+		t.Errorf("the readings write left acme/web's cut marked %v, want it naming %s with its first paint through %s folded", mark, backfill, through.Format(time.DateOnly))
+	}
+	if mark := marks[own]; mark.ready != nil || !slices.Equal(mark.evals, []string{backfill, latency}) {
+		t.Errorf("the readings write left the project's own cut marked %v, want it naming %s and %s with its first paint owed", mark, backfill, latency)
+	}
+	expectPaintTruth(t, "after the fold and the readings write", through, map[staleCut][]string{own: {latency}, web: {backfill}}, r.storedFigures(t), r.truthFigures(t))
+}
+
+// TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock: over EVAL's logged
+// review-latency (seedLoggedQuantile), settled, with a stored day row and a stored 7-day range of
+// it under a deploy repository it holds no row of (gone), and a rebuild building whose figures walk
+// of EVAL is done and which has staged the deletion of that range and a new fold of the stored
+// 7-day range of its rows ending a day after it (upserted): a readings write of review-latency on
+// the day the gone rows hold, whose fold rewrites the upserted range and deletes the gone one, and
+// the rebuild's flip (flipRebuild), at once. The readings write is paused at its first queued end
+// day, once its range upserts are written and before its deletes; the flip then waits for EVAL's
+// figures lock behind it (requireQueuedOnTheFiguresLock). Both land: the flip leaves the range the
+// readings write moved as it stands, the gone rows are gone, and the stored figures are the fold
+// of the rows that stand (expectTruth). Red where the readings write and the flip take no figures
+// lock: the flip locks the gone range and waits for the upserted one, which the readings write
+// holds, and the readings write, let on, waits for the gone range to delete it, a deadlock.
+func TestAReadingsWriteThatDeletesAGoneRangeAndARebuildsFlipNeverDeadlock(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	r.seedLoggedQuantile(t)
+	r.settle(t)
+	const deployRepo = "gone/deploy"
+	latency, through, day := EvalID(r.project, "review-latency"), r.figuresFolded(t)[r.project], refresherToday.AddDate(0, 0, -2)
+	gone, upserted := day.AddDate(0, 0, 1), day.AddDate(0, 0, 2)
+	r.exec(t, "store a day row of a deploy repository review-latency holds no row of", `
+		insert into eval_day_figures (project_key, repo, day, eval_id, deploy_repo, fold_key, figures, rows_stamp, built_by)
+		values ($1, '', $2, $3, $4, 0, '\x00', 0, 'earlier-build')`, r.project, day, latency, deployRepo)
+	r.exec(t, "store a 7-day range of it", `
+		insert into eval_range_figures (project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures, oldest_updated_at, built_by)
+		values ($1, '', 7, $2, $3, $4, 0, '\x00', now(), 'earlier-build')`, r.project, gone, latency, deployRepo)
+	rb := r.beginFiguresRebuild(t, r.project, through)
+	r.exec(t, "stage the deletion of the gone range and a new fold of the upserted one", `
+		insert into eval_rebuild_range_figures (rebuild_id, op, project_key, repo, days, end_day, eval_id, deploy_repo, fold_key, figures,
+			oldest_updated_at, held, was_fold_key, was_figures, was_oldest_updated_at)
+		select $1, case when f.deploy_repo = '' then 'u' else 'd' end, f.project_key, f.repo, f.days, f.end_day, f.eval_id, f.deploy_repo,
+			case when f.deploy_repo = '' then f.fold_key end, case when f.deploy_repo = '' then '\x01'::bytea end,
+			case when f.deploy_repo = '' then f.oldest_updated_at end, true, f.fold_key, f.figures, f.oldest_updated_at
+		from eval_range_figures f
+		where f.project_key = $2 and f.repo = '' and f.days = 7 and f.eval_id = $3
+			and (f.end_day = $4 and f.deploy_repo = $5 or f.end_day = $6 and f.deploy_repo = '')`,
+		rb.id, r.project, latency, gone, deployRepo, upserted)
+	if staged := r.count(t, `select count(*) from eval_rebuild_range_figures where rebuild_id = $1`, rb.id); staged != 2 {
+		t.Fatalf("the rebuild staged %d ranges, and the check needs the gone one and the upserted one", staged)
+	}
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	pass.release = &releaseWatch{}
+	holder := pauseInserts(t, r.rig, "eval_rebuild_reverify", "new.family = 'figures'")
+	writeErr, flipErr := race(t, holder,
+		func(ctx context.Context) error {
+			_, err := r.registry.WriteReadings(ctx, Batch{Project: r.project, Slug: "review-latency", Caller: alice, BuiltBy: r.build,
+				Rows: []json.RawMessage{row(t, map[string]any{"series": "minutes", "row_kind": "review", "row_key": "beside-the-flip", "value": 40,
+					"measured_at": day.Add(15 * time.Hour)})}})
+			return err
+		},
+		func(ctx context.Context) error {
+			flipped, err := pass.flipRebuild(ctx, rb)
+			if err == nil && !flipped {
+				err = errors.New("the flip flipped nothing")
+			}
+			return err
+		},
+		func() { requireQueuedOnTheFiguresLock(t, holder, r.project, "the flip") })
+	requireNoDeadlock(t, "the readings write", writeErr)
+	requireNoDeadlock(t, "the flip", flipErr)
+	if t.Failed() {
+		return
+	}
+	stored := r.storedFigures(t)
+	if figure, held := stored[rangeLine(r.project, "", "", 7, upserted, latency)]; !held || bytes.Equal(figure.figures, []byte{1}) {
+		t.Errorf("the flip wrote the staged figures over the upserted range the readings write moved (held %t)", held)
+	}
+	expectTruth(t, "after the readings write and the flip", stored, r.truthFigures(t))
 }

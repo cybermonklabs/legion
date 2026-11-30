@@ -227,3 +227,22 @@ create trigger eval_day_figures_rebuild_updated after update on eval_day_figures
   referencing new table as touched for each statement execute function eval_rebuild_queue_day_figures();
 create trigger eval_day_figures_rebuild_deleted after delete on eval_day_figures
   referencing old table as touched for each statement execute function eval_rebuild_queue_day_figures();
+
+-- eval_rebuild_queue_figures_lock takes, before each end day of the stored figures a statement
+-- queues for the rebuild (eval_rebuild_reverify, family `figures`), the figures lock of the end
+-- day's project, which its transaction holds to its end: the lock every writer of the project's
+-- stored figures takes before its first stored row of them (evals' lockProjectFigures). The two
+-- functions above and the rebuild's own queue of the days it builds again (evals'
+-- queueFigureEnds), which writes no stored figure, queue the same end days of a project, which
+-- name no eval, each in an order of its own and over several statements, and an insert of an end
+-- day another open transaction queued waits for that transaction. Under the lock one open
+-- transaction at a time holds queued end days of a project, and any other waits for it before it
+-- queues its first, holding none, so no two wait for each other's end days.
+create function eval_rebuild_queue_figures_lock() returns trigger language plpgsql as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('eval_figures'), hashtext(new.project_key));
+  return new;
+end $$;
+
+create trigger eval_rebuild_reverify_figures_locked before insert on eval_rebuild_reverify
+  for each row when (new.family = 'figures') execute function eval_rebuild_queue_figures_lock();
