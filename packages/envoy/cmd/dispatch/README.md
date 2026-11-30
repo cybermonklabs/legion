@@ -5008,8 +5008,12 @@ only an ask create writes such a row, because the table keys a row by the ask th
 No check writes the role `decision` any more, and the rows written under it before stay as they are.
 The sweep is woken by event commits and judges a suggestion once the events that can resolve it are a minute old, reading only the events written since its last pass (Background loops, above);
 a pending suggestion nothing writes to costs it nothing.
-A ranking or latency change is measured on a restored copy of the production corpus:
-`packages/envoy/scripts/corpus-copy.sh` restores one, `search-smoke.sh` prints what a searcher sees for a list of queries from any build, and `search-latency-compare.sh` runs `TestSearchLatencyOnCorpus` from a base checkout and this one alternately and gates on the difference (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
+Measure ranking and latency on a copy of the production corpus in a `builds` Job as the evaluation account.
+[`corpus-copy.sh`](../../scripts/corpus-copy.sh) restores the nightly evaluation export only in that Job as the evaluation account.
+For its own tests, it can also restore a local directory that holds a dump of a seeded database.
+In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks.
+`search-latency-compare.sh` alternates `TestSearchLatencyOnCorpus` between two checkouts in the same Job and checks the latency difference.
+See [Measuring search on a copy of the corpus](../../scripts/README.md#measuring-search-on-a-copy-of-the-corpus).
 
 ## Answering a question
 

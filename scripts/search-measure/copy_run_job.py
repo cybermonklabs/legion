@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run inside the copy Job and write only CRF1 frames to the container log."""
+"""Run inside the builds Job and write only CRF1 frames to the container log.
+
+The Job restores the export with corpus-copy.sh as the evaluation account.
+A seeded Job that does not call a model service runs as build-no-identity.
+"""
 
 import base64
 import gzip
