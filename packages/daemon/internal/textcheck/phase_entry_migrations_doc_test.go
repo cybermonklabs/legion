@@ -86,6 +86,21 @@ func TestTheGuideNamesEveryMigrationAboveThePhaseEntry(t *testing.T) {
 	}
 }
 
+// The guide sends an operator to the file named for a migration, so every migration above the
+// phase entry has one, even where another file's entry speaks for it too: an operator who opens
+// docs/kubernetes/migrations/<name>.md finds what the block does to that migration there.
+func TestEveryMigrationAboveThePhaseEntryHasAPageOfItsOwn(t *testing.T) {
+	above, _ := embeddedMigrationsAboveThePhaseEntry(t)
+	pages := shippedPages(t)
+	for _, name := range above {
+		if !slices.ContainsFunc(pages, func(page phaseEntryPage) bool { return page.migration == name }) {
+			t.Errorf("%s holds no page %s, which the guide names as the file of each migration recorded "+
+				"above %s: write it, opening on the migration's name", migrationPages, migrationPage(name),
+				phaseEntryMigration)
+		}
+	}
+}
+
 // The pages name no migration but the ones the daemon embeds above the phase entry. A name that
 // no migration has, or one at or below the phase entry, tells the operator of a migration the
 // block has nothing to do with, or misspells one it has.
