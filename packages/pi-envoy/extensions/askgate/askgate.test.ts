@@ -95,11 +95,11 @@ type DryRunner = (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
  * from moving with the host's speed.
  *
  * A rung is a load: that many busy loops on a two-CPU pod, matched on a slower pod by the run time
- * of `envoy.test.ts`'s row "session_shutdown resolves within its budget when drain hangs on a dead
- * connection". A row carried to the rule in the file's first comment is measured at the rung
- * where main's or the base's form of it fails under that load, and never below 96, and its own
- * comment names its rung only where it is above 96. The `"//"` note of this package's
- * `package.json` names the base and holds the readings.
+ * of row A, `envoy.test.ts`'s row "session_shutdown resolves within its budget when drain hangs on
+ * a dead connection". A row carried to the rule in the file's first comment is measured at the rung
+ * where main's or the base's form of it, at the commit the `"//"` note of this package's
+ * `package.json` names, fails under that load, and never below 96. That note names each row above
+ * 96 with its rung, the reading of main's or the base's form that set it, by commit, and its Job.
  */
 const dryRunToGuard: DryRunner = (script, opts) =>
   core.spawnDryRun(script, { ...opts, timeoutMs: Math.floor(timeLeft()) });
@@ -162,13 +162,15 @@ let rowGeneration = 0;
 /**
  * A check of the caller's row: true while that row still runs, false once a hook has advanced
  * `rowGeneration` past it. The row is the one whose body the caller runs in (`rowBody`), so a
- * check first taken by a body its limit abandoned is false already; outside a row's body it is
- * the row running now. A `finally` that puts back shared state its row set does so only while
- * the check holds: once the row has ended, a hook has put that state back, and the row after it
- * may have set its own.
+ * check first taken by a body its limit abandoned is false already. A `finally` that puts back
+ * shared state its row set does so only while the check holds: once the row has ended, a hook has
+ * put that state back, and the row after it may have set its own.
  */
 function rowCheck(): () => boolean {
-  const generation = rowBody.getStore() ?? rowGeneration;
+  const generation = rowBody.getStore();
+  if (generation === undefined) {
+    throw new Error("rowCheck outside a row's scope: the row's body calls enterRow() first");
+  }
   return () => generation === rowGeneration;
 }
 /**
@@ -1423,7 +1425,6 @@ describe("fail-open", () => {
     }
     // What can hang is a model call that never starts or a gate that never answers the call it
     // gave up on; each wait ends at the row's deadline (`boundMs`), naming what it waited for.
-    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("three consecutive failures halt the gate for the session with one notice", async () => {
     enterRow();
@@ -2054,7 +2055,6 @@ describe("deadline and abandonment", () => {
     // What can hang is a gate that never asks its model, which `started` waits for, or a call the
     // grace ended whose promise never settles, which `gated` waits for; a grace that does not end
     // the call fails the row at `g.entries` once the handler's wait runs out.
-    // This row is measured at the 240 rung, where main's form of it fails.
   });
 });
 
@@ -2168,8 +2168,7 @@ console.log(JSON.stringify(args, null, 2));
   // passes between the handler's entry and the dry run the gate asks for less than
   // DRY_RUN_TIMEOUT_MS and this correct row fails. The row hands the gate HELD_CLOCK, so
   // `readsEnd - now()` stays 45_000 ms however long the host takes and the number asserted below
-  // is the gate's own DRY_RUN_TIMEOUT_MS, which no host can lower. This row is measured at the 240
-  // rung, where the base's form of it fails.
+  // is the gate's own DRY_RUN_TIMEOUT_MS, which no host can lower.
   test("a dispatch ask fed a here-document is reviewed with the JSON its --dry-run printed", async () => {
     enterRow();
     const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
@@ -2304,8 +2303,7 @@ console.log(JSON.stringify(args, null, 2));
     ]);
     expect(g.entries).toHaveLength(1);
     // What can hang is the dry run, a real `dispatch` subprocess the gate spawns through bash, or a
-    // model call that only the call's stop ends. This row is measured at the 160 rung, where
-    // main's form of it fails.
+    // model call that only the call's stop ends.
   });
   test("dispatch search is not reviewed", async () => {
     enterRow();
@@ -3903,7 +3901,6 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
     } finally {
       if (ownRow()) jest.useRealTimers();
     }
-    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("the runner answers when the script ends, and a helper the script left running goes with it", async () => {
     enterRow();
@@ -4802,10 +4799,9 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
       // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
       // bash, or the charter and rules calls the harness answers.
     });
-    // The clock is held (HELD_CLOCK) for the DRY_RUN_TIMEOUT_MS this row asserts: the gate
-    // derives that budget from the real clock (the dry run's `firstMs` in askgate-core.ts), and
-    // the row's subject is the directory each dry run ran in, not how long the host took to reach
-    // it. This row is measured at the 240 rung, where the base's form of it fails.
+    // The clock is held (HELD_CLOCK) for the DRY_RUN_TIMEOUT_MS this row asserts: the gate derives
+    // that budget from the real clock (the dry run's `firstMs` in askgate-core.ts), and the row's
+    // subject is the directory each dry run ran in, not how long the host took to reach it.
     test("(c) after a leading cd, a relative --path is read from the directory the cd reached, which bash names", async () => {
       enterRow();
       const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
@@ -7115,8 +7111,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     // The marker is spent: the same call again is refused.
     expect((await post(command, g.store)).code).toBe(1);
     // What can hang here is the dry run or the post, each a real `dispatch` subprocess this
-    // describe stages and the gate spawns through bash, and the model calls the harness answers
-    // between them. This row is measured at the 240 rung, where the base's form of it fails.
+    // describe stages and the gate spawns through bash, and the model calls the harness
+    // answers between them.
   });
 
   // INFRA-4224: the CLI's own `dispatch artifact --dry-run` asks Dispatch how it would store inline
@@ -8185,7 +8181,6 @@ describe("rules check", () => {
     await settled("the gate's answer to the call the shutdown's grace ended", shut.gated);
     expect(shut.g.entries).toHaveLength(1);
     // What can hang is a call whose model calls never settle, should a stop not end it.
-    // This row is measured at the 240 rung, where main's form of it fails.
   });
   test("at shutdown a decision record started as the handler returned is cut short, and its follow-up entry lands before the handler returns", async () => {
     enterRow();
