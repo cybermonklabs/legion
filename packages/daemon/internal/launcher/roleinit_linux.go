@@ -1077,6 +1077,45 @@ func containDeletions(cover RoleCover) error {
 	return nil
 }
 
+// containWorkspaceRead is the launcher's workspace read put where it sees no more than a role
+// sees (WorkspaceRead): the deletions' own containment (containDeletions), which covers every path
+// a role's namespace covers, the roles directory and every launcher token in it among them, and
+// gives the process a procfs of its own PID namespace, and then a home of the read's own on an
+// empty filesystem of its own (workspaceReadHome), which it answers. /legion is left as the
+// container mounted it, since the workspace is there. Every jj of the read then starts in the
+// role's own unprivileged user namespace (nestedReadStarter), where these covers are locked.
+func containWorkspaceRead(cover RoleCover) (string, error) {
+	if err := containDeletions(cover); err != nil {
+		return "", err
+	}
+	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	if err != nil {
+		return "", fmt.Errorf("make the read's own home: %w", err)
+	}
+	if err := mountTmpfs(home, workspaceReadHome); err != nil {
+		return "", fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+	}
+	return home, nil
+}
+
+// workspaceReadHome is the options of the read's home's own filesystem: room for the repository
+// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
+// would not hold, and no one but the read's own user.
+const workspaceReadHome = "size=64m,mode=0700"
+
+// nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged
+// user namespace nested in the read's (enterRoleUserNamespace, with the read's own root mapped to
+// it), so a program jj runs can neither unmount nor remount a cover the read's namespace made. The
+// read's process is PID 1 of its own PID namespace and reaps no child it did not start, so the
+// start is cmd.Start itself, and nothing is owed once the wait has read the exit.
+func nestedReadStarter(cmd *exec.Cmd) (func(), error) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	return func() {}, cmd.Start()
+}
+
 func mountTmpfs(path, options string) error {
 	return unix.Mount("tmpfs", path, "tmpfs", 0, options)
 }

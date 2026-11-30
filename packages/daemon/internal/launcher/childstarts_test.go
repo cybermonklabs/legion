@@ -42,6 +42,11 @@ var heldStarts = map[string]heldStart{
 	// workspace package's runner before it starts the shim, and role-init reaps nothing until the
 	// shim runs (runRoleShim's loop), so no reap can take the exit of a git or jj it waits for.
 	"(github.com/sjawhar/legion/daemon/internal/workspace.execRunner).Run -> (*os/exec.Cmd).Run": {1, "the reviewer's own clone, made by role-init before runRoleShim, whose loop is role-init's first reap"},
+	// The launcher's workspace read runs its jj in a process of its own, `legion launcher
+	// workspace-read`, PID 1 of its own PID namespace, which reaps nothing: the launcher's process
+	// never calls nestedReadStarter, and the walk reaches it only as a Starter procgroup.Run may be
+	// handed.
+	launcherPackage + ".nestedReadStarter -> (*os/exec.Cmd).Start": {1, "the workspace read's jj, in workspace-read's own process, which reaps no child (WorkspaceRead)"},
 	// The session proxy's Cloud SQL connector reaches Google's credential and client-certificate
 	// code, which can start a helper the machine's own configuration names. A pod names none: it
 	// signs in as its own identity from the metadata server.
