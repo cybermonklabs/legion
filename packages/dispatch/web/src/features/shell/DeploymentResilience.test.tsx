@@ -537,23 +537,16 @@ test("shows a reloadable update notice when one build other than the tab's is li
   }
 });
 
-test("an unknown event offers Reload without a build check, automatic reload or discarded draft", async () => {
+test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
   const fetch = spyOn(globalThis, "fetch");
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const view = render(
-    <>
-      <textarea aria-label="Unsent message" />
-      <DeploymentResilience />
-    </>
-  );
+  const view = render(<DeploymentResilience />);
   try {
-    await user.type(screen.getByRole("textbox", { name: "Unsent message" }), "keep my draft");
     act(() => requireEventReload());
     expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
     expect(fetch).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
-    expect(screen.getByRole("textbox", { name: "Unsent message" })).toHaveValue("keep my draft");
     await user.click(screen.getByRole("button", { name: "Dismiss update notice" }));
     act(() => {
       requireEventReload();

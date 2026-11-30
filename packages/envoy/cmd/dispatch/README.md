@@ -5949,6 +5949,10 @@ Each item below names a path with its method and identity, then its purpose.
   its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;
   past them, or once the log is reset, it ends as `behind` and the page subscribes again.
+  A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, and the asks, ask threads, comments, documents and question maps whose cached answer belongs to that issue or, when the event names a document, sits in that document.
+  An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+  Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+  Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
   An agent view holds at most 8 MiB of queued frames and ends as `behind` past that.
   A page that stops reading meets the socket's own bounds first (#2449):
   the writer's 10 s write deadline (`liveSocketWriteWait`) ends the socket, which holds at most 16 of the hub's frames (`liveSocketQueue`) and 64 stream frames (`liveSocketStream`);
@@ -6235,12 +6239,9 @@ Each item below names a path with its method and identity, then its purpose.
   The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
   An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
-  It refreshes only the reads keyed by the issue or document its JSON names, or holding that issue's or document's content; naming only a project, it refreshes the reads keyed by that project alone, not the project's issue lists or document summaries.
-  An event naming none starts no automatic read.
-  Other data can stay stale until the person reloads, and dismissing the notice keeps later unknown events from opening it again in that page.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
   The tab never reloads automatically for an unknown event and keeps unsent work.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
-  Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

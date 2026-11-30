@@ -19,6 +19,7 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
+import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
@@ -305,7 +306,9 @@ test("an out-of-order lower id never lowers the cursor", () => {
 /** Moves the fake clock `ms` on, in steps fine enough for the windows this file pins. */
 const advance = (ms: number) => tick(ms, 50);
 
-// An unknown write must never invalidate a query outside the identifiers its JSON names.
+// An unknown write must never invalidate a query outside the identifiers its JSON names. Which
+// identifiers name which reads is `unknownEventTargets`'s, tested in api/event-compatibility.test.ts;
+// these rows test the feed's two branches that hand an event to it.
 const compatibilityKeys = [
   ["issue", "CORE-1"],
   ["issue-summary", "CORE-1"],
@@ -315,87 +318,106 @@ const compatibilityKeys = [
   ["issue-summary", "CORE-2"],
   ["asks", "CORE-2"],
   ["comments", "CORE-2"],
-  ["artifact", "11111111-1111-4111-8111-111111111111", "text"],
-  ["artifact", "22222222-2222-4222-8222-222222222222", "text"],
-  ["project", "CORE", "artifacts"],
   ["project", "OTHER", "artifacts"],
   ["github-link-checks", "unrelated"],
 ] as const;
+const CORE_1_READS = [
+  ["issue", "CORE-1"],
+  ["issue-summary", "CORE-1"],
+  ["asks", "CORE-1"],
+  ["comments", "CORE-1"],
+];
 
-for (const [name, raw, selected, completeReplay] of [
-  ["future issue", { issue_key: "CORE-1", project: "CORE", payload: {} }, [0, 1, 2, 3]],
+/**
+ * Renders the feed and the shell's notice over `compatibilityKeys`, delivers `event` as event 8
+ * after event 7, and answers which keys it refreshed, whether Reload shows and whether the event
+ * log is as it was. Every delivery must leave the whole cache alone and the cursor at event 8.
+ */
+async function deliverToFeed(
+  event: object,
+  { completeReplay = false } = {}
+): Promise<{ refreshed: readonly (readonly string[])[]; reload: boolean; logKept: boolean }> {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  for (const key of compatibilityKeys) queryClient.setQueryData(key, { loaded: true });
+  const log = { pages: [[issueUpdated(7)]], pageParams: [undefined] };
+  queryClient.setQueryData(["events", "CORE-1"], log);
+  const wholeCache = countWholeCacheRefreshes(queryClient);
+  const logged = quietConsoleError();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <CompatibilityProbe />
+    </QueryClientProvider>
+  );
+  try {
+    let { socket, sub } = openFeed();
+    if (completeReplay) {
+      act(() => socket.restart());
+      await advance(RESTART_RECONNECT_MS);
+      ({ socket, sub } = openFeed("7", true));
+    }
+    const delivered = { ...event, id: 8, seq: 8 };
+    receive(socket, eventFrame(sub, delivered));
+    await advance(200);
+    expect(wholeCache.count()).toBe(0);
+    expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
+    return {
+      logKept: Bun.deepEquals(queryClient.getQueryData(["events", "CORE-1"]), log),
+      refreshed: compatibilityKeys.filter(
+        (key) => queryClient.getQueryState(key)?.isInvalidated === true
+      ),
+      reload: within(view.container).queryByRole("button", { name: "Reload" }) !== null,
+    };
+  } finally {
+    view.unmount();
+    logged.mockRestore();
+    wholeCache.restore();
+    realClock();
+  }
+}
+
+for (const [branch, event] of [
+  ["an unknown type", { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} }],
   [
-    "complete replay future issue",
-    { issue_key: "CORE-1", project: "CORE", payload: {} },
-    [0, 1, 2, 3],
-    true,
-  ],
-  [
-    "future document",
-    { artifact_id: "11111111-1111-4111-8111-111111111111", project: "CORE", payload: {} },
-    [8],
-  ],
-  ["project only", { project: "CORE", payload: {} }, [10]],
-  [
-    "payload identifiers",
-    { payload: { issue_key: "CORE-1", artifact_id: "11111111-1111-4111-8111-111111111111" } },
-    [0, 1, 2, 3, 8],
-  ],
-  ["no identifiers", { payload: {} }, []],
-  ["invalid identifiers", { issue_key: {}, project: ["CORE"], artifact_id: 42, payload: null }, []],
-  [
-    "malformed known event",
+    "a known type whose payload this build cannot read",
     { type: "project.created", issue_key: "CORE-1", payload: {} },
-    [0, 1, 2, 3],
   ],
 ] as const) {
-  test(`${name} refreshes only identified scopes and immediately offers Reload`, async () => {
-    jest.useFakeTimers();
-    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-    for (const key of compatibilityKeys) queryClient.setQueryData(key, { loaded: true });
-    queryClient.setQueryData(["events", "CORE-1"], {
-      pages: [[issueUpdated(7)]],
-      pageParams: [undefined],
+  test(`${branch} refreshes only the reads its ids name and immediately offers Reload`, async () => {
+    expect(await deliverToFeed(event)).toEqual({
+      logKept: true,
+      refreshed: CORE_1_READS,
+      reload: true,
     });
-    const wholeCache = countWholeCacheRefreshes(queryClient);
-    const logged = quietConsoleError();
-    const view = render(
-      <QueryClientProvider client={queryClient}>
-        <CompatibilityProbe />
-      </QueryClientProvider>
-    );
-    try {
-      let { socket, sub } = openFeed();
-      if (completeReplay) {
-        act(() => socket.restart());
-        await advance(RESTART_RECONNECT_MS);
-        ({ socket, sub } = openFeed("7", true));
-      }
-      const unreadable = { id: 8, seq: 8, type: "future.event", ...raw };
-      receive(socket, eventFrame(sub, unreadable));
-      await advance(200);
-      expect(
-        compatibilityKeys.flatMap((key, index) =>
-          queryClient.getQueryState(key)?.isInvalidated ? [index] : []
-        )
-      ).toEqual([...selected]);
-      expect(within(view.container).getByRole("button", { name: "Reload" })).toBeVisible();
-      expect(wholeCache.count()).toBe(0);
-      expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
-      expect(queryClient.getQueryData<InfiniteData<DispatchEvent[]>>(["events", "CORE-1"])).toEqual(
-        {
-          pages: [[issueUpdated(7)]],
-          pageParams: [undefined],
-        }
-      );
-    } finally {
-      view.unmount();
-      logged.mockRestore();
-      wholeCache.restore();
-      realClock();
-    }
   });
 }
+
+test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
+  const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
+  expect(await deliverToFeed(event, { completeReplay: true })).toEqual({
+    logKept: true,
+    refreshed: CORE_1_READS,
+    reload: true,
+  });
+});
+
+// A fault in this page's own cache writes is no sign of a newer server: the event was read, so its
+// own reads refresh, and no Reload is offered for it.
+test("a known event whose cache write fails refreshes its reads and offers no Reload", async () => {
+  const hear = spyOn(queryClientModule, "hearLiveEvent").mockImplementation(() => {
+    throw new Error("a fault of this page");
+  });
+  try {
+    const { refreshed, reload } = await deliverToFeed(issueUpdated(8));
+    expect(hear).toHaveBeenCalledTimes(1);
+    expect({ reload, summary: refreshed.some((key) => key[0] === "issue-summary") }).toEqual({
+      reload: false,
+      summary: true,
+    });
+  } finally {
+    hear.mockRestore();
+  }
+});
 
 function CompatibilityProbe(): ReactNode {
   useEventFeed();

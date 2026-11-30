@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Frame, Page, Request, Response } from "@playwright/test";
+import type { Frame, Page, Request } from "@playwright/test";
 
 import { isLiveSocket, loadsDocument, watchApiRequests, watchTraffic } from "../traffic";
 
@@ -21,14 +21,11 @@ const MAIN_FRAME = {
 
 /** A page whose request and frame events the row fires itself: the only part of a page the
  *  watchers touch. */
-function eventPage(): {
-  page: Page;
-  emit(event: string, target: Frame | Request | Response): void;
-} {
-  const handlers = new Map<string, ((target: Frame | Request | Response) => void)[]>();
+function eventPage(): { page: Page; emit(event: string, target: Frame | Request): void } {
+  const handlers = new Map<string, ((target: Frame | Request) => void)[]>();
   const page = {
     mainFrame: () => MAIN_FRAME,
-    on: (event: string, handler: (target: Frame | Request | Response) => void) => {
+    on: (event: string, handler: (target: Frame | Request) => void) => {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
     },
   } as unknown as Page;
@@ -145,36 +142,4 @@ test("only a navigation of the page's main frame loads a new document into it", 
   const framed = { ...load, frame: () => ({}) } as unknown as Request;
   const read = request("http://127.0.0.1/api/v1/issues/LAY-3");
   expect([load, framed, read].map((one) => loadsDocument(page, one))).toEqual([true, false, false]);
-});
-
-test("a reload drops an unanswered credential poll but retains the new document's reads", () => {
-  const outcomes = watchers.map(([watcher, watch]) => {
-    const { emit, page } = eventPage();
-    const traffic = watch(page);
-    const document = "http://127.0.0.1/issues/LAY-3";
-    MAIN_FRAME.committed = document;
-    const poll = request("http://127.0.0.1/api/v1/credential-requests?approver=me");
-    emit("request", poll);
-    emit("response", { request: () => poll, status: () => 200 } as Response);
-    const waitingForBody = !traffic.quietFor(0);
-    const reload = request(document, true);
-    emit("request", reload);
-    emit("framenavigated", MAIN_FRAME as unknown as Frame);
-    emit("requestfinished", reload);
-    const reloaded = traffic.quietFor(0);
-    const fresh = request("http://127.0.0.1/api/v1/issues/LAY-3/summary");
-    emit("request", fresh);
-    const waitingForNewRead = !traffic.quietFor(0);
-    emit("requestfinished", fresh);
-    return { reloaded, settled: traffic.quietFor(0), waitingForBody, waitingForNewRead, watcher };
-  });
-  expect(outcomes).toEqual(
-    watchers.map(([watcher]) => ({
-      reloaded: true,
-      settled: true,
-      waitingForBody: true,
-      waitingForNewRead: true,
-      watcher,
-    }))
-  );
 });

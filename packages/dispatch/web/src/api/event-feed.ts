@@ -264,9 +264,20 @@ export function useEventFeed({
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
+        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        let targets: RefreshTarget[];
         try {
-          const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
-          const targets = eventRefreshTargets(event, viewer);
+          targets = eventRefreshTargets(event, viewer);
+        } catch (error) {
+          // Even a known type can carry a payload this build cannot read. Its raw scope ids
+          // remain useful; an unreadable payload is not evidence of a missing replay. The event
+          // stays out of the log.
+          console.error("event feed: an event this page cannot read", raw, error);
+          requireEventReload();
+          queueRefresh(unknownEventTargets(raw));
+          return;
+        }
+        try {
           prependEventToLog(queryClient, event);
           // A write's own event ends its hold on its queries' reads, so the refresh this event asks
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
@@ -275,14 +286,12 @@ export function useEventFeed({
           // read of the post whose refetch fails keeps the answer this marks.
           markCorrectedPost(queryClient, event);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
-          queueRefresh(targets);
         } catch (error) {
-          // Even a known type can carry a payload this build cannot read. Its raw scope ids
-          // remain useful; an unreadable payload is not evidence of a missing replay.
-          console.error("event feed: an event this page cannot read", raw, error);
-          requireEventReload();
-          queueRefresh(unknownEventTargets(raw));
+          // A fault of this page's own cache writes, not of the event, which it read: the
+          // event's reads still refresh, and no newer build is announced for it.
+          console.error("event feed: an event this page could not apply", raw, error);
         }
+        queueRefresh(targets);
       },
     });
 

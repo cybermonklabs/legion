@@ -109,6 +109,22 @@ const SHAPES: Readonly<Record<string, Shape>> = {
   },
 };
 
+/** The shape `DISPATCH_E2E_QUESTION_MAP_SHAPE` names (`ci` when it names none), with its name. It
+ *  sets the calling row's budget to the shape's own, else to `rowTimeoutMs`, a row's budget for a
+ *  shape that names none, else leaves the suite's. */
+function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string } {
+  const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
+  const shape = SHAPES[shapeName];
+  if (shape === undefined) {
+    throw new Error(
+      `DISPATCH_E2E_QUESTION_MAP_SHAPE is ${shapeName}, which is none of ${Object.keys(SHAPES).join(", ")}`
+    );
+  }
+  const timeoutMs = shape.timeoutMs ?? rowTimeoutMs;
+  if (timeoutMs !== undefined) test.setTimeout(timeoutMs);
+  return { shape, shapeName };
+}
+
 /** The page time after the closing comment's frame by which every refresh the events before it
  *  asked for has started, and past which each window opens: the feed's batch window, plus the
  *  scheduler's interval between two fetches of one query, plus 1. */
@@ -364,14 +380,7 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
 test("question-map requests for each event, by event class, and the entry chunk in brotli", async ({
   browser,
 }) => {
-  const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
-  const shape = SHAPES[shapeName];
-  if (shape === undefined) {
-    throw new Error(
-      `DISPATCH_E2E_QUESTION_MAP_SHAPE is ${shapeName}, which is none of ${Object.keys(SHAPES).join(", ")}`
-    );
-  }
-  if (shape.timeoutMs !== undefined) test.setTimeout(shape.timeoutMs);
+  const { shape, shapeName } = selectedShape();
 
   await createProject({ key: "CORE", name: "Core" });
   const a = await createIssue({
@@ -692,10 +701,8 @@ test("question-map requests for each event, by event class, and the entry chunk 
 test("unknown event types refresh only their issue over eight events per minute", async ({
   browser,
 }) => {
-  const shapeName = process.env.DISPATCH_E2E_QUESTION_MAP_SHAPE || "ci";
-  const shape = SHAPES[shapeName];
-  if (shape === undefined) throw new Error(`Unknown question-map shape: ${shapeName}`);
-  test.setTimeout(shape.timeoutMs ?? 120_000);
+  // Eight events 7.5 s apart take a minute on their own, more than the suite's 60 s.
+  const { shape, shapeName } = selectedShape(120_000);
   const cadenceMs = 7_500;
   const pollPhaseMs = cadenceMs / 2;
   expect(

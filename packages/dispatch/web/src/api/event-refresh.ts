@@ -1,4 +1,5 @@
-import { ISSUE_KEY, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/contracts";
+import { ISSUE_KEY_PATTERN, isIdPrefix, PROJECT_KEY_PATTERN } from "@legion/contracts";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -41,10 +42,11 @@ import type {
 } from "./types";
 
 /**
- * Which cached reads one event of the feed can change, and nothing else: `eventRefreshTargets` is
- * the whole of it, and `api/query-refresh.ts` decides when each read is fetched. Query keys are the
- * literal arrays their readers use (the reference reads' builders live in
- * `features/refs/reference-target.ts`; `__tests__/event-feed.test.ts` holds the two in step).
+ * Which cached reads one event of the feed can change, and nothing else: `eventRefreshTargets`
+ * for an event this build reads, `unknownEventTargets` for one it cannot, and
+ * `api/query-refresh.ts` decides when each read is fetched. Query keys are the literal arrays
+ * their readers use (the reference reads' builders live in `features/refs/reference-target.ts`;
+ * `__tests__/event-feed.test.ts` holds the two in step).
  *
  * The server says what a write moved where a rule needs it: `changed` and `ancestors` on
  * `issue.created|updated|closed`, `thread_logins` on the writes that can move someone's Replies
@@ -55,15 +57,31 @@ import type {
 const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
-const ISSUE_KEY_ONLY = new RegExp(`^${ISSUE_KEY}$`);
 
-/** Read only scope identifiers from JSON this build cannot interpret as a DispatchEvent. */
+/** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
+ *  canonical and in lower case. */
+const STORED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Every question-map read, a document's own and each source's (`questionsQuery`), each
+ *  answering the id of the document its source's text belongs to. */
+const QUESTION_MAPS = ["references", "questions"] as const;
+
+/** A field of JSON this build reads without its type; undefined on anything but an object. */
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+}
+
+/**
+ * The reads an event this build cannot read changes, as far as the ids its JSON carries say:
+ * every read whose key names its issue or document, the backlink panels whose node is in either,
+ * and the reads keyed by their own id whose answer belongs to the issue or, when the event names a
+ * document, sits in that document. An event naming only a project reaches the reads keyed by the
+ * project alone and the project's own. An event naming none reaches nothing.
+ */
 export function unknownEventTargets(raw: unknown): RefreshTarget[] {
-  const field = (value: unknown, key: string): unknown =>
-    typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
   const payload = field(raw, "payload");
   const issue = [field(raw, "issue_key"), field(payload, "issue_key"), field(payload, "key")].find(
-    (value): value is string => typeof value === "string" && ISSUE_KEY_ONLY.test(value)
+    (value): value is string => typeof value === "string" && ISSUE_KEY_PATTERN.test(value)
   );
   const document = [
     field(raw, "artifact_id"),
@@ -71,98 +89,145 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
     field(field(payload, "artifact"), "id"),
     field(field(payload, "block_artifact"), "id"),
     field(field(payload, "anchor"), "artifact_id"),
-  ].find(
-    (value): value is string =>
-      typeof value === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
-  );
-  const project = [field(raw, "project"), field(payload, "project")].find(
-    (value): value is string => typeof value === "string" && PROJECT_KEY_PATTERN.test(value)
-  );
-  if (issue === undefined && document === undefined) {
-    // Only a project id is known: the reads keyed by the project alone, and the project's own
-    // (`["project", key, …]`). A key that names something in the project after it - a document's
-    // slug, a search's text, a board's missing parents - reads issues or documents the id does not
-    // name, so the id does not widen to them.
-    if (project === undefined) return [];
-    return [
-      {
-        queryKey: [],
-        when: (_data, { queryKey }) =>
-          queryKey[1] === project && (queryKey.length === 2 || queryKey[0] === "project"),
-      },
-    ];
+  ].find((value): value is string => typeof value === "string" && STORED_ID.test(value));
+  const content =
+    document !== undefined
+      ? documentContentTargets(document)
+      : issue !== undefined
+        ? issueContentTargets(issue)
+        : undefined;
+  if (content === undefined) {
+    const project = [field(raw, "project"), field(payload, "project")].find(
+      (value): value is string => typeof value === "string" && PROJECT_KEY_PATTERN.test(value)
+    );
+    // A key that names something in the project after it - a document's slug, a search's text, a
+    // board's missing parents - reads issues or documents the project id does not name.
+    return project === undefined
+      ? []
+      : [
+          {
+            queryKey: [],
+            when: (_data, { queryKey }) =>
+              queryKey[1] === project && (queryKey.length === 2 || queryKey[0] === "project"),
+          },
+        ];
   }
-  // Every read whose key names the issue or the document, after its family or as a field of a part
-  // (`[...myRepliesKey, { issue }]`): the family list is the app's, not a copy that misses one.
-  const named = new Set([issue, document].filter((id) => id !== undefined));
-  const names = (part: unknown): boolean => typeof part === "string" && named.has(part);
-  const targets: RefreshTarget[] = [
+  return [
     {
       queryKey: [],
       when: (_data, query) =>
-        query.queryKey
-          .slice(1)
-          .some(
-            (part) =>
-              names(part) ||
-              (typeof part === "object" && part !== null && Object.values(part).some(names))
-          ),
+        query.queryKey.slice(1).some((part) => keyPartNames(part, issue, document)),
     },
+    referencePanels(
+      ({ node }) =>
+        (issue !== undefined && node.issue_key === issue) ||
+        (document !== undefined &&
+          ((node.kind === "artifact" && node.id === document) ||
+            (node.parent?.kind === "artifact" && node.parent.id === document)))
+    ),
+    ...content,
   ];
-  // These readers are keyed by an id or reference, not by their owner. Match the owner their
-  // answer holds instead of refreshing the family: unread/uncached owners prove nothing. A named
-  // document narrows them to what sits in it. An issue's ask or comment names no owning document
-  // (`asks_one_owner`, `comments_one_owner`): its anchor, its block's document or the documents it
-  // asks approval of tie it to one.
-  const ownsContent = (row: unknown): boolean => {
-    if (document === undefined) return field(row, "issue_key") === issue;
+}
+
+/**
+ * Whether a part of a query key, after its family, names `issue` or `document`: the id itself, an
+ * address `parseNodeReference` reads as the issue or as something of it, or a list or an object
+ * holding such a part (`["reference-targets", <addresses>]`, `[...myRepliesKey, { issue }]`). A
+ * project document's address names it by its slug, which the event does not carry, so a document
+ * is named here by its id alone.
+ */
+function keyPartNames(
+  part: unknown,
+  issue: string | undefined,
+  document: string | undefined
+): boolean {
+  if (typeof part === "string") {
+    if (part === issue || part === document) return true;
+    const route = issue === undefined ? undefined : parseNodeReference(part);
+    return route !== undefined && "key" in route && route.key === issue;
+  }
+  return (
+    typeof part === "object" &&
+    part !== null &&
+    Object.values(part).some((each) => keyPartNames(each, issue, document))
+  );
+}
+
+/**
+ * The reads keyed by their own id whose answer belongs to `issue`: its asks, ask threads and
+ * comments, its documents, and the question maps of the documents the cache lists for it
+ * (`issueDocuments`), since a map answers its document's id and not the issue's key.
+ */
+function issueContentTargets(issue: string): RefreshTarget[] {
+  const ownedBy = (data: unknown) => field(data, "issue_key") === issue;
+  return contentTargets(ownedBy, ownedBy, (data, _query, client) => {
+    const id = field(data, "document");
+    return typeof id === "string" && issueDocuments(issue, client).includes(id);
+  });
+}
+
+/**
+ * The same families' reads that sit in `document`. An issue's ask or comment names no owning
+ * document (`asks_one_owner`, `comments_one_owner` in the server's
+ * store/migrations/0009_project_artifacts.up.sql): its anchor, its block's document or the
+ * documents it asks approval of tie it to one.
+ */
+function documentContentTargets(document: string): RefreshTarget[] {
+  const inDocument = (row: unknown) => {
     const approval = field(row, "approval");
-    const approved = field(approval, "documents");
     return [
       field(row, "artifact_id"),
       field(field(row, "anchor"), "artifact_id"),
       field(field(row, "block_artifact"), "id"),
       field(approval, "artifact_id"),
-      ...(Array.isArray(approved) ? approved.map((each) => field(each, "artifact_id")) : []),
+      ...rowsOf(field(approval, "documents")).map((each) => field(each, "artifact_id")),
     ].includes(document);
   };
-  targets.push(
-    { queryKey: ["ask"], when: (data) => ownsContent(field(data, "ask")) },
-    { queryKey: ["ask-thread"], when: (data) => ownsContent(field(data, "ask")) },
-    { queryKey: ["comment"], when: (data) => ownsContent(field(data, "comment")) }
+  return contentTargets(
+    inDocument,
+    (data) => field(data, "id") === document,
+    (data) => field(data, "document") === document
   );
-  targets.push(
-    referencePanels(({ node }) => {
-      if (issue !== undefined && node.issue_key === issue) return true;
-      return (
-        document !== undefined &&
-        ((node.kind === "artifact" && node.id === document) ||
-          (node.parent?.kind === "artifact" && node.parent.id === document))
-      );
-    })
-  );
-  // A named document's question map is keyed by it; an issue's documents' maps name the issue.
-  if (document === undefined) {
-    targets.push({
-      queryKey: DOCUMENT_MAPS,
-      when: (data) => field(field(data, "document"), "issue_key") === issue,
-    });
-  }
-  const ownsDocument = (data: unknown): boolean =>
-    document !== undefined ? field(data, "id") === document : field(data, "issue_key") === issue;
-  targets.push(
-    { queryKey: ["artifact"], when: ownsDocument },
-    { queryKey: ["artifact-ref"], when: ownsDocument },
-    { queryKey: ["doc-summary"], when: ownsDocument }
-  );
-  return targets;
+}
+
+/** The reads keyed by their own id, each reached when its answer passes the test for its kind: a
+ *  row's (`ask`, `ask-thread`, `comment`), a document's, and a question map's. */
+function contentTargets(
+  row: (row: unknown) => boolean,
+  document: RefreshCheck,
+  map: RefreshCheck
+): RefreshTarget[] {
+  return [
+    { queryKey: ["ask"], when: (data) => row(field(data, "ask")) },
+    { queryKey: ["ask-thread"], when: (data) => row(field(data, "ask")) },
+    { queryKey: ["comment"], when: (data) => row(field(data, "comment")) },
+    { queryKey: ["artifact"], when: document },
+    { queryKey: ["artifact-ref"], when: document },
+    { queryKey: ["doc-summary"], when: document },
+    { queryKey: QUESTION_MAPS, when: map },
+  ];
+}
+
+/** The ids of `issue`'s documents the cache holds: its summary's documents, its details' primary,
+ *  Verification, Plan and decisions documents, and its documents list. A document none of these
+ *  lists is not known here. */
+function issueDocuments(issue: string, client: QueryClient | undefined): string[] {
+  const details = client?.getQueryData(["issue", issue]);
+  return [
+    ...rowsOf(field(client?.getQueryData(["issue-summary", issue]), "documents")).map((each) =>
+      field(each, "id")
+    ),
+    field(details, "primary_artifact_id"),
+    field(details, "verification_artifact_id"),
+    field(details, "plan_artifact_id"),
+    field(details, "decisions_artifact_id"),
+    ...rowsOf(client?.getQueryData(["artifacts", issue])).map((each) => field(each, "id")),
+  ].filter((id): id is string => typeof id === "string" && STORED_ID.test(id));
 }
 
 /** One untyped-payload read for the fields the rules take off an event. */
 function payloadValue(event: DispatchEvent, key: string): unknown {
-  const payload = event.payload;
-  return typeof payload === "object" && payload !== null ? Reflect.get(payload, key) : undefined;
+  return field(event.payload, key);
 }
 
 function payloadString(event: DispatchEvent, key: string): string | undefined {
@@ -491,8 +556,7 @@ function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget 
  *  which lists the reply under the block. */
 function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): void {
   const replied = payloadValue(event, "reply_block");
-  const node =
-    typeof replied === "object" && replied !== null ? Reflect.get(replied, "node") : undefined;
+  const node = field(replied, "node");
   if (typeof node === "string") {
     targets.push(referencePanels((read) => read.node.kind === "block" && read.node.id === node));
   }
@@ -1068,7 +1132,8 @@ const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
  * ask: a copied block carries its source's ask, so the map of each document that copied it is
  * among them. A change of access reads every question-map read, the read of each source among
  * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
- * nothing else reads it again but the whole-cache refresh after a gap (`refreshQueries` with no
+ * nothing else reads it again but an event this build cannot read that names that document or its
+ * issue (`unknownEventTargets`) and the whole-cache refresh after a gap (`refreshQueries` with no
  * targets).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
@@ -1904,15 +1969,11 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
   return (address) => addressUnder(address, document, "@/#");
 }
 
-/** A post's id as Dispatch stores it and every read of it writes it: a uuid, canonical and in
- *  lower case. */
-const POST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /**
  * Whether an address names the post a correction (`POST_CORRECTIONS`) is of, the post itself or a
  * block of it, as GET /api/v1/reference-targets reads the address; undefined for every other
  * event, and for a correction whose payload names no post by an id Dispatch stores (`id`,
- * `POST_ID`), which no address can name. The read names a comment and a message by the id the
+ * `STORED_ID`), which no address can name. The read names a comment and a message by the id the
  * address writes, whatever owner it is written under: in the issue's form
  * (`dispatch://<KEY>/comment/<id>`, `dispatch://<KEY>/message/<id>`), in a project document's
  * (`dispatch://<PROJECT>/artifact/<slug>/comment/<id>`, with or without a version after the
@@ -1931,7 +1992,7 @@ export function correctedPostAddresses(
 ): ((address: string) => boolean) | undefined {
   const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
-  if (kind === undefined || id === undefined || !POST_ID.test(id)) {
+  if (kind === undefined || id === undefined || !STORED_ID.test(id)) {
     return undefined;
   }
   const owned = eventAddresses(event);
