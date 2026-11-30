@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -70,6 +71,49 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	for _, word := range []string{token, "Authorization", "/repos", "pulls"} {
 		if strings.Contains(written, word) {
 			t.Errorf("the record holds %q of the call: %q", word, written)
+		}
+	}
+}
+
+// R11 of dispatch://INFRA-3562, legion's own clients: a page read of the daemon
+// (githubrest.GetPages), through the client for page reads its boot puts on the rate counter's
+// transport beside the REST client (countingTokens), to a GitHub that takes the connection and
+// never answers TLS fails after http.DefaultTransport's 10 s with net/http's TLS handshake
+// timeout, the error the same read gives on the counter's transport with no record, and the
+// record under it (tlsTimeouts) writes one line naming legion, the host and port alone and the
+// handshake timeout as its event, with neither the token the read carried nor its path. The two
+// reads run one after the other, 10 s each: a page read takes no client of its caller's, only the
+// one SetTransport set for the whole process, so the read with no record has that transport to
+// itself while it runs.
+func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
+	// Not parallel: it sets the package variable tlsTimeouts, and the REST client transport of the whole process (githubrest.SetTransport, here and in countingTokens).
+	stderr := swapTLSTimeouts(t)
+	host := tlstimeouttest.Silent(t)
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
+	const token = "ghs_invented-installation-token-not-a-secret"
+	github := githubrest.Client{Token: token, API: githubrest.RepositoryAPI("https://"+host, ghrepo.MustParse("acme/widgets"))}
+	read := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, err := githubrest.GetPages[struct{ Number int }](ctx, github, "/pulls")
+		return err
+	}
+	// The same read through a counter's transport with no record, first.
+	githubrest.SetTransport(githubrate.NewCounter().Transport(http.DefaultTransport))
+	unrecorded := read()
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	t.Cleanup(tokens.Close)
+	recorded := read()
+	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {
+		t.Errorf("the page read answered %v, want net/http's TLS handshake timeout, as the read with no record answered: %v", recorded, unrecorded)
+	}
+	written := stderr.String()
+	if strings.Count(written, "\n") != 1 || !strings.HasPrefix(written, "legion: tls handshake timeout recorded: host="+host+" event=handshake_timeout ") {
+		t.Errorf("the page read wrote %q, want one record line naming legion, host=%s and event=handshake_timeout", written, host)
+	}
+	for _, word := range []string{token, "Authorization", "Bearer", "/repos", "widgets", "pulls", "per_page"} {
+		if strings.Contains(written, word) {
+			t.Errorf("the record holds %q of the page read: %q", word, written)
 		}
 	}
 }
