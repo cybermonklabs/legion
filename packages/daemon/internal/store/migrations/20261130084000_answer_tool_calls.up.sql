@@ -1,5 +1,5 @@
 -- 20261130084000_answer_tool_calls.up.sql — every gh call the daemon's answer loop runs for a
--- stopped agent (dispatch://INFRA-204).
+-- stopped agent.
 --
 -- A row is written before the call runs and finished after (store.StartAnswerToolCall and
 -- store.FinishAnswerToolCall): result is what the model read (gh's output, cut to the answer's

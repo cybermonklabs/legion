@@ -282,7 +282,7 @@ func TestBackfillRecordsTitledOMPSessionsOfTheTableAndSkipsTheRest(t *testing.T)
 
 // Under session files, a session whose header names a seanceSource is a subagent's even where it
 // lies beside the session it consults, in no session's directory, and carries that session's title
-// and role claim: Oh My Pi sets seanceSource only on a seance fork, the only fork a subagent gets.
+// and role claim: Oh My Pi sets seanceSource only on a seance fork.
 // The backfill skips it with one log line naming its path and the session it consults, and still
 // records the consulted tester's session.
 func TestBackfillSkipsASessionWhoseHeaderNamesASeanceSource(t *testing.T) {

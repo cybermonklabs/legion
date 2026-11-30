@@ -633,7 +633,7 @@ var nestedKeys = []memberGroup{
 		{Name: "session_store", Default: "`files`", RequiredBy: "no",
 			Description: "Where every pane's Oh My Pi is to keep its sessions: `files`, on the daemon's own host, or `postgres`, as rows of the database `session_dsn_file` names; any other value is refused. This release's loader reads and checks the key, and no daemon code reads it yet, so every pane keeps its sessions as files whatever it says."},
 		{Name: "session_dsn_file", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
-			Description: "The file holding the `postgres://` URL of that database, resolved against this file's directory and kept as a path; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
+			Description: "The file holding the `postgres://` URL of that database, kept as a path: a relative path resolved against this file's directory, and against the working directory too where this file was named by a relative path, and an absolute one kept as written; the loader does not read the file, and no daemon code reads it yet. Panes are to read it, so give its login no rights beyond that database; `files` refuses the key rather than leaving it inert."},
 	}},
 	{Path: kubernetesKey, Members: []member{
 		{Name: "namespace", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
@@ -971,7 +971,7 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: conversationStoreKey, Members: []member{
 		{Name: "dsn_file", Default: "none: under `runtime.kubernetes.session_store: postgres` the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when `runtime.kubernetes.session_store` is `postgres` and the answer loop is to run",
-			Description: "A file holding the `postgres://` URL of the session database, resolved against this file's directory and kept as a path, through which the daemon is to read and append to the conversations; the loader does not read the file, and no daemon code reads it yet. `cloudsql-iam` refuses the key rather than leaving it inert."},
+			Description: "A file holding the `postgres://` URL of the session database, through which the daemon is to read and append to the conversations, kept as a path: a relative path resolved against this file's directory, and against the working directory too where this file was named by a relative path, and an absolute one kept as written; the loader does not read the file, and no daemon code reads it yet. `cloudsql-iam` refuses the key rather than leaving it inert."},
 		{Name: "user", Default: "none: under `runtime.kubernetes.session_store: cloudsql-iam` the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when `runtime.kubernetes.session_store` is `cloudsql-iam` and the answer loop is to run",
 			Description: "The IAM login the daemon signs in as to `runtime.kubernetes.session_database`'s instance and database, through a Cloud SQL proxy of its own over the daemon's own cloud identity; `postgres` refuses the key rather than leaving it inert."},
 	}},

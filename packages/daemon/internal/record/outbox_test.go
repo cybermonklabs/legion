@@ -424,7 +424,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// hook prompt does (main's dispatch://INFRA-4374).
 		OutboxKindMergeForward: "every row",
 		// A message for a released agent wakes that agent, as a merge forward's message does, and
-		// the outbox delivers it after the resume (dispatch://INFRA-204).
+		// the outbox delivers it after the resume.
 		OutboxKindAgentMessage:     "every row",
 		OutboxKindCheckWake:        "every row",
 		OutboxKindCheckLook:        "every row",

@@ -1,5 +1,5 @@
 -- 20261130084006_claim_cyber_policy_sessions.up.sql — every session of a claim whose content OpenAI
--- refused under its cyber policy, kept past the retry that forgets it (dispatch://INFRA-204).
+-- refused under its cyber policy, kept past the retry that forgets it.
 --
 -- A claim held for that refusal (supervise.Claim.HeldForCyberPolicy,
 -- 20261125223008_claim_held_for) is held no more once a retry someone decided launches its agent

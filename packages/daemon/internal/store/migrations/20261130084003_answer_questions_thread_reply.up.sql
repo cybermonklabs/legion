@@ -1,5 +1,5 @@
 -- 20261130084003_answer_questions_thread_reply.up.sql — the answer loop's question of a reply in a
--- comment thread (dispatch://INFRA-204).
+-- comment thread.
 --
 -- A reply in a Dispatch comment thread that mentions nobody is a question for the stopped agent
 -- that wrote the newest comment before it, or the thread's root after a person's, and the loop

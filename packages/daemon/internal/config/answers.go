@@ -144,9 +144,12 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, kept as a path that no daemon code
-// reads yet; under runtime.tmux.session_store postgres it is runtime.tmux.session_dsn_file, the file
-// the daemon is to share with its panes. Under cloudsql-iam, Database is the instance and database
+// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that no
+// daemon code reads yet: an absolute one as written, and a relative one resolved against the
+// file's directory, and against the working directory too where the file was named by a relative
+// path (absoluteUnderConfig); under runtime.tmux.session_store postgres it is
+// runtime.tmux.session_dsn_file, kept the same way (resolveTmux), the file the daemon is to share
+// with its panes. Under cloudsql-iam, Database is the instance and database
 // runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
 // empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
 type ConversationStore struct {
@@ -540,20 +543,20 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 	return &number, nil
 }
 
-// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file kept as
-// absolute paths (absoluteUnderConfig), an absolute one as written and a relative one resolved
-// against the file's directory, and against the working directory too where the file was named by
-// a relative path (a refusal naming the key where the working directory cannot be read), the
-// routes file read and every key of `answers.providers` held to a provider it names
-// (checkRoutesFile), and the conversation store the runtime's own store needs
-// (conversationStoreOf). A block that names no model provider, or no such store, or that the file
-// sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as with no
-// block, and adds one line to cfg.Warnings saying why: the broker line whatever else is missing,
-// since under the broker nothing the block names turns the loop on; else the provider line when
-// both are missing, since without a provider no store would turn the loop on. Every other key of
-// the block was already read and held to its rules, and a routes file that is set is read and a
-// conversation_store key the runtime does not use is refused before any line, so a malformed
-// block is refused, never turned off.
+// resolveAnswers settles `answers` once the runtime is: routes_file, each api_key_file and
+// conversation_store.dsn_file kept as absolute paths (absoluteUnderConfig), an absolute one as
+// written and a relative one resolved against the file's directory, and against the working
+// directory too where the file was named by a relative path (a refusal naming the key where the
+// working directory cannot be read), the routes file read and every key of `answers.providers`
+// held to a provider it names (checkRoutesFile), and the conversation store the runtime's own
+// store needs (conversationStoreOf). A block that names no model provider, or no such store, or
+// that the file sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as
+// with no block, and adds one line to cfg.Warnings saying why: the broker line whatever else is
+// missing, since under the broker nothing the block names turns the loop on; else the provider
+// line when both are missing, since without a provider no store would turn the loop on. Every
+// other key of the block was already read and held to its rules, and a routes file that is set is
+// read and a conversation_store key the runtime does not use is refused before any line, so a
+// malformed block is refused, never turned off.
 //
 // It reads cfg.DispatchTokenBroker, so the order of resolve matters: resolve settles that field
 // (resolveDispatchTokenBroker) before it settles `answers`.
@@ -615,12 +618,13 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	return nil
 }
 
-// absoluteUnderConfig is the path an `answers` path key names, as the load keeps it: an absolute
-// path exactly as written, never cleaned, since `<dir>/link/../models.yml`, where link is a
-// symbolic link, names the file the kernel finds through the link's target, and its cleaned form
-// `<dir>/models.yml` another file; a relative one resolved against configDir (underConfig), and
-// against the working directory too where configDir is relative, the file having been named by a
-// relative path. key is the key a refusal names, where the working directory cannot be read.
+// absoluteUnderConfig is the path an `answers` path key or runtime.tmux.session_dsn_file names, as
+// the load keeps it: an absolute path exactly as written, never cleaned, since
+// `<dir>/link/../models.yml`, where link is a symbolic link, names the file the kernel finds
+// through the link's target, and its cleaned form `<dir>/models.yml` another file; a relative one
+// resolved against configDir (underConfig), and against the working directory too where configDir
+// is relative, the file having been named by a relative path. key is the key a refusal names,
+// where the working directory cannot be read.
 func absoluteUnderConfig(path, configDir, key string) (string, error) {
 	resolved := underConfig(path, configDir)
 	if filepath.IsAbs(resolved) {
@@ -681,14 +685,15 @@ func checkRoutesFile(path string, keys []providerKey) error {
 }
 
 // conversationStoreOf is the connection the daemon reads conversations through, given where the
-// runtime keeps them: a postgres:// URL's file under session_store postgres, the file the panes
-// read under runtime tmux's (runtime.tmux.session_dsn_file); its own IAM login on
-// session_database's instance under cloudsql-iam; none under runtime tmux's files store, whose
-// conversations are files on the daemon's own host. Each store refuses the key it does not use, as
-// runtime.kubernetes' session keys do; under runtime tmux the block names nothing, since the daemon
-// reads the conversations where its panes keep them. A database store whose own key is unset
-// answers off, the warning that the loop is off (answersOff), in place of a store: a deployment
-// that names no connection runs as one without `answers`.
+// runtime keeps them: a postgres:// URL's file under session_store postgres, kept as an absolute
+// path (absoluteUnderConfig), and the file the panes read under runtime tmux's,
+// runtime.tmux.session_dsn_file, kept so by resolveTmux; its own IAM login on session_database's
+// instance under cloudsql-iam; none under runtime tmux's files store, whose conversations are files
+// on the daemon's own host. Each store refuses the key it does not use, as runtime.kubernetes'
+// session keys do; under runtime tmux the block names nothing, since the daemon reads the
+// conversations where its panes keep them. A database store whose own key is unset answers off,
+// the warning that the loop is off (answersOff), in place of a store: a deployment that names no
+// connection runs as one without `answers`.
 func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
 	k := rt.Kubernetes
 	if k == nil {
@@ -709,7 +714,11 @@ func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store
 			return ConversationStore{}, answersOff(conversationStoreKey+".dsn_file", kind,
 				"the file holding the postgres:// URL of the database the conversations live in"), nil
 		}
-		return ConversationStore{DSNFile: underConfig(read.dsnFile, configDir)}, "", nil
+		dsnFile, err := absoluteUnderConfig(read.dsnFile, configDir, conversationStoreKey+".dsn_file")
+		if err != nil {
+			return ConversationStore{}, "", err
+		}
+		return ConversationStore{DSNFile: dsnFile}, "", nil
 	case ompsessions.StoreCloudSQLIAM:
 		if read.dsnFile != "" {
 			return ConversationStore{}, "", inertSessionKey(conversationStoreKey+".dsn_file", kind)

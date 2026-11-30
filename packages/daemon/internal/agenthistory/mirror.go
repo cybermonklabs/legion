@@ -28,7 +28,7 @@ const (
 	// heartbeatEvery is how often the project's answering key is written. The listener hands a
 	// project's messages off while that key last said answering, whether this daemon runs now or
 	// not, so the minute's write is how an operator sees the daemon is up, not what keeps the
-	// hand-off alive (spec v21, section 2.12 of dispatch://INFRA-204's plan).
+	// hand-off alive.
 	heartbeatEvery = time.Minute
 	// notFoundRetry is how soon a route an older listener answers 404 is tried again.
 	notFoundRetry = time.Minute
@@ -45,10 +45,10 @@ const (
 // one NATS key token, so no `.`, and nothing a URL path would need to escape.
 var keySafe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// Entry is one registry entry as the listener's write routes take it (dispatch://INFRA-448, "The
-// registry contract"), the listener's wire type (listenerwire.LegionAgentEntry): LegionProject is
-// the Legion project token role tokens carry (claim.ProjectToken), never the Dispatch project;
-// StartedAt is RFC 3339 UTC. The mirror leaves RecordedAt out, which the listener sets.
+// Entry is one registry entry as the listener's write routes take it, the listener's wire type
+// (listenerwire.LegionAgentEntry): LegionProject is the Legion project token role tokens carry
+// (claim.ProjectToken), never the Dispatch project; StartedAt is RFC 3339 UTC. The mirror leaves
+// RecordedAt out, which the listener sets.
 type Entry = listenerwire.LegionAgentEntry
 
 // entryOf is the registry entry of row, or why it has none: a session id the registry cannot key,

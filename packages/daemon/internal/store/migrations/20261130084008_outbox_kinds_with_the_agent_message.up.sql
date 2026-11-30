@@ -1,5 +1,5 @@
 -- 20261130084008_outbox_kinds_with_the_agent_message.up.sql — the outbox kind agent_message, the
--- answer loop's message to an agent whose claim the daemon released (dispatch://INFRA-204).
+-- answer loop's message to an agent whose claim the daemon released.
 --
 -- An agent_message row (record.AgentMessage) gives such an agent what the answer loop does not
 -- answer for it: the row wakes the claim and delivers the message once the woken session holds its
