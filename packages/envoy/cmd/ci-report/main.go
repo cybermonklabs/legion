@@ -456,7 +456,8 @@ func printed(stderr, stdout string) string {
 // airlock's own code of the refusal (its Cipher-Proxy-Code), which where the answer named none is
 // empty (the line's null) at the CONNECT and HTTP_<status> inside the tunnel, and Said, the line a
 // person reads, which the reporter prints. It reads no status: the code says what the airlock
-// refused, and a status says that of no airlock in particular.
+// refused, and a status says that of no airlock in particular. Said decides nothing: the grant's
+// end is the code grantNotLive, and never a 407 read out of the words.
 type airlockRefusal struct {
 	Code string `json:"code"`
 	Said string `json:"said"`
