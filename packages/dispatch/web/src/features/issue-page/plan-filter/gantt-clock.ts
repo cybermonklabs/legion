@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 /** How often the Gantt chart takes now again (dispatch://INFRA-5519 R4). */
-export const MINUTE_MS = 60_000;
+const MINUTE_MS = 60_000;
 
 /**
  * Now, in epoch milliseconds, taken as the caller mounts and again each minute after

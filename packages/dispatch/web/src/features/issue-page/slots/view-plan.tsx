@@ -33,7 +33,7 @@ import { usePublishViewReadings } from "./view-readings";
  * the outline's: the address's node is the view's only where it is a task, and the view is
  * handed the whole plan beside what the words filter left of it, for the order.
  *
- * The chart is also drawn from three reads of the view's own (dispatch://INFRA-5519 R6,
+ * The chart is also drawn from two reads of the view's own (dispatch://INFRA-5519 R6,
  * Reading 14 of its plan): the issue's steps read, whose records give the tasks their actual
  * times, and the read of each issue a task of the whole plan needs, whose close is its row's end.
  * Each is read only where an event moved it or the cache holds no answer of it, so the view's

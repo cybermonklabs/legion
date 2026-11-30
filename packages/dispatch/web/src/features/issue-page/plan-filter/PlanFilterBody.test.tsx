@@ -1250,6 +1250,17 @@ function slotClient({
   return client;
 }
 
+/** A query client (`slotClient`) whose outline read holds the issue alone, with no task, and
+ *  whose steps read holds `steps`, or nothing where a case gives `null`. */
+function outlineOnlyClient(steps: IssueSteps | null = NO_STEPS): QueryClient {
+  const client = slotClient({ specHeld: false, steps });
+  client.setQueryData(
+    outlineQuery(KEY, "conversation").queryKey,
+    treeAnswer([treeNode(KEY, "issue", null)])
+  );
+  return client;
+}
+
 /** A slot `renderSlot` drew, with `redraw`, which draws it again for another read of the issue. */
 type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void };
 
@@ -1296,11 +1307,7 @@ function renderSlot(
 
 test("a Plan block address focuses the task from the view even when the outline has no task", async () => {
   setViewport(1440);
-  const client = slotClient({ specHeld: false });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient();
   client.setQueryData(
     viewQuery(KEY, "plan").queryKey,
     treeAnswer([
@@ -1372,11 +1379,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
 // nothing new: the store keeps the readings it holds.
 test("a step names the step it needs and the statements it serves from the view's own tree", async () => {
   setViewport(1440);
-  const client = slotClient({ specHeld: false });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient();
   const words = (text: string) => ({ text, text_tree: displayTree(text) });
   // A step at `position` in the plan document and at `place` in the order the read answers,
   // waiting on the steps `needs` names, as the read answers them (`plan.needs`).
@@ -3057,30 +3060,19 @@ test("GanttChart registers the nine keys of the outline under their ids", () => 
   try {
     const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
     const ids = appKeymap.describe().map((binding) => binding.id);
-    expect(
-      [
-        enter,
-        "tree-next",
-        "tree-previous",
-        "tree-arrows",
-        "tree-first",
-        "tree-last",
-        "tree-link",
-        "tree-edit",
-        "tree-leave",
-      ].map((id) => [id, ids.filter((one) => one === id).length])
-    ).toEqual(
-      [
-        enter,
-        "tree-next",
-        "tree-previous",
-        "tree-arrows",
-        "tree-first",
-        "tree-last",
-        "tree-link",
-        "tree-edit",
-        "tree-leave",
-      ].map((id) => [id, 1])
+    const nine = [
+      enter,
+      "tree-next",
+      "tree-previous",
+      "tree-arrows",
+      "tree-first",
+      "tree-last",
+      "tree-link",
+      "tree-edit",
+      "tree-leave",
+    ];
+    expect(nine.map((id) => [id, ids.filter((one) => one === id).length])).toEqual(
+      nine.map((id) => [id, 1])
     );
   } finally {
     view.unmount();
@@ -3232,13 +3224,9 @@ function planView(tasks: readonly Planned[]) {
 
 /** A query client for the Plan view's slot over a plan of `tasks` (`planView`), its outline read
  *  holding the issue alone, and its steps read holding `steps`, or nothing where a case gives
- *  `null` (`slotClient`). */
+ *  `null` (`outlineOnlyClient`). */
 function planClient(tasks: readonly Planned[], steps: IssueSteps | null = NO_STEPS): QueryClient {
-  const client = slotClient({ specHeld: false, steps });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient(steps);
   client.setQueryData(viewQuery(KEY, "plan").queryKey, planView(tasks));
   return client;
 }
@@ -3335,11 +3323,7 @@ test("state row 1: while Plan's view of the tree read is out, no row says No est
   setViewport(1440);
   const reads = spyPlanReads({ listSteps: () => new Promise<never>(() => {}) });
   const tree = spyOn(api, "getIssueTree").mockReturnValue(new Promise<never>(() => {}) as never);
-  const client = slotClient({ specHeld: false, steps: null });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient(null);
   const view = renderSlot(client, issueRead(), PLAN_AT);
   try {
     await settled();
@@ -3360,11 +3344,7 @@ test("once the tree read answers, each task shows its estimate as `sizeWords` wr
   const steps = Promise.withResolvers<IssueSteps>();
   const reads = spyPlanReads({ listSteps: () => steps.promise });
   const tree = spyOn(api, "getIssueTree").mockReturnValue(new Promise<never>(() => {}) as never);
-  const client = slotClient({ specHeld: false, steps: null });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient(null);
   const view = renderSlot(client, issueRead(), PLAN_AT);
   try {
     await settled();
@@ -3588,9 +3568,9 @@ test("state row 7: once the steps read answers after its Retry, the line leaves 
 });
 
 // State row 8: Plan's view read refused, on an issue whose plan is the one document the view waits
-// on: part T's one line for it, with its Retry, and no row; the steps read, answered, draws no
+// on: the plan's one failed line, with its Retry, and no row; the steps read, answered, draws no
 // line of its own.
-test("state row 8: a refused plan read draws part T's one line and no row", async () => {
+test("state row 8: a refused plan read draws the plan's one failed line and no row", async () => {
   setViewport(1440);
   const reads = spyPlanReads();
   const tree = spyOn(api, "getIssueTree").mockImplementation(((
@@ -3600,11 +3580,7 @@ test("state row 8: a refused plan read draws part T's one line and no row", asyn
     query?.view === undefined
       ? Promise.resolve(treeAnswer([treeNode(KEY, "issue", null)]))
       : Promise.reject(new Error("refused"))) as never);
-  const client = slotClient({ specHeld: false });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient();
   await client.prefetchQuery(viewQuery(KEY, "plan"));
   const planOnly: IssueDetails = {
     ...issueRead(),
@@ -3836,11 +3812,7 @@ test("on the issue with an issue under it the view sends one steps read, the iss
   setViewport(1440);
   const child = "CORE-2";
   const reads = spyPlanReads();
-  const client = slotClient({ specHeld: false, steps: null });
-  client.setQueryData(
-    outlineQuery(KEY, "conversation").queryKey,
-    treeAnswer([treeNode(KEY, "issue", null)])
-  );
+  const client = outlineOnlyClient(null);
   client.setQueryData(
     viewQuery(KEY, "plan").queryKey,
     treeAnswer(

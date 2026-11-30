@@ -94,7 +94,8 @@ async function seedCommentsLoad(): ReturnType<typeof seedWholeIssue> {
 
 // c-tree-requests, with the clause that the page's reads are refreshed by events, never by age:
 // a slot the stage mounts again past the app's 30 s `staleTime` sends no read of its own, shown
-// on Plan, whose slot reads only through `useIssueTree`.
+// on Plan, whose slot reads through `useIssueTree` and sends its steps read only where nothing
+// holds it or an event marked it stale.
 // SLOW(>=2s): the whole seeded issue, its load waited out to a 1.5 s quiet window, Details
 // opened, the seed's edit notices waited for, which the server sends about 30 s after a
 // person's last version of each document, three filters each pressed on, off and on again with

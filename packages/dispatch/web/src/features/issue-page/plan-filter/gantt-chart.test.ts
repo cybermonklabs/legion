@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StepTask } from "@legion/contracts";
 
 import type { IssueDetails, IssueSteps, StepRecord } from "../../../api/types";
-import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { stepRecord } from "../../steps/step-record-fixture";
+import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
 import { PLAN_WORDS } from "../page-words";
 import { blockNodeId } from "../tree-drafts";
@@ -74,22 +75,12 @@ function theIssue(closedAt: string | null = null): IssueDetails {
  *  its words, and what `extra` gives it of the read (`size`, `needs`, `position`, `cycle`,
  *  `issue`, `neededIssues`). */
 function task(blockId: string, extra: Partial<TreeNode> = {}): TreeNode {
-  return {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
+  return node({
     id: blockNodeId(PLAN_SLUG, blockId),
-    question: false,
-    replaced: false,
     text: `Task ${blockId}.`,
-    transcluded: false,
     type: "plan_task",
-    waiting: false,
     ...extra,
-  };
+  });
 }
 
 /** The node id of the plan's task `blockId`, as a task's `needs` names it. */
@@ -97,7 +88,8 @@ function taskId(blockId: string): string {
   return blockNodeId(PLAN_SLUG, blockId);
 }
 
-/** One step record of Legion's task `task`, as the steps read answers it. */
+/** One step record of Legion's task `task`, as the steps read answers it, with the fixture's
+ *  fields where the chart reads none (`stepRecord`). */
 function record(
   task: string,
   kind: StepRecord["kind"],
@@ -105,29 +97,17 @@ function record(
   endedAt: string | null,
   result: StepRecord["result"]
 ): StepRecord {
-  return {
-    agent: "legion-core-1-implementer",
-    attempt: 1,
+  return stepRecord({
     ended_at: endedAt,
-    experiment: null,
-    generation: 1,
     id: `${task} ${kind} ${startedAt ?? ""} ${endedAt ?? ""}`,
-    issue: "CORE-1",
     kind,
-    model: "anthropic/claude-opus-5-5",
-    rating: null,
-    rating_reason: null,
-    report: null,
     result,
-    returned_to: null,
     role: kind === "merge" ? "merger" : "implementer",
-    session: "session-1",
     started_at: startedAt,
     step: kind === "step" ? 1 : 0,
     task,
     type: kind === "step" ? "implementation" : "",
-    variant: null,
-  };
+  });
 }
 
 /** The issue's steps read, holding `tasks` in their order. */
@@ -387,14 +367,23 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   ]);
 });
 
-// R1: an adapter is a function of its input alone.
+// R1: an adapter is a function of its input alone, so the clock, moved a minute between the two
+// calls, changes nothing it answers.
 test("each adapter given the same input twice answers equal rows", () => {
   const sketch: readonly Sketch[] = [
     { estimate: 60, label: "Y", start: "17:00" },
     { blockedBy: ["Y"], estimate: 30, label: "X" },
   ];
-  expect(asIssues(sketch)).toEqual(asIssues(sketch));
-  expect(asTasks(sketch)).toEqual(asTasks(sketch));
+  try {
+    setSystemTime(new Date(NOW));
+    const issues = asIssues(sketch);
+    const tasks = asTasks(sketch);
+    setSystemTime(new Date(NOW + MINUTE));
+    expect(asIssues(sketch)).toEqual(issues);
+    expect(asTasks(sketch)).toEqual(tasks);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("issue rows that carry `blocked_by` and `merge_after`", () => {

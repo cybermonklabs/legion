@@ -42,10 +42,17 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { nodeReading } from "../presets";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
-import { GanttChart } from "./GanttChart";
+import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
-import { type GanttIssue, planTaskRows } from "./gantt-rows";
-import { type GanttRow, needsChip, planChart, planOrder, sizeWords } from "./plan-order";
+import { type GanttIssue, neededIds, neededIssueKeys, planTaskRows } from "./gantt-rows";
+import {
+  type GanttEntry,
+  type GanttRow,
+  needsChip,
+  planChart,
+  planOrder,
+  sizeWords,
+} from "./plan-order";
 
 /** The three reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
  *  blocks, which are its tasks, the spec's blocks, which are the statements a task serves, and
@@ -207,15 +214,10 @@ export function PlanFilterBody({
     () => planOrder(planTaskRows({ issue, issues, steps: stepsRead, tasks: plan })),
     [issue, issues, plan, stepsRead]
   );
-  // The chart at now, taken each minute, in the reader's zone, with as many ticks as its axis
-  // column allows: 12 until the chart says, and where it draws no axis column.
-  const now = useMinute();
+  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
+  // reader's zone, which the chart is drawn in (`PlanChart`).
   const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
-    [axisTicks, due, entries, now, timeZone]
-  );
   // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
   // drawn are those holding one of them, and none until the reads have answered, or until only
   // the steps read stands failed (`slots/view-plan.tsx`).
@@ -275,9 +277,10 @@ export function PlanFilterBody({
   // A view with no row to draw - none in the view, or the reads not yet answered - draws no
   // switch, having nothing to switch between, and draws its own tree (below), with the line the
   // slot hands on (`emptyLine`) once the reads have answered. A view with no task but a row of
-  // Legion's run draws the switch and that row.
-  const empty = !layout.rows.some((line) =>
-    line.kind === "row" ? draws(line.row.key) : line.rows.some((row) => draws(row.key))
+  // Legion's run draws the switch and that row. The chart draws one line for each entry, in their
+  // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
+  const empty = !entries.some((entry) =>
+    entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
   );
   // The lines the body says over the tree: each read that failed before it first answered, in
   // the order the slot hands them on, then the names' line (`namesLine`), as the outline draws
@@ -463,12 +466,14 @@ export function PlanFilterBody({
           />
         </>
       ) : (
-        <GanttChart
+        <PlanChart
+          axisTicks={axisTicks}
           draws={draws}
+          due={due}
+          entries={entries}
           heading={PLAN_WORDS.steps}
           holdsEscape={tree.holdsEscape}
           land={landing ? revealed : undefined}
-          layout={layout}
           onAxisTicks={setAxisTicks}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
@@ -506,6 +511,35 @@ export function PlanFilterBody({
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
+}
+
+/**
+ * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
+ * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
+ * chart says and where it draws no axis column. The body draws it only where it draws the chart,
+ * so the minute's render reaches the chart alone, and not the body under Steps, while its reads
+ * are out, or on an empty view.
+ */
+function PlanChart({
+  axisTicks,
+  due,
+  entries,
+  ...chart
+}: Omit<GanttChartProps, "layout"> & {
+  /** How many ticks the chart's axis column allows, where the chart has said. */
+  readonly axisTicks: number | undefined;
+  /** The issue's due date, `YYYY-MM-DD`, where it has one. */
+  readonly due: string | undefined;
+  /** The chart's rows in their order (`planOrder`). */
+  readonly entries: readonly GanttEntry[];
+}): ReactNode {
+  const now = useMinute();
+  const { timeZone } = chart;
+  const layout = useMemo(
+    () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
+    [axisTicks, due, entries, now, timeZone]
+  );
+  return <GanttChart {...chart} layout={layout} />;
 }
 
 /** The chart's release of its focused row, the outline's own (`IssueTree.tsx`'s
@@ -683,7 +717,7 @@ function TaskFacts({
   tasks: ReadonlyMap<string, TreeNode>;
 }): ReactNode {
   const known = useKnownReferences();
-  const neededTasks = (task.type === "plan_task" ? (task.needs ?? []) : []).flatMap((id) => {
+  const neededTasks = neededIds(task).flatMap((id) => {
     const needed = tasks.get(id);
     if (needed === undefined) return [];
     const words = chipLine(needsChip(task, needed), known);
@@ -691,7 +725,7 @@ function TaskFacts({
       needed.reference !== undefined && known.lines.has(needed.reference) ? authorText : pageChrome;
     return words === "" ? [] : [{ marks, needed, words }];
   });
-  const neededIssues = task.type === "plan_task" ? (task.neededIssues ?? []) : [];
+  const neededIssues = neededIssueKeys(task);
   return (
     <>
       {task.issue === undefined ? null : (

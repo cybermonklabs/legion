@@ -10,7 +10,7 @@ import { ownQuery } from "../../api/query-refresh";
  *  reach the page before its record. A write that lane fails waits at most 64 s before it is tried
  *  again, so the list covers a record that needed one or two retries. A record later than the last
  *  read shows at the next start. */
-export const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
+const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
 
 /**
  * What a reader of the steps does as it starts - shown, or the page shown again:

@@ -9,14 +9,7 @@ import { join } from "node:path";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/tree-drafts";
-import {
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  getIssue,
-  patchIssue,
-  putStep,
-} from "./api";
+import { createIssue, createIssueArtifact, createProject, patchIssue, putStep } from "./api";
 import { endRoutes, gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { planChart, stepLayouts } from "./issue-page-k";
@@ -591,8 +584,7 @@ async function seedRunsAroundAClose(): Promise<RunsAroundACloseSeed> {
     project: OUTER_PROJECT,
     title: "Wire the signals",
   });
-  await patchIssue(outer.key, { status: "done" });
-  const closedAt = (await getIssue(outer.key)).closed_at;
+  const closedAt = (await patchIssue(outer.key, { status: "done" })).closed_at;
   expect(closedAt, `${outer.key}, set done, holds no close`).not.toBeNull();
   const close = Date.parse(closedAt ?? "");
   const at = (minutes: number) => new Date(close + minutes * MINUTE).toISOString();

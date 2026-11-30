@@ -111,8 +111,8 @@ export type GanttEntry = GanttCycle | GanttRowEntry;
  *  the order among those of one place and rank. */
 type Standing = readonly [number, number, number];
 
-/** Whether `one` stands before `other`, by place, then rank, then order. */
-function standsBefore(one: Standing, other: Standing): number {
+/** Orders `one` against `other` for `sort`: by place, then rank, then the order handed over. */
+function compareStandings(one: Standing, other: Standing): number {
   for (const [index, value] of one.entries()) {
     const against = other[index] ?? 0;
     if (value !== against) return value < against ? -1 : 1;
@@ -299,7 +299,7 @@ export function planOrder(rows: readonly GanttRow[]): readonly GanttEntry[] {
       : [anchor, Number.NEGATIVE_INFINITY, order];
   };
   return [...entries.keys()]
-    .sort((one, other) => standsBefore(standingOf(one), standingOf(other)))
+    .sort((one, other) => compareStandings(standingOf(one), standingOf(other)))
     .flatMap((group) => {
       const entry = entries.get(group);
       return entry === undefined ? [] : [entry];
@@ -461,8 +461,9 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     const held = times.get(row.key);
     if (held !== undefined) return held;
     walking.add(row.key);
+    const dependencies = dependenciesOf(row);
     const endsOf = (kind: GanttKind) =>
-      dependenciesOf(row).flatMap((dependency) => {
+      dependencies.flatMap((dependency) => {
         const other = rowOf.get(dependency.key);
         return dependency.kind !== kind || other === undefined || walking.has(other.key)
           ? []
@@ -654,8 +655,9 @@ function dayEnd(date: string, clock: WallClock): number | undefined {
 /** The steps two ticks may stand apart, in hours, from the shortest up (R4). */
 const HOUR_STEPS = [1, 3, 6, 12];
 
-/** The steps two ticks of days may stand apart, in days, after the steps of hours. */
-const DAY_STEPS = [1, 7, 28];
+/** The steps two ticks of days may stand apart, in days, after the steps of hours: the last is
+ *  the coarsest, the axis's step where none puts few enough ticks on it. */
+const DAY_STEPS = [1, 7, 28] as const;
 
 /** The ticks every `hours` hours on [`from`, `to`]: where the wall clock reads a whole hour that
  *  is a whole multiple of the step from midnight. */
@@ -709,7 +711,8 @@ function axisOf(from: number, to: number, most: number, clock: WallClock): Gantt
     const laid = ticks();
     if (laid.length <= most) return { from, step, ticks: laid, to };
   }
-  return { from, step: 28 * DAY, ticks: dayTicks(from, to, 28, clock), to };
+  const coarsest = DAY_STEPS[DAY_STEPS.length - 1];
+  return { from, step: coarsest * DAY, ticks: dayTicks(from, to, coarsest, clock), to };
 }
 
 /**

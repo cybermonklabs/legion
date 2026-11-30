@@ -95,8 +95,14 @@ const DEFAULT_TASK = "default";
 /** The ids of the nodes `task` waits on, as the tree draws them: the tasks the Plan view's read
  *  says it waits on (`TreeNode.needs`, the read's `plan.needs`), each once. A node that is no plan
  *  task needs nothing. */
-function neededIds(task: TreeNode): readonly string[] {
+export function neededIds(task: TreeNode): readonly string[] {
   return task.type === "plan_task" ? (task.needs ?? []) : [];
+}
+
+/** The keys of the issues `task` waits on (`TreeNode.neededIssues`); a node that is no plan task
+ *  needs none. */
+export function neededIssueKeys(task: TreeNode): readonly string[] {
+  return task.type === "plan_task" ? (task.neededIssues ?? []) : [];
 }
 
 /**
@@ -183,7 +189,7 @@ export function planTaskRows({ issue, issues, steps, tasks }: PlanTaskReads): re
         ? read.find((one) => one.task === block.blockId)
         : undefined;
     if (legion !== undefined) matched.add(legion);
-    const issueKeys = task.type === "plan_task" ? (task.neededIssues ?? []) : [];
+    const issueKeys = neededIssueKeys(task);
     for (const key of issueKeys) needed.add(key);
     let times: Pick<GanttRow, "end" | "ended" | "plansFrom" | "start">;
     if (task.issue !== undefined) times = { plansFrom: null };
@@ -212,6 +218,8 @@ export function planTaskRows({ issue, issues, steps, tasks }: PlanTaskReads): re
     ),
     NO_TIMES
   );
+  // A row for each Legion task that names no plan task. The row of `carrier`, an element of
+  // `read` itself, takes the times already worked out for it (`carried`).
   const legionRows = read.flatMap((one): GanttRow[] =>
     matched.has(one)
       ? []
@@ -220,7 +228,7 @@ export function planTaskRows({ issue, issues, steps, tasks }: PlanTaskReads): re
             dependsOn: [],
             key: one.task,
             label: one.task === DEFAULT_TASK ? PLAN_WORDS.legion_run : one.task,
-            ...timesOf(one),
+            ...(one === carrier ? carried : timesOf(one)),
           },
         ]
   );

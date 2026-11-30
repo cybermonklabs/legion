@@ -18,7 +18,7 @@ import {
   seedWholeIssue,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
+import { PLAN_ORDER_MINUTES, PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
@@ -99,15 +99,15 @@ async function primarySlug(key: string): Promise<string> {
   return primary?.slug ?? "";
 }
 
-/** `seedPlanOrder` with a size of 30 minutes on `T.first`, `T.second`, `T.third` and `T.loose`
- *  (`PLAN_ORDER_SIZE`), so each of those four has a known end and the chart draws its planned
+/** `seedPlanOrder` with a size of `PLAN_ORDER_MINUTES` (30) minutes on `T.first`, `T.second`,
+ *  `T.third` and `T.loose`, so each of those four has a known end and the chart draws its planned
  *  bar and the curves that join them (Departure 6 of dispatch://INFRA-5519's plan). */
 function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
   return seedPlanOrder({ sized: true });
 }
 
 /** How long each sized task of `seedSizedPlanOrder` is, in minutes and in the chart's words. */
-const SIZED = { minutes: 30, words: "30 min" } as const;
+const SIZED = { minutes: PLAN_ORDER_MINUTES, words: "30 min" } as const;
 
 /** `seedPlanOrder`'s places by node id: its four steps, the chart's rows (the cycle as
  *  `"cycle"`) and the steps' rows, each in the order the page draws them, which is the order the
