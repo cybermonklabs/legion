@@ -71,7 +71,7 @@ function OwnNameRead({
   onName: NameReport;
   route: DispatchReferenceRoute;
 }): ReactNode {
-  const target = useReferenceTarget(route, { read: "name" });
+  const target = useReferenceTarget(route, { read: "whole", text: false });
   const { known, missing } = target;
   // The projection names an address standing in a line: a deleted post by the deleted line, an
   // edited one with its mark, as a link to it is named (`useReferenceLabel`).

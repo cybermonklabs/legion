@@ -131,7 +131,7 @@ export function RefLink({
    *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
   wordsKept?: boolean;
 }): ReactNode {
-  const target = useReferenceTarget(route, { read: "name" });
+  const target = useReferenceTarget(route, { read: "whole", text: false });
   const { known, missing, picture } = target;
   // A link whose words its author wrote keeps them; every other reads by the naming rule
   // (`useReferenceLabel`).
