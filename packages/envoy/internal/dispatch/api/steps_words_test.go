@@ -27,9 +27,8 @@ func TestTheStepRouteNamesContractsWords(t *testing.T) {
 		field string
 		want  string
 	}{
-		{reflect.TypeFor[stepRecordInput](), "Kind", kinds},
+		{reflect.TypeFor[stepIdentityInput](), "Kind", kinds},
 		{reflect.TypeFor[stepRecordInput](), "Result", results},
-		{reflect.TypeFor[stepCommitsInput](), "Kind", kinds},
 		{reflect.TypeFor[model.StepRecord](), "Kind", kinds},
 		{reflect.TypeFor[model.StepRecord](), "Result", "," + results},
 		{reflect.TypeFor[model.PlannedStep](), "State", states},

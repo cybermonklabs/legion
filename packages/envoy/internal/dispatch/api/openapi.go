@@ -1605,12 +1605,14 @@ type openAPIAnswer struct {
 // responses are every answer the row gives: its success with the shapes that ride it, each of the
 // row's other answers, each refusal richer than errorBody, and the default answer every other
 // refusal writes. The operation of a route the decoder reads, at /api/v2 or at a both-version
-// row's /api/v1 path, also answers its refusal of an undeclared query key at 400. A status a row
-// gives a richer refusal at (routeShape.Refusals) answers errorBody beside it in both documents,
-// since its handler writes plain refusals at that status too. Each refusal status of a /api/v2
-// row's operation answers errorBody beside the richer bodies it declares, since other refusals
-// share that status: the v2 document's schemas are closed (closeObject), so a status that named
-// the richer body alone would refuse every errorBody answered at it.
+// row's /api/v1 path, also answers its refusal of an undeclared query key at 400, beside
+// errorBody, since its handler writes plain refusals at 400 too (a body it cannot decode, a value
+// outside its form). A status a row gives a richer refusal at (routeShape.Refusals) answers
+// errorBody beside it in both documents, since its handler writes plain refusals at that status
+// too. Each refusal status of a /api/v2 row's operation answers errorBody beside the richer bodies
+// it declares, since other refusals share that status: the v2 document's schemas are closed
+// (closeObject), so a status that named the richer body alone would refuse every errorBody
+// answered at it.
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1693,6 +1695,11 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}
 	if route.decoded() {
 		if err := add(http.StatusBadRequest, queryKeyUnknownBody{}); err != nil {
+			return nil, err
+		}
+		at := answer(http.StatusBadRequest)
+		at.anyOf = true
+		if err := at.hold(plain); err != nil {
 			return nil, err
 		}
 	}
