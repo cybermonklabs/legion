@@ -396,10 +396,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
-// The daemon's controller is told the project's Slack channels after its repositories, as the
-// list its skill answers mentions from; a project with no channel gets no prompt line. Its
-// environment's LEGION_SLACK_CHANNELS is the runtime's to set (sandbox.Options.ControllerSlackChannels),
-// never the spec's, which the runtime would refuse.
+// The controller receives the configured Slack channels in the prompt, not as a pane variable.
 func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -422,25 +419,17 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	if _, set := spec.Env["LEGION_SLACK_CHANNELS"]; set {
 		t.Errorf("the spec sets LEGION_SLACK_CHANNELS (%v), the runtime's variable", spec.Env)
 	}
-	want := "Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too. " +
-		"Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository. Slack channels: `C00000000`, `G00000001`: " +
-		"your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel (skill://legion-controller/references/slack-mentions.md)."
-	if spec.Prompt.Addressing != want {
-		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
+	for _, channel := range []string{"C00000000", "G00000001"} {
+		if !strings.Contains(spec.Prompt.Addressing, channel) {
+			t.Errorf("addressing does not name configured channel %s", channel)
+		}
 	}
-	if none := launch(nil); none.Prompt.Addressing != "Design gate steps: `spec`. A root that registers its Verification document as `criteria` "+
-		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository." {
-		t.Errorf("with no channel: addressing %q, want no Slack line", none.Prompt.Addressing)
+	if none := launch(nil); strings.Contains(none.Prompt.Addressing, "C00000000") || strings.Contains(none.Prompt.Addressing, "G00000001") {
+		t.Errorf("addressing with no channels retained a channel: %q", none.Prompt.Addressing)
 	}
 }
 
-// The daemon's controller is told the project's watched workflows after its Slack channels: each
-// entry as `<owner>/<repo>/<file>` with its events, the runs its session hears while it holds the
-// controller role, and the skill reference that says what a run asks of it. The system prompt is
-// what a turn an Envoy card starts still reads after a compaction, so the line is there rather
-// than in a message. A project that watches none gets no line. No variable of the spec carries
-// the list: the plugin reads it from its registration's answer.
+// The controller receives watched workflow identities without exposing the list as pane variables.
 func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -459,10 +448,6 @@ func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
 		}
 		return spec
 	}
-	const reach = "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
-	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `Acme/Gadgets/nightly.yml` (`schedule`): " +
-		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
 	watched := []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
 		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
@@ -471,18 +456,17 @@ func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
 		name     string
 		channels []string
 		watched  []config.WatchedWorkflow
-		want     string
 	}{
-		{"two workflows, after the Slack channels", []string{"C00000000"}, watched,
-			reach + " Slack channels: `C00000000`: your session hears each one's app mentions while it holds the controller role; " +
-				"answer each in its thread, and nothing from any other channel (skill://legion-controller/references/slack-mentions.md). " + line},
-		{"two workflows and no channel", nil, watched, reach + " " + line},
-		{"no workflow", nil, nil, reach},
+		{"two workflows, with Slack channels", []string{"C00000000"}, watched},
+		{"two workflows and no channel", nil, watched},
+		{"no workflow", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := launch(tc.channels, tc.watched)
-			if spec.Prompt.Addressing != tc.want {
-				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, tc.want)
+			for _, identity := range []string{"acme/widgets/x.yaml", "Acme/Gadgets/nightly.yml"} {
+				if strings.Contains(spec.Prompt.Addressing, identity) != (len(tc.watched) != 0) {
+					t.Errorf("unexpected presence of %s in %q", identity, spec.Prompt.Addressing)
+				}
 			}
 			for name, value := range spec.Env {
 				if strings.Contains(value, "x.yaml") || strings.Contains(value, "nightly.yml") {

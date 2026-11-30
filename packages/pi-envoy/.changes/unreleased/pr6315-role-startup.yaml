@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    Daemon-launched Legion workers use their role prompt instead of the generic Dispatch startup
+    text. A source checkout gives Envoy only its own skill partition, just like a packaged plugin.
+time: 2026-11-30T04:30:59Z
+custom:
+    Issue: pr6315

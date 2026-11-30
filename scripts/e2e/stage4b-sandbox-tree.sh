@@ -3635,11 +3635,11 @@ cat >>"$work/instructions.md" <<EOF
 ## The controller's daily report
 
 The controller's daily report is the one controller action that waits for no targeted message.
-Post it as \`skill://legion-controller\`'s "Daily report" says, on the first turn a \`tick on $project\`
+Post it as your role's daily priority view says, on the first turn a \`tick on $project\`
 wake starts after your start turn has ended: never in your start turn, where a tick that arrives
 while that turn still runs does not count, and once in this run. Its issue is titled
 \`$report_title\`: find it with \`dispatch search\`, and when there is none, create it once with
-that title and park it in icebox, as the skill says for the default report issue.
+that title and park it in icebox.
 EOF
 write_legion_config
 out=$("$work/legion" config check --config "$work/legion.yaml" 2>&1) || fail "legion config check refused the proof's config: $out"
@@ -5922,7 +5922,7 @@ controller_started_itself() {
   local file
   for file in "$profile_agent/sessions"/*/*.jsonl; do
     [ -f "$file" ] || continue
-    grep -m1 '"role":"user"' "$file" | grep -qF 'Legion controller start: follow skill://legion-controller' &&
+    grep -m1 '"role":"user"' "$file" | grep -qF 'Legion controller start:' &&
       grep -q '"role":"assistant"' "$file" && return 0
   done
   return 1

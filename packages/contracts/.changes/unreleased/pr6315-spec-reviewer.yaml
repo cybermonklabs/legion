@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch tool guidance names the Legion spec reviewer only for checking a spec.
+time: 2026-11-30T04:30:59Z
+custom:
+    Issue: pr6315

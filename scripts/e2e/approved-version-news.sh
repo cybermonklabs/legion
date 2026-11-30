@@ -177,9 +177,8 @@
 # #4457 added after #3995, so the driver sets the project's default repository through the route
 # that Dispatch serves where it answers 404 (setDefaultRepository in its file). The plan's own
 # control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two's base arm takes that commit's role prompt files (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
-# daemon takes at boot. So part two and the control need the checkout's history down to the base,
+# Part two launches the base arm with role prompt files archived from that commit.
+# Part two and the control need the checkout's history down to the base,
 # which a shallow clone lacks: the arguments check refuses with exit 2 a history in which no commit
 # adds a news mark, or whose first such commit has no parent in the clone.
 #
@@ -1051,7 +1050,7 @@ fi
 # Part two is the lib's run too, over this checkout and of the driver the plan check built, with
 # the base commit's prompt files extracted for its base arm into a scratch directory of their own.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two

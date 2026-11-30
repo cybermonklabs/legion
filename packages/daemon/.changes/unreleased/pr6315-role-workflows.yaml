@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-    Role prompts state each job and its required workflow, including how a role checks its work
-    and records its result. Shared guidance is stated once. Existing prompt paths, role order,
-    and daemon behavior do not change.
+    Legion composes each worker prompt from a short role description, its required workflow, and
+    shared guidance. The role prompt explains when to use its selected skills and takes precedence
+    when their instructions conflict with Legion's workflow.
 time: 2026-11-30T02:29:01Z
 custom:
     Issue: pr6315

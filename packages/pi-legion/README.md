@@ -39,16 +39,14 @@ controller, installs both the same way.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (each Legion skill a row of the role skill table names, today `legion-architect`,
-`legion-controller`, `legion-oracle`, `legion-retro`, `legion-worker` and `simplify-settled-diff`),
+`dist/skills` (`legion-merge-forward` and `legion-required-checks`),
 the two community skill packages it bundles whole under `node_modules/` (`superpowers` and
 `compound-engineering`, each at the release tag its `dependencies` pin), and `agents/`,
 the task agents Legion's prompts and skills dispatch (`oracle`; the reviewer's pair
 `thermonuclear-deep-review` and `thermonuclear-code-quality`; `deep-worker`; the architect's
 `design-outsider`, which reads no file of the repository, and `goal-red-team`, which judges a
-change against its issue's goal and requirements; the planner's
-`plan-gap-analyst` and `plan-reviewer`, which an architect may also run on a spec, `plan-reviewer`
-checking each of its factual claims), each
+change against its issue's goal and requirements; `spec-reviewer` for a spec and `plan-reviewer`
+for a plan), each
 declaring its model as a role the operator maps (`docs/kubernetes.md`, "Model roles"). The Dispatch
 and Envoy skills, the text skills and the secrets broker's client (`agent-secrets`, `asd-ste100`,
 `dispatch`, `dispatch-first`, `dispatch-writing-specs`, `envoy`, `outside-message` and

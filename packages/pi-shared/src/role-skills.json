@@ -1,14 +1,7 @@
 {
   "//": "The skills each Legion role sees, by row: `legion` names skills of the repository's skills/ that @sjawhar/pi-legion ships, and each other key names skills of the community package of that name, which @sjawhar/pi-legion bundles and claude-envoy's build copies from its pinned release. role-skills.ts says how each harness delivers a row. Every skill a session finds from another source (pi-envoy's, the repository's, the deployment's) stays visible beside its row.",
   "architect": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": ["legion-merge-forward", "legion-required-checks"],
     "superpowers": [
       "brainstorming",
       "dispatching-parallel-agents",
@@ -24,26 +17,12 @@
     "compound-engineering": ["ce-dogfood", "ce-simplify-code"]
   },
   "planner": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": [],
     "superpowers": ["writing-plans"],
     "compound-engineering": []
   },
   "implementer": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": ["legion-merge-forward"],
     "superpowers": [
       "dispatching-parallel-agents",
       "executing-plans",
@@ -56,50 +35,22 @@
     "compound-engineering": ["ce-simplify-code"]
   },
   "tester": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": [],
     "superpowers": ["systematic-debugging", "verification-before-completion"],
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": ["legion-required-checks"],
     "superpowers": ["requesting-code-review", "verification-before-completion"],
     "compound-engineering": []
   },
   "merger": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": ["legion-merge-forward", "legion-required-checks"],
     "superpowers": ["verification-before-completion"],
     "compound-engineering": []
   },
   "controller": {
-    "legion": [
-      "legion-architect",
-      "legion-controller",
-      "legion-oracle",
-      "legion-retro",
-      "legion-worker",
-      "simplify-settled-diff"
-    ],
+    "legion": [],
     "superpowers": ["dispatching-parallel-agents"],
     "compound-engineering": []
   }

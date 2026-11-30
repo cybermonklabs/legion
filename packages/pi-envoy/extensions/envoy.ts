@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -208,6 +209,7 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
   type SessionIdentityContext,
@@ -747,6 +749,32 @@ function resolveSkillsDirectory(): string {
   return found;
 }
 const SKILLS_DIRECTORY = resolveSkillsDirectory();
+let checkoutEnvoySkills: string | undefined;
+
+function envoySkillsDirectory(): string {
+  const packed = resolve(dirname(fileURLToPath(import.meta.url)), "skills");
+  if (SKILLS_DIRECTORY === packed) return packed;
+  if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
+
+  // A source checkout holds both partitions. Only pi-legion selects role skills.
+  const legion = new Set(everyRowSkills().legion);
+  const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
+  try {
+    for (const name of readdirSync(SKILLS_DIRECTORY)) {
+      const skill = join(SKILLS_DIRECTORY, name);
+      if (!legion.has(name) && existsSync(join(skill, "SKILL.md"))) {
+        symlinkSync(skill, join(directory, name), "dir");
+      }
+    }
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  checkoutEnvoySkills = directory;
+  return directory;
+}
+
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
 // A role the daemon launched is given none of it (`daemonLaunchedRole`): its own prompt is written
@@ -1335,7 +1363,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return read.entries;
   };
 
-  pi.on("resources_discover", async () => ({ skillPaths: [SKILLS_DIRECTORY] }));
+  pi.on("resources_discover", async () => ({ skillPaths: [envoySkillsDirectory()] }));
   registerEnvoyMessageRenderer(pi);
 
   // Refuses, saying why inbound messages are off (`inbound.off`: no NATS server, the seed's

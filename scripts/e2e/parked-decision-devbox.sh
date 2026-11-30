@@ -402,7 +402,7 @@ controller_session_file() {
   done
   return 1
 }
-start_message='Legion controller start: follow skill://legion-controller'
+start_message='Legion controller start:'
 # started_itself FILE: the file's first user message is the controller's start message, and an
 # assistant message follows (stage4b-sandbox-tree.sh's controller_started_itself, on one file).
 started_itself() {
@@ -767,7 +767,7 @@ EOF
 cat >"$work/controller-instructions.md" <<EOF
 This is a throwaway proof on the disposable $project project. Hand Legion no issue from the \`todo\`
 walk, file no issue, and post no daily report. Handle each \`parked-decision\` notice and run the
-parked-root walk as \`skill://legion-controller\` says, without waiting for any message, for this
+parked-root walk in your role prompt without waiting for any message, for this
 run's roots alone, whose titles end \`($work)\`; leave every other root as it is.
 EOF
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Postgres ports $port_nats/$port_pg, listener $port_listener, Dispatch $port_dispatch"

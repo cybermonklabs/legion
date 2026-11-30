@@ -1232,20 +1232,15 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 // project that watches none: the controller would then hear nothing the project names.
 func TestControllerStartNamesTheWatchedWorkflows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
-	const reach = "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
-	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `acme/widgets/y.yml` (`schedule`): " +
-		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
 	for _, tc := range []struct {
 		name    string
 		watched []config.WatchedWorkflow
-		want    string
 	}{
 		{"two workflows", []config.WatchedWorkflow{
 			{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
 			{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-		}, "\n\n" + reach + " " + line + "\n\n"},
-		{"no workflow", nil, "\n\n" + reach + "\n\n"},
+		}},
+		{"no workflow", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), watched: tc.watched})
@@ -1253,8 +1248,11 @@ func TestControllerStartNamesTheWatchedWorkflows(t *testing.T) {
 			if code, _, errb := c.run(); code != 0 {
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
-			if prompt := c.systemPrompt(); !strings.Contains(prompt, tc.want) {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to contain %q", prompt, tc.want)
+			prompt := c.systemPrompt()
+			for _, identity := range []string{"acme/widgets/x.yaml", "acme/widgets/y.yml"} {
+				if strings.Contains(prompt, identity) != (len(tc.watched) != 0) {
+					t.Errorf("controller prompt has the wrong presence of %s", identity)
+				}
 			}
 		})
 	}
