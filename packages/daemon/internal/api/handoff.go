@@ -728,7 +728,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	// query naming the owner a record was written under answers an empty list on the repository
 	// that moved rather than the pull request on it. That empty list is the production refusal
 	// this rule was changed for: every implementer handoff of a tree opened before the transfer
-	// was refused HANDOFF_NO_PULL_REQUEST below.
+	// was refused HANDOFF_NO_PULL_REQUEST below. A listed pull request whose head is not in its own
+	// base repository, a fork under the same owner, is not the branch's
+	// (githubrest.OpenPullRequestOn).
 	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		logUnread(err)

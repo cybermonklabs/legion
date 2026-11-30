@@ -46,7 +46,7 @@ The daemon starts every worker and moves every phase; you write no code.
 6. A root: file every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
    a child open when the gate opens holds the root's own first phase, and a child filed later runs beside that phase.
 
-- Before you write a spec's requirements and checks, or build a surface a person opens, read `skill://legion-architect/references/design-gate.md`, "Requirements, checks and surfaces".
+- Before you write a spec's requirements and checks, or build a surface a person opens, read `skill://legion-architect/references/requirements-and-checks.md`.
 
 ## 2. Children in flight
 
@@ -105,7 +105,7 @@ Nothing after that close is yours (`skill://legion-architect/references/acceptan
 - Send the controller a child serving no criterion of the root and a need for admission slots.
   Two trees changing the same code: mention the other tree's architect on its issue (`skill://legion-worker/references/findings.md`).
 
-- Carry a clear defect another role writes to you in this tree, in an open pull request or a child.
+- Carry a clear defect another role writes to you in this tree, in its own pull request from `main`, or in a child.
 
 - An action on an agent is the controller's: ask it in a `dispatch comment` on that agent's issue mentioning its role, never by `envoy_publish`.
 

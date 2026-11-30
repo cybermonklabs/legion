@@ -85,7 +85,7 @@ A child that does not belong in this tree leaves it when you clear its parent
 (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
 this for a child it has not released, but a released child stays in the daemon's tree, and runs as
 a child, until cybermonklabs/legion#4596 merges. A problem
-outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in an open pull request of the tree, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
+outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in its own pull request from `main`, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
 
 ## Gates and children
@@ -188,7 +188,7 @@ decides, the child's notices come to you (`skill://legion-architect/references/w
 | --- | --- |
 | Capacity | Message the controller with `envoy_publish` to the controller topic your `Legion addressing` line names. |
 | A cross-tree conflict | Write to the other tree's architect: a Dispatch comment on its issue that mentions its role. |
-| A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in an open pull request of the tree or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. |
+| A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in its own pull request from `main` or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask. |
 | Product, scope, or design decision, yours or a worker's | Answer from tree context, or send it up. A sub-architect writes no decision block. It sends a decision only a person can make to the architect above it, never into the child's spec, and the root architect asks it on the root. The root architect writes the root spec's, knowing the new version closes the design gate for the whole tree until the human answers. An answer that is the whole change since the version they approved carries their approval to the new version, so it requests nothing. After an answer that changes the spec's text outside the block, it rewrites that text and requests approval again with a one-sentence `--summary` naming what changed since the earlier approval. A to-do only a human can do goes up the same way, and the root architect opens a `dispatch ask` for it. |
 | Worker question or failure | A question about a task of the plan, or a departure from one: answer it in that task's thread, as below. Otherwise handle it or message the worker with `envoy_publish` to its role token. |
 
@@ -253,12 +253,12 @@ session and on the pull request, and asks nothing of you. A tester completion th
 implementer's results goes back to the first step of the type implementation before the tester,
 the implementer in the default steps, or to the earlier step its completion names;
 a worker that reports
-no surface reaches the changed path gets the surface built in this tree
+no surface reaches the changed path gets the surface built in its own small pull request from
+`main`, under the issue, and in a child only when the surface needs another repository
 (`skill://legion-architect/references/wake-routing.md`,
 `phase-finished`), and waits, with its phase and its task kept, until you tell it to continue
-(`envoy_publish` to its role topic, which wakes it when its idle pod was released): once that
-child closes, or at once when the surface folds into an open pull request of this tree and a
-backward move to `implementing` builds it there.
+(`envoy_publish` to its role topic, which wakes it when its idle pod was released): once the
+surface's pull request merges.
 
 A merge is never a human to-do: open no `dispatch ask` for it. The merger merges the pull request
 itself, at the head it read and under the repository's own rules. Only what no worker can do — a
