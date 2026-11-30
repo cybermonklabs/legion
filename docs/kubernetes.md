@@ -10767,7 +10767,7 @@ Every other Sandbox is `deleted` or `left`.
 Until the bound, the line of an asked pod names each role the ask was written to, and when it answered.
 At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
 The line of a claim stored suspended by `project_release` ends `(the next boot starts it)` when the next boot starts it (below), and `legion claims list` shows such a claim `suspended:project_release`.
-A claim of an issue that left the workflow which the next boot leaves stopped ends `project_release (the next boot does not start it)`, and so does a claim of a tree that lingers or waits in the line, which the next boot leaves to the re-admission or the promotion that starts it (below).
+A claim of an issue that left the workflow which the next boot leaves stopped ends `project_release (the next boot does not start it)`, and so does a claim of a tree that lingers or waits in the line, which the next boot leaves to the re-admission or the promotion that starts it (below), or one whose root has no record.
 A claim that failed or retired during the release names that state and ends `(the next boot does not start it)`.
 When the release could not read the claims, or which of them the next boot starts, at its end, each claim's line says that how the claim stands is not known, and names the error.
 The command exits 0 once the release finished and left no Sandbox of the project.
@@ -10777,7 +10777,7 @@ When the wait ends before the daemon answered the `POST`, the command says that 
 Run the command again: it starts the release, or reads the one the daemon started.
 A release that stopped short names why (`result.failure`), such as a list of the project's Sandboxes that it could not read, and still has a line for each claim of the project it was to stop.
 A pod deleted with work lost does not change the exit code.
-`--dry-run` reads the workspaces as the release would, a pod in which no role process runs through its launcher, and prints each Sandbox with the outcome a release would give it from the reads now (without the settle of replacement records, below), the roles it would ask (`a release would ask …`), and the claims it would stop, each line ending `(the next boot would start it)`, `operator (the next boot does not start it)` for a claim of a pod a release would leave, or `project_release (the next boot does not start it)` for a claim of an issue that left the workflow which the next boot would leave stopped, or of a tree that lingers or waits in the line.
+`--dry-run` reads the workspaces as the release would, a pod in which no role process runs through its launcher, and prints each Sandbox with the outcome a release would give it from the reads now (without the settle of replacement records, below), the roles it would ask (`a release would ask …`), and the claims it would stop, each line ending `(the next boot would start it)`, `operator (the next boot does not start it)` for a claim of a pod a release would leave, or `project_release (the next boot does not start it)` for a claim of an issue that left the workflow which the next boot would leave stopped, of a tree that lingers or waits in the line, or whose root has no record.
 It reads no record of a replacement (`pod_replacements`), so it does not show a pod that a release would leave over such a record (step 4).
 It names the roles a release would ask for each pod whose workspace holds unpushed commits, whose shim refused the read, that has a role in a turn, or that has a role reporting running background work, as step 3 reads them.
 It asks, stops and saves nothing, and exits 0 when the daemon answers with a dry run.
@@ -10798,7 +10798,7 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 - the agent of an issue's open retro after its close gets that retro's start again, with no new task: the retro's task it kept is sent on the resume where no turn had taken that task before the release or where the release cut the turn that held it, and a task a turn took and ended is not sent again;
 
-- a claim that is both the role of an open production-check look and the agent of its issue's open retro after its close gets both of those starts, each unless one of its own is already queued, so it is still started where the look ends before the look's start runs; whichever start runs second finds the claim already started and gives it nothing;
+- a claim that is both the role of an open production-check look and the agent of its issue's open retro after its close gets both of those starts, each unless one of its own is already queued, so it is still started where the look ends before the look's start runs; the boot's own starts carry no task, so one of them that runs second finds the claim already started and gives it nothing, while a start the release held keeps its own task and delivers it when it runs, first or second;
 
 - the architect of a closed tree's root, while its tree takes a retro's wake (a retro after a close in the tree is open, or the last one ended within the hour), gets that wake's start again, with no new task;
 

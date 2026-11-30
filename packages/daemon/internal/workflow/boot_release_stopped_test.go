@@ -336,14 +336,15 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 }
 
 // One claim can be both the role of the open look of a closed issue's production check and the
-// agent of the issue's open retro after its close (`production_check: implementer`), and the
-// project release stops it once. The next boot gives it both starts (OutOfWorkflowStartOf): the
-// look's start the release held in the outbox, whose look id the look holds (record.LookHolds),
-// stays the look's one start, and the boot writes the retro's start beside it, naming the retro's
-// run and no phase, with no task, marked ruleResume. With the look's start alone the claim would
-// stay stopped where the look ends before that start runs, since the outbox then finishes it
-// unrun (its checkLookHolds) and nothing else starts the retro's agent. A second boot writes no
-// further start.
+// agent of the issue's open retro after its close (a check whose role is the implementer, which
+// only a check opened before its role was recorded holds, since `production_check` takes only
+// `off` or `tester`), and the project release stops it once. The next boot gives it both starts
+// (OutOfWorkflowStartOf): the look's start the release held in the outbox, whose look id the look
+// holds (record.LookHolds), stays the look's one start, and the boot writes the retro's start
+// beside it, naming the retro's run and no phase, with no task, marked ruleResume. With the look's
+// start alone the claim would stay stopped where the look ends before that start runs, since the
+// outbox then finishes it unrun (its checkLookHolds) and nothing else starts the retro's agent. A
+// second boot writes no further start.
 func TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)

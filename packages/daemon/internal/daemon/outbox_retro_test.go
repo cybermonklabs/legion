@@ -669,13 +669,15 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 }
 
 // One claim owes both a look of the production check and the retro after the close: a child
-// whose pull request merged before its done, under `production_check: implementer`, where the
-// close opens both for the implementer (INFRA-5602's s12). Each start is delivered in turn: the
-// one queued behind the other's running turn waits until that turn ends, and the report a turn
-// makes is routed by what it names and what its claim serves: the look's report names its check
-// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and gives the
-// look id its task gave (checkLookID), and goes to the check, the retro's names none and, from the
-// claim serving the retro, goes to the retro — whichever start came first.
+// whose pull request merged before its done, under a check whose role is the implementer (which
+// only a check opened before its role was recorded holds, since `production_check` takes only
+// `off` or `tester`), where the close opens both for the implementer (INFRA-5602's s12). Each
+// start is delivered in turn: the one queued behind the other's running turn waits until that
+// turn ends, and the report a turn makes is routed by what it names and what its claim serves: the
+// look's report names its check (checkOpenedAt, which main's #5463 made the one field that selects
+// a check report) and gives the look id its task gave (checkLookID), and goes to the check, the
+// retro's names none and, from the claim serving the retro, goes to the retro — whichever start
+// came first.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

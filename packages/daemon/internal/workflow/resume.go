@@ -126,8 +126,8 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 // (startReleaseStopped): the claim as the store names it, its issue, and either the issue's tree
 // root, for an issue in the workflow whose tree runs, or the start the boot gives the claim of an
 // issue the workflow has taken out (OutOfWorkflowStartOf): the open production check look it
-// works, the open retro after its close whose agent it is, or the retro's wake its tree root's
-// architect takes.
+// works, the open retro after its close whose agent it is — both together where one claim is both
+// — or the retro's wake its tree root's architect takes.
 type releaseStopped struct {
 	held  record.SuspendedClaim
 	issue record.Issue
@@ -160,13 +160,16 @@ type releaseStopped struct {
 // the same retro, or of a retro's wake of the architect (retroWakeQueued), which the release held.
 // Whichever start a claim of an issue in the workflow has, the claim is still started once the
 // issue has left the phase or the entry that start names, by the start put in that start's place
-// (record.ReleaseStoppedStart). A claim that is both a look's role and a retro's agent
-// (`production_check: implementer`) gets the look's start and the retro's, each unless a start of
-// its own is queued: with the look's alone the claim would stay stopped where the look ends before
-// that start runs, since the outbox then finishes it unrun (its checkLookHolds) and nothing else
-// starts the retro's agent. Neither carries a task, so the one that runs second finds the claim no
-// longer stopped and gives it nothing, and the claim's resume sends the task it kept, whichever
-// that is. What a start carries is the work the record owes the role, and nothing else:
+// (record.ReleaseStoppedStart). A claim that is both a look's role and a retro's agent (a check
+// whose role is the implementer, which only a check opened before its role was recorded holds,
+// since `production_check` takes only `off` or `tester`) gets the look's start and the retro's,
+// each unless a start of its own is queued: with the look's alone the claim would stay stopped
+// where the look ends before that start runs, since the outbox then finishes it unrun (its
+// checkLookHolds) and nothing else starts the retro's agent. The boot's own starts carry no task,
+// so one of them that runs second finds the claim no longer stopped and gives it nothing, while
+// the claim's resume sends the task it kept; a start the release held keeps its own task and
+// delivers it when it runs, first or second. What a start carries is the work the record owes the
+// role, and nothing else:
 //
 //   - A phase owner behind that entry is sent the work of that entry at that entry
 //     (sendOwedEntry, with the ruleResume mark), as the resume by rule sends it.
@@ -318,10 +321,12 @@ func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun !
 // release stopped mid-look (record.ProductionCheck.Role), and the agent of the issue's open retro
 // after its close or the architect of a tree root while the tree takes a retro's wake, the claims
 // a retro after a close holds a pod for, read by that one rule (RetroWakeOf). A claim that is both
-// the look's role and the retro's agent (`production_check: implementer`) is answered both, since
-// the look's start alone would leave it stopped where the look ends before that start runs
-// (startReleaseStopped). The look's role is never the architect, so it is answered no retro's
-// wake. Every other claim of such an issue is its close's to stop, and the boot leaves it stopped.
+// the look's role and the retro's agent (a check whose role is the implementer, which only a check
+// opened before its role was recorded holds, since `production_check` takes only `off` or `tester`)
+// is answered both, since the look's start alone would leave it stopped where the look ends before
+// that start runs (startReleaseStopped). The look's role is never the architect, so it is answered
+// no retro's wake. Every other claim of such an issue is its close's to stop, and the boot leaves
+// it stopped.
 // It is the one rule the boot's start (startReleaseStopped), the wait of a delivery for such a
 // claim (internal/daemon's bootStartComing) and the release's line of each claim it stops
 // (internal/daemon's bootLeaves) read, so they apply the same test, each at its own moment.

@@ -317,9 +317,10 @@ func spareRole(spared []claim.Role, agent claim.Token) []claim.Role {
 }
 
 // retroHoldsRole says whether role's claim on issue is the agent of the issue's open retro after a
-// close: the close or end of another work of the same role, a production check under
-// `production_check: implementer`, then stops nothing of it, since the retro's end does
-// (finishRetroAfterClose).
+// close: the close or end of another work of the same role — a production check whose role is the
+// implementer, which only a check opened before its role was recorded holds, since
+// `production_check` takes only `off` or `tester` — then stops nothing of it, since the retro's
+// end does (finishRetroAfterClose).
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
