@@ -1622,6 +1622,10 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		mustNotice(t, texts.PhaseFinishedRecord{NoticeHead: head(texts.PhaseFinished), Role: claim.RoleTester, Phase: phase.Testing,
 			To: phase.Reviewing, Summary: "Tests passed", Verdict: "pass", HandoffPhase: "testing", HandoffVersion: 2, HandoffCommit: "c0de5eed",
 			Words: map[string]texts.WordsMeta{"summary": {By: "tester", At: answered}}}),
+		mustNotice(t, texts.OwnerStepRecord{NoticeHead: head(texts.OwnerStep), Role: claim.RoleArchitect, Phase: phase.Accepting,
+			Reason:    "kind: phase-resume\nissue: LEGION-208",
+			OwnerStep: &texts.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: 1},
+			Words:     map[string]texts.WordsMeta{"reason": {By: texts.ByDaemon, At: answered}}}),
 		mustNotice(t, texts.WorkerDiedRecord{NoticeHead: head(texts.WorkerDied), Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Failure: &NoticeFailure{Cause: "launch_refused", Detail: "the pod did not start",
 				LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -2181,6 +2185,7 @@ func TestTheShapesRecordKeepsAreTheShapesTheRecordsDeclare(t *testing.T) {
 		{reflect.TypeFor[KeptApproval](), reflect.TypeFor[texts.KeptApproval]()},
 		{reflect.TypeFor[DecisionMark](), reflect.TypeFor[texts.DecisionMark]()},
 		{reflect.TypeFor[HeldIssue](), reflect.TypeFor[texts.HeldIssue]()},
+		{reflect.TypeFor[NoticeStep](), reflect.TypeFor[texts.OwnerStepRun]()},
 	} {
 		t.Run(pair.ours.Name(), func(t *testing.T) {
 			for _, way := range [][2]reflect.Type{{pair.theirs, pair.ours}, {pair.ours, pair.theirs}} {

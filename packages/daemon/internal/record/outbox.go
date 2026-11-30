@@ -658,6 +658,10 @@ type Notice struct {
 	OwedMergeBase    string     `json:"owed_merge_base,omitempty"`
 	OwedMergeHead    string     `json:"owed_merge_head,omitempty"`
 	MergeForwardHold claim.Role `json:"merge_forward_hold,omitempty"`
+	// OwnerRestart is what the daemon did about the failed claim of an issue's own architect at the
+	// issue's acceptance (texts.OwnerRestartNow or texts.OwnerRestartQueued,
+	// texts.WorkerDiedRecord.OwnerRestart).
+	OwnerRestart string `json:"owner_restart,omitempty"`
 	// ReleasedForWait says that the worker's issue gave its admission slot back for a wait
 	// (texts.WorkerStalledRecord), ParentBasisVersion is the version of the parent's primary
 	// document that a person's approval stands for, which a reparented root can be written as a view on
@@ -953,6 +957,27 @@ type Notice struct {
 	RefusedState string `json:"refused_state,omitempty"`
 	SQLState     string `json:"sqlstate,omitempty"`
 	Constraint   string `json:"constraint,omitempty"`
+	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice, texts.OwnerStepRecord): the
+	// place of the step and the count of starts that began its run. Every owner-step carries it, and
+	// no other kind does (validateOutboxPayload). The notice is delivered only while that run is open:
+	// a notice of a run that ended is stale, and the daemon's executor finishes it undelivered.
+	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+// NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
+// step in its task (StepPlace) and the count of starts of that place that began the run
+// (StepStart.Starts). It keeps a copy of the shape of texts.OwnerStepRun, so that the place of the
+// step stays a method of this type (TestTheShapesRecordKeepsAreTheShapesTheRecordsDeclare).
+type NoticeStep struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
+}
+
+// StepPlace is the place of the step the run is of.
+func (s NoticeStep) StepPlace() StepPlace {
+	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
 }
 
 // NoticeGiveUp names one message the intake gave up, in an intake-gave-up notice: its record's id
@@ -1190,7 +1215,7 @@ type SilentIssue = texts.SilentIssue
 // catch-up, since what is kept for a tree is its root architect's to hear. Kept is what the row
 // claimed for that telling when it was queued, and it stays the row's: a published catch-up
 // forgets it (Store.ForgetKeptDecisions), a catch-up a newer one supersedes hands it over to a
-// fresh catch-up instead (workflow.HandOverKept), and one that finishes undelivered any other way
+// fresh catch-up instead (workflow.Engine.HandOverKept), and one that finishes undelivered any other way
 // leaves it all for the architect's next ready to name again. Decided is those decisions in the
 // words of workflow.KeptDecisionsTask, as a catch-up an older daemon queued carries them: this
 // daemon writes none, and a delivery of a row that names Kept tells none of it.
@@ -1618,8 +1643,8 @@ type SuperviseRequest struct {
 	// settleKept): a task the root architect's claim queued forgets them
 	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
 	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
-	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
-	// request carries none.
+	// reached no claim hands them over to a fresh catch-up (workflow.Engine.HandOverKept). Every
+	// other request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
@@ -3647,6 +3672,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Pause != nil {
 			return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
 		}
+		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
+			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
+		}
 		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
 			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
 		}
@@ -4144,6 +4172,14 @@ func designReview(decision DecisionKind) bool {
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 const HookPromptUndeliveredNotice NoticeKind = texts.HookPromptUndelivered
+
+// OwnerStepNotice is the notice of the owner's acceptance (`acceptance:owner`), told to the owner,
+// the issue's own architect (OwnerClaim), and to no architect above it: the step's role, the phase
+// the issue stands in, the step's task, the text the agent of the step would be given, as the
+// record of its kind carries it (texts.OwnerStepRecord, which says when it is written), and the run
+// it tells (Notice.OwnerStep). No earlier release decodes it, so a rollback deletes its unsent rows
+// first (docs/kubernetes.md, "Rolling back below the release whose owner does a step").
+const OwnerStepNotice NoticeKind = texts.OwnerStep
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one

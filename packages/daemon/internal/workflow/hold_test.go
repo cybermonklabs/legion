@@ -978,7 +978,8 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Issue: "LEGION-209", Role: claim.RoleArchitect, Phase: phase.Accepting}},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Issue: "LEGION-209", Role: claim.RoleArchitect, Phase: phase.Accepting,
+				OwnerRestart: texts.OwnerRestartNow}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

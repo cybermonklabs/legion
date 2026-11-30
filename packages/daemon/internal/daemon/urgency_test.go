@@ -591,6 +591,8 @@ func urgencySample(t *testing.T, kind texts.Kind, v texts.Variant) record.Notice
 	switch kind {
 	case texts.CatchUp:
 		fields["catch_up"] = map[string]any{"generation": 1, "launch": 1, "gates": []any{}, "issues": []any{}}
+	case texts.OwnerStep:
+		fields["ownerStep"] = map[string]any{"task": "default", "kind": "step", "place": 5, "starts": 1}
 	case texts.KeptDecisionNotice:
 		fields["decision"], fields["root"] = string(record.DecisionDesignApproved), urgencyIssue
 		fields["ref"], fields["actor"] = "dispatch://LEGION-208/artifact/spec@v2", "user:alice"
@@ -749,6 +751,10 @@ func TestEachKindHasTheUrgencyTheSpecSays(t *testing.T) {
 		for _, entry := range texts.Entries() {
 			switch entry.Form {
 			case texts.Notice:
+				if entry.Kind == texts.OwnerStep {
+					// An owner-step is delivered only while the run it names is open (ownerStepRuns).
+					seedAcceptanceRun(t, pool, urgencyIssue, "default", 1, mustClaimToken(t, urgencyIssue, claim.RoleArchitect), record.RunOpen, time.Now().UTC())
+				}
 				for _, v := range variantsOf(entry.Kind) {
 					notice := urgencySample(t, entry.Kind, v)
 					if slices.Contains(entry.Readers, claim.RoleArchitect) {

@@ -1134,6 +1134,26 @@
     },
     {
       "kind": "pod-wake",
+      "variant": "owner-backstop",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1050",
+      "text": "kind: pod-wake\nissue: ALPHA-1050\nwake: backstop\narmed_for: architect\nstopped_by: release"
+    },
+    {
+      "kind": "pod-wake",
+      "variant": "owner-backstop",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2050",
+      "text": "kind: pod-wake\nissue: BRAVO-2050\nwake: backstop\narmed_for: architect\nstopped_by: pause"
+    },
+    {
+      "kind": "pod-wake",
       "variant": "role-message",
       "sample": 1,
       "reader": "implementer",
@@ -2622,6 +2642,120 @@
           "startFailure": "kdrmsnl bgkkgudr hieaeli kukjj"
         },
         "look": 5
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "owner-restart",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1102",
+      "summary": "worker-died on ALPHA-1102",
+      "payload": {
+        "kind": "worker-died",
+        "role": "architect",
+        "phase": "accepting",
+        "issue": "ALPHA-1102",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "tbaofc wxevwpxnm sag vad hrwpcagn mxksncxp sct mgvfhyd shfbcwzas bzdt gder qvrmqmbej oviag",
+          "launchFailures": {
+            "count": 3,
+            "limit": 4
+          },
+          "deaths": {
+            "count": 1,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "xcgax ulfpcyfbo egqjqvsvy bsvfoclm kejby",
+          "startFailure": "filutejox sie aimb jaxjulucu l"
+        },
+        "owner_restart": "now"
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "owner-restart",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2102",
+      "summary": "worker-died on BRAVO-2102",
+      "payload": {
+        "kind": "worker-died",
+        "role": "architect",
+        "phase": "accepting",
+        "issue": "BRAVO-2102",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "onamjxykr yhgqhp pyekqrb zlsm ngvtmomwl iqmqj ijfree zrmsqtwhl keo fiiypsjzr efs xsdotk wy",
+          "launchFailures": {
+            "count": 4,
+            "limit": 5
+          },
+          "deaths": {
+            "count": 2,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "kgntl nisu gouifpik wphxgso euoystl iiez",
+          "startFailure": "kdrmsnl bgkkgudr hieaeli kukjj"
+        },
+        "owner_restart": "queued"
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "root-owner-restart",
+      "sample": 1,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1099",
+      "summary": "worker-died on ALPHA-1099",
+      "payload": {
+        "kind": "worker-died",
+        "role": "architect",
+        "phase": "accepting",
+        "issue": "ALPHA-1099",
+        "owner_restart": "now",
+        "detail": "pmfccsbb umja ofvnqkijk gixy pbio gsufrp"
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "root-owner-restart",
+      "sample": 2,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2099",
+      "summary": "worker-died on BRAVO-2099",
+      "payload": {
+        "kind": "worker-died",
+        "role": "architect",
+        "phase": "accepting",
+        "issue": "BRAVO-2099",
+        "owner_restart": "queued",
+        "detail": "sicu hivft jpjb ncqmsxfe emydxfoy dslubh"
       }
     },
     {
@@ -8154,6 +8288,122 @@
         "stored_state": "idle",
         "refused_state": "retired",
         "constraint": "other-delivery"
+      }
+    },
+    {
+      "kind": "owner-step",
+      "variant": "again",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "owner-step on ALPHA-1320",
+      "payload": {
+        "kind": "owner-step",
+        "role": "acceptance",
+        "phase": "accepting",
+        "issue": "ALPHA-1320",
+        "reason": "kind: phase-resume\nissue: ALPHA-1320\ntitle: voea f\nphase: accepting\nbranch: legion/ALPHA-1320",
+        "words": {
+          "reason": {
+            "by": "daemon",
+            "at": "2026-11-18T10:40:00Z"
+          }
+        },
+        "ownerStep": {
+          "task": "task-68502c93-5e17-94d9-d7a6-a9cd838f445a",
+          "kind": "step",
+          "place": 5,
+          "starts": 2
+        }
+      }
+    },
+    {
+      "kind": "owner-step",
+      "variant": "again",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "owner-step on BRAVO-2320",
+      "payload": {
+        "kind": "owner-step",
+        "role": "acceptance",
+        "phase": "accepting",
+        "issue": "BRAVO-2320",
+        "reason": "kind: phase-resume\nissue: BRAVO-2320\ntitle: gquk h\nphase: accepting\nbranch: legion/BRAVO-2320",
+        "words": {
+          "reason": {
+            "by": "daemon",
+            "at": "2027-04-07T17:55:00Z"
+          }
+        },
+        "ownerStep": {
+          "task": "task-908366a5-d20f-0755-1047-ec3dc39d5e77",
+          "kind": "step",
+          "place": 6,
+          "starts": 3
+        }
+      }
+    },
+    {
+      "kind": "owner-step",
+      "variant": "start",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "owner-step on ALPHA-1320",
+      "payload": {
+        "kind": "owner-step",
+        "role": "acceptance",
+        "phase": "accepting",
+        "issue": "ALPHA-1320",
+        "reason": "kind: phase-assignment\nissue: ALPHA-1320\ntitle: voea f\nphase: accepting\nbranch: legion/ALPHA-1320\nhandoff_phase: review\nhandoff_version: 3\nhandoff_commit: 5192a4c01c89c232489ea7f48e55ae1629bf7535\npull_request: alpha-works/alpha-tower#501",
+        "words": {
+          "reason": {
+            "by": "daemon",
+            "at": "2026-11-18T10:40:00Z"
+          }
+        },
+        "ownerStep": {
+          "task": "task-68502c93-5e17-94d9-d7a6-a9cd838f445a",
+          "kind": "step",
+          "place": 5,
+          "starts": 2
+        }
+      }
+    },
+    {
+      "kind": "owner-step",
+      "variant": "start",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "owner-step on BRAVO-2320",
+      "payload": {
+        "kind": "owner-step",
+        "role": "acceptance",
+        "phase": "accepting",
+        "issue": "BRAVO-2320",
+        "reason": "kind: phase-assignment\nissue: BRAVO-2320\ntitle: gquk h\nphase: accepting\nbranch: legion/BRAVO-2320\nhandoff_phase: test\nhandoff_version: 4\nhandoff_commit: 1c2ef3e66bdfd635cb11aee72150f93f8b000775\npull_request: bravo-labs/bravo-yard#502",
+        "words": {
+          "reason": {
+            "by": "daemon",
+            "at": "2027-04-07T17:55:00Z"
+          }
+        },
+        "ownerStep": {
+          "task": "task-908366a5-d20f-0755-1047-ec3dc39d5e77",
+          "kind": "step",
+          "place": 6,
+          "starts": 3
+        }
       }
     },
     {

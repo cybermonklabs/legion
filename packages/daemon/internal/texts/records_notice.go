@@ -88,7 +88,14 @@ type PhaseFinishedRecord struct {
 // that retries (RetryLook) and when (RetryAt), or that the retry comes at the check's bound
 // (RetryAtBound, at RetryAt). A worker whose claim failed while a merge forward was owed of it
 // names the merge forward's base and head (OwedMergeBase, OwedMergeHead), and the worker that
-// merge forward holds (MergeForwardHold).
+// merge forward holds (MergeForwardHold). The failure of the claim of an issue's own architect while
+// the issue stands at its acceptance, which is that architect's own step and which no phase start
+// follows while the issue waits, says what the daemon did about it (OwnerRestart, OwnerRestartNow
+// or OwnerRestartQueued): it starts the claim again at once, or a start of it was queued already.
+// A notice with no OwnerRestart is of a claim that no start of the daemon's own brings back
+// (NoStartOfItsOwn) or, for a child's own architect away from its acceptance, one the daemon
+// starts again at the child's next phase start. The same notice of the architect of a tree's
+// root, which reaches the controller, names it the same way.
 // Its builder is workflow's WorkerDied.
 type WorkerDiedRecord struct {
 	NoticeHead
@@ -114,6 +121,7 @@ type WorkerDiedRecord struct {
 	OwedMergeBase    string         `json:"owed_merge_base,omitempty"`
 	OwedMergeHead    string         `json:"owed_merge_head,omitempty"`
 	MergeForwardHold claim.Role     `json:"merge_forward_hold,omitempty"`
+	OwnerRestart     string         `json:"owner_restart,omitempty"`
 }
 
 // The words of what became of a stalled process (WorkerStalledRecord.Stop).
@@ -121,6 +129,14 @@ const (
 	StopStopped     = "stopped"
 	StopUnconfirmed = "unconfirmed"
 	StopNotMade     = "not-made"
+)
+
+// The words of what the daemon did about the failed claim of an issue's own architect at the issue's
+// acceptance (WorkerDiedRecord.OwnerRestart): it started the claim again at once, or a start of the
+// claim was queued already, which stands for the restart.
+const (
+	OwnerRestartNow    = "now"
+	OwnerRestartQueued = "queued"
 )
 
 // WorkerStalledRecord is the notice of the stall backstop (the daemon's stallBackstopRecord): the
@@ -1092,6 +1108,47 @@ type ClaimWriteRefusedRecord struct {
 	RefusedState string     `json:"refused_state"`
 	SQLState     string     `json:"sqlstate,omitempty"`
 	Constraint   string     `json:"constraint,omitempty"`
+}
+
+// OwnerStepRecord is the notice of the owner's acceptance (workflow's tellOwner, its one writer):
+// the step `acceptance:owner`, which the issue's own architect does and no worker runs. It names the
+// role of the step (Role), the phase the issue stands in (Phase) and the run it tells (OwnerStep: the
+// place of the step in its task and the count of starts that began its run), and carries the task of
+// the step in a block of its own by the daemon (Reason): the task record as the agent of the step
+// would be given it, a phase assignment where the step starts and a phase resume where the daemon
+// tells the step again. The owner is the issue's own architect (record.OwnerClaim), and no architect
+// above it is told the step, so the notice waits for that architect's claim (the daemon's
+// noticeArchitect) as a catch-up does.
+//
+// The move into accepting writes it beside the phase-finished notice of the step before, and a
+// parent's return from awaiting_children to its acceptance writes it (workflow's
+// tellOwnersAcceptance, from start and from ReturnFromChildren). The daemon writes it again, once
+// for each telling, where no turn of the owner heard the step: after each catch-up of the owner
+// (workflow's tellOwedAfterCatchUp, from claimReady and from CatchUpTheTreesOwed), at the periodic
+// pass over a silent owner (ownerSilent), at the fire of the backstop of the owner's released pod
+// (ownerBackstopFired), and at the boot's repair of an acceptance a release before left with no
+// owner at work (ownersAcceptanceRepair). The daemon delivers it only while the run it names is
+// open: a notice of a run that ended finishes undelivered. What the owner does with it, and how a
+// later copy of the same acceptance reads, are its prompt's (go/architect-common.md). No earlier
+// release decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling
+// back below the release whose owner does a step").
+type OwnerStepRecord struct {
+	NoticeHead
+	Role      claim.Role           `json:"role,omitempty"`
+	Phase     phase.Phase          `json:"phase,omitempty"`
+	Reason    string               `json:"reason,omitempty" texts:"words"`
+	OwnerStep *OwnerStepRun        `json:"ownerStep,omitempty"`
+	Words     map[string]WordsMeta `json:"words,omitempty"`
+}
+
+// OwnerStepRun is one run of a step of an issue as an owner-step notice names it
+// (OwnerStepRecord.OwnerStep; record.NoticeStep keeps a copy of this shape): the task the step is
+// of, its kind, its place in the task, and the count of starts of that place that began the run.
+type OwnerStepRun struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
 }
 
 // AwaitingChildrenRecord is the notice of a parent that an open Dispatch child holds in

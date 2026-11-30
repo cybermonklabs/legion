@@ -815,6 +815,10 @@ func (b *goldenBuild) podWakes(r goldenRendering) {
 	role := []claim.Role{claim.RolePlanner, claim.RoleMerger}[r.n-1]
 	b.taskText(r, texts.PodWake, "backstop", role, issue, workflow.WakeTask(issue, pods.WakeBackstop, string(role), stop),
 		goldenWant("issue", issue, "wake", pods.WakeBackstop, "stopped_by", stoppedBy, "armed_for", role))
+	// The owner's backstop (workflow's ownerBackstopFired) wakes the architect with the same task,
+	// armed for the architect's own role.
+	b.taskText(r, texts.PodWake, "owner-backstop", claim.RoleArchitect, issue, workflow.WakeTask(issue, pods.WakeBackstop, string(claim.RoleArchitect), stop),
+		goldenWant("issue", issue, "wake", pods.WakeBackstop, "stopped_by", stoppedBy, "armed_for", claim.RoleArchitect))
 }
 
 // goldenChecks is a head's 60 check runs: 15 that failed and 10 that were cancelled, the 25 that

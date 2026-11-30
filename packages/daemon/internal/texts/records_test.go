@@ -773,7 +773,8 @@ func atPath(payload any, path string) any {
 // its nested types, field for field and tag for tag: the JSON shape that each of its keys keeps.
 // Pause is the key main added at c7e1cbd5, the account of a project-paused or project-resumed
 // notice, and Count and GiveUps the two main added at 40b01992, the count and the names of an
-// intake-gave-up notice, each in main's shape.
+// intake-gave-up notice, and OwnerStep the key main added at 2099ee27f, the run an owner-step notice
+// tells, each in main's shape.
 type mainNotice struct {
 	Kind             string             `json:"kind"`
 	Role             claim.Role         `json:"role,omitempty"`
@@ -802,6 +803,14 @@ type mainNotice struct {
 	Pause            *mainProjectPause  `json:"pause,omitempty"`
 	Count            int                `json:"count,omitempty"`
 	GiveUps          []mainGiveUp       `json:"giveUps,omitempty"`
+	OwnerStep        *mainNoticeStep    `json:"ownerStep,omitempty"`
+}
+
+type mainNoticeStep struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
 }
 
 type mainGiveUp struct {

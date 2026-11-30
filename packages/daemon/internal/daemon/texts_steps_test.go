@@ -15,7 +15,7 @@ import (
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
 // kind, main's sentence as the Go literal of its builder at b4a566cb, or at 237f31c7, 724196ef,
 // c7e1cbd5, 3d2dddd0, 6d50ef31, a4cd4949, 5f2bf9af, d46ec4e0, c03d3afe, b537812f, 2f7ee6dc,
-// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294, c296381d4 or 73fb109d for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
+// 054cd5ca, 74cb6855, 7cb1f229, 7df64124, f8a5195a, 40b01992, 1e54a54b, 5d64e1b7, b32d942f, 1cc898294, c296381d4, 73fb109d or 2099ee27f for a sentence main wrote since (a format verb, %s, %[1]s or %d, and …
 // stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
@@ -111,6 +111,7 @@ var goldenSteps = []goldenStep{
 	{texts.PodWake, "Your issue's pod had been released while it was idle, and this wake brought it back. %s Your session is as you left it. ", "architect"},
 	{texts.PodWake, goldenWorkspaceAfterRelease, "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, goldenWorkspaceAfterRelease, "architect"},
+	{texts.PodWake, "the backstop armed for %s's architect came due, and its acceptance waits", "architect"},
 	{texts.PodWake, ". Read the checks before you decide anything.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, ". Read the checks before you decide anything.", "architect"},
 	{texts.PodWake, "; skipped %s: a skipped check ran nothing on this head", "planner, implementer, tester, reviewer, merger"},
@@ -180,6 +181,9 @@ var goldenSteps = []goldenStep{
 	{texts.AbandonedSessionNote, " Then continue the task.", "planner, implementer, tester, reviewer, merger"},
 	{texts.AbandonedSessionNote, " Then continue the task.", "architect"},
 	{texts.AbandonedSessionNote, " Then continue the task.", "controller"},
+	{texts.AbandonedSessionNote, "The session this controller ran before this one, %q, was replaced by this one: %q.", "controller"},
+	{texts.AbandonedSessionNote, "and Envoy messages sent to that session may be lost", "controller"},
+	{texts.AbandonedSessionNote, ", so read the daemon's state and the Dispatch records your start procedure reads before you act on any of that session's work.", "controller"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "planner, implementer, tester, reviewer, merger"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours.", "architect"},
 	{texts.OutOfMemoryNote, "An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "architect"},
@@ -246,7 +250,12 @@ var goldenSteps = []goldenStep{
 	{texts.ChildReleaseStalled, "GitHub answered for %s again (both role Apps' installation reads, and the read of its name and default branch), and the daemon recovered its issues from Dispatch's listing, but these children a release_children released while it was unread are still not recorded", "architect"},
 	{texts.ChildReleaseStalled, "%s (its parent %s is recorded now: release %s again)", "architect"},
 	{texts.WorkerDied, "%s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %s's next phase start", "architect"},
+	{texts.WorkerDied, "%s's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move %s to backlog", "architect"},
+	{texts.WorkerDied, "%s's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again", "architect"},
+	{texts.WorkerDied, " It is the owner of %s's acceptance, which only it is told, so the daemon starts it again now. To stop it, move %s to backlog.", "controller"},
+	{texts.WorkerDied, " It is the owner of %s's acceptance, which only it is told, and a start of it is queued already. To stop it, move %s to backlog.", "controller"},
 	{texts.WorkerDied, "the %s does not work %s's phase %s; nothing is held", "architect"},
+	{texts.WorkerDied, "it does not start again by itself", "architect"},
 	{texts.WorkerStalled, "The arguments of a call are never recorded, so they are in no part of this notice.", "architect"},
 	{texts.WorkerStalled, "The task it was serving is still owed to it", "architect"},
 	{texts.WorkerStalled, "nothing was charged to the claim.", "architect"},

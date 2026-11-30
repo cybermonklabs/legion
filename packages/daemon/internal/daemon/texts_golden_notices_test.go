@@ -94,6 +94,19 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "working", arch, workflow.WorkerDiedNotWorking(issue.Key, claim.RoleImplementer, phase.Reviewing, phase.Reviewing, failure),
 		goldenWant("issue", issue.Key, "role", claim.RoleImplementer, "phase", phase.Reviewing, "working", phase.Reviewing))
 
+	// A claim of an issue's own architect that failed while the issue stands at its acceptance, which
+	// the daemon starts again at once or finds a start of queued already: a child's, told to the
+	// architect above it, and a root's, told to the controller beside the architect's own.
+	ownerWord := []string{texts.OwnerRestartNow, texts.OwnerRestartQueued}[r.n-1]
+	ownerChild := workflow.WorkerDied(r.key(102), arch, phase.Accepting, failure)
+	ownerChild.OwnerRestart = ownerWord
+	b.notice(r, "owner-restart", arch, ownerChild,
+		goldenWant("issue", r.key(102), "role", arch, "phase", phase.Accepting, "owner_restart", ownerWord))
+	ownerRoot := workflow.WorkerDied(r.key(99), arch, phase.Accepting, nil)
+	ownerRoot.Detail, ownerRoot.OwnerRestart = r.words("died/root-sentence", 40), ownerWord
+	b.notice(r, "root-owner-restart", claim.RoleController, ownerRoot,
+		goldenWant("issue", r.key(99), "role", arch, "phase", phase.Accepting, "detail", ownerRoot.Detail, "owner_restart", ownerWord))
+
 	// A failure whose sentence, death and start each hold line breaks, as a run of refused turns,
 	// an account that ends in the role's log and a launcher's error do, and whose log holds a
 	// backslash before an n: the worker-died, here the controller's copy, and the held notice

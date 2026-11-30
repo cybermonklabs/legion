@@ -185,10 +185,14 @@ body: |-
   does not match.
   The texts that main added while this change was open state their facts as fields too, each a kind
   on the one list: the `awaiting-children`, `basis-ended`, `basis-changes-requested`,
-  `resting-root`, `hook-prompt-undelivered`, `workspace-kept`, `workspace-taken` and
-  `claim-write-refused` notices, the `pod-kept`, `phase-ended`, `merge-forward-dropped`,
+  `resting-root`, `hook-prompt-undelivered`, `workspace-kept`, `workspace-taken`,
+  `claim-write-refused` and `owner-step` notices, the `pod-kept`, `phase-ended`, `merge-forward-dropped`,
   `merge-forward-withdrawn` and `conflict-notice` role messages, and the `children-merged` and
-  `resting-roots` parts of a task. A `worker-background-stalled` notice of a phase task's adoption
+  `resting-roots` parts of a task. An `owner-step` notice names the step's role (`role`), the phase
+  the issue stands in (`phase`) and the run it tells (`ownerStep`), and carries the task of the
+  owner's acceptance as the record a worker's task is, in a `reason` block by the daemon. A
+  `worker-died` of an issue's own architect at its acceptance names what the daemon did about it
+  (`owner_restart: now` or `queued`). A `worker-background-stalled` notice of a phase task's adoption
   names what waits (`adopting`), the claim it waits on (`claim`) and that claim's holder (`holder`).
   A gate that opens on Dispatch's verdict states the version an approval stands for as fields:
   `approved_version` and `current_for` where a person approved a version below the document's

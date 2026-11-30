@@ -186,6 +186,16 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.WorkerDied, variants: []string{"failure-lines"}, from: "workflow/engine.go:WorkerDied, noticeFailure (the failure's sentence, death and start, each whole, " +
 		"which the record carries on one line with every character kept, failureOnOneLine)",
 		keys: []string{"phase", "failure.detail", "failure.death", "failure.startFailure"}},
+	{kind: texts.WorkerDied, variants: []string{"owner-restart", "root-owner-restart"}, from: "workflow/owner_acceptance.go:childRestartReason, rootRestartSentence at 2099ee27f " +
+		"(a child's or a root's own architect failed at its acceptance: the daemon starts it again now, or a start of it is queued already)",
+		keys: []string{"phase", "owner_restart"}},
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the issue, the step's role, the phase the issue stands in)",
+		keys: []string{"issue", "role", "phase"}},
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the run it tells: the task, the step's kind and place, the count of starts)",
+		keys: []string{"ownerStep.task", "ownerStep.kind", "ownerStep.place", "ownerStep.starts"}},
+	{kind: texts.OwnerStep, from: "workflow/owner_acceptance.go:tellOwner at 2099ee27f (the task of the acceptance as the record the agent of the step is given, " +
+		"in the reason block by the daemon)",
+		keys: []string{"reason", "words.reason.by", "words.reason.at"}},
 	{kind: texts.WorkerStalled, from: "daemon/stallbackstop.go:stallRecordInWords (the last step, the end)",
 		keys: []string{"issue", "role", "last_step", "end"}},
 	{kind: texts.WorkerStalled, variants: []string{"call"}, from: "daemon/stallbackstop.go:stallRecordInWords (the last call)",

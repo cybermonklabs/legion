@@ -16,10 +16,11 @@ import (
 
 // newKinds adds the samples of the kinds main's texts joined the list as: the children-merged and
 // resting-roots parts of a task, the notices of a parent's wait on its children, of a step's wait
-// on an ancestor's approval, of an undelivered hook prompt, of a pod kept or taken and of a claim
-// write the store refused, and the role messages of a pod kept, a phase ended and a merge forward
-// dropped or withdrawn. Each record is built by the daemon's own builder where it is exported to
-// this package, and from its fields where the builder is another package's own.
+// on an ancestor's approval, of an undelivered hook prompt, of a pod kept or taken, of a claim
+// write the store refused and of the owner's acceptance (owner-step), and the role messages of a
+// pod kept, a phase ended and a merge forward dropped or withdrawn. Each record is built by the
+// daemon's own builder where it is exported to this package, and from its fields where the builder
+// is another package's own.
 func (b *goldenBuild) newKinds(r goldenRendering) {
 	b.newTasks(r)
 	b.newNotices(r)
@@ -159,6 +160,34 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		Store: "RetireDelivery", Stored: supervise.StateIdle, Refused: supervise.StateRetired, Generation: refusedAt, Constraint: supervise.RuleOtherDelivery})
 	b.notice(r, "store", claim.RoleController, itself, goldenWant("issue", parent, "role", claim.RoleArchitect, "generation", refusedAt, "store_call", "RetireDelivery",
 		"stored_state", string(supervise.StateIdle), "refused_state", string(supervise.StateRetired), "constraint", supervise.RuleOtherDelivery))
+
+	// owner-step: the owner's acceptance, told as the phase assignment of its step where the step
+	// starts and as the phase resume where the daemon tells it again, each in the reason block by the
+	// daemon, with the run it tells.
+	run := &texts.OwnerStepRun{Task: "task-" + r.id("owner/task"), Kind: "step", Place: 4 + r.n, Starts: int64(1 + r.n)}
+	acceptance := claim.Role("acceptance")
+	title := r.words("owner/title", 6)
+	standing := texts.Standing{Branch: claim.IssueBranch(parent)}
+	assigned, err := texts.Render(texts.PhaseAssignmentRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: parent}, Title: title,
+		Phase: phase.Accepting, Standing: standing, HandoffPhase: []string{"review", "test"}[r.n-1], HandoffVersion: 2 + r.n, HandoffCommit: r.sha("owner/commit"),
+		PullRequest: texts.PullRequestRef(r.repo, 500+r.n)})
+	if err != nil {
+		b.t.Fatalf("render the phase assignment an owner-step carries: %v", err)
+	}
+	resumed, err := texts.Render(texts.PhaseResumeRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseResume, Issue: parent}, Title: title,
+		Phase: phase.Accepting, Standing: standing})
+	if err != nil {
+		b.t.Fatalf("render the phase resume an owner-step carries: %v", err)
+	}
+	step := texts.OwnerStepRecord{NoticeHead: texts.NoticeHead{Kind: texts.OwnerStep, Issue: parent}, Role: acceptance, Phase: phase.Accepting,
+		Reason: assigned, OwnerStep: run, Words: map[string]texts.WordsMeta{"reason": {By: texts.ByDaemon, At: at}}}
+	stepWant := func(task string) map[string]string {
+		return goldenWant("issue", parent, "role", acceptance, "phase", phase.Accepting, "reason", task, "words.reason.by", texts.ByDaemon,
+			"words.reason.at", at, "ownerStep.task", run.Task, "ownerStep.kind", run.Kind, "ownerStep.place", run.Place, "ownerStep.starts", run.Starts)
+	}
+	b.notice(r, "start", arch, step, stepWant(assigned))
+	step.Reason = resumed
+	b.notice(r, "again", arch, step, stepWant(resumed))
 }
 
 func (b *goldenBuild) newRoleMessages(r goldenRendering) {
