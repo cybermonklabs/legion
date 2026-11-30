@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -113,10 +114,15 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 			// and statuses the commit statuses it names.
 			failing, cancelled []string
 			statuses           []record.CommitStatus
+			quotedNames        []string
 		}{
 			{name: "green"},
-			{name: "red", failing: []string{"build"}, statuses: []record.CommitStatus{status("ci", "failure", 1)}},
-			{name: "cancelled", cancelled: []string{"build"}},
+			{
+				name: "red", failing: []string{`build "linux"`},
+				statuses:    []record.CommitStatus{status(`ci "linux"`, "failure", 1)},
+				quotedNames: []string{`"build \"linux\""`, `"ci \"linux\""`},
+			},
+			{name: "cancelled", cancelled: []string{`build "arm64"`}, quotedNames: []string{`"build \"arm64\""`}},
 		} {
 			t.Run(owner.name+", "+verdict.name, func(t *testing.T) {
 				t.Parallel()
@@ -134,6 +140,11 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 					start := oneWakeOf(t, rig.pool, owner.woken, claim.RoleArchitect, pods.WakeChecks)
 					if start.Generation != owner.generation {
 						t.Fatalf("the wake starts the architect of %s at generation %d, want %d", owner.woken, start.Generation, owner.generation)
+					}
+					for _, name := range verdict.quotedNames {
+						if !strings.Contains(start.Task, name) {
+							t.Errorf("architect wake task does not carry %s as a quoted name; task = %q", name, start.Task)
+						}
 					}
 				}
 				told := roleMessageTokens(t, rig.pool)
