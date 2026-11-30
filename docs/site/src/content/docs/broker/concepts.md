@@ -54,9 +54,11 @@ in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine
 every session it enrolled ends, and the box signs in again to work on.
 
 A machine login's trade or a person's sign-in on a machine mints a **developer-box token** when
-the token acts as that person. This includes a Dispatch sign-in's trade and a limited member's
-machine login, even though the limited member's token uses `named` scope for one project.
-An operator entry's `named` token is not a developer-box token.
+the token acts as that person. This includes a Dispatch sign-in's trade, and a limited member's
+machine login and Dispatch sign-in, whose tokens live at most 270 seconds. The broker marks each
+such token whatever its project scope, and the refusal and the count below read that mark and the
+token's project list, never its scope. An operator entry's `named` token is not a developer-box
+token.
 
 The broker refuses a developer-box trade with `invalid_target` if its project list
 (`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes
