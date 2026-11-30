@@ -1977,11 +1977,10 @@ export async function reasonOf(
   return found === null ? null : found.reason;
 }
 
-/** Read back to the page that crosses the return or to the start of the timeline. */
+/** Read every page back to the start of the timeline. */
 async function timelineNodes(
   github: GitHub,
-  pull: { repo: string; number: number },
-  moment: number | null
+  pull: { repo: string; number: number }
 ): Promise<unknown[]> {
   const [owner, name] = pull.repo.split("/");
   const pages: unknown[][] = [];
@@ -1998,10 +1997,6 @@ async function timelineNodes(
     const page = data?.repository?.pullRequest?.timelineItems;
     if (!Array.isArray(page?.nodes)) throw new ReadFailed("the timeline page holds no nodes array");
     pages.push(page.nodes);
-    const oldest: unknown = page.nodes[0];
-    const when =
-      isObject(oldest) && typeof oldest.createdAt === "string" ? timeOf(oldest.createdAt) : null;
-    if (moment !== null && when !== null && when < moment) break;
     if (page.pageInfo?.hasPreviousPage === false) break;
     const cursor = page.pageInfo?.startCursor;
     if (page.pageInfo?.hasPreviousPage !== true || !cursor || seen.has(cursor))
@@ -2020,7 +2015,7 @@ async function timelineOf(
 ): Promise<MergeBlockedRead["timeline"]> {
   const moment = timeOf(at);
   try {
-    const nodes = await timelineNodes(github, pull, moment);
+    const nodes = await timelineNodes(github, pull);
     const items: Answer[] = [];
     for (const node of nodes) {
       if (!isObject(node)) continue;

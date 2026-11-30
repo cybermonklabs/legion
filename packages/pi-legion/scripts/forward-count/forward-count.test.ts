@@ -2007,30 +2007,44 @@ describe("collect and resolve with local readers", () => {
     ]);
   });
 
-  test("the timeline pages back to a pre-return removal and stops there", async () => {
+  test("the timeline finds a removal on an older page after crossing the return", async () => {
     const out = scratch();
-    const at = "2026-11-20T10:50:00Z";
+    const at = "2026-11-20T10:03:00Z";
     const cursors = await collectFromStandIns(out, {
       record: merge,
+      tq: storeResults([
+        resultRow(
+          "clear",
+          "00",
+          JSON.stringify({ head: { sha: HEAD }, mergeable: true, mergeable_state: "clean" })
+        ),
+      ]),
       timeline: (before) =>
         before === undefined
-          ? laterPage
+          ? {
+              ...laterPage,
+              nodes: laterPage.nodes.map((review, minute) => ({
+                ...review,
+                state: "APPROVED",
+                createdAt: `2026-11-20T10:${String(minute + 4).padStart(2, "0")}:00Z`,
+              })),
+            }
           : {
+              ...emptyPage,
               nodes: [
                 {
                   __typename: "RemovedFromMergeQueueEvent",
                   createdAt: at,
                   beforeCommit: { oid: HEAD },
                 },
-                laterPage.nodes[0],
               ],
-              pageInfo: { hasPreviousPage: true, startCursor: "not-needed" },
             },
     });
-    expect(cursors).toEqual([undefined, "older"]);
     const ret = collectedReturn(out);
+    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "established", step: 6 }]);
     expect(ret.sources.timeline).toBe("read");
-    expect(ret.answers).toEqual([removal(at)]);
+    expect(ret.answers).toContainEqual(removal(at));
+    expect(cursors).toEqual([undefined, "older"]);
   });
 
   test("the timeline is read when paging reaches its start without a pre-return item", async () => {
