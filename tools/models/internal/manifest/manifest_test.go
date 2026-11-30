@@ -138,6 +138,15 @@ func (f *fixture) declareTemporal() {
 
 func TestFixtureNeedsNoGoTests(t *testing.T) { newFixture(t).valid(1) }
 
+func TestQuintMainAcceptsUniversalNewlines(t *testing.T) {
+	f := newFixture(t)
+	// The line comment ends at the lone CR, before the invariant.
+	f.write(fixtureMain, "module fixture {\r\n// note\r  invariant mutex = true\n  val bothEntered = false\n}\n")
+	// The patch checks the actual file bytes, not the normalized source.
+	f.model["faults"] = []fields{}
+	f.valid(1)
+}
+
 func TestNonObjectManifestReportsNoField(t *testing.T) {
 	f := newFixture(t)
 	f.write(Path, "[]")
@@ -152,9 +161,21 @@ func TestProtocolIsRequiredAndNonempty(t *testing.T) {
 	f := newFixture(t)
 	delete(f.model, "protocol")
 	f.refused("protocol", "required")
-	for _, value := range []any{"", " ", "\n", 1} {
+	for _, value := range []any{"", " ", "\n", "\x1c", "\x1d", "\x1e", "\x1f", 1} {
 		f.model["protocol"] = value
 		f.refused("protocol", "expected a non-empty string")
+	}
+}
+
+func TestModelIDWithPythonWhitespaceUsesAnonymousPrefix(t *testing.T) {
+	f := newFixture(t)
+	f.model["id"] = "bad\x1cid"
+	f.refused("id", "expected [a-z]", "models[0] (?)")
+}
+
+func TestPatchDiagnosticCollapsesPythonWhitespace(t *testing.T) {
+	if got := oneLine("\x1c error:\x1d\x1e patch\u00a0failed\x1f"); got != "error: patch failed" {
+		t.Fatalf("oneLine = %q, want %q", got, "error: patch failed")
 	}
 }
 
@@ -273,11 +294,26 @@ func TestDeepBudgetIsPerModel(t *testing.T) {
 	f.refused("depths.deep", "21000.000000001s, exceeding the 350-minute job limit (21000s)", "models[1] (second)")
 }
 
+func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
+	f := newFixture(t)
+	f.addLean()
+	f.write(fixtureDir+"/Proofs.lean", "-- note\rtheorem verified : True := by trivial\r\n")
+	f.valid(2)
+}
+
+func TestLeanTheoremAcceptsPythonWhitespace(t *testing.T) {
+	f := newFixture(t)
+	f.addLean()
+	f.write(fixtureDir+"/Proofs.lean", "\x1cprivate\u2003theorem\u00a0verified\u00a0{")
+	f.valid(2)
+}
+
 func TestLeanProofsWithInvalidUTF8NameField(t *testing.T) {
 	for _, row := range []struct{ data, reason string }{
 		{"\xff", "byte 0xff in position 0: invalid start byte"},
 		{"\xc0", "byte 0xc0 in position 0: invalid start byte"},
 		{"a\xc2x", "byte 0xc2 in position 1: invalid continuation byte"},
+		{"\r\n\xff", "byte 0xff in position 2: invalid start byte"},
 		{"\xf0\x90x", "bytes in position 0-1: invalid continuation byte"},
 		{"\xed\xa0", "byte 0xed in position 0: invalid continuation byte"},
 		{"\xf4\x8f\xbf", "bytes in position 0-2: unexpected end of data"},
@@ -549,6 +585,35 @@ func TestNonapplyingPatchNamesPatch(t *testing.T) {
 	f.write(path, fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@\n-a line the fixture model does not hold\n+a line in its place\n", fixtureMain, fixtureMain))
 	f.fault()["patch"] = path
 	f.refused("faults[0].patch", "patch does not apply")
+}
+
+func TestPatchTextUsesPythonLineBoundaries(t *testing.T) {
+	for _, row := range []struct{ name, sep string }{
+		{"CR", "\r"},
+		{"CRLF", "\r\n"},
+		{"VT", "\v"},
+		{"FF", "\f"},
+		{"FS", "\x1c"},
+		{"GS", "\x1d"},
+		{"RS", "\x1e"},
+		{"NEL", "\u0085"},
+		{"LS", "\u2028"},
+		{"PS", "\u2029"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(fixturePatch, strings.Join([]string{
+				"--- a/" + fixtureMain, "+++ b/" + fixtureMain, "@@ -1 +1 @@", "-old", "+new",
+			}, row.sep))
+			paths, err := patchPaths(filepath.Join(f.root, fixturePatch))
+			if creates, ok := paths[fixtureMain]; err != nil || len(paths) != 1 || !ok || creates {
+				t.Fatalf("patchPaths = %v, %v; want one existing target %q", paths, err, fixtureMain)
+			}
+			if row.name == "CR" {
+				f.refused("faults[0].patch", "patch does not apply")
+			}
+		})
+	}
 }
 
 func TestFaultWithoutPropertyNamesViolates(t *testing.T) {

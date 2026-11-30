@@ -4,6 +4,7 @@ package manifest
 //ci:reads-set model_validation TestRepositoryReadsAreCurrent checks the manifest paths to compute the generated list.
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -90,20 +91,29 @@ func TestDerivedReadForCreatedTargetUsesNearestExistingDirectory(t *testing.T) {
 		t.Fatalf("created target: %v, %v", paths, err)
 	}
 	f.valid(1)
-	found := readGlobs(f.root)
+	found := readGlobs(t, f.root)
 	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch target"}) || slices.ContainsFunc(found, func(r validationRead) bool { return r.glob == target }) {
 		t.Fatalf("reads: %v", found)
 	}
 }
 
-func readGlobs(root string) []validationRead {
-	found, _ := manifestReads(root)
+func readGlobs(t *testing.T, root string) []validationRead {
+	t.Helper()
+	found, err := manifestReads(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return found
 }
 
 func assertNoReads(t *testing.T, root string) {
 	t.Helper()
-	if found := readGlobs(root); len(found) != 0 {
+	found, err := manifestReads(root)
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		t.Fatalf("expected a manifest refusal, got %v", err)
+	}
+	if len(found) != 0 {
 		t.Fatalf("reads=%v, want none", found)
 	}
 }
@@ -147,7 +157,7 @@ func TestDerivedReadsUseParentForNonexistentPaths(t *testing.T) {
 	missing := fixtureDir + "/missing/subdir/mistyped.qnt"
 	f.model["code"] = []string{fixtureMain, missing}
 	f.save()
-	found := readGlobs(f.root)
+	found := readGlobs(t, f.root)
 	for _, glob := range []string{fixtureMain, fixtureDir + "/**"} {
 		if !slices.Contains(found, validationRead{glob, "fixture", "modelled code path"}) {
 			t.Fatalf("missing %s in %v", glob, found)
@@ -163,7 +173,7 @@ func TestDerivedReadsUseParentForNonexistentFaultPatch(t *testing.T) {
 	f.write("packages/example/README.md", "")
 	f.fault()["patch"] = "packages/example/faults/missing.patch"
 	f.save()
-	found := readGlobs(f.root)
+	found := readGlobs(t, f.root)
 	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "fault patch"}) {
 		t.Fatalf("reads: %v", found)
 	}
@@ -178,7 +188,7 @@ func TestDerivedReadsMatchCodePathAfterRename(t *testing.T) {
 	if err := os.Rename(filepath.Join(f.root, old), filepath.Join(f.root, "packages/example/renamed.go")); err != nil {
 		t.Fatal(err)
 	}
-	found := readGlobs(f.root)
+	found := readGlobs(t, f.root)
 	if !slices.Contains(found, validationRead{"packages/example/**", "fixture", "modelled code path"}) {
 		t.Fatalf("reads: %v", found)
 	}

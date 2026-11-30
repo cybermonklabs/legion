@@ -693,6 +693,67 @@ check "exits 1" "$(is "$status" 1)"
 check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
 check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
 
+# Use the real pairing helper, but fail without reaching the network if the
+# installer attempts a fetch.
+quint_installer_fixture() {
+  local root
+  root=$(quint_fixture "$@")
+  mkdir -p "$root/bin" "$root/$model_tools"
+  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
+  printf '%s\n' '#!/bin/sh' 'echo "unexpected curl" >&2' 'exit 99' > "$root/bin/curl"
+  chmod +x "$root/bin/curl"
+  printf '%s\n' "$root"
+}
+
+run_installer() {
+  status=0
+  out=$(PATH="$1/bin:$PATH" "$BASH" "$1/$model_tools/install.sh" "$1/tools" 2>"$1/stderr") || status=$?
+  err=$(<"$1/stderr")
+}
+
+echo "case: the model tools installer refuses a mismatched Quint release pairing"
+root=$(quint_installer_fixture installer-pairing-mismatch 0.35.0 999.0.0)
+run_installer "$root"
+check "exits 1" "$(is "$status" 1)"
+check "keeps stdout empty on refusal" "$(is "$out" '')"
+check "names the evaluator mismatch on stderr" \
+  "$(contains "$err" "the quint-evaluator row's version is '999\\.0\\.0', but the quint row's evaluator_version pins 0\\.8\\.0")"
+check "refuses before creating a tools directory" "$(is "$([[ -e $root/tools ]] && echo yes || echo no)" no)"
+
+echo "case: the model tools installer prints a failed pairing check's stderr"
+root=$(quint_installer_fixture installer-pairing-read-error)
+rm -- "$root/.github/ci-tools.yaml"
+run_installer "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the failed pairing check" "$(contains "$err" 'cannot check the Quint release pairing')"
+check "prints the helper's diagnostic on stderr" "$(contains "$err" 'No such file or directory')"
+
+echo "case: the model tools installer ignores stderr from a successful pairing check"
+root=$(quint_installer_fixture installer-pairing-warning)
+{
+  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")"
+  cat <<'BASH'
+if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
+  echo 'pairing warning' >&2
+fi
+exec "$python" "$@"
+BASH
+} > "$root/bin/python3"
+chmod +x "$root/bin/python3"
+quint_install="$root/tools/quint-0.35.0"
+evaluator_install="$root/tools/quint-home/rust-evaluator-v0.8.0"
+mkdir -p "$quint_install" "$evaluator_install"
+touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
+chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
+printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-quint"
+printf '%s\n' "$MISE" > "$quint_install/.ci-tools-quint-aarch64"
+printf '%s\n' "$JJ" > "$evaluator_install/.ci-tools-quint-evaluator"
+printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
+run_installer "$root"
+check "exits 0" "$(is "$status" 0)"
+check "prints pinned Quint settings on stdout" "$(contains "$out" '^QUINT_VERSION=0\.35\.0$')"
+check "does not print the pairing warning on stderr" "$(is "$([[ $err == *'pairing warning'* ]] && echo yes || echo no)" no)"
+
 echo "case: rule 1 — a second_url that does not hold its row's version"
 # The rule that holds a URL to the row's version reads every URL the row writes, so a second
 # source at another version is refused where a primary at another version is.

@@ -72,10 +72,15 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
-if ! pairing=$(ci_tools_check_quint_pairing "$CI_TOOLS_MANIFEST" 2>&1); then
-  printf 'install-model-tools: cannot check the Quint release pairing: %s\n' "$pairing" >&2
+pairing_stderr=$(mktemp)
+trap 'rm -f -- "$pairing_stderr"' EXIT
+if ! pairing=$(ci_tools_check_quint_pairing "$CI_TOOLS_MANIFEST" 2>"$pairing_stderr"); then
+  printf 'install-model-tools: cannot check the Quint release pairing\n' >&2
+  cat -- "$pairing_stderr" >&2
   exit 1
 fi
+rm -f -- "$pairing_stderr"
+trap - EXIT
 if [[ -n $pairing ]]; then
   while IFS=$'\t' read -r _ _ problem; do
     printf 'install-model-tools: %s: %s\n' "$CI_TOOLS_MANIFEST" "$problem" >&2

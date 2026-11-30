@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -30,6 +31,27 @@ func TestEmptyToolsDirUsesDefault(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o700 {
 		t.Fatalf("mode=%o", info.Mode().Perm())
+	}
+}
+
+func TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf(t *testing.T) {
+	root := t.TempDir()
+	want := filepath.Join(root, "parent", "tools")
+	t.Setenv("MODELS_TOOLS_DIR", want+"//")
+
+	// Umask is process-wide; this test must not run in parallel.
+	mask := syscall.Umask(0o002)
+	dir, err := toolsDir(root)
+	syscall.Umask(mask)
+	if err != nil || dir != want {
+		t.Fatalf("toolsDir = %q, %v; want %q", dir, err, want)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("mode = %04o, want 0700", got)
 	}
 }
 

@@ -26,6 +26,10 @@ func toolsDir(root string) (string, error) {
 		// Join without cleaning: a symlink followed by .. needs filesystem resolution.
 		dir = root + string(filepath.Separator) + dir
 	}
+	dir = strings.TrimRight(dir, string(filepath.Separator))
+	if dir == "" {
+		dir = string(filepath.Separator)
+	}
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		i := strings.LastIndexByte(dir, byte(filepath.Separator))
 		if err := os.MkdirAll(dir[:i+1], 0o777); err != nil {

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,10 @@ var (
 	theoremPattern = fullMatch(ident + `(?:\.` + ident + `)*`)
 )
 
-var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
+// Python's Unicode \s includes the four information separators Go's IsSpace omits.
+const pythonSpaceClass = `\t-\r\x1c-\x1f\x85\p{Z}`
+
+var theorem = regexp.MustCompile(`(?m)^[` + pythonSpaceClass + `]*(?:private[` + pythonSpaceClass + `]+)?theorem[` + pythonSpaceClass + `]+([^` + pythonSpaceClass + `\[({:]+)`)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
 var quintTokens = regexp.MustCompile(ident + `(?:::` + ident + `)*|[{}]`)
 
@@ -101,7 +105,7 @@ func (v validator) unique(value any, seen set, field string, namePattern pattern
 
 func nonempty(value any) bool {
 	s, ok := value.(string)
-	return ok && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
+	return ok && strings.TrimFunc(s, pythonSpace) != "" && !strings.ContainsAny(s, "\x00\r\n")
 }
 
 func positive(value any) bool {
@@ -180,7 +184,7 @@ func readSource(path string) ([]byte, error) {
 		return nil, err
 	}
 	if utf8.Valid(data) {
-		return data, nil
+		return normalizeNewlines(data), nil
 	}
 	for i := 0; i < len(data); {
 		r, n := utf8.DecodeRune(data[i:])
@@ -190,6 +194,26 @@ func readSource(path string) ([]byte, error) {
 		i += n
 	}
 	return data, nil
+}
+
+// normalizeNewlines applies Python text mode's newline conversion in place.
+func normalizeNewlines(data []byte) []byte {
+	start := bytes.IndexByte(data, '\r')
+	if start < 0 {
+		return data
+	}
+	n := start
+	for i, b := range data[start:] {
+		if b == '\r' {
+			if next := start + i + 1; next < len(data) && data[next] == '\n' {
+				continue
+			}
+			b = '\n'
+		}
+		data[n] = b
+		n++
+	}
+	return data[:n]
 }
 
 // utf8Error reports the undecodable span the same way as Python's UTF-8 decoder.
