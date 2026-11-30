@@ -378,3 +378,23 @@ class ScoreCommandTest(unittest.TestCase):
                                    "--no-save"])
                 self.assertEqual(status, 1, stdout.getvalue())
                 self.assertRegex(stderr.getvalue(), r"\bA003\b")
+
+    def test_a_saved_run_missing_many_queries_is_refused_naming_each_one(self):
+        # SC2 of INFRA-6680's spec v13 refuses a saved run that has no line for a query "and names each
+        # such query"; the architect ruled that each one is named, with no cap
+        # (dispatch://INFRA-6680/comment/6e1999ca-77b2-4398-9a8e-2959824b16cc). Here 21 queries have no line.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        ids = [f"A{number:03d}" for number in range(1, 23)]
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[]) for qid in ids)))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer(ids[0], "issue:ACME-1")])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()),
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            status = main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                           "--run", f"trial={run_path}", "--cache", str(directory), "--no-judge", "--no-save"])
+        self.assertEqual(status, 1, stdout.getvalue())
+        for qid in ids[1:]:
+            with self.subTest(qid=qid):
+                self.assertRegex(stderr.getvalue(), rf"\b{qid}\b")
