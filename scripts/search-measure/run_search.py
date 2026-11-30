@@ -111,7 +111,11 @@ def main():
         try:
             row = search(case)
         except Exception as error:  # noqa: BLE001 - one unanswered search is one row, not the run
-            row = {"case_id": case["case_id"], "kind": case["kind"], "error": repr(error)}
+            # The class and the HTTP status alone: the error's message quotes the request, and a
+            # row of the output carries no Dispatch text.
+            status = getattr(error, "status", None)
+            label = type(error).__name__ + ("" if status is None else f" {status}")
+            row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
         row["mode"] = mode
         with lock:
             handle.write(json.dumps(row) + "\n")

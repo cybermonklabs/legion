@@ -45,24 +45,25 @@ class ReadOnlyDispatch:
 
     def _get(self, path, tries, decode):
         url = self.base + path
-        last = None
+        last, status = None, None
         headers = {"Authorization": "Bearer " + self.token}
         if self.user_agent is not None:
             headers["User-Agent"] = self.user_agent
         for attempt in range(tries):
+            if attempt:
+                time.sleep(1.0 * attempt)
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as answer:
                     return decode(answer)
             except urllib.error.HTTPError as error:
                 body = error.read()[:400].decode("utf-8", "replace")
-                last = f"{error.code} {body}"
+                last, status = f"{error.code} {body}", error.code
                 if error.code < 500:
                     raise DispatchRefused(error.code, body) from error
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
-                last = repr(error)
-            time.sleep(1.0 * (attempt + 1))
-        raise RuntimeError(f"GET {path}: {last}")
+                last, status = repr(error), None
+        raise DispatchUnanswered(path, status, last)
 
     def paged(self, path, key, limit=200):
         """Every row of a route that pages with limit and offset."""
@@ -84,6 +85,18 @@ class DispatchRefused(Exception):
         super().__init__(f"{status}: {body}")
         self.status = status
         self.body = body
+
+
+class DispatchUnanswered(RuntimeError):
+    """Every try of a GET failed. status is the last try's HTTP status, None for a transport error.
+
+    The message names the path, which for a search holds the query: a record that must carry no
+    Dispatch text keeps the class and the status alone.
+    """
+
+    def __init__(self, path, status, last):
+        super().__init__(f"GET {path}: {last}")
+        self.status = status
 
 
 def _token():

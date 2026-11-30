@@ -162,13 +162,18 @@ class MeasureTest(unittest.TestCase):
                 self.assertIn("not a uuid", result.stderr)
                 self.assertEqual(self.server.requests, [])
 
-    def test_a_search_error_row_has_its_mode(self):
-        self.server.routes[SEARCH_PATH] = (429, {"error": "too many requests"})
-        row = self.measure([case("document")], "--mode", "full")["document"]
-        self.assertIn("429", row["error"])
-        self.assertEqual(row["mode"], "full")
-        self.assertNotIn("rank", row)
-        self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), 1)
+    def test_a_search_error_row_has_its_mode_and_its_status_alone(self):
+        for status, label, searches in ((429, "DispatchRefused 429", 1), (503, "DispatchUnanswered 503", 2)):
+            with self.subTest(status=status):
+                self.server.requests.clear()
+                self.server.routes[SEARCH_PATH] = (status, {"error": "no answer"})
+                row = self.measure([case("document")], "--mode", "full")["document"]
+                self.assertEqual(row["error"], label)
+                self.assertEqual(row["mode"], "full")
+                self.assertNotIn("rank", row)
+                # The error's message names the request, which quotes the query.
+                self.assertNotIn(DOCUMENT_QUERY.split()[0], json.dumps(row))
+                self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), searches)
 
     def test_pace_spaces_search_starts_across_workers_and_warmup(self):
         rows = self.measure([case("document"), case("ask", question=True)],
