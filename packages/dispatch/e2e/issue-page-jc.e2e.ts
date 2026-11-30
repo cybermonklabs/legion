@@ -1,4 +1,3 @@
-/** the editor that opens on a press is the live document's (`/ws/doc`), and the letter typed there is read back from the document the server stores; the link rows are named by the server's batched names read */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
@@ -27,12 +26,16 @@ import type { Point } from "./touch";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
- * A press on the words of a row of the new issue page, read on the real stack: the row of the
- * check c-row-press. It seeds an issue of its own (`seedPresses`) - a spec, a plan and a comment
- * of bob's, with a statement and a task whose words link another issue - turns the new page on
- * for alice with `phase` (`e2e/issue-page.ts`), and reads the page through `e2e/issue-page-g.ts`,
- * `e2e/issue-page-i.ts` and `e2e/issue-page-k.ts`. The `chromium` project reads it at 1440 px
- * with the mouse, and the `iphone` project at 390 px with a finger's tap.
+ * A press on the words of a row of the new issue page, read on the real stack: the editor that
+ * opens on a press is the live document's (`/ws/doc`), the letter typed there is read back from
+ * the document the server stores, and the link rows are named by the server's batched names
+ * read. The rows of the checks c-row-press, c-address-press and c-line-at-press. Each seeds the
+ * issues it reads (`seedPresses`, `seedDecision`, `seedNearEnd`) - for most, a spec, a plan and a
+ * comment of bob's, with a statement and a task whose words link another issue - turns the new
+ * page on for alice with `phase` (`e2e/issue-page.ts`), and reads the page through
+ * `e2e/issue-page-g.ts`, `e2e/issue-page-i.ts`, `e2e/issue-page-j.ts` and `e2e/issue-page-k.ts`.
+ * The `chromium` project reads it at 1440 px with the mouse, and the `iphone` project at 390 px
+ * with a finger's tap.
  */
 
 /** The project `seedPresses` makes. */
@@ -730,5 +733,161 @@ test("Enter on a row of the Conversation outline opened at a block's address kee
     await expect
       .poll(() => caretInNode(page), { message: "Escape left the caret in the statement" })
       .toBe(false);
+  });
+});
+
+/** The statement a press near its document's end is made on: the one statement of a spec that
+ *  holds nothing else but its summary, and the last statement of a longer spec. */
+const NEAR_END = {
+  last: { at: 2, block: "r-last", word: "longer", words: "The last statement of the longer spec." },
+  only: { at: 3, block: "r-only", word: "statement", words: "One statement of the issue." },
+} as const satisfies Record<string, PressedWords>;
+
+interface NearEndSeed {
+  /** The keys of the two issues, by the statement of `NEAR_END` each holds. */
+  readonly keys: { readonly last: string; readonly only: string };
+  /** The node ids of the two statements. */
+  readonly pressed: { readonly last: string; readonly only: string };
+}
+
+/** Two issues, each with a spec that opens with its summary: one whose spec holds only the
+ *  statement `NEAR_END.only` after it, and one whose spec holds eight statements more before the
+ *  statement `NEAR_END.last`. */
+async function seedNearEnd(): Promise<NearEndSeed> {
+  await createProject({ key: PROJECT, name: "Acme" });
+  const summary = ":::callout{#memo}\nA press near a spec's end keeps the caret's line.\n:::\n\n";
+  const only = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: `${summary}:::requirement{#${NEAR_END.only.block}}\n${NEAR_END.only.words}\n:::\n`,
+    title: "A spec of one statement",
+  });
+  const earlier = Array.from(
+    { length: 8 },
+    (_, index) =>
+      `:::requirement{#r-${index + 1}}\nStatement ${index + 1} stands above the last one.\n:::\n\n`
+  ).join("");
+  const last = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec: `${summary}${earlier}:::requirement{#${NEAR_END.last.block}}\n${NEAR_END.last.words}\n:::\n`,
+    title: "A longer spec",
+  });
+  return {
+    keys: { last: last.key, only: only.key },
+    pressed: {
+      last: blockNodeId(
+        (await getArtifact(last.primary_artifact_id ?? "")).slug,
+        NEAR_END.last.block
+      ),
+      only: blockNodeId(
+        (await getArtifact(only.primary_artifact_id ?? "")).slug,
+        NEAR_END.only.block
+      ),
+    },
+  };
+}
+
+/** The caret's line on the screen, with the box of the row's editor it stands in, read once it
+ *  has stood still for five frames running, as `settledPoint` reads a point; null while the caret
+ *  stands in no row's editor. Read in the page. */
+function settledCaretLine(page: Page): Promise<{
+  readonly bottom: number;
+  readonly boxBottom: number;
+  readonly boxTop: number;
+  readonly top: number;
+} | null> {
+  return page.evaluate(async () => {
+    const read = () => {
+      const selection = window.getSelection();
+      if (selection === null || selection.rangeCount === 0) return null;
+      const line = selection.getRangeAt(0).getClientRects()[0];
+      const box = selection.anchorNode?.parentElement
+        ?.closest("[data-node-row] [data-editor-box]")
+        ?.getBoundingClientRect();
+      if (line === undefined || box === undefined) return null;
+      return { bottom: line.bottom, boxBottom: box.bottom, boxTop: box.top, top: line.top };
+    };
+    let last = read();
+    for (let still = 0, frames = 0; still < 5 && frames < 200; frames++) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const now = read();
+      still = now !== null && last !== null && now.top === last.top ? still + 1 : 0;
+      last = now;
+    }
+    return last;
+  });
+}
+
+// R10: a press puts the caret's line at the height of the press, within 1 px, also on a block
+// near its document's end, where the editor's box holds too little below the block to scroll it
+// that far: the box gives the room the scroll needs, and the page does not move. Read in the Spec
+// view on the one statement of a spec that holds nothing else but its summary, and on the last
+// statement of a longer spec, at 1440 px with the mouse and at 390 px with a finger, each pressed
+// once the page has stopped moving.
+// SLOW(>=2s): two issues seeded with a spec each, two loads of the Spec view read once each has
+// gone quiet, and two presses, each read once the page has stopped moving.
+test("a press near a spec's end keeps the caret's line at the press @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedNearEnd, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    for (const [which, what] of [
+      ["only", "one statement"],
+      ["last", "last statement"],
+    ] as const) {
+      const pressed = NEAR_END[which];
+      const load = watchApiRequests(page);
+      await gotoIssue(page, presetPath(seeded.keys[which], "spec"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      await expectLoadSettled(load);
+      await focusThePage(page);
+      const row = page.locator(`[data-spec-statement][data-node-id="${seeded.pressed[which]}"]`);
+      const at = await wordPoint(page, row, pressed, what);
+      const before = await settledScrollTop(page);
+      // The height the page hears the press at, which a click gives in whole pixels.
+      await page.evaluate(() => {
+        window.addEventListener("click", (event) => Reflect.set(window, "pressY", event.clientY), {
+          capture: true,
+          once: true,
+        });
+      });
+      await pressAt(page, at, phone);
+      await expect
+        .poll(() => caretWord(page, "selection"), {
+          message: `a press ${pressed.at} characters into "${pressed.word}" of the ${what} put the caret elsewhere`,
+        })
+        .toEqual({ offset: pressed.at, word: pressed.word });
+      const pressY = await page.evaluate(() => {
+        const heard: unknown = Reflect.get(window, "pressY");
+        return typeof heard === "number" ? heard : Number.NaN;
+      });
+      const line = await settledCaretLine(page);
+      expect(line, `a press on the ${what} put the caret in no row's editor`).not.toBeNull();
+      const { bottom = 0, boxBottom = 0, boxTop = 0, top = 0 } = line ?? {};
+      expect(
+        Math.abs((top + bottom) / 2 - pressY),
+        `a press on the ${what} heard at ${pressY} px puts the caret's line from ${top} to ${bottom} px`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        top >= boxTop && bottom <= boxBottom,
+        `the caret's line, from ${top} to ${bottom} px, is outside the editor's box, from ${boxTop} to ${boxBottom} px`
+      ).toBe(true);
+      const moved = (await settledScrollTop(page)) - before;
+      expect(
+        Math.abs(moved),
+        `a press on the ${what}'s words moves the page ${moved} px`
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
+        .toBe(false);
+    }
   });
 });
