@@ -3439,7 +3439,8 @@ packages/envoy has a go.work of its own (`use .`), so every go command run there
 versions packages/envoy/go.mod alone selects. Those commands include each of
 ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
 agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
-agent-secrets build, which runs in packages/envoy (packages/daemon/docker/worker.Dockerfile). The
+agent-secrets build and the license notices of the modules it links, which both run in
+packages/envoy (packages/daemon/docker/worker.Dockerfile's go and go-notices stages). The
 server image builds at those versions too: packages/envoy/docker/Dockerfile copies
 packages/envoy, its go.work with it, and no root go.work. So packages/envoy/go.mod alone decides the
 versions of every binary built in packages/envoy. The root go.work decides only the versions of the
