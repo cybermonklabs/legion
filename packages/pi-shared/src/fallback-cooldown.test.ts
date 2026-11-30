@@ -15,7 +15,6 @@ const OPUS = "anthropic/claude-opus-5-5";
 const GPT = "openai/gpt-5.5";
 const EMPTY: FallbackCooldownState = { levels: {} };
 
-/** The state after one refusal of `selector` at `now`, from `state`. */
 function refused(state: FallbackCooldownState, selector: string, now: number, entryId = "e1") {
   return stepFallbackCooldown(
     state,
@@ -99,7 +98,6 @@ describe("when the session goes back", () => {
     };
     expect(restoreDue(state, 1_000 + HOUR - 1, asking)).toBeUndefined();
     expect(restoreDue(state, 1_000 + HOUR, asking)).toEqual(state.arming);
-    // A refusal waits out its own cooldown, whatever the host holds suppressed.
     expect(restoreDue(state, 1_000 + HOUR, held)).toEqual(state.arming);
     expect(asked).toBe(0);
   });
@@ -271,8 +269,6 @@ describe("what a relaunch restores", () => {
     });
   });
 
-  // A worker relaunched onto a transcript an older build wrote reads its arming all the same: the
-  // moment it was armed is the record this build adds, and nothing decides on it.
   test("an arming an older build recorded, with no moment it was armed, reads back as it was", () => {
     const older: FallbackCooldownState = {
       arming: { restoreTo: OPUS, entryId: "e1", dueAt: 1_000 + HOUR, cause: "refusal" },

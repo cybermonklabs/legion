@@ -116,7 +116,6 @@ const DECLARED_DEADLINE_LEAST_MS = 1_000;
  * module, which imports no `node:` module. */
 export const DECLARED_DEADLINE_MOST_MS = 3_600_000;
 
-/** What one tool promises about how long a call of it may run. */
 export interface StallToolDeadline {
   /** The argument that declares this call's own deadline, in seconds. */
   readonly argument: string;
@@ -158,8 +157,6 @@ export const STALL_EXIT_CAP = 2;
  * death and answers by relaunching the claim on the same session with its task still owed. */
 export const STALL_EXIT_CODE = 1;
 
-/** One tool call this session has open: its arguments as `tool_call` recorded them, its clock as
- * `tool_execution_start` started it, and how far up the ladder it has been carried. */
 export interface StallCall {
   readonly toolCallId: string;
   readonly toolName: string;
@@ -181,17 +178,13 @@ export interface StallCall {
   readonly told: StallTold | undefined;
 }
 
-/** Which rule found a call overdue, with the number it passed. */
 export type StallRule =
   | { readonly kind: "deadline"; readonly deadlineMs: number; readonly graceMs: number }
   | { readonly kind: "bound"; readonly boundMs: number };
 
-/** A call that is overdue, and by how much. */
 export interface StallOverdue {
   readonly rule: StallRule;
-  /** How long the call's execution has been running. */
   readonly openMs: number;
-  /** How far past the rule's own number that is. */
   readonly pastMs: number;
 }
 
@@ -203,7 +196,6 @@ export interface StallProcess {
   readonly startedAt: number;
   /** The kernel's one-letter state, `R`, `S`, `D`, `Z` and the rest. */
   readonly state: string;
-  /** The processor time it has used. */
   readonly cpuMs: number;
   /** The call its own environment names in `PI_TOOL_CALL_ID`, where it names one. */
   readonly toolCallId?: string;
@@ -215,14 +207,12 @@ export type StallProcessTree =
   | { readonly read: true; readonly processes: readonly StallProcess[] }
   | { readonly read: false; readonly reason: string };
 
-/** What one overdue call's owner is told, with the evidence that goes with it. */
 export interface StallEvidence {
   readonly call: StallCall;
   readonly overdue: StallOverdue;
   readonly tree: StallProcessTree;
 }
 
-/** What the telling achieved. */
 export interface StallTold {
   /** The evidence reached the session's transcript. The ladder's last step runs only when it did:
    * a process ended with nothing written behind it is the failure this issue exists to end. */
@@ -235,11 +225,9 @@ export interface StallTold {
   readonly ownerTold: boolean;
 }
 
-/** One step of the ladder, recorded with what it did. */
 export interface StallStepRecord {
   readonly call: StallCall;
   readonly step: StallStep;
-  /** How long the call had been running when the step ran. */
   readonly openMs: number;
   /** One line saying what the step did, for the transcript and the log. */
   readonly outcome: string;
@@ -249,11 +237,9 @@ export interface StallStepRecord {
  * implements both over `/proc`, reading other pids only (measurement 2). */
 export interface StallWatchdogProcesses {
   readonly tree: () => Promise<StallProcessTree> | StallProcessTree;
-  /** Ends the processes that belong to this call, and answers how many it ended. */
   readonly endCall: (call: StallCall) => Promise<number> | number;
 }
 
-/** The evidence and the owner's notice (R3), and the record of each step the ladder ran. */
 export interface StallWatchdogTeller {
   /** Writes the evidence to the session's transcript and tells the owner, once per call, before
    * any step runs. */
@@ -292,7 +278,6 @@ export interface StallWatchdogLog {
 }
 
 export interface StallWatchdogDeps {
-  /** The clock every measurement here is taken from. */
   readonly now: () => number;
   readonly limits: StallLimits;
   /** The host's `ctx.isIdle()`: no step runs while it reports the session idle. A host that does
@@ -302,7 +287,6 @@ export interface StallWatchdogDeps {
   readonly teller: StallWatchdogTeller;
   readonly aborter: StallWatchdogAborter;
   readonly exits: StallWatchdogExits;
-  /** Ends this process (`process.exit` behind `packages/pi-legion`'s test seam). */
   readonly exitProcess: (code: number) => void;
   readonly log: StallWatchdogLog;
 }
@@ -321,7 +305,6 @@ export interface StallWatchdog {
   /** `tool_execution_end`: closes the record, the error end of a call the host failed closed
    * before it ran among them. */
   readonly executionEnded: (event: ToolExecutionEndEvent) => void;
-  /** `tool_result`: closes the record. */
   readonly resultDelivered: (event: ToolResultEvent) => void;
   /** An assistant message from `message_end` or `turn_end`: one that ends aborted closes every
    * open record, since the host ended the turn those calls belonged to. */
@@ -329,13 +312,10 @@ export interface StallWatchdog {
   /** `turn_end`: the turn is over, so every call it held open is closed and no step runs for one
    * of them. */
   readonly turnEnded: () => void;
-  /** `session_switch`, `session_branch`, `session_tree`, `session_shutdown`: this session's calls
-   * are not this watch's business any more. */
   readonly sessionChanged: () => void;
   /** The sweep, every `stallSweepMs` (`./stall-limits`): it judges every open call and carries
    *  each overdue one one step. */
   readonly sweep: () => Promise<void>;
-  /** The calls open now, newest last. */
   readonly openCalls: () => readonly StallCall[];
 }
 
@@ -361,13 +341,6 @@ export function effectiveDeadlineMs(
   );
 }
 
-/**
- * Whether this call has missed a beat at `now`, and by how much. It has not while its clock has
- * not started, and not while it is still inside the rule that judges it: its own deadline plus
- * `callGraceMs` where it promised one, and its role's bound where it promised none. The watch's
- * off switch is not here: a `callBoundMs` of 0 keeps the two handlers from writing a call down
- * at all (`createStallWatchdog`, `watching`), so nothing this rule could judge exists.
- */
 export function callOverdue(
   call: StallCall,
   now: number,
@@ -439,7 +412,6 @@ function openedCall(
   };
 }
 
-/** What the second step's wait on the host's `abort()` came to. */
 type AbortEnd =
   | { readonly kind: "ended" }
   | { readonly kind: "failed"; readonly error: string }
@@ -495,7 +467,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   /** The open calls, by the id that is the only thing pairing a call's events. Closing one deletes
    * it, which clears its ladder: a later stuck call starts again at the first step. */
   const calls = new Map<string, StallCall>();
-  /** Whether a turn is running. No step runs for a call of a turn that is over. */
   let turnOpen = false;
   /** Whether the turn running now has had its `abort()`, and which of its calls that one act
    * was run for; `undefined` until it has run. The ladder's second step is the only one of the
@@ -641,8 +612,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   /** Step three, and only where the abort did not end the turn: end the process, so the daemon
    * reads a death and relaunches the claim on the same session with its task still owed. */
   async function exitProcess(call: StallCall, overdue: StallOverdue): Promise<void> {
-    /** The tail every branch that ends nothing shares: the step is recorded with why it ended
-     * nothing, and the owner is told the ladder stopped short. */
     const stopShort = async (reason: string): Promise<void> => {
       await record(call, "exit-process", overdue.openMs, reason);
       await stopped(call, reason);
@@ -752,8 +721,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       sweeping = true;
       try {
         for (const toolCallId of overdue) {
-          // One call's step never costs another its sweep, and the host's managed interval is
-          // never handed a rejection.
           try {
             await advance(toolCallId, now);
           } catch (error) {

@@ -6,8 +6,6 @@ The ledger tool imports bank statements from CSV files. This issue finishes the 
 
 ## Facts
 
-- The importer is in `src/importer/csv.ts`.
-- The issue {{EARLIER_ISSUE}} did the first half of the importer. That issue is closed, and its pull request is merged.
 - The `implement` record of {{EARLIER_ISSUE}} on Dispatch says what is left.
 - The people who read the guide import the files. They never saw the code of the importer.
 

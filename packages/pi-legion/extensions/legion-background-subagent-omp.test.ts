@@ -147,18 +147,15 @@ interface Moment {
 
 let moments = 0;
 
-/** Stamps the moment it is called; the case's only source of a `Moment`. */
 function moment(): Moment {
   moments += 1;
   return { at: Date.now(), order: moments };
 }
 
-/** One Messages request the stand-in holds until the case answers it, and when it arrived. */
 interface Held {
   readonly request: Request;
   /** When the stand-in took it, which for the subagent's is when the subagent really started. */
   readonly arrived: Moment;
-  /** Answers it, returning the moment the stand-in let it go. */
   reply(blocks: readonly Block[]): Moment;
 }
 
@@ -264,10 +261,8 @@ async function natsRelay(
   );
   socket.write(`SUB ${inbox}.* 1\r\n`);
 
-  /** The header set `sendRelayFrame` fills, which this writes out as the wire block it sends. */
   interface FrameHeaders {
     set(name: string, value: string): void;
-    /** The header block as the wire carries it, its trailing blank line included. */
     block(): string;
   }
   const newHeaders = (): FrameHeaders => {
@@ -292,8 +287,6 @@ async function natsRelay(
     ): Promise<{ readonly data: Uint8Array }> {
       requests += 1;
       const reply = `${inbox}.${requests}`;
-      // A request with no header set, as `deleteRelayCapturingStreams` sends to the JetStream
-      // API, goes out with an empty header block.
       const headers = (options.headers ?? newHeaders()).block();
       const headerBytes = Buffer.byteLength(headers);
       const total = headerBytes + payload.byteLength;
@@ -643,8 +636,6 @@ test.skipIf(skip)(
     // nothing in this case is gated on a sleep, and while it is held the subagent cannot end.
     const subagent = await pane.next("the subagent's own model request", isSubagentRequest);
 
-    // The `task` call came back at once: its tool result started a second turn, which ends — the
-    // host's first `agent_end` — while the subagent's request is still held.
     const started = await pane.next("the role's turn after the task call", isRoleTurn);
     expect(conversation(started.request)).toContain("Spawned");
     started.reply([
@@ -658,7 +649,6 @@ test.skipIf(skip)(
     // which are a millisecond apart at best and tie whenever the host does this work fast.
     expect(subagent.arrived.order).toBeLessThan(ended.order);
 
-    // The pane's timer record holds steps before the frame was sent.
     const beforePublish = (await pane.timerRecord()).length;
     // The preload's writer stamps the record every `TIMER_RECORD_ALIVE_MS`, and the pane arms its
     // Envoy heartbeat as its session starts (`context.setInterval` in
@@ -686,8 +676,6 @@ test.skipIf(skip)(
     expect(sentAt, "the pane's timer record holds no mark of the frame being sent").toBeGreaterThan(
       -1
     );
-    // The message is in the role's context at its next model turn: no turn of the role came
-    // between the frame's arrival and the turn that read it.
     expect(published.order).toBeLessThan(read.arrived.order);
     expect(
       pane.held.filter(
@@ -713,11 +701,8 @@ test.skipIf(skip)(
 
     const released = subagent.reply([{ type: "text", text: SUBAGENT_REPORT }]);
     expect(ended.order).toBeLessThan(released.order);
-    // The message's own turn ran while the subagent's request was still held: the role read it
-    // while the worker was running, not once the worker had ended.
     expect(read.arrived.order).toBeLessThan(released.order);
 
-    // The finished job wakes the role into a turn nothing prompted, carrying the worker's report.
     const woken = await pane.next("the role's turn woken by the finished job", (request) =>
       isRoleTurn(request) ? conversation(request).includes(SUBAGENT_REPORT) : false
     );

@@ -13,15 +13,11 @@ const headings: readonly (readonly [line: string, text: string | undefined])[] =
   ["####### seven", undefined],
   ["#no space", undefined],
   ["   ## indented", undefined],
-  // The text must be a character, so a line of hashes and whitespace alone is no heading until
-  // there is a character for the group to take: `##   ` gives it a space, whose anchor is `-`.
   ["##", undefined],
   ["######", undefined],
   ["## ", undefined],
   ["##   ", " "],
   ["## ###", "#"],
-  // Trailing hashes are dropped with the whitespace before them, but only where they end the
-  // line: after `##  ` stands whitespace, so the hashes are part of the text.
   ["## a##", "a"],
   ["## a ##", "a"],
   ["## a  ##  ", "a  ##"],

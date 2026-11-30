@@ -191,11 +191,9 @@ interface Turn {
   readonly request: Request;
   /** Answers it with one text block. */
   reply(text: string): void;
-  /** Answers it with `blocks` (a tool call among them). */
   replyBlocks(blocks: readonly Block[]): void;
 }
 
-/** The fields of a transcript message entry the cases read; the rest is passed through. */
 const MessageEntrySchema = z.object({
   type: z.literal("message"),
   message: z.looseObject({
@@ -230,7 +228,6 @@ async function transcriptLines(sessions: string, writer: Writer): Promise<string
   return writtenLines(await transcriptText(sessions), writer);
 }
 
-/** Its message entries, in order. */
 async function transcriptMessages(sessions: string, writer: Writer): Promise<MessageEntry[]> {
   return (await transcriptLines(sessions, writer)).flatMap((line) => {
     const entry = MessageEntrySchema.safeParse(JSON.parse(line));
@@ -238,14 +235,10 @@ async function transcriptMessages(sessions: string, writer: Writer): Promise<Mes
   });
 }
 
-/** A running controller session, its terminal, and what it sent the stand-in. */
 interface ControllerSession {
   readonly terminal: Interactive;
-  /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
-  /** The next Messages request after the ones already taken, once it arrives. */
   nextTurn(what: string): Promise<Turn>;
-  /** The one transcript's lines, raw; none until Oh My Pi writes the file. */
   transcriptLines(): Promise<string[]>;
   /** Waits until the transcript ends on a finished line, which a read that proves an absence
    * does first: `transcriptLines` withholds a line the host has not finished, so an empty
@@ -281,7 +274,6 @@ interface Hold {
   reached(): boolean;
   /** Lets the stand-in answer it. */
   release(): void;
-  /** The stand-in's side: marks the request reached and resolves once the case releases it. */
   wait(): Promise<void>;
 }
 
@@ -298,7 +290,6 @@ function newHold(): Hold {
   };
 }
 
-/** The stand-in route `STARTUP_HOLD_EXTENSION` requests. */
 const STARTUP_HOLD_ROUTE = "/test/startup-hold";
 
 /**
@@ -316,18 +307,8 @@ const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
 }
 `;
 
-/** What a case's stand-in does beyond answering the controller's claim. */
 interface StandinHooks {
-  /**
-   * The daemon's answer to the controller's registration (its request body given), in place of
-   * the fixture's; a promise holds the registration until it settles.
-   */
   readonly register?: (body: Record<string, unknown>) => Response | Promise<Response>;
-  /**
-   * Called with the claiming session's id once the stand-in has answered the controller role's
-   * claim (`/v1/roles/set` for `legion-legion-controller`): the next turn of its event loop, after
-   * the answer went out.
-   */
   readonly onRoleClaim?: (sid: string) => void;
   /**
    * Asked at each claim of the controller role (`/v1/roles/set`): true answers it 503 with
@@ -347,9 +328,7 @@ interface StandinHooks {
    * notice's own delivery is what records one, since nothing awaits it.
    */
   readonly fault?: () => Error | undefined;
-  /** Called with the session id each Envoy listener request names, as it arrives. */
   readonly onListener?: (sid: string) => void;
-  /** Oh My Pi's `keybindings.yml` for the session, written into its agent directory. */
   readonly keybindings?: string;
   /**
    * Loads `STARTUP_HOLD_EXTENSION` after both plugins and holds its request until the case
@@ -386,7 +365,6 @@ interface StandinHooks {
   readonly roleHeldBy?: () => string | undefined;
 }
 
-/** A controller's scratch root, and the stand-in it runs against. */
 interface ControllerStandin {
   readonly binary: string;
   readonly nats: string;
@@ -709,10 +687,8 @@ async function startController(
   };
 }
 
-/** The fields of `get_state`'s answer (the pin's `RpcSessionState`) the cases read. */
 const RpcStateSchema = z.looseObject({ isStreaming: z.boolean(), isSettled: z.boolean() });
 
-/** The controller the daemon launched, over its RPC stream, and what it sent the stand-in. */
 interface DaemonController {
   /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
@@ -859,20 +835,17 @@ async function isSettledOn(session: ControllerSession, reply: string): Promise<b
   return last?.role === "assistant" && last.stopReason === "stop";
 }
 
-/** Resolves once the session has settled on `reply` (`isSettledOn`). */
 async function settledOn(session: ControllerSession, reply: string): Promise<void> {
   await session.until("the session to settle on the reply", async () =>
     (await isSettledOn(session, reply)) ? true : undefined
   );
 }
 
-/** A card the case published on the controller role's lane: its text, and the frame it went in. */
 interface Card {
   readonly summary: string;
   readonly frame: Uint8Array;
 }
 
-/** A card in flight: the card, and the server's acknowledgement that it took the frame. */
 interface SentCard {
   readonly card: Card;
   readonly taken: Promise<unknown>;
@@ -943,7 +916,6 @@ interface ControllerInbound {
    * `fault` hook, so a notice that never reached its session ends the case's next wait by name.
    */
   fault(): Error | undefined;
-  /** The same notice, stored and not relayed: the stream holds it until `deliver`. */
   storeNotice(): StoredMessage;
   /**
    * One app mention of `channel`, stored and not relayed, on the subject Envoy's Slack webhook
@@ -960,7 +932,6 @@ interface ControllerInbound {
 }
 
 async function controllerInbound(nats: string): Promise<ControllerInbound> {
-  // The first refusal of a notice nobody awaits, which `fault` hands to every wait of the case.
   let noticeFault: Error | undefined;
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
@@ -972,7 +943,6 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
   // The stream's sequence: one stream for the whole case, so every frame of it is ordered by the
   // sequence it was stored at, and a frame the session has written already is recognised by it.
   let sequence = 0;
-  /** The sequence the stream stores the next message at. */
   const nextSequence = (): number => {
     sequence += 1;
     return sequence;
@@ -999,7 +969,6 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
       payload,
       ...stamp,
     });
-  /** One message the stream stores now on `subject`, its envelope's summary and topic set. */
   const store = (
     subject: string,
     summary: string,
@@ -1269,7 +1238,6 @@ await connection.close();`,
     );
 
     const sid = `silent-${randomUUID()}`;
-    // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
     const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
@@ -1329,7 +1297,6 @@ function ownRelayStream(
   return stream;
 }
 
-/** Deletes `name` if the server holds it, so the case leaves none. */
 async function deleteIfThere(manager: JetStreamManager, name: string): Promise<void> {
   await manager.streams.delete(name).catch((error: unknown) => {
     if (!(error instanceof Error && error.message.includes("stream not found"))) throw error;
@@ -1604,8 +1571,6 @@ test.skipIf(skip)(
     const published = await session.until("the controller topic's registration", () => notice);
     await inbound.repeat(sid ?? "", card);
 
-    // Every request is answered, in order, until the session settles with both having reached
-    // the model.
     const reached = (): boolean =>
       session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
       session.turns.some(({ request }) => conversation(request).includes(published));
@@ -1633,8 +1598,6 @@ test.skipIf(skip)(
       expect(newestMessage(request.body)).not.toContain(card.summary);
       expect(newestMessage(request.body)).not.toContain(published);
     }
-    // From the first request carrying it on, the start message comes before the card and the
-    // notice wherever they are.
     for (const request of requests.slice(firstStart)) {
       const held = conversation(request);
       for (const text of [card.summary, published]) {
@@ -1912,8 +1875,6 @@ test.skipIf(skip)(
         input: { agent: "task", task: "Reply with done.", solutionSpace: "Nothing to explore." },
       },
     ]);
-    // The start turn's request after the task tool's result carries the start message; the
-    // subagent's carries only its assignment, and stays unanswered.
     for (;;) {
       const turn = await session.nextTurn("the start turn's request after the task call");
       if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
@@ -2021,8 +1982,6 @@ test.skipIf(skip)(
     let reply = "Start procedure done.";
     start.reply(reply);
 
-    // Every later request is answered, in order, until the session settles on the last reply with
-    // both having reached the model.
     const reached = (): boolean =>
       session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
       session.turns.some(({ request }) => conversation(request).includes(notice));
@@ -2356,7 +2315,6 @@ for (const variant of ["the start claim never answers", "the start command never
         expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
       }
 
-      // The operator types: theirs is the session's first turn, and it has the card.
       const typed = `TYPED-${randomUUID().slice(0, 8)}`;
       session.terminal.write(typed);
       // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
@@ -2368,7 +2326,6 @@ for (const variant of ["the start claim never answers", "the start command never
       expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
       first.reply("Typed message answered.");
 
-      // That turn's run cleared the mark, and its end sends the one wake.
       const wake = await session.nextTurn("the startup wake's model request");
       expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
       wake.reply("Read the startup card.");
@@ -2412,11 +2369,8 @@ test.skipIf(skip)(
     const lane = legionControllerNoticeSubject(PROJECT);
     const mentions = slackMentionTopic(SLACK_CHANNEL);
     const inbound = await controllerInbound(setup().nats);
-    /** The topics of every registration the stand-in accepted, in order. */
     const registered: string[][] = [];
-    /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
     const unregistered: string[] = [];
-    /** How many registrations the listener refused while the session had no consumer. */
     let refusals = 0;
     let lapsed = false;
     let otherHolder: string | undefined;
@@ -2472,7 +2426,6 @@ test.skipIf(skip)(
         (await session.nextTurn(`model request ${answered}`)).reply(`Reply ${answered}.`);
       }
     };
-    /** The same, until a request the session sent carries `text`: what it read. */
     const read = (what: string, text: string): Promise<void> =>
       settled(`the session settled having read ${what}`, () =>
         session.turns.some(({ request }) => conversation(request).includes(text))
@@ -2505,10 +2458,8 @@ test.skipIf(skip)(
     await mention.deliver(claimed);
     await read("the mention of its Slack channel", mention.summary);
 
-    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
     const written = async (text: string): Promise<string[]> =>
       (await session.transcriptLines()).filter((line) => line.includes(text));
-    // Each was handed to the session once, as the delivery the host records (a card's entry).
     const noticeWritten = await written(notice.summary);
     expect(noticeWritten).toHaveLength(1);
     expect(noticeWritten[0]).toContain('"custom_message"');
@@ -2516,9 +2467,6 @@ test.skipIf(skip)(
     expect(mentionWritten).toHaveLength(1);
     expect(mentionWritten[0]).toContain('"custom_message"');
 
-    // The role ends: the listener names another live session as its holder, the heartbeat's
-    // re-assertion is refused, and the subjects the controller opened for the role are closed
-    // and taken out of the registry, so the registration after that carries neither.
     otherHolder = "ses-controller-start-other";
     await session.until("the lane and the mention topic taken out of the registry", () =>
       unregistered.includes(lane) && unregistered.includes(mentions) ? true : undefined
@@ -2606,9 +2554,7 @@ test.skipIf(skip)(
       )
     );
     const inbound = await controllerInbound(setup().nats);
-    /** The topics of every registration the stand-in accepted, in order. */
     const accepted: string[][] = [];
-    /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
     const unregistered: string[] = [];
     let refused = 0;
     let withheld = 0;
@@ -2666,7 +2612,6 @@ test.skipIf(skip)(
     expect(newestMessage(start.request.body)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");
     let answered = 1;
-    /** Answers every model request in order until the session has settled with `done` true. */
     const settled = async (what: string, done: () => boolean = () => true): Promise<void> => {
       for (;;) {
         const next = await session.until(`the next model request, or ${what}`, async () => {
@@ -2690,7 +2635,6 @@ test.skipIf(skip)(
       session.turns.some(({ request }) => conversation(request).includes(run.summary))
     );
 
-    /** Every transcript line that holds `text`: what a reader of the session sees of it. */
     const written = async (text: string): Promise<string[]> =>
       (await session.transcriptLines()).filter((line) => line.includes(text));
     const runWritten = await written(run.summary);
@@ -2701,8 +2645,6 @@ test.skipIf(skip)(
       expect(conversation(request)).not.toContain(unnamed.summary);
     }
 
-    // The claim stands: nothing of the role was handed back, no accepted registration carries the
-    // refused topic, and the newest carries the lane and both topics the edge took.
     expect(unregistered).not.toContain(lane);
     expect(accepted.filter((topics) => topics.includes(refusedTopic))).toEqual([]);
     expect(accepted.at(-1)).toEqual(expect.arrayContaining([lane, scheduled, withheldTopic]));

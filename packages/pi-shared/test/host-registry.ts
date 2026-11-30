@@ -17,12 +17,8 @@ export interface TestAgentRef {
   readonly kind: "main" | "sub" | "advisor";
   readonly session: {
     readonly sessionManager: { getSessionId(): string };
-    /** The live session's `slashCommands` and `promptTemplates`, which pi-envoy's commands
-     *  frame lists. */
     readonly slashCommands?: readonly TestSessionCommand[];
     readonly promptTemplates?: readonly TestSessionCommand[];
-    /** The live session's model and thinking-level getters, which pi-envoy's settings frame
-     *  reads. */
     readonly model?: { readonly provider: string; readonly id: string };
     configuredThinkingLevel?(): string | undefined;
     getAvailableModels?(): readonly { readonly provider: string; readonly id: string }[];

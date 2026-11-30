@@ -105,10 +105,6 @@ test("a message the host refuses throws, so the step records it", () => {
   expect(() => aborter.sendMessage("anything")).toThrow("this session is shutting down");
 });
 
-// ---------------------------------------------------------------------------------------------
-// Driven by the detector itself: the second step of the ladder, against a faked host.
-// ---------------------------------------------------------------------------------------------
-
 interface LadderRig {
   readonly watchdog: StallWatchdog;
   readonly tick: (ms: number) => void;
@@ -220,13 +216,11 @@ test("the second step ends the turn and sends the session a message naming the e
   const rig = ladder({ abortsTurn: true });
   running(rig.watchdog);
 
-  // The first step, which does not end the call.
   rig.tick(10 * MINUTE + SECOND);
   await rig.watchdog.sweep();
   expect(rig.ended).toEqual(["toolu_stuck"]);
   expect(rig.aborts).toEqual([]);
 
-  // The second, a step gap later, because the first did not end it.
   rig.tick(2 * MINUTE);
   await rig.watchdog.sweep();
   expect(rig.aborts).toHaveLength(1);

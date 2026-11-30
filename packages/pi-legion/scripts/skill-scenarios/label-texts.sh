@@ -61,8 +61,6 @@ require_tests() {
   [ "$missing" -eq 0 ] || exit 2
 }
 
-# require_bin sets bin_root to RIG_TEXTS_BIN, and exits 2 unless it names an absolute path outside
-# the label's checkout.
 require_bin() {
   local given=${RIG_TEXTS_BIN:-} real top
   if [ -z "$given" ]; then

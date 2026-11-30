@@ -264,7 +264,6 @@ function envoyCardMarker(details: unknown): EnvoyCardEntryMarker | undefined {
   return wake === "startup" || wake === "fold" ? { envoyCard, wake } : { envoyCard };
 }
 
-/** What of the host's context the wake reads: the session pi-envoy delivers into. */
 export interface CardWakeContext {
   readonly isIdle?: SessionContext["isIdle"];
   readonly mode?: SessionContext["mode"];
@@ -355,9 +354,7 @@ export function unreadCards(
 ): number {
   const unplaced = new Set(cards);
   let unread = 0;
-  // Whether an assistant message is after the entry the walk is at.
   let replied = false;
-  // Whether an assistant message is after an assistant message, after that entry, that ends a turn.
   let repliedAfterTurn = false;
   for (let index = branch.length - 1; index >= 0 && unplaced.size > 0; index -= 1) {
     const entry = branch[index];
@@ -383,7 +380,6 @@ export class CardWake {
   /** Bumped at every `agent_start`: a card seen in an earlier run than the current one was that
    *  later run's to read. */
   #run = 0;
-  /** Whether an interrupt the extension saw holds the wake back until the next run starts. */
   #interrupted = false;
   /** Whether a run is active as this extension sees it: from its `agent_start` to its `agent_end`,
    *  or to the host being seen idle (a card, a check, `noteIfIdle`), which ends one the host
@@ -496,7 +492,6 @@ export class CardWake {
     this.#runActive = true;
   }
 
-  /** A run ended: a startup card a busy check kept, or one not yet seen, is checked again. */
   agentEnd(context: CardWakeContext): void {
     this.#runActive = false;
     if (this.#unseenStartup.size > 0 || this.#seen.some((card) => card.startup)) {
@@ -532,13 +527,6 @@ export class CardWake {
     this.#owed.clear();
   }
 
-  /**
-   * How long from `now` the start-turn mark holds the startup wake back before the check reads it
-   * again: undefined when it does not hold (no mark, a mark naming another session, or one whose
-   * start was sent `STARTUP_TURN_CAP_MS` ago or more), `STARTUP_TURN_POLL_MS` for a mark whose
-   * start is unsent however long ago, which only the mark going ends, and for a sent one the poll
-   * or its time to the cap, whichever is sooner.
-   */
   #startTurnHold(now = this.#deps.now()): number | undefined {
     const mark = this.#deps.startupTurn();
     if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;

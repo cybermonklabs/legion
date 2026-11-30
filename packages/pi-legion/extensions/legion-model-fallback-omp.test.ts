@@ -141,14 +141,12 @@ const scratchDir = temporaryDirectories("fallback-omp");
  * case says when the wait ends, and no pane a loaded box slows reaches the due time by itself.
  */
 interface HeldClock {
-  /** The file the pane reads the time from. */
   readonly file: string;
   /** Sets the pane's time to `at`, epoch ms, as a new file renamed over the old one, so the pane
    *  never reads half a time. */
   readonly moveTo: (at: number) => void;
 }
 
-/** A held clock for one case, in a directory of its own, which starts at the case's own time. */
 function heldClock(): HeldClock {
   const file = path.join(scratchDir("clock"), "clock");
   const moveTo = (at: number): void => {
@@ -165,15 +163,12 @@ function sleeps(seconds: number): Block {
   return call("bash", { command: `sleep ${seconds}` });
 }
 
-/** The gateway's answer to one turn: the blocks, as an Anthropic event stream. */
 function replies(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
     headers: { "content-type": "text/event-stream" },
   });
 }
 
-/** The gateway's answer to one turn: a content filter's refusal, after `refusal.text` when it
- * names any. */
 function refuses(id: string, refusal: Refusal = {}): Response {
   return new Response(refusalStream(id, refusal), {
     headers: { "content-type": "text/event-stream" },
@@ -240,7 +235,6 @@ interface Recorded<T> {
   readonly at: number;
 }
 
-/** The entries of `transcript` that `pick` reads a value from, each with its entry's time. */
 function recorded<T>(
   transcript: readonly unknown[],
   pick: (entry: object) => T | undefined
@@ -263,9 +257,7 @@ function recorded<T>(
  * by something other than a prompt — an Envoy card, a background job's result.
  */
 interface IdleLife {
-  /** Every turn the gateway served so far, in order. */
   readonly served: readonly Served[];
-  /** The session's working directory, where its shell commands run. */
   readonly workspace: string;
   /** Writes `message` as one RPC `prompt` and resolves once the run it started has ended, with an
    * `agent_end` the host marks terminal or not: a run that leaves a background job going ends
@@ -491,8 +483,6 @@ async function moveDueTime(pane: FallbackPane, dueAt: number): Promise<void> {
   });
 }
 
-/** The wait `armed`'s arming bought, by the pane's own record: its due time less the moment it was
- * armed. */
 function waitOf(armed: Recorded<FallbackCooldownState> | undefined): number {
   const arming = armed?.value.arming;
   if (arming?.armedAt === undefined) throw new Error("the pane recorded no arming with its moment");
@@ -550,7 +540,6 @@ test.skipIf(skip)(
       arming: { restoreTo: STRONG, cause: "refusal" },
       levels: { [STRONG]: 2 },
     });
-    // The wait the refusal bought is the base cooldown, counted from the moment the pane armed it.
     expect(waitOf(armed)).toBe(COOLDOWN_MS);
     const dueAt = armed?.value.arming?.dueAt ?? 0;
     // The defect this case is the proof of: an arming the plugin read as anything but a refusal
@@ -605,7 +594,6 @@ test.skipIf(skip)(
       },
     });
 
-    // The job's start, the refused turn's sends, and the host's replay of it on the middle model.
     expect(pane.models().slice(0, 2 + REFUSED_SENDS)).toEqual([
       "strong-model",
       ...refusedSends("strong-model"),
@@ -769,7 +757,6 @@ test.skipIf(skip)(
         if (model === "strong-model") {
           onStrong += 1;
           if (onStrong === 1) return refuses("refusal_1", { text: "Looking at it." });
-          // The clean turn: it ends the second assignment's run on the stronger model.
           if (onStrong === 2) return replies([{ type: "text", text: "Back on it." }], `msg_${nth}`);
           // The second refusal comes before any output: the host sends the turn again, then walks
           // its own chain and replays the turn on the weaker model, and that replay ends the last
@@ -1071,7 +1058,6 @@ test.skipIf(skip)(
     const timeline = await pane.modelTimeline();
     expect(timeline.map((change) => change.value)).toEqual([STRONG, WEAK, STRONG]);
     expect(timeline[2]?.at).toBeGreaterThanOrEqual(armed?.arming?.dueAt ?? Infinity);
-    // The run is the job's: its first request carries the job's output.
     expect(pane.served[first]?.messages).toContain("released");
   },
   COLD_PANE_GUARD_MS
@@ -1081,8 +1067,6 @@ test.skipIf(skip)(
   "a refusal after streamed text that ends a turn waiting on a background job moves the session down before the job's result starts its run",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    /** The file whose existence ends the background job, which the case makes once the walk has
-     * set the model, so the job's result cannot start its run before that. */
     const release = ".release-job";
     let first = 0;
     const pane = await fallbackPane({
@@ -1091,7 +1075,6 @@ test.skipIf(skip)(
       cooldownMs: UNREACHED_COOLDOWN_MS,
       prompt: ["Start FALL-1."],
       answer: (_model, nth) => {
-        // The first assignment's one turn, which only brings the pane up.
         if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
         // The second assignment starts a background job, which the host runs on after the run
         // has ended, and wakes the session with its result.
@@ -1132,7 +1115,6 @@ test.skipIf(skip)(
     // then.
     expect(pane.models()).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
     expect(pane.served[first]?.messages).toContain("released");
-    // And the walk wrote the arming a refusal at a terminal end writes.
     expect((await pane.cooldowns()).at(-1)).toMatchObject({
       arming: { restoreTo: STRONG, cause: "refusal" },
       levels: { [STRONG]: 2 },

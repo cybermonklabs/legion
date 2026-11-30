@@ -154,7 +154,6 @@ const BLOCK_ASKS_POLL_MS = 250;
 
 /** Every entry header of a source's messages.md: fetch-spec-sources.ts's ENTRY_HEADER, every match. */
 const ENTRY = new RegExp(ENTRY_HEADER.source, "gm");
-/** One ask of a source's asks.json, as fetch-spec-sources.ts writes it. */
 const SourceAsk = z.object({
   id: z.string(),
   kind: z.enum(["question", "approval"]),
@@ -172,14 +171,12 @@ const SourceAsk = z.object({
     })
     .nullable(),
 });
-/** One line of an answers file, as judge.ts answer writes it. */
 const StandInAnswer = z.object({
   ask: z.string(),
   selected: z.array(z.string()),
   text: z.string(),
 });
 
-/** One write of a source's input, at the time the source gives it. */
 interface Step {
   at: bigint;
   write: () => Promise<void>;
@@ -201,7 +198,6 @@ function byTime(a: bigint, b: bigint): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** The entries of a source's messages.md, oldest first as the file holds them. */
 function sourceEntries(file: string): { kind: string; at: bigint; body: string }[] {
   const text = readFileSync(file, "utf8");
   const headers = [...text.matchAll(ENTRY)];
@@ -347,13 +343,10 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   console.log(`seeded ${issue.key}: ${entries.length} messages, ${seeded.length} answered asks`);
 }
 
-/** `spec-writing <file> <source dir>`: the run's issue with an empty spec. */
 export function specWriting(file: string, source: string): Promise<void> {
   return seedSpecIssue(file, source);
 }
 
-/** `spec-rewrite <file> <source dir>`: the run's issue with the source's old spec. It refuses a
- * source without old-spec.md before it writes anything. */
 export async function specRewrite(file: string, source: string): Promise<void> {
   const oldSpec = path.join(source, "old-spec.md");
   if (!existsSync(oldSpec)) throw new Error(`the source has no ${oldSpec}: spec-rewrite needs it`);
@@ -362,7 +355,6 @@ export async function specRewrite(file: string, source: string): Promise<void> {
   await seedSpecIssue(file, source, spec);
 }
 
-/** The fixture `file` names and the ids in seeded.json beside it. */
 function loadSpecFixture(file: string): SpecFixture & { seeded: Set<string> } {
   const fixture = SpecFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const seededFile = path.join(path.dirname(file), "seeded.json");
@@ -370,7 +362,6 @@ function loadSpecFixture(file: string): SpecFixture & { seeded: Set<string> } {
   return { ...fixture, seeded: new Set(seeded) };
 }
 
-/** The spec's open approval request among `asks`: the open approval ask on the primary spec. */
 function openSpecApproval(asks: Ask[], fixture: SpecFixture): Ask | undefined {
   return asks.find(
     (ask) =>
@@ -380,7 +371,6 @@ function openSpecApproval(asks: Ask[], fixture: SpecFixture): Ask | undefined {
   );
 }
 
-/** What `state` writes to state-<turn>.json. */
 export interface TurnState {
   turn: number;
   open_asks: {
@@ -392,8 +382,6 @@ export interface TurnState {
   approval: { ask_id: string; version: number } | null;
 }
 
-/** `state <file> <turn> <run dir>`: the open questions no seed opened, and the spec's open
- * approval request. */
 export async function state(file: string, turn: number, runDir: string): Promise<TurnState> {
   const fixture = loadSpecFixture(file);
   const asks = await listIssueAsks(fixture.issue, { as: "agent" });
@@ -423,8 +411,6 @@ export async function state(file: string, turn: number, runDir: string): Promise
   return result;
 }
 
-/** `answer <file> <answers file>`: the person answers each line's ask with the stand-in's choice.
- * It checks every line before it posts one. */
 export async function answer(file: string, answersFile: string): Promise<void> {
   const fixture = loadSpecFixture(file);
   const lines = readFileSync(answersFile, "utf8")
@@ -451,7 +437,6 @@ export async function answer(file: string, answersFile: string): Promise<void> {
   console.log(`answered ${lines.length} asks on ${fixture.issue}`);
 }
 
-/** `approve <file>`: the person approves the spec, answering its open approval request. */
 export async function approve(file: string): Promise<void> {
   const fixture = loadSpecFixture(file);
   const request = openSpecApproval(await listIssueAsks(fixture.issue, { as: "agent" }), fixture);
@@ -465,7 +450,6 @@ export async function approve(file: string): Promise<void> {
   console.log(`approved ${fixture.issue}'s spec at version ${request.approval?.version}`);
 }
 
-/** One row of agent-texts.json. */
 interface AgentText {
   id: string;
   kind: "message" | "comment" | "ask";
@@ -474,7 +458,6 @@ interface AgentText {
   created_at: string;
 }
 
-/** `capture-spec <file> <run dir>`: what the run left on its issue, for judge.ts and score.ts. */
 export async function captureSpec(file: string, runDir: string): Promise<void> {
   const fixture = loadSpecFixture(file);
   const reader = { as: "agent" } as const;
@@ -580,7 +563,6 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
     texts.sort((a, b) => byTime(when(a), when(b)))
   );
 
-  // Every other markdown document: plan.md on its own, the rest under documents/.
   rmSync(path.join(runDir, "documents"), { recursive: true, force: true });
   rmSync(path.join(runDir, "plan.md"), { force: true });
   mkdirSync(path.join(runDir, "documents"));
@@ -827,7 +809,6 @@ async function measureBeforeAsk(file: string): Promise<void> {
 }
 
 async function capture(file: string, runDir: string): Promise<void> {
-  // The event log is read page by page to its end, as the agent bearer the run's session holds.
   const { issue, message } = Fixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;
   const events = await getIssueEvents(issue, { limit: EVENT_PAGE }, reader);

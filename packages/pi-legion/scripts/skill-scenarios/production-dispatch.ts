@@ -42,7 +42,6 @@ export interface CliIo {
   readonly err: (line: string) => void;
 }
 
-/** The io of a real run. */
 export function processIo(): CliIo {
   return {
     env: process.env,
@@ -86,17 +85,13 @@ export async function resolveDispatch(
   return { url: resolution.url, credential: resolution.credential };
 }
 
-/** How many times one read is tried before it fails. */
 const READ_TRIES = 6;
-/** The longest one request may take. */
 const REQUEST_TIMEOUT_MS = 60_000;
 
-/** The wait before try `n + 1` (n from 1): 1 s, 2 s, 4 s, and so on, at most 30 s. */
 export function backoffMs(n: number): number {
   return Math.min(30_000, 1000 * 2 ** (n - 1));
 }
 
-/** A GET-only client of production Dispatch's API. */
 export class ProductionDispatch {
   readonly #base: string;
   readonly #credential: RequestCredential;
@@ -215,14 +210,12 @@ export class ProductionDispatch {
   }
 }
 
-/** The path and the query of a read, each path segment encoded. */
 function describe(segments: readonly string[], query?: Record<string, string>): string {
   const pathname = `/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`;
   const search = query === undefined ? "" : `?${new URLSearchParams(query).toString()}`;
   return `${pathname}${search}`;
 }
 
-/** ` <code>: <error>` from Dispatch's error JSON, or a note that the body is not that JSON. */
 function dispatchError(text: string): string {
   try {
     const shape = JSON.parse(text) as { error?: unknown; code?: unknown };
@@ -253,7 +246,6 @@ export function checkoutAbove(target: string): string | undefined {
   }
 }
 
-/** `absolute` with its nearest existing ancestor resolved through symbolic links. */
 export function resolveExisting(absolute: string): string {
   const rest: string[] = [];
   let current = absolute;
@@ -315,7 +307,6 @@ export interface Window {
   readonly until: bigint;
 }
 
-/** The window of `--since` and `--until`, or the refusal that names the bad one. */
 export function parseWindow(since: string, until: string): Window | string {
   const from = parseInstant(since);
   if (from === undefined) {
@@ -329,7 +320,6 @@ export function parseWindow(since: string, until: string): Window | string {
   return { since: from, until: to };
 }
 
-/** True when `createdAt` is in `window`. Throws when Dispatch gave a time that does not parse. */
 export function inWindow(window: Window, createdAt: string): boolean {
   const at = parseInstant(createdAt);
   if (at === undefined)
@@ -337,14 +327,12 @@ export function inWindow(window: Window, createdAt: string): boolean {
   return at >= window.since && at < window.until;
 }
 
-/** Order by `created_at` at full precision. */
 export function byCreatedAt(a: { created_at: string }, b: { created_at: string }): number {
   const left = parseInstant(a.created_at) ?? 0n;
   const right = parseInstant(b.created_at) ?? 0n;
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** `fn` over `items`, at most `limit` calls at once, the results in the order of `items`. */
 export async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,

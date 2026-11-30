@@ -34,9 +34,6 @@ function goJson(value: unknown): string {
   return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
 }
 
-/** A plans answer of the captured shape, under `project` with its issues mapped by `key`. A
- *  reason names `<project>-12`, a key the map does not hold that starts with one it holds, which
- *  must stay as it is. */
 function plansAnswer(project: string, key: (n: number) => string, planIds: readonly string[]) {
   return {
     project,
@@ -78,12 +75,9 @@ interface Recording {
   readonly answerFile: string;
   /** `plans-answer.source`, beside the answer, where the proxy reads it. */
   readonly sourceFile: string;
-  /** The body the proxy must serve: the recording with every key mapped. */
   readonly served: string;
 }
 
-/** Plants the recorded answer and its `plans-answer.source`, whose sha256 is `sha256` when given
- *  and the answer's own otherwise. */
 function plantRecording(dir: string, sha256?: string): Recording {
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
   const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
@@ -114,7 +108,6 @@ const COMPRESSED_BODY = Bun.gzipSync(
   new TextEncoder().encode(JSON.stringify({ from: "upstream", compressed: true }))
 );
 
-/** A stub of the run's Dispatch that records each request whole and answers it by its path. */
 function stubUpstream(): {
   readonly server: Server<undefined>;
   readonly url: string;
@@ -161,8 +154,6 @@ function stubUpstream(): {
   return { server, url: server.url.origin, seen };
 }
 
-/** Waits for the proxy's `listening on` line and answers its URL, or throws with its stderr when
- *  it exits first. */
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
@@ -183,8 +174,6 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts the proxy in front of `upstream` with the planted recording, and runs `body` with its
- *  URL and its log; the process is stopped when `body` ends. */
 async function withProxy(
   dir: string,
   upstream: string,
@@ -204,7 +193,6 @@ async function withProxy(
   }
 }
 
-/** Every line of the proxy's log, each held to C1's shape, without its time. */
 function logged(log: string) {
   return readFileSync(log, "utf8")
     .trim()
@@ -215,9 +203,6 @@ function logged(log: string) {
     });
 }
 
-// Catches: a proxy that forwards the plans read to the run's Dispatch, serves it for one query
-// alone, leaves a captured key in the body, or replaces a key inside a longer key
-// (`SRPLANT7-12`), and one that changes the recording's other bytes.
 test("the proxy serves the recorded plans answer for the run's project, whatever its query, with the keys mapped", async () => {
   const dir = freshDir();
   const recording = plantRecording(dir);
@@ -250,9 +235,6 @@ test("the proxy serves the recorded plans answer for the run's project, whatever
   }
 });
 
-// Catches: a proxy that serves the recording on another path, `/api/v1/issues` among them, or for
-// another project, that changes a request on its way (its method, path, query, body or bearer),
-// that changes the answer on its way back, or that leaves a request out of its log.
 test("every other request passes through and is logged", async () => {
   const dir = freshDir();
   const recording = plantRecording(dir);
@@ -337,8 +319,6 @@ test("every other request passes through and is logged", async () => {
   }
 });
 
-/** The exit, stdout and stderr of a proxy started with `recording`, which it must refuse before it
- *  listens. Its upstream is never reached. */
 function startRefused(recording: Recording) {
   const result = Bun.spawnSync(
     [
@@ -360,8 +340,6 @@ function startRefused(recording: Recording) {
   };
 }
 
-// Catches: a proxy that serves a recording its source does not vouch for, or one whose key map
-// takes the recording's project to another project than the run's.
 test("a recording whose sha256 is not its source's, or whose project the key map does not take to the run's, stops the proxy before it listens", () => {
   const recorded = "f".repeat(64);
   const changed = plantRecording(freshDir(), recorded);
@@ -409,8 +387,6 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
   expect(refused.stderr).toContain("is no JSON");
 });
 
-// Catches: a proxy that decompresses an answer and hands it on still labelled compressed, or
-// hands it on with another body than the server sent.
 test("a compressed answer passes through unchanged", async () => {
   const dir = freshDir();
   const upstream = stubUpstream();
@@ -423,7 +399,6 @@ test("a compressed answer passes through unchanged", async () => {
       expect(raw.status).toBe(200);
       expect(raw.headers.get("Content-Encoding")).toBe("gzip");
       expect(new Uint8Array(await raw.arrayBuffer())).toEqual(COMPRESSED_BODY);
-      // A client that decodes it reads the server's own body.
       const decoded = await fetch(`${url}/api/v1/compressed`, {
         headers: { "Accept-Encoding": "gzip" },
       });
@@ -441,12 +416,9 @@ test("a compressed answer passes through unchanged", async () => {
 /** The proxy's own refusal of a request it could not hand on. */
 const ProxyRefusal = z.object({ error: z.string() });
 
-// Catches: a proxy that dies, hangs or answers 200 when the run's Dispatch is down, or leaves the
-// failed request out of its log; the recording it serves needs no upstream.
 test("an upstream that is down is answered 502 and logged, and the plans read is still served", async () => {
   const dir = freshDir();
   const recording = plantRecording(dir);
-  // A port that was just closed: its server stops before the proxy starts.
   const gone = Bun.serve({ hostname: loopbackHost(), port: 0, fetch: () => new Response("") });
   const upstream = gone.url.origin;
   gone.stop(true);

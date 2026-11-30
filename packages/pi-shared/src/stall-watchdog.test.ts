@@ -55,13 +55,11 @@ const TREE: StallProcessTree = {
 
 interface Rig {
   readonly watchdog: StallWatchdog;
-  /** Moves the clock on by `ms`. */
   readonly tick: (ms: number) => void;
   readonly now: () => number;
   readonly told: StallEvidence[];
   readonly steps: StallStepRecord[];
   readonly stopped: { call: StallCall; reason: string }[];
-  /** The calls `endCall` was given, by id. */
   readonly endedCalls: string[];
   readonly aborts: number[];
   readonly messages: string[];
@@ -69,17 +67,13 @@ interface Rig {
   /** The counter file's content, and what was written to it. */
   readonly exitsWritten: number[];
   idle: boolean;
-  /** The tree the reader answers; a string makes it throw that message. */
   treeAnswer: StallProcessTree | string;
-  /** How many processes `endCall` answers; a string makes it throw that message. */
   endCallAnswer: number | string;
   /** What the counter file reads; undefined is a file that could not be read. */
   exitsRead: number | undefined;
   /** Whether the counter file can be written. */
   exitsWritable: boolean;
-  /** What the teller answers for every call it is told about. */
   tellAnswer: { evidenceWritten: boolean; ownerTold: boolean };
-  /** A message the aborter throws instead of ending the turn. */
   abortThrows: string | undefined;
   /** Whether `abortTurn` answers with a Promise that never settles of itself: the host whose
    * `abort()` waits on the very call that is stuck, which is what bounds the second step. */
@@ -91,13 +85,11 @@ interface Rig {
    * once every handler the module put on it has run: a sweep runs its way to a step before it
    * yields, so a case that did not wait here would judge before the late answer was read. */
   readonly settleAbort: () => Promise<void>;
-  /** A message the session refuses the self-message with. */
   sendThrows: string | undefined;
 }
 
 function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Rig {
   let clock = START;
-  /** The Promise a hung `abortTurn` last answered with, and its resolver. */
   let hung: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
   const state: Omit<Rig, "watchdog" | "tick" | "now" | "settleAbort"> = {
     told: [],
@@ -191,7 +183,6 @@ function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Ri
   });
 }
 
-/** One call made and handed to its tool, the ordinary path every test but the queue one takes. */
 function running(
   watchdog: StallWatchdog,
   toolName: string,
@@ -202,13 +193,8 @@ function running(
   watchdog.executionStarted({ toolName, toolCallId, input });
 }
 
-// ---------------------------------------------------------------------------------------------
-// R2: what is recorded, when its clock starts, and what closes it.
-// ---------------------------------------------------------------------------------------------
-
 test("the arguments are taken at tool_call and the clock starts at tool_execution_start", () => {
   const r = rig();
-  // The arguments the model made the call with, which declare a two-minute deadline.
   r.watchdog.callRequested({
     toolName: "bash",
     toolCallId: "toolu_1",
@@ -233,13 +219,10 @@ test("the arguments are taken at tool_call and the clock starts at tool_executio
   expect(started.input).toEqual({ command: "sleep 100000", timeout: 120 });
   expect(started.deadlineMs).toBe(120 * SECOND);
 
-  // Judged from its execution: seven minutes after the call was made but one minute after it
-  // started, it is inside its own deadline and the grace.
   r.tick(MINUTE);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limitsFor("tester"))).toBe(
     undefined
   );
-  // Past its own 120 seconds plus the 5-minute grace, measured from the execution's start.
   r.tick(6 * MINUTE + SECOND);
   const overdue = callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limitsFor("tester"));
   expect(overdue?.rule).toEqual({
@@ -289,7 +272,6 @@ test("each of the six paths closes the record, and a closed call is never overdu
     closer.close(r.watchdog);
     expect(r.watchdog.openCalls(), closer.name).toHaveLength(0);
 
-    // However long the clock runs on, nothing is told and no step runs for a closed call.
     r.tick(10 * HOUR);
     await r.watchdog.sweep();
     expect(r.told, closer.name).toEqual([]);
@@ -307,10 +289,6 @@ test("an assistant message that did not end aborted closes nothing", () => {
   expect(r.watchdog.openCalls()).toHaveLength(1);
 });
 
-// ---------------------------------------------------------------------------------------------
-// R6: which rule judges which call.
-// ---------------------------------------------------------------------------------------------
-
 test("the shell tool's deadline is its own number, and 300 seconds where it declares none", () => {
   expect(effectiveDeadlineMs("bash", { command: "ls" })).toBe(300 * SECOND);
   expect(effectiveDeadlineMs("bash", { command: "ls", timeout: 120 })).toBe(120 * SECOND);
@@ -327,7 +305,6 @@ test("a shell call is overdue past 300 seconds and the grace when it declares no
   const r = rig();
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true });
 
-  // 300 seconds of deadline and 300 of grace: at the boundary it is still working.
   r.tick(10 * MINUTE);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)).toBeUndefined();
   r.tick(SECOND);
@@ -344,7 +321,6 @@ test("a shell call that declares its own number is judged by that number", () =>
   const limits = limitsFor("tester");
   const r = rig();
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true, timeout: 30 });
-  // 30 seconds of its own, plus the 5-minute grace.
   r.tick(5 * MINUTE + 30 * SECOND);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)).toBeUndefined();
   r.tick(SECOND);
@@ -364,10 +340,8 @@ test("an eval call is judged by the role's bound alone, never by a deadline", ()
   // agent and completion waits, so no deadline judges this call at all.
   r.tick(40 * SECOND);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)).toBeUndefined();
-  // Still nothing at 55 minutes, which is inside this role's hour.
   r.tick(55 * MINUTE - 40 * SECOND);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)).toBeUndefined();
-  // Past the hour it is overdue, by the bound and not by a deadline.
   r.tick(5 * MINUTE + SECOND);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)?.rule).toEqual({
     kind: "bound",
@@ -379,7 +353,6 @@ test("a shell call that declares 0 is judged by the role's bound", () => {
   const limits = limitsFor("tester");
   const r = rig();
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true, timeout: 0 });
-  // Five minutes in, a call the host armed no deadline for is nowhere near its role's bound.
   r.tick(5 * MINUTE);
   expect(callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limits)).toBeUndefined();
   r.tick(HOUR);
@@ -411,7 +384,6 @@ test("an implementer's subagent call open three hours is inside that role's boun
   expect(r.told).toEqual([]);
   expect(r.steps).toEqual([]);
 
-  // Past four hours the same call is overdue, by the bound.
   r.tick(HOUR + SECOND);
   expect(
     callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limitsFor("implementer"))?.rule
@@ -423,14 +395,10 @@ test("an implementer's subagent call open three hours is inside that role's boun
  * off for the worker entirely and not its bound rule waived, which is the issue's own decision. */
 test("a bound of 0 records no call and ends nothing, deadline-judged calls included", async () => {
   const r = rig({ limits: { callBoundMs: 0 } });
-  // One call the bound would judge, and one the deadline rule would: a `pty: true` shell call
-  // with its own 30 seconds, this issue's measured shape.
   running(r.watchdog, "eval", { code: "while True: pass" }, "toolu_1");
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true, timeout: 30 }, "toolu_2");
   expect(r.watchdog.openCalls()).toEqual([]);
 
-  // Ten hours is past every bound and every deadline this watch knows, and nothing at all has
-  // happened: no record to judge, so nobody is told, no step runs and no process is ended.
   r.tick(10 * HOUR);
   await r.watchdog.sweep();
   expect(r.told).toEqual([]);
@@ -440,12 +408,6 @@ test("a bound of 0 records no call and ends nothing, deadline-judged calls inclu
   expect(r.exitCodes).toEqual([]);
 });
 
-// ---------------------------------------------------------------------------------------------
-// R3 and R4: the evidence, the owner, and the ladder, driven with no host.
-// ---------------------------------------------------------------------------------------------
-
-/** A `pty: true` shell call that writes nothing after its start — this issue's own measured shape
- * — swept until it is overdue. Answers the rig. */
 async function stuckShellCall(options: { role?: string } = {}): Promise<Rig> {
   const r = rig(options);
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true });
@@ -462,11 +424,9 @@ test("the evidence is written and the owner told once, before any step", async (
   expect(r.told[0]?.call.input).toEqual({ command: "sleep 100000", pty: true });
   expect(r.told[0]?.overdue.openMs).toBe(10 * MINUTE + SECOND);
   expect(r.told[0]?.tree).toBe(TREE);
-  // The first step runs in the same sweep, after the telling.
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes"]);
   expect(r.endedCalls).toEqual(["toolu_1"]);
 
-  // The next sweeps inside the step gap tell nobody a second time and run no further step.
   r.tick(SECOND);
   await r.watchdog.sweep();
   expect(r.told).toHaveLength(1);
@@ -477,7 +437,6 @@ test("the ladder runs its three steps, each one step gap after the last", async 
   const r = await stuckShellCall();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes"]);
 
-  // Step two only because step one did not end the call within `stepMs`.
   r.tick(2 * MINUTE);
   await r.watchdog.sweep();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn"]);
@@ -485,17 +444,14 @@ test("the ladder runs its three steps, each one step gap after the last", async 
   expect(r.messages).toHaveLength(1);
   expect(r.messages[0]).toContain("bash");
   expect(r.messages[0]).toContain("toolu_1");
-  // The turn is not over, so nothing has exited yet.
   expect(r.exitCodes).toEqual([]);
 
-  // Step three only because the abort did not end the turn.
   r.tick(2 * MINUTE);
   await r.watchdog.sweep();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn", "exit-process"]);
   expect(r.exitsWritten).toEqual([1]);
   expect(r.exitCodes).toEqual([STALL_EXIT_CODE]);
 
-  // The ladder is over: a fourth sweep runs nothing.
   r.tick(2 * MINUTE);
   await r.watchdog.sweep();
   expect(r.steps).toHaveLength(3);
@@ -534,14 +490,8 @@ test("an abort whose Promise never settles hands back at the step gap, and the l
   // has something waiting to restart it.
   expect(r.messages).toHaveLength(1);
 
-  // The abort answers, late: after the step that waited for it handed back, and before the
-  // sweep that carries the call on. Nothing reads it past its bound (`abortEnd`, "A late settle
-  // does nothing"), so the ladder is where that step left it.
   await r.settleAbort();
 
-  // Step three at the next gap, exactly as the ladder says, because the abort did not end the
-  // turn within the gap. The late answer took no step of its own: this sweep records one
-  // `exit-process` and no second `abort-turn`, and the host's `abort()` was called once.
   r.tick(2 * MINUTE);
   await r.watchdog.sweep();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn", "exit-process"]);
@@ -621,15 +571,12 @@ test("two calls of one turn that reach the abort in sweeps of their own take one
   running(r.watchdog, "eval", { code: "while True: pass" }, "toolu_1");
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true }, "toolu_2");
 
-  // Ten minutes in, only `toolu_2` is overdue, and it takes the first step alone.
   r.tick(10 * MINUTE + SECOND);
   await r.watchdog.sweep();
   expect(r.steps.map((step) => [step.call.toolCallId, step.step])).toEqual([
     ["toolu_2", "end-processes"],
   ]);
 
-  // Past the hour: `toolu_1` is overdue now and takes its own first step, and `toolu_2` takes
-  // the second — the turn's one `abort()`, which hangs, and the one message naming it.
   r.tick(50 * MINUTE);
   await r.watchdog.sweep();
   expect(r.aborts).toHaveLength(1);
@@ -666,8 +613,6 @@ test("two calls of one turn that reach the abort in sweeps of their own take one
   );
   expect(r.exitCodes).toEqual([STALL_EXIT_CODE]);
 
-  // Each call records the second step exactly once, and `toolu_1` reaches its own last step one
-  // gap after its own second, carried by neither call's clock but its own.
   r.tick(2 * gap);
   await r.watchdog.sweep();
   expect(r.steps.filter((step) => step.step === "abort-turn")).toHaveLength(2);
@@ -699,8 +644,6 @@ test("the next turn aborts for itself, whichever path ended the turn that was ab
 
     clearer.clear(r.watchdog);
 
-    // A later turn of the same session, with a stuck call of its own: the abort it needs is not
-    // the one the turn before it had.
     running(r.watchdog, "bash", { command: "sleep 100000", pty: true }, "toolu_2");
     r.tick(10 * MINUTE + SECOND);
     await r.watchdog.sweep();
@@ -730,8 +673,6 @@ test("a turn ended inside the abort clears it, so the next turn's stuck call abo
     await r.watchdog.sweep();
     expect(r.aborts, clearer.name).toHaveLength(1);
 
-    // A later turn of the same session, with a stuck call of its own. Its host ends nothing
-    // early: what is under test is what the turn before it left behind.
     r.duringAbort = undefined;
     running(r.watchdog, "bash", { command: "sleep 100000", pty: true }, "toolu_2");
     r.tick(10 * MINUTE + SECOND);
@@ -752,8 +693,6 @@ test("a call closing clears no turn's abort: a later call of the same turn takes
   await r.watchdog.sweep();
   expect(r.aborts).toHaveLength(1);
 
-  // The host closes the aborted call, and the turn runs on — the abort did not end it — with a
-  // second call that goes overdue later. One abort was made for this turn and no second is.
   r.watchdog.executionEnded({ toolCallId: "toolu_1" });
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true }, "toolu_2");
   r.tick(10 * MINUTE + SECOND);
@@ -780,7 +719,6 @@ test("a turn the abort ended never reaches the exit", async () => {
   await r.watchdog.sweep();
   expect(r.aborts).toHaveLength(1);
 
-  // The host ends the turn: the aborted assistant message and `turn_end` close the record.
   r.watchdog.assistantMessage({ role: "assistant", stopReason: "aborted" });
   r.watchdog.turnEnded();
 
@@ -805,12 +743,10 @@ test("the ladder's record is cleared when the call closes, so a later call start
   await r.watchdog.sweep();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn"]);
 
-  // The sweep finds the call closed, which clears its ladder.
   r.watchdog.executionEnded({ toolCallId: "toolu_1" });
   await r.watchdog.sweep();
   expect(r.watchdog.openCalls()).toEqual([]);
 
-  // A later stuck call starts again at the first step, and its owner is told again.
   running(r.watchdog, "bash", { command: "sleep 100000", pty: true }, "toolu_2");
   r.tick(10 * MINUTE + SECOND);
   await r.watchdog.sweep();
@@ -835,7 +771,6 @@ test("no step runs while the host reports the session idle, or for a turn that i
   expect(r.told).toEqual([]);
   expect(r.steps).toEqual([]);
 
-  // The same call, once the host says a turn runs again.
   r.idle = false;
   await r.watchdog.sweep();
   expect(r.steps.map((step) => step.step)).toEqual(["end-processes"]);
@@ -859,7 +794,6 @@ test("a step that fails is recorded and the ladder goes on", async () => {
   expect(r.steps[1]?.outcome).toContain("the host refused the abort");
   expect(r.steps[1]?.outcome).toContain("the host refused the message");
 
-  // Neither failure left the ladder with nothing to run: the exit still comes.
   r.tick(2 * MINUTE);
   await r.watchdog.sweep();
   expect(r.exitCodes).toEqual([STALL_EXIT_CODE]);
@@ -946,10 +880,6 @@ test("a counter file that cannot be read or written ends no process and tells th
     );
   }
 });
-
-// ---------------------------------------------------------------------------------------------
-// R7: the module's own documentation states its invariant.
-// ---------------------------------------------------------------------------------------------
 
 test("the module's documentation states what a missed beat is and is not", () => {
   const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");

@@ -20,10 +20,6 @@ import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-c
  * landed, which the caller's state has already taken.
  */
 export interface HandBackLedger {
-  /**
-   * Hands `topic` back at the listener under `id`, abandoning the hold when the listener refuses
-   * it. `logFields` names the hold as the caller's own warnings name it, beside the error.
-   */
   readonly handBackOrAbandon: (
     topic: string,
     id: string,
@@ -45,8 +41,6 @@ export interface HandBackLedger {
   /** Takes back every abandoned hold of `sessionID` as a pending hand-back: a registration of
    *  that session renews its claim at the listener, so this process owes the release again. */
   readonly adoptFor: (sessionID: string) => void;
-  /** Files a hold this process has at the listener and no longer wants, for the next pass to
-   *  hand back. */
   readonly recordEndedHold: (topic: string, id: string) => void;
   /** Forgets every hold of `topic`, pending or abandoned: the listener names a claim of this
    *  process for it now, and a release under the old id would end that new hold. */
@@ -78,16 +72,13 @@ export interface HandBackLedger {
   ) => Promise<void>;
 }
 
-/** One role hold this process gave up: the role topic, and the session id it was held as. */
 export interface Hold {
   readonly topic: string;
   readonly id: string;
 }
 
 export interface HandBackLedgerDeps {
-  /** The listener client, read at each call, as the state module reads it. */
   readonly client: () => EnvoyClient;
-  /** The process this ledger's releases name. */
   readonly clientInstanceID: string;
   /** Writes this ledger's warning about a hand-back that failed; the host's logger stays the
    *  caller's. */
@@ -98,7 +89,6 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   const pending = new Map<string, Hold>();
   const abandoned = new Map<string, Hold & { readonly lastSeen?: number }>();
 
-  /** Both books are keyed by the hold itself: one role topic under one session id. */
   const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
 
   // The release names the process making it, so the listener frees the role claim of this
@@ -171,7 +161,6 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     },
 
     observeAbandonedHold: async (topic, role, holder, live) => {
-      // A refusal that names no holder names no hold of this process's either.
       if (holder === undefined) return false;
       const key = keyOf(topic, holder);
       const hold = abandoned.get(key);

@@ -8,7 +8,6 @@ const SESSION = "ses_reader";
 const SENT = Date.parse("2026-10-31T06:27:17Z");
 const LATE = Date.parse("2026-10-31T11:13:02Z");
 
-/** A card as the extension hands it: `renderInbound`'s text of a message sent at `sentAt`. */
 function card(eventID: string, sentAt: number, handedAt: number): Record<string, unknown> {
   const rendered = renderInbound(
     JSON.stringify({
@@ -60,7 +59,6 @@ function failureNotice(eventID: string, options: { btw?: boolean }): Record<stri
   };
 }
 
-/** The text of the card among `messages` that names `eventID`: its content, or its first block's. */
 function textOf(messages: readonly unknown[] | undefined, eventID: string): string {
   for (const message of messages ?? []) {
     if (typeof message !== "object" || message === null) continue;
@@ -75,7 +73,6 @@ function textOf(messages: readonly unknown[] | undefined, eventID: string): stri
   return "";
 }
 
-/** The content blocks of `message`, when it has them. */
 function blocksOf(message: unknown): readonly unknown[] {
   if (typeof message !== "object" || message === null || !("content" in message)) return [];
   return Array.isArray(message.content) ? message.content : [];
@@ -104,7 +101,6 @@ function sessionFiles() {
     record: (sessionID: string, data: unknown): void => {
       entries(sessionID).push({ type: "custom", customType: CARD_DELIVERED, data });
     },
-    /** The data of every delivery recorded in session `sessionID`, in the order written. */
     recorded: (sessionID: string): unknown[] =>
       entries(sessionID).flatMap((entry) =>
         entry.customType === CARD_DELIVERED ? [entry.data] : []
@@ -130,9 +126,6 @@ function ledgerRecord(eventID: string, at: number): Record<string, unknown> {
 }
 
 describe("a card in a model request", () => {
-  // The case that made this: a session hours behind on its inbox read a card stamped 06:27:17Z
-  // at 11:13Z, took the stamp for the present time, and told other sessions that the machines'
-  // clocks ran 4 h 45 min slow.
   test("written 4 h 45 min after it was sent, says when it was delivered and how long it waited", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock });
@@ -149,7 +142,6 @@ describe("a card in a model request", () => {
     expect(text).toContain(
       "\n  waited: \"4 h 45 min between at and delivered; delivered is this machine's clock and at the sending server's, and at is when it was sent, not the present time\"\n"
     );
-    // With no clock difference measured, the card claims none.
     expect(text).not.toContain("clocks:");
   });
 
@@ -391,7 +383,6 @@ describe("a card in a model request", () => {
     expect(early).not.toContain("waited:");
     expect(late).toContain('delivered: "2026-10-31T11:13:02Z"');
     expect(late).toContain('waited: "4 h 45 min');
-    // Back on the first session, its own request reads exactly as it did before.
     expect(
       textOf(
         ages.annotate([first], () => branch, SESSION),
@@ -429,10 +420,6 @@ describe("a card in a model request", () => {
 // cache reads them again only while they do, so an old card must read the same in the first request
 // of a process that resumed the session as in the requests before it.
 describe("a card after a resume", () => {
-  // INFRA-4227 S12, in real Oh My Pi: the host wrote a card and was restarted 0.4 s later, before
-  // the card's ledger record reached the session file. The process that resumed the session
-  // replayed the card, the same event, before its first request, and the old card's `delivered:`
-  // line moved two seconds on, so the provider wrote 76,870 of 116,991 prompt tokens again.
   test("after a resume that replays an old card before the first request, the old card keeps its delivered line, and a new card carries its own time", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
@@ -446,9 +433,6 @@ describe("a card after a resume", () => {
       "evt-old"
     );
 
-    // The process ends before the card's ledger record is written. The one that resumes the
-    // session minutes later replays the card, and a new card arrives: the host writes both before
-    // the first request, and the ledger records the replay by its own clock.
     clock = LATE + 5 * 60_000;
     const resumed = new CardAges({ now: () => clock, record: files.record });
     const replayed = card("evt-old", SENT, clock);
@@ -464,7 +448,6 @@ describe("a card after a resume", () => {
     expect(textOf(after, "evt-old")).toBe(before);
     expect(textOf(after?.slice(1), "evt-old")).toBe(before);
     expect(textOf(after, "evt-new")).toContain('\n  delivered: "2026-10-31T11:18:02Z"\n');
-    // The replay recorded nothing: the session holds the one delivery it first gave the card.
     expect(files.recorded(SESSION)).toEqual([
       { event_id: "evt-old", at: LATE },
       { event_id: "evt-new", at: LATE + 5 * 60_000 },
@@ -499,10 +482,6 @@ describe("a card after a resume", () => {
     expect(textOf(after, "evt-new")).toContain('\n  delivered: "2026-10-31T11:18:02Z"\n');
   });
 
-  // A session an earlier release wrote records no delivery for its cards, nor does one whose
-  // record was not written. A process that resumed such a session and wrote an old card again
-  // before its first request took the time of that write for the old card, and its `delivered:`
-  // line moved on by the hours between the two processes.
   test("after a resume of a session that records no delivery, an old card the resumed process writes again before its first request takes its older entry's time, not the time of that write, and a new card carries its own time", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
@@ -520,8 +499,6 @@ describe("a card after a resume", () => {
       "evt-old"
     );
 
-    // The process that resumes the session three hours later writes the card again, its ledger
-    // record never written, and then a new card, both before its first request.
     clock = LATE + 3 * 3_600_000;
     const resumed = new CardAges({ now: () => clock, record: files.record });
     const replayed = card("evt-old", SENT, clock);
@@ -540,9 +517,6 @@ describe("a card after a resume", () => {
     expect(textOf(after, "evt-old")).toBe(before);
     expect(textOf(after?.slice(1), "evt-old")).toBe(before);
     expect(textOf(after, "evt-new")).toContain('\n  delivered: "2026-10-31T14:13:04Z"\n');
-    // The old card's delivery is the time of its first entry, a little before the time the
-    // earlier process showed and in the same second, which the resumed process fixed and
-    // recorded; the new card's is the time its own entry was stamped.
     expect(files.recorded(SESSION)).toEqual([
       { event_id: "evt-old", at: LATE + 500 },
       { event_id: "evt-new", at: LATE + 3 * 3_600_000 + 2_000 },
@@ -631,8 +605,6 @@ describe("a card's delivery, fixed at its write or at a request", () => {
   }
 });
 
-// The delivery a session first gives a card goes into the session file (`CARD_DELIVERED_ENTRY`),
-// which every later request reads back once the process no longer holds it.
 describe("a card's delivery the session records", () => {
   const AHEAD = 4 * 3_600_000 + 45 * 60_000;
 
@@ -734,7 +706,6 @@ describe("a card's delivery the session records", () => {
     );
     offset = 0;
     ages.annotate([prompt], () => file, SESSION);
-    // A process that takes the session over an hour later, measuring no difference at all.
     const later = new CardAges({
       now: () => clock + 3_600_000,
       clockOffset: () => 0,
@@ -796,7 +767,6 @@ describe("a card's delivery the session records", () => {
     clock = LATE;
     const second = card("evt-shared", SENT, LATE);
     ages.written(second, "ses_switched", () => files.entries("ses_switched"));
-    // A third session had the card written by a process before this one: its ledger record dates it.
     files.entries("ses_third").push(ledgerRecord("evt-shared", LATE + 60_000));
     ages.annotate([first], () => files.entries("ses_third"), "ses_third");
 
@@ -806,9 +776,6 @@ describe("a card's delivery the session records", () => {
   });
 });
 
-// A card's `at:` is the sending server's clock and its `delivered:` this machine's. On 2026-10-31 a
-// real 4 h 45 min wait was read as slow clocks; the mirror, a clock 4 h 45 min ahead, printed the
-// same `waited:` line byte for byte for a card that waited a second.
 describe("a card whose two clocks disagree", () => {
   const AHEAD = 4 * 3_600_000 + 45 * 60_000;
 
@@ -816,7 +783,6 @@ describe("a card whose two clocks disagree", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock, clockOffset: () => AHEAD });
     const prompt = card("evt-ahead", SENT, SENT);
-    // Written one second after its send, by a clock 4 h 45 min ahead.
     clock = SENT + 1_000 + AHEAD;
     ages.written(prompt, SESSION, () => []);
 
@@ -836,7 +802,6 @@ describe("a card whose two clocks disagree", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock, clockOffset: () => -AHEAD });
     const stale = card("evt-behind", SENT, SENT);
-    // Written two hours after its send, by a clock 4 h 45 min behind: before its `at:`.
     clock = SENT + 2 * 3_600_000 - AHEAD;
     ages.written(stale, SESSION, () => []);
 
@@ -893,7 +858,6 @@ describe("a card whose two clocks disagree", () => {
     );
   });
 
-  // The stated limit: a difference under the threshold is neither shown nor taken off the wait.
   test("by less than the threshold adds to the wait it states, and says nothing of the clocks", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock, clockOffset: () => 10 * 60_000 });

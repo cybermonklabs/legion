@@ -34,16 +34,11 @@ interface Unwritten {
   readonly claim: DeliveryClaim | undefined;
 }
 
-/**
- * A card waiting to be written, under every key `unwrittenCardKeys` gives its frame: one handed to
- * the host, or an inert card held until the host is settled.
- */
 interface UnwrittenCard extends Unwritten {
   readonly keys: readonly string[];
   /** What it is handed as: a card the host withdrew unwritten is handed again as it was. */
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
-  /** The Dispatch message the card delivers to the session, if it delivers one. */
   readonly dispatchMessageId: string | undefined;
   /**
    * The host moments counted when it was handed (`handBackWithdrawn`); undefined for an inert
@@ -63,11 +58,8 @@ interface UnwrittenTurn extends Unwritten {
   readonly handedAt: number | undefined;
 }
 
-/** A person's turn as `UnwrittenFrames.awaitTurn` takes it. */
 export interface HandedTurn {
-  /** The session the turn was handed to. */
   readonly sessionID: string;
-  /** The frame the turn carries; none for a frame with no identity, which nothing waits on. */
   readonly identity: DedupeIdentity | undefined;
   readonly claim: DeliveryClaim | undefined;
   /** `text`: sent with `pi.sendUserMessage`, in the host's queue from the send. `typed`: sent with
@@ -82,7 +74,6 @@ interface HeldNotice extends HeldReplayNotice {
   recorded: boolean;
 }
 
-/** What `UnwrittenFrames` asks of the extension around it. */
 export interface UnwrittenFramesHost {
   /** The session this instance serves now, which a session event moves: a settled moment hands
    *  again only what this session was handed, a run's end is done with only its text turns, and
@@ -119,16 +110,11 @@ export interface UnwrittenFramesHost {
   /** Hands the host a replay notice (`pi.sendMessage` of a card naming `LOCAL_ENVOY_NOTICE`, a
    *  steer that starts no turn); a throw means it was not handed. */
   handNotice(content: string): void;
-  /** The Dispatch message id of the person's turn `message` is, among the turns noted for this
-   *  session (`matchInjectedUserTurn`), if any. */
   matchTurn(message: unknown): string | undefined;
   /** The interrupt withdrew the person's turn `messageID` handed to `sessionID`: no message will
    *  carry it, so whatever was noted to find it, or to go with it, goes. */
   turnWithdrawn(sessionID: string, messageID: string): void;
-  /** A card the host withdrew unwritten, or an inert card held until the host settled, could not
-   *  be handed; it keeps waiting, and the next settled moment tries again. */
   handBackFailed(identity: DedupeIdentity, error: unknown): void;
-  /** A replay notice could not be handed; it stays held, and the next settled moment tries again. */
   handNoticeFailed(error: unknown): void;
   /** Records the replay notice `id` held until the host settles in the transcript of the session
    *  this instance serves (`REPLAY_NOTICE_ENTRY`), so a restart that cuts the hold short holds it
@@ -339,7 +325,6 @@ export class UnwrittenFrames {
     if (waiting !== undefined) this.#turns.set(messageID, { ...waiting, handedAt: this.#moments });
   }
 
-  /** A person's turn the host wrote, or answered that it submitted no message for: done waiting. */
   async turnHandled(messageID: string): Promise<void> {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
@@ -508,7 +493,6 @@ export class UnwrittenFrames {
     frame.claim?.settle();
   }
 
-  // A card waits under every key of its frame, and stops waiting only as the entry it is.
   #awaitWrite(card: UnwrittenCard): void {
     for (const key of card.keys) this.#cards.set(key, card);
   }

@@ -95,14 +95,11 @@ const isSubagentRequest = isRequestOf(
   path.resolve(import.meta.dir, "..", "agents", "deep-worker.md")
 );
 
-/** Whether a Messages request is a turn of the role's own conversation: it carries the assignment
- * of the daemon, and it is not a side turn (pi-envoy's run-end self-check, `isSelfCheck`). */
 function isRoleTurn(request: Request): boolean {
   if (isSubagentRequest(request) || isSelfCheck(request)) return false;
   return JSON.stringify(request.body.messages ?? null).includes(ASSIGNMENT_MARK);
 }
 
-/** One Messages request of the subagent that the stand-in holds until the case answers it. */
 interface Held {
   readonly request: Request;
   /** Answers the request with `blocks`. */
@@ -420,8 +417,6 @@ for (const role of ROLES) {
       ].join(" && ");
       first.reply([call("bash", { command })]);
 
-      // (1) The next request of the subagent carries the result of that call: no error, and the
-      // description of the commit.
       const after = await pane.next("the subagent's request after its bash call");
       const result = toolResultsIn(after.request).at(-1);
       if (result === undefined) throw new Error("the subagent's request carried no tool result");
@@ -429,9 +424,6 @@ for (const role of ROLES) {
       const description = await committedDescription(pane, repo);
       expect(result.text).toContain(description.trimEnd());
 
-      // (2) The commit carries the session that the pane registered and the role of the pane. The
-      // session id is the one in the name of the transcript that the registration gave, which is
-      // the id that the overlay writes, and it is the registration's `sessionId` too.
       const registration = await pane.until(
         "the pane's claim registration",
         () => pane.requests.find((request) => request.path === "/legion/v1/claims/register")?.body
@@ -457,8 +449,6 @@ for (const role of ROLES) {
         LEGION_ROLE: role,
       });
 
-      // (4) The subagent ends, and its report reaches the role. No request of the role's process
-      // other than the subagent's holds the result of the bash call.
       after.reply([{ type: "text", text: SUBAGENT_REPORT }]);
       await pane.until("the role's turn that carries the subagent's report", () =>
         pane.requests.find(

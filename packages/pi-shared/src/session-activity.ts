@@ -35,13 +35,6 @@ export const SUBAGENT_KIND = "subagent";
  * `Stop` hook). */
 export const CLAUDE_BACKGROUND_TASK_KIND = "claude-background-task";
 
-/**
- * One reading of what a session is doing, which is the body of the `claims/activity` request and
- * is declared once, there (`LegionSessionActivity` in `@legion/contracts/legion-api`): `at`, when
- * the session read it, which is why it is no part of what the report says
- * (`sameSessionActivity`); `backgroundWork`, whether work of the session's own was running and
- * of what kinds; and `phase`.
- */
 export type SessionActivityReport = LegionSessionActivityBody;
 
 /** The phase half of a report: when the reminder armed for the session's phase is due (ISO
@@ -61,13 +54,6 @@ export interface RunningAsyncJobs {
   readonly running: readonly { readonly type: string }[];
 }
 
-/**
- * The kinds of background work an Oh My Pi session is running now, from
- * `SessionContext.getAsyncJobSnapshot()`. A `task` job is a subagent and everything else the
- * manager runs — a backgrounded `bash` command, an eval — is an async job; a host that answers
- * null, or one that has no such member at all, is running none that this pane can see. Repeats
- * are left in: `sessionActivity` is where a report's kinds are made canonical.
- */
 export function asyncJobKinds(snapshot: RunningAsyncJobs | null | undefined): string[] {
   if (snapshot === null || snapshot === undefined) return [];
   return snapshot.running.map((job) => (job.type === "task" ? SUBAGENT_KIND : ASYNC_JOB_KIND));
@@ -169,14 +155,6 @@ export function sessionActivityRequest(input: {
  */
 export const ACTIVITY_REPORT_BOUND_MS = 3_000;
 
-/**
- * Sends `request` through `send` and waits at most `ACTIVITY_REPORT_BOUND_MS` for the daemon to
- * take it. At the bound the signal `send` was handed is aborted, so the request does not stay
- * open, and the promise rejects with `no answer within 3000ms` (`withBound` in
- * `src/daemon-client.ts`, which also bounds the owed read). `send` is the host's
- * `LegionDaemonClient.activity`, given the signal. Both hosts send their turn-end report through
- * this, and each keeps its own handling of a rejection.
- */
 export function reportActivityWithin(
   send: (request: LegionActivityRequestBody, signal: AbortSignal) => Promise<void>,
   request: LegionActivityRequestBody
@@ -198,14 +176,6 @@ export function reportActivityWithin(
  */
 export const ACTIVITY_BETWEEN_TURNS_BOUND_MS = 60_000;
 
-/**
- * Sends `request` through `send` and waits at most `ACTIVITY_BETWEEN_TURNS_BOUND_MS` for the
- * daemon to take it, the same way `reportActivityWithin` waits for a turn-end report: at the bound
- * the signal `send` was handed is aborted, and the promise rejects with `no answer within
- * 60000ms` (`withBound` in `src/daemon-client.ts`). Both hosts send a report no handler awaits
- * through this: Oh My Pi's 5 s reading and its report after a timer clears the reminder wake, and
- * Claude Code's report after a timer clears the reminder wake.
- */
 export function reportActivityBetweenTurns(
   send: (request: LegionActivityRequestBody, signal: AbortSignal) => Promise<void>,
   request: LegionActivityRequestBody

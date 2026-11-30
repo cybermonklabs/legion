@@ -9,8 +9,6 @@
  */
 const LOG_METHODS = new Set<string | symbol>(["trace", "debug", "info", "warn", "error", "log"]);
 
-/** `logger` with each of its log methods writing nothing once the stop has begun. `stopping` is
- *  the stop reading of one extension instance. */
 export function gatedLogger<T extends object>(stopping: () => boolean, logger: T): T {
   return new Proxy(logger, {
     get(object, key) {

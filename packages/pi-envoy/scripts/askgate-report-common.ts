@@ -4,7 +4,6 @@
 // documents, and the session report imports it for the Dispatch half of its own, so a count both
 // of them make lives here rather than in either report.
 
-/** A value and how many entries hold it. */
 export interface Count {
   name: string;
   count: number;
@@ -28,7 +27,6 @@ export function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Nearest-rank percentile; null when there are no values. */
 export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -36,10 +34,6 @@ export function percentile(values: number[], p: number): number | null {
   return sorted[rank - 1] ?? null;
 }
 
-/**
- * Counts each value. The names in `first` come first, in that order, even at zero; every other
- * value follows, most first, then by name.
- */
 export function tally(values: string[], first: readonly string[] = []): Count[] {
   const counts = new Map<string, number>(first.map((name) => [name, 0]));
   for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
@@ -52,7 +46,6 @@ export function tally(values: string[], first: readonly string[] = []): Count[] 
   ];
 }
 
-/** What the override walk reads: a gate entry and a decision record alike. */
 export interface Overridable {
   session: string;
   target: string | null;
@@ -78,7 +71,6 @@ export function overrides<T extends Overridable>(
     sessions.set(record.session, list);
   }
   for (const list of sessions.values()) {
-    // A stable sort by time: entries stamped in the same millisecond keep their file order.
     const ordered = list
       .map((record, index) => {
         const at = Date.parse(stamp(record));
@@ -100,7 +92,6 @@ export function overrides<T extends Overridable>(
   return found;
 }
 
-/** One count as a share of another, to a tenth of a percent; `n/a` when there is nothing to divide. */
 export function share(part: number, whole: number): string {
   return whole === 0 ? "n/a" : `${((part / whole) * 100).toFixed(1)}%`;
 }

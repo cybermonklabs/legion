@@ -28,7 +28,6 @@ test("a relay socket session takes its relay subject on the socket and no agent 
     const report = await runRelaySession({
       session: SESSION,
       cwd: import.meta.dir,
-      // Only what the session reads: no NATS server, no Dispatch, no envoy.json of the developer's.
       env: {
         PATH: process.env.PATH,
         TMPDIR: process.env.TMPDIR,

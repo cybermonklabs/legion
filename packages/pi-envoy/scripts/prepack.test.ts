@@ -91,7 +91,6 @@ describe("the dispatch CLI the package ships", () => {
       (line) => !line.startsWith("#") && line.includes("build-dispatch-cli.sh")
     );
     expect(lines.some((line) => line.includes("bin/dispatch.ts"))).toBe(false);
-    // `--metafile="$metafiles/…"` for bun build, `"$metafiles/…"` as the builder's argument.
     const metafiles = [envoy, dispatch].map(
       (line) => /"(\$metafiles\/[^"]+)"/.exec(line ?? "")?.[1]
     );

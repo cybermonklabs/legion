@@ -531,8 +531,6 @@ describe("exportJjSessionAttribution", () => {
         `Revert "split message"\n\nThis reverts commit ${split}.\n\n${pair}`
       );
 
-      // Each source is made with no trailer template, so its description is the one given, and
-      // its duplicate is the one commit the duplicate adds.
       const changes = async () =>
         (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
           .split("\n")

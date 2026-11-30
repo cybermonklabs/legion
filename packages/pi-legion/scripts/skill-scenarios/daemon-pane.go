@@ -87,8 +87,6 @@ func printPhase(role claim.Role) error {
 	return fmt.Errorf("%q works no phase", role)
 }
 
-// rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the
-// root issue of its tree, and a child issue under that root.
 const (
 	rigProject = "rig"
 	rigRoot    = "RIG-1"
@@ -255,7 +253,6 @@ func realGH(named, path string) (string, error) {
 	return "", fmt.Errorf("no gh on the daemon's PATH %q: the daemon resolves the real gh every pane's `legion gh` runs at boot", path)
 }
 
-// firstBytes is up to n bytes from the start of path.
 func firstBytes(path string, n int) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {

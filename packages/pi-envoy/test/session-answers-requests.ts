@@ -1,6 +1,3 @@
-// The messages and requests the `withSessionAnswers` cases are built from. Two suites share them:
-// `src/session-answers-context.test.ts`, whose reads are scripted, and
-// `src/session-answers-read.test.ts`, whose reads go through the real `readSessionAnswers`.
 import type { SessionAnswer } from "@legion/contracts";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import type { CarriedAnswers, SessionAnswersRequest } from "../src/session-answers-context";
@@ -57,7 +54,6 @@ export function branchOf(...items: readonly unknown[]): () => readonly unknown[]
 
 export const noBranch = branchOf();
 
-/** A person's message to the session, the fields every fixture item shares. */
 export const ITEM: SessionAnswer = {
   kind: "message",
   relation: "sent_you_a_message",
@@ -70,7 +66,6 @@ export const ITEM: SessionAnswer = {
   href: "/agents/ses/live",
 };
 
-/** The session id `recordedFor` and `requestOf` use unless given one. */
 const SESSION_ID = "ses_a";
 
 /** What each request's `record` wrote, by its session object and then its session id, in the
@@ -79,8 +74,6 @@ const SESSION_ID = "ses_a";
  *  ones before it recorded, as a real session's `getBranch` does after `pi.appendEntry`. */
 const recorded = new WeakMap<object, Map<string, unknown[]>>();
 
-/** The data of every entry the requests of `session` (and `id`) recorded, in the order written:
- *  what a case reads to check what a request recorded. */
 export function recordedFor(session: object, id = SESSION_ID): readonly unknown[] {
   return recorded.get(session)?.get(id) ?? [];
 }

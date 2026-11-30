@@ -71,7 +71,6 @@ const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
 let sessionID = "";
-/** The extension's heartbeat callback, kept by `context.setInterval` and run by `heartbeat`. */
 let heartbeatPass: (() => void) | undefined;
 // One host, shared with the package's own suite: its `entries` are this session's branch, which
 // the extension's `pi.appendEntry` writes into.
@@ -121,7 +120,6 @@ const context = {
 // what settles the delivery and answers the listener `done`, so the session's consumer acks it; the
 // suite's host records the card alone, so this one writes it too, as the package's tests do.
 const recordCard = pi.sendMessage;
-// The host's own record of the API, through which the wrapper below replaces sendMessage.
 const host: { sendMessage: typeof recordCard } = pi;
 host.sendMessage = (message, options) => {
   recordCard(message, options);
@@ -137,9 +135,6 @@ host.sendMessage = (message, options) => {
 // host supplies, and the cast is that same narrowing.
 await envoyExtension(pi as unknown as PiApi);
 
-/** Replaces the branch with the transcript a resumed, forked or fresh session carries: `branch`'s
- *  entries as they are when the caller restores a whole transcript, else one role claim entry for
- *  each of `roles`. Neither given, the branch carries on as it is. */
 function setBranch(
   roles: readonly (string | null)[] | undefined,
   branch?: readonly BranchEntry[]

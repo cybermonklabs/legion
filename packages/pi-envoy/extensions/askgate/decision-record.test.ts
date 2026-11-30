@@ -95,7 +95,6 @@ const UNMARKED: RecordedDecision = {
 const fakeRecord = (answers: Partial<RecordClient> = {}, id = "doc-1") =>
   fakeRecordClient({ answers, document: DOCUMENT, id });
 
-/** One recorder, over one fake Dispatch, with the directory and signal of every client it asked for. */
 function harness(
   opts: {
     env?: Record<string, string | undefined>;
@@ -124,7 +123,6 @@ function harness(
   };
 }
 
-/** The JSON records a document's markdown holds, in order. */
 const recordsIn = (markdown: string) =>
   [...markdown.matchAll(/```json\n(.*)\n```/g)].map(
     ([, line]) => JSON.parse(line as string) as Record<string, unknown>
@@ -196,7 +194,6 @@ describe("the AskGate decision record", () => {
       await g.write({ ...REFUSAL, toolCallId: "t2", rule: undefined }, SESSION, "t2")
     ).toBeUndefined();
     expect(dispatch.uploads).toHaveLength(1);
-    // Each record is one insert at the end of the document, and nothing else is written.
     expect(dispatch.edits.map(({ id, op, after, actor }) => ({ id, op, after, actor }))).toEqual([
       { id: "doc-7", op: "insert", after: "end", actor: { kind: "session", id: SESSION } },
       { id: "doc-7", op: "insert", after: "end", actor: { kind: "session", id: SESSION } },
@@ -250,7 +247,6 @@ describe("the AskGate decision record", () => {
     });
     for (const key of ["ruleAsk", "ruleQuote", "reason", "reviewedText"])
       expect(record).not.toHaveProperty(key);
-    // Neither the ask's words nor the reason reach the document, its header and all.
     expect(dispatch.markdown()).not.toContain("cache path");
   });
 
@@ -370,7 +366,6 @@ describe("the AskGate decision record", () => {
     for (const env of [{}, { OMP_ASKGATE_RECORD_PROJECT: "", LEGION_PROJECT: " " }]) {
       const g = harness({ env, client: none.client });
       expect(await g.write(REFUSAL)).toBeUndefined();
-      // No project is no record: the gate does not even ask for a Dispatch client.
       expect(g.asked).toEqual([]);
     }
     expect(none.uploads).toEqual([]);
@@ -399,8 +394,6 @@ describe("the AskGate decision record", () => {
         ruleLatencyMs: null,
         charterLatencyMs: null,
       });
-      // Neither the ask's words nor the line the agent wrote to override the refusal travels with
-      // the record; both name the cache path, and the document holds it nowhere.
       expect(dispatch.edits[1]?.markdown).not.toContain("cache path");
       for (const key of ["rebuttal", "reason", "ruleQuote"]) expect(record).not.toHaveProperty(key);
     }
@@ -486,7 +479,6 @@ describe("the AskGate decision record", () => {
     expect(await g.write(REFUSAL, SESSION, "t1")).toBe("dispatch: 409");
     expect(await g.write(REFUSAL, SESSION, "t2")).toBe("dispatch: 409");
     expect(await g.write(REFUSAL, SESSION, "t3")).toBe("dispatch: 409");
-    // The document the first record created is kept and appended to, never created again.
     expect(dispatch.uploads).toHaveLength(1);
     expect(dispatch.edits).toHaveLength(3);
     expect(recordsIn(dispatch.markdown())).toEqual([]);
@@ -530,21 +522,15 @@ describe("the AskGate decision record", () => {
     }
   });
 
-  // #2161, reviewer round 16: the stop was armed when a record was queued, not when its write
-  // began, so three records behind a 3 s append shared one 5 s budget and the last two were given
-  // up having never been sent. No record is on a budget of its own any more.
   test("records queued behind a slow write all land, however long the one before them took", async () => {
     jest.useFakeTimers();
     try {
-      /** Each append's answer, given 3 s after the write started, as a slow Dispatch answers. */
       const slow = async (): Promise<{ applied: number }> => {
         await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
         return { applied: 1 };
       };
       const dispatch = fakeRecord({ docEdit: slow });
       const g = harness({ client: dispatch.client });
-      // Four records back to back, the first of them the one whose create made the document: each
-      // append is sent once the one before it has settled, however long that took.
       const answers = Promise.all([
         g.write({ ...REFUSAL, target: "zeroth" }, SESSION, "t0"),
         g.write({ ...REFUSAL, target: "first" }, SESSION, "t1"),
@@ -578,7 +564,6 @@ describe("the AskGate decision record", () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
     g.recorder.cut();
     expect(await answered).toBe(RECORD_SHUT_DOWN);
-    // The request behind it is ended with the record, and the write is never retried.
     expect(g.asked[0]?.signal.aborted).toBe(true);
     expect(dispatch.uploads).toHaveLength(1);
     hangs.resolve({ artifact: { id: "doc-1" } });
@@ -591,7 +576,6 @@ describe("the AskGate decision record", () => {
     expect(await g.write(REFUSAL)).toBe(RECORD_SHUT_DOWN);
     expect(g.asked).toEqual([]);
     expect(dispatch.uploads).toEqual([]);
-    // Nothing is pending, so the shutdown's wait for the records ends at once.
     await g.recorder.settled();
   });
 
@@ -623,10 +607,8 @@ describe("the AskGate decision record", () => {
     const dispatch = fakeRecord({}, "doc-held");
     expect(await harness({ client: dispatch.client }).write(REFUSAL)).toBeUndefined();
     expect(dispatch.uploads).toHaveLength(1);
-    // The create follows the read that found no document of that name, and nothing else is read.
     expect(dispatch.reads).toEqual([DOCUMENT]);
 
-    // A second process serving the same session: it holds no document id of its own.
     const next = harness({ client: dispatch.client });
     expect(await next.write({ ...REFUSAL, toolCallId: "t2" }, SESSION, "t2")).toBeUndefined();
     expect(dispatch.uploads).toHaveLength(1);
@@ -634,11 +616,9 @@ describe("the AskGate decision record", () => {
       { id: "doc-held", op: "insert", after: "end" },
       { id: "doc-held", op: "insert", after: "end" },
     ]);
-    // The document it found, held from here on: its next record reads nothing to find it.
     expect(await next.write({ ...REFUSAL, toolCallId: "t3" }, SESSION, "t3")).toBeUndefined();
     expect(dispatch.reads).toEqual([DOCUMENT, DOCUMENT]);
     expect(dispatch.edits).toHaveLength(3);
-    // Every record of the session is in its one document, the first included.
     expect(recordsIn(dispatch.markdown()).map((record) => record.id)).toEqual(["t1", "t2", "t3"]);
   });
 
@@ -682,7 +662,6 @@ describe("the AskGate decision record", () => {
     const first = harness({ client: dispatch.client });
     dispatch.hold();
     expect(await first.write(REFUSAL, SESSION, "t1")).toContain("may or may not have taken effect");
-    // The process serving the session goes; its create commits on Dispatch after it.
     dispatch.commitHeld();
 
     const next = harness({ client: dispatch.client });
@@ -719,7 +698,6 @@ describe("the AskGate decision record", () => {
       dispatch.stored.set(DOCUMENT, { id: "doc-committed", markdown: HEADER });
       const g = harness({ client: dispatch.client });
       expect(await g.write(REFUSAL, SESSION, "t1")).toBeUndefined();
-      // The read that found nothing, the one create, and the read that found what it made.
       expect(dispatch.uploads).toHaveLength(1);
       expect(dispatch.reads).toEqual([DOCUMENT, DOCUMENT]);
       expect(dispatch.edits.map((edit) => ({ id: edit.id, key: edit.key }))).toEqual([
@@ -800,12 +778,8 @@ describe("the AskGate decision record", () => {
     expect(dispatch.edits).toEqual([]);
   });
 
-  // #2161, reviewer round 15: the appends of one session ran concurrently, and landed in the
-  // order Dispatch answered them: "third" reached the document before "second".
   test("the records of one session land in the order they were made, however slowly Dispatch answers", async () => {
-    /** Each append as Dispatch finished it, in the order it finished them. */
     const landed: string[] = [];
-    /** One Dispatch answer per append, which this test gives in the reverse of the call order. */
     const answering = [
       Promise.withResolvers<void>(),
       Promise.withResolvers<void>(),
@@ -832,7 +806,6 @@ describe("the AskGate decision record", () => {
       g.write({ ...REFUSAL, target: "second" }, SESSION, "t2"),
       g.write({ ...REFUSAL, target: "third" }, SESSION, "t3"),
     ]);
-    // Answered last first: the three are in flight together unless the recorder holds them back.
     for (const answer of [...answering.slice(1)].reverse()) {
       answer.resolve();
       for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -846,9 +819,6 @@ describe("the AskGate decision record", () => {
     ]);
   });
 
-  // #2161, reviewer round 16: the cut had two owners, the core's handler and the host's, chosen
-  // by whether the gate loaded. The recorder owns the delay and the cut, and `shutdown` is the
-  // whole of what a session_shutdown handler does with the records.
   test("shutdown gives a record in flight the cut delay, then cuts it and answers", async () => {
     jest.useFakeTimers();
     try {
@@ -861,7 +831,6 @@ describe("the AskGate decision record", () => {
       const sealing = g.recorder.shutdown().then(() => {
         shutdown = true;
       });
-      // Up to the delay the record is still running: nothing has given it up.
       jest.advanceTimersByTime(RECORD_CUT_DELAY_MS - 1);
       for (let i = 0; i < 20; i++) await Promise.resolve();
       expect(shutdown).toBe(false);
@@ -891,7 +860,6 @@ describe("the AskGate decision record", () => {
       expect(dispatch.uploads).toHaveLength(1);
       jest.advanceTimersByTime(RECORD_CUT_DELAY_MS);
       expect(await answered).toBe(RECORD_SHUT_DOWN);
-      // Past the cut, a record is given up before it asks Dispatch for anything.
       expect(await g.write(REFUSAL, SESSION, "t2")).toBe(RECORD_SHUT_DOWN);
       expect(dispatch.uploads).toHaveLength(1);
       hangs.resolve({ artifact: { id: "doc-1" } });

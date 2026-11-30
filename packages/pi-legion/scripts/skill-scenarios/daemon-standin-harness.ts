@@ -1,6 +1,3 @@
-// What daemon-standin.test.ts and daemon-standin-plan.test.ts share: starting daemon-standin.ts as
-// the rig runs it, on a port of its own, and reading what it answered and logged; its claim and
-// grant; and a planted label checkout. It holds no state: each test file keeps its own directories.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -34,8 +31,6 @@ export interface Standin {
   readonly process: Subprocess;
 }
 
-/** Waits for the stand-in's `listening on` line and answers its URL, or throws with its stderr
- *  when it exits first. */
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
@@ -56,8 +51,6 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-/** Starts daemon-standin.ts on a port the kernel picks, with a boot token file of its own, and
- *  runs `body` with it; the process is stopped when `body` ends. */
 export async function withStandin(
   dir: string,
   args: readonly string[],
@@ -81,7 +74,6 @@ export async function withStandin(
   }
 }
 
-/** The stand-in's exit and stderr for a command line it must refuse before it listens. */
 export function refused(dir: string, args: readonly string[]): { code: number; stderr: string } {
   const bootFile = path.join(dir, "boot");
   writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
@@ -100,7 +92,6 @@ export function post(standin: Standin, route: string, body: unknown): Promise<Re
   });
 }
 
-/** Every line of the stand-in's log, each held to C3's shape. */
 export function logLines(standin: Standin): StandinLogLine[] {
   return readFileSync(standin.log, "utf8")
     .trim()
@@ -108,7 +99,6 @@ export function logLines(standin: Standin): StandinLogLine[] {
     .map((line) => StandinLogLine.parse(JSON.parse(line)));
 }
 
-/** The one log line of `route`, which the row made one request to. */
 export function lineOf(standin: Standin, route: string): StandinLogLine {
   const [line, ...others] = logLines(standin).filter((each) => each.path === route);
   expect(others).toHaveLength(0);
@@ -116,7 +106,6 @@ export function lineOf(standin: Standin, route: string): StandinLogLine {
   return line;
 }
 
-/** The claim the stand-in registers for the boot token, as the plugin's boot registers it. */
 export async function register(standin: Standin): Promise<LegionRegistration> {
   const response = await post(standin, "/legion/v1/claims/register", {
     bootToken: standin.bootToken,
@@ -127,7 +116,6 @@ export async function register(standin: Standin): Promise<LegionRegistration> {
 
 export const SESSION = "rig-session-1";
 
-/** A grant of the claim, as the `legion` tool mints one before each daemon call. */
 export async function grant(standin: Standin, claim: LegionRegistration): Promise<string> {
   const response = await post(standin, "/legion/v1/grants", {
     sessionId: SESSION,
@@ -139,15 +127,6 @@ export async function grant(standin: Standin, claim: LegionRegistration): Promis
   return LegionGrantResponse.parse(await response.json()).grantId;
 }
 
-/** A label checkout with the parts the stand-in reads: its plugin's `package.json`, which states
- *  its contract as a number, or, given `released` and `entries`, states none and leaves it to the
- *  checkout's frozen list and its count of entry fixtures (one file beside them is no entry); and a
- *  stub of the entry at the path the rig calls it by. The stub takes exactly
- *  the entry's interface for `plan-check` (exit 2 for a usage error), keeps the request it was
- *  given as `request-seen.json` beside itself, then: with `planted-no-answer` beside it, prints
- *  its PASS line and exits 0 with no answer file; with `planted-answer.json`, answers that; and
- *  otherwise fails as a run whose test did not pass: lines on stderr, the last of them
- *  `planted-failure.txt`'s, and exit 1. */
 export function plantLabel(
   dir: string,
   contract: number | { readonly released: readonly number[]; readonly entries: number }

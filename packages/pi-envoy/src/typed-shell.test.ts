@@ -48,8 +48,6 @@ function alive(pid: number): boolean {
   }
 }
 
-/** One move a row makes while its command runs: once `holds`, `act` runs with the command's stop.
- *  `what` names the moment, as a failure that comes before it says. */
 interface HeldStep {
   readonly what: string;
   readonly holds: () => boolean;
@@ -118,7 +116,6 @@ async function answerOnHeldClock(options: {
   return answer;
 }
 
-/** Whether the command has written `name` in `directory`, a mark of its own. */
 function wroteIn(directory: string, name: string): () => boolean {
   return () => existsSync(join(directory, name));
 }
@@ -140,8 +137,6 @@ describe("the command a person's message says to run", () => {
     expect(shellCommandFrom(" !printf hi")).toBeUndefined();
     expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
     expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
     expect(shellCommandFrom("!")).toBeUndefined();
     expect(shellCommandFrom("!   ")).toBeUndefined();
     expect(shellCommandFrom("!\n")).toBeUndefined();
@@ -375,7 +370,6 @@ describe("running a person's command", () => {
     }
   });
 
-  // The five the host adds over the session's environment for every shell command it runs.
   test("adds the five variables the host adds to a shell command's environment", async () => {
     const directory = scratch();
     try {
@@ -646,7 +640,6 @@ describe("running a person's command", () => {
       });
       expect(result.output).toBe("hi");
       expect(result.status).toBeUndefined();
-      // Answered by the grace, not by the end of the pipe: what holds it still runs.
       expect(alive(pidIn("holder"))).toBe(true);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -723,8 +716,6 @@ describe("the texts a command becomes", () => {
     );
   });
 
-  // Output that is itself fenced stays whole: the fence that holds it is longer than the longest
-  // run of backticks it carries.
   test("grow the fence past a run of backticks in the output", () => {
     const printed = "```sh\nprintf hi\n```\n````\nouter\n````";
     expect(shellCommandReport("!cat note.md", { ...ran, output: printed })).toBe(

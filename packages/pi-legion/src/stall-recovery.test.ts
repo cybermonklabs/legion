@@ -15,12 +15,6 @@ import {
 // `./stall-recovery`, so every test here fails to resolve rather than passing vacuously.
 import { createStallProcesses, STALL_TOOL_RUNNERS, stallCallProcesses } from "./stall-recovery";
 
-/**
- * The ladder's first step against a real process tree in this pod: the processes are spawned for
- * real, with the environments the measurement found on them, the step runs, and the machine is
- * read again to see which of them are alive. Nothing here fakes `/proc`.
- */
-
 const SESSION_FILE = "/legion/scratch/tmp/stall-recovery-session.jsonl";
 const OTHER_SESSION_FILE = "/legion/scratch/tmp/stall-recovery-subagent.jsonl";
 
@@ -110,7 +104,6 @@ test("the first step ends the stuck call's own processes, and only those", async
   );
   started.push(agent.pid);
 
-  // One that is no descendant of the agent, naming the stuck call all the same.
   const outsider = Bun.spawn(["sh", "-c", "exec sleep 300"], {
     env: { ...clean, PI_TOOL_CALL_ID: "toolu_stuck" },
     stdio: ["ignore", "ignore", "ignore"],
@@ -169,13 +162,9 @@ test("the first step ends the stuck call's own processes, and only those", async
   if (!scan.read) throw new Error("this pod's /proc could not be read");
   const startedAt = (name: string): number =>
     scan.processes.find((process) => process.pid === pidOf(name))?.startedAt as number;
-  // The call's execution is the gap between the two waves: everything of wave two started at
-  // or after it, everything of wave one before it.
   const execution = Math.min(startedAt("stuck"), startedAt("other"), startedAt("plain"));
   expect(Math.max(startedAt("own-runner"), startedAt("before"))).toBeLessThan(execution);
 
-  // The subagent's own runner has the same command, the same parent and the same working
-  // directory as this session's, and a session file of its own.
   const commandOf = (name: string): string =>
     scan.processes.find((process) => process.pid === pidOf(name))?.command as string;
   expect(commandOf("sub-runner").replace("subagent", "own")).toBe(commandOf("own-runner"));
@@ -248,7 +237,6 @@ function cmdlineOf(command: string): string {
   return `${command.split(" ").join("\0")}\0`;
 }
 
-/** One process of a scan. Its `cmdline` is its `command`'s, unless the case gives one. */
 function processOf(over: Partial<StallScannedProcess> & { pid: number }): StallScannedProcess {
   const command = over.command ?? "sleep 300";
   return {
@@ -303,7 +291,6 @@ test("a call's grandchildren go with it, and another call's child never does", (
     scan: scanOf([
       AGENT,
       processOf({ pid: 101, environment: { PI_TOOL_CALL_ID: "toolu_stuck" } }),
-      // A grandchild that lost the stamp, and one of another call that did not.
       processOf({ pid: 102, ppid: 101 }),
       processOf({ pid: 103, ppid: 101, environment: { PI_TOOL_CALL_ID: "toolu_other" } }),
     ]),
@@ -312,7 +299,6 @@ test("a call's grandchildren go with it, and another call's child never does", (
 });
 
 test("a copy of the agent that has not yet exec'd its program is left alone by the clock rule", () => {
-  // What a copy of the agent is: src/stall-recovery.ts, "Four things it never ends".
   const call = callOf({ toolCallId: "toolu_nameless", startedAt: 1_793_000_000_000 });
   const scan = scanOf([
     AGENT,
@@ -439,7 +425,6 @@ test("a second open call of the tool leaves the runner alone, where one call tak
     })
   ).toEqual({ rule: "none", why: "2 calls of `eval` are open, so no runner is this call's" });
 
-  // A call of another tool is no second call of this one.
   expect(
     stallCallProcesses({
       ...base,
@@ -449,7 +434,6 @@ test("a second open call of the tool leaves the runner alone, where one call tak
     })
   ).toEqual({ rule: "tool-runner", pids: [101] });
 
-  // And with this call alone open, the rung has the runner it ends.
   expect(stallCallProcesses({ ...base, call, openCalls: [call], scan: runner })).toEqual({
     rule: "tool-runner",
     pids: [101],

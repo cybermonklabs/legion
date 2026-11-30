@@ -39,7 +39,6 @@ export type ReportRecord = Pick<
   | "asksCarried"
 >;
 
-/** What the reader reads of a project's artifact: the two names it matches, and the id it reads. */
 export interface ReportArtifact {
   readonly id: string;
   readonly name: string;
@@ -56,7 +55,6 @@ export interface ReportClient {
   docRead(id: string): Promise<{ readonly markdown: string }>;
 }
 
-/** One fenced line as a decision record, or null when it is not one. */
 export function parseRecordLine(line: string): ReportRecord | null {
   let value: unknown;
   try {
@@ -100,7 +98,6 @@ export function parseRecordLine(line: string): ReportRecord | null {
   };
 }
 
-/** The records of one decision document, and how many of its fenced lines were not records. */
 export function parseDecisionDocument(markdown: string): {
   records: ReportRecord[];
   unparsed: number;
@@ -111,7 +108,6 @@ export function parseDecisionDocument(markdown: string): {
   for (const line of markdown.split("\n")) {
     const text = line.trim();
     if (text.startsWith("```")) {
-      // A fence either closes the block it is in or opens one, and only a json block holds records.
       inJson = !inJson && text.slice(3).trim() === "json";
       continue;
     }
@@ -123,14 +119,10 @@ export function parseDecisionDocument(markdown: string): {
   return { records, unparsed };
 }
 
-/** What a project's decision documents held, with the losses the read leaves visible. */
 export interface DocumentRead {
   records: ReportRecord[];
-  /** Documents whose markdown was read. */
   documents: number;
-  /** Documents the read refused: their decisions are missing from every count below. */
   unreadable: number;
-  /** Fenced lines that were not records: a decision half-written, or something else entirely. */
   unparsedLines: number;
   /**
    * Records dropped as a second copy of one already kept: the same session and the same `id`. A
@@ -139,7 +131,6 @@ export interface DocumentRead {
   duplicates: number;
 }
 
-/** How many decision documents are read at once, as `scripts/dispatch/ask-census.ts` reads issues. */
 const DOCUMENT_CONCURRENCY = 8;
 
 /**
@@ -210,7 +201,6 @@ export async function readDecisionDocuments(
   return read;
 }
 
-/** The day's counts over one set of records: one source's, or every source together. */
 export interface DecisionCounts {
   /**
    * The rules calls: the records a rules check judged, which is the error rate's denominator. An
@@ -218,11 +208,8 @@ export interface DecisionCounts {
    * so is an unmarked write, which no gate read.
    */
   calls: number;
-  /** Records with a rule: the calls the rules check refused. */
   refusals: number;
-  /** The refusals by rule, the rules the gate ships named even at zero. */
   byRule: Record<string, number>;
-  /** Refusals a later record on the same target, in the same session, overrode. */
   overrides: number;
   /** Rules calls that carried an error text, timed out, or gave no verdict. */
   errors: number;
@@ -255,24 +242,19 @@ export interface DecisionCounts {
   unmarkedAsks: number;
 }
 
-/** One day's decisions over one Dispatch project, as both output modes print them. */
 export interface DispatchReport {
   project: string;
-  /** `--since`, as given. */
   since: string;
   documents: number;
   unreadableDocuments: number;
-  /** Sessions the kept records name: the sessions that made a decision in the day. */
   sessions: number;
   unparsedLines: number;
-  /** Records dropped as a second copy of one already counted: the same session and the same id. */
   duplicateRecords: number;
   total: DecisionCounts;
   pod: DecisionCounts;
   machine: DecisionCounts;
 }
 
-/** The counts of one source's records; `overridden` holds the day's overridden refusals. */
 function countDecisions(
   records: readonly ReportRecord[],
   overridden: ReadonlySet<ReportRecord>
@@ -381,7 +363,6 @@ export function dispatchReportLines(report: DispatchReport, json: boolean): stri
   return json ? [JSON.stringify(report)] : formatDispatchReport(report);
 }
 
-/** The session's own Dispatch, as a standing session holding a token and nothing else resolves it. */
 export async function sessionDispatch(): Promise<DispatchClient> {
   const { dispatch, warnings } = await sessionDispatchSettings(
     sessionConfigFile("command", process.env),

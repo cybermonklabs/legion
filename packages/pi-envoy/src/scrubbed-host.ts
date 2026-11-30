@@ -7,8 +7,6 @@
 import { scrub, scrubError } from "@legion/contracts/held-secrets";
 import type { PiApi, ToolResult } from "@legion/pi-shared/pi-types";
 
-/** `value` with its strings scrubbed: a string, or the strings of a plain object or array one
- *  level down (a logger's fields). Anything else is passed on as it is. */
 function scrubbedArgument(value: unknown): unknown {
   if (typeof value === "string") return scrub(value);
   if (value instanceof Error) return scrubError(value);
@@ -29,7 +27,6 @@ function scrubbedArgument(value: unknown): unknown {
   return value;
 }
 
-/** `target` with each of its methods named in `methods` scrubbing its arguments first. */
 function scrubbingMethods<T extends object>(target: T, methods: ReadonlySet<string | symbol>): T {
   return new Proxy(target, {
     get(object, key) {
@@ -43,7 +40,6 @@ function scrubbingMethods<T extends object>(target: T, methods: ReadonlySet<stri
 
 const LOG_METHODS = new Set<string | symbol>(["trace", "debug", "info", "warn", "error", "log"]);
 
-/** The host's logger, scrubbing every message and field it is handed. */
 export function scrubbedLogger<T extends object>(logger: T): T {
   return scrubbingMethods(logger, LOG_METHODS);
 }
@@ -51,7 +47,6 @@ export function scrubbedLogger<T extends object>(logger: T): T {
 /** One scrubbing view per host context, so a context the extension keeps is one object. */
 const VIEWS = new WeakMap<object, object>();
 
-/** A host context whose `ui.notify` scrubs the notice; everything else is the context's own. */
 export function scrubbedContext<T>(context: T): T {
   if (typeof context !== "object" || context === null) return context;
   const kept = VIEWS.get(context);
@@ -69,7 +64,6 @@ export function scrubbedContext<T>(context: T): T {
   return view;
 }
 
-/** A tool's answer with the text of each text part scrubbed. */
 function scrubbedToolResult(result: ToolResult): ToolResult {
   return {
     ...result,
@@ -79,11 +73,6 @@ function scrubbedToolResult(result: ToolResult): ToolResult {
   };
 }
 
-/**
- * The host API `pi`, whose event handlers are handed a context that scrubs its notices, and whose
- * tools answer and throw scrubbed text, each tool's `execute` handed a scrubbing context in
- * place of its own. Everything else is the host's own.
- */
 export function scrubbedHost(pi: PiApi): PiApi {
   const on: PiApi["on"] = (event, handler) =>
     pi.on(event, (hostEvent, context) => handler(hostEvent, scrubbedContext(context)));

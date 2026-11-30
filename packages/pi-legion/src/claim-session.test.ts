@@ -105,7 +105,6 @@ describe("attributionInputs", () => {
 });
 
 const PANE_SESSION = "ses_pane_stopping";
-/** A transcript no session id is read from: the boot writes no jj attribution. */
 const SUBAGENT_TRANSCRIPT = "/sessions/-x/2026-08-30T03-47-40-329Z_abc/Worker.jsonl";
 const STATE_DIR = temporaryDirectory("claim-session-state");
 
@@ -282,7 +281,6 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
     });
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      // The boot has met the refusal once it has settled.
       await claim.bootstrap(context);
       stop.end();
       await exited;

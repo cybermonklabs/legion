@@ -72,9 +72,7 @@ mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-
 // The default is the reading a session outside tmux gets; `afterEach` puts it back.
 const refusedPlace = (): TmuxPlaceReading => ({ kind: "refused" });
 export const tmuxPlaceState = {
-  /** Every reading the extension asked for, with the environment it passed. */
   calls: [] as { readonly env: Record<string, string | undefined> }[],
-  /** What the next reading comes to. A row that throws here drives a reader that fails. */
   reading: refusedPlace as (
     env: Record<string, string | undefined>,
     exec: ExecFn
@@ -351,15 +349,12 @@ export function createPi(
   options: { readonly clipboardError?: Error; readonly zod?: typeof z } = {}
 ) {
   clipboardState.error = options.clipboardError;
-  // The stand-in host `scripts/role-takeover/omp-client.ts` drives the extension with too, plus
-  // the clipboard this module mocks.
   return {
     ...createStandInHost({ zod: options.zod }),
     copiedSessionIDs: clipboardState.copiedSessionIDs,
   };
 }
 
-/** Every callback the default `sessionContext()` timer ran, awaited after each test. */
 export const contextTimers: Promise<void>[] = [];
 
 /** A managed timer scheduled further out than this is left pending by the fake below, as the

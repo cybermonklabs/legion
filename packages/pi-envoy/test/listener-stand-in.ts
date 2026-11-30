@@ -35,7 +35,6 @@ type Subscription = {
 };
 
 export type SubscriptionControls = {
-  /** Hands the subscription a message; `headers`, when given, are the message's NATS headers. */
   readonly push: (data: string, reply?: string, headers?: Readonly<Record<string, string>>) => void;
   readonly end: () => void;
   readonly fail: (error: Error) => void;
@@ -49,7 +48,6 @@ export type SubscriptionControls = {
  */
 const openSubscriptions = new Map<string, SubscriptionControls>();
 
-/** The stream sequence the next relayed frame carries. */
 let relaySeq = 0;
 
 /**
@@ -60,7 +58,6 @@ let relaySeq = 0;
  */
 const registeredTopics = new Set<string>();
 
-/** Whether a registered topic reaches `subject`, under NATS wildcard rules. */
 function relayCarries(subject: string): boolean {
   for (const topic of registeredTopics) {
     if (subjectsOverlap(topic, subject)) return true;
@@ -198,11 +195,8 @@ function relayControls(subject: string): SubscriptionControls | undefined {
 export const natsState = {
   subscriptions: new Map<string, Subscription>(),
   controls: {
-    /** The subject's own subscription, else the relay that carries it (`relayControls`). */
     get: (subject: string): SubscriptionControls | undefined =>
       openSubscriptions.get(subject) ?? relayControls(subject),
-    /** Whether the session takes `subject`: its own subscription, or a topic its consumer
-     *  relays (`relayCarries`). */
     has: (subject: string): boolean => openSubscriptions.has(subject) || relayCarries(subject),
     set: (subject: string, controls: SubscriptionControls): void => {
       openSubscriptions.set(subject, controls);
@@ -224,12 +218,10 @@ export const natsState = {
   onPublish: undefined as ((subject: string) => void) | undefined,
   failSubscribes: 0,
   connectedNames: [] as string[],
-  /** What each connect was given: its servers, and whether it carried an nkey authenticator. */
   connects: [] as { readonly servers: readonly string[]; readonly authenticated: boolean }[],
   /** The token each CONNECT presented (`auth_token`), where its authenticator answers one: a
    *  connect's and each reconnect's, in order. */
   presented: [] as string[],
-  /** Each `subscribe` and `reconnect`, in order, for a row that holds the two to an order. */
   timeline: [] as string[],
   /** Each connection `close()` was called on, by the name its dial carried: a dial nothing holds
    *  is never drained, and with `maxReconnectAttempts: -1` it outlives every session. */
@@ -273,8 +265,6 @@ export const natsState = {
   failFlushClosesConnection: false,
 };
 
-/** Reports `{ type }` to every reader of a mocked connection's `status()`; a push from a session
- *  whose row has ended reaches nobody, including the one `reconnect` leaves on a timer. */
 export function pushNatsStatus(type: string): void {
   if (fromEndedRow()) return;
   for (const read of natsState.statusReaders) read({ type, data: "" });
@@ -350,8 +340,6 @@ export const natsStandInConnect = async (options: {
       connectWith("stand-in-nonce-again");
       setTimeout(() => pushNatsStatus("reconnect"), 0);
     },
-    // An async iterable of the connection's status events, which a test feeds through
-    // `pushNatsStatus`; it ends once the connection is closed.
     status: () => {
       const queued: { readonly type: string; readonly data: unknown }[] = [];
       let wake: (() => void) | undefined;
@@ -360,7 +348,6 @@ export const natsStandInConnect = async (options: {
         wake?.();
         wake = undefined;
       };
-      // An ended row's reader hears nothing of the running row's status pushes.
       if (!fromEndedRow()) natsState.statusReaders.push(reader);
       return {
         [Symbol.asyncIterator]: () => ({
@@ -405,8 +392,6 @@ export const natsStandInConnect = async (options: {
       natsState.onPublish?.(subject);
     },
     subscribe: (topic: string) => {
-      // An ended row's late subscribe takes nothing: not the failure the row running now armed,
-      // and no place in that row's timeline or subscriptions.
       if (fromEndedRow()) return endedRowSubscription();
       natsState.timeline.push(`subscribe ${topic}`);
       if (natsState.failSubscribes > 0) {
@@ -491,9 +476,6 @@ export const natsStandInConnect = async (options: {
   return made;
 };
 
-// The extension always dials with a name and servers (`natsConnectionOptions`), which is all the
-// stand-in reads of nats.js's options, and it answers with a connection of the part the extension
-// uses, or nats.js's own where a row asks for it. A row that sets its own plan sets this again.
 export const natsStandIn = (options?: ConnectionOptions): Promise<NatsConnection> =>
   natsStandInConnect(
     options as Parameters<typeof natsStandInConnect>[0]

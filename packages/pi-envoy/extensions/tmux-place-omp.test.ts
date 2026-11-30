@@ -192,14 +192,12 @@ async function standin(
   return { requests, base };
 }
 
-/** The registration bodies the stand-in has taken, in the order it took them. */
 function registrations(requests: readonly Request[]): Record<string, unknown>[] {
   return requests
     .filter((request) => request.path === "/v1/interests/subscribe")
     .map((request) => request.body);
 }
 
-/** The place a registration carries, which a body without one fails on by name. */
 function placeOf(body: Record<string, unknown>): Record<string, unknown> {
   const place = body.tmux_place;
   if (typeof place !== "object" || place === null) {
@@ -208,7 +206,6 @@ function placeOf(body: Record<string, unknown>): Record<string, unknown> {
   return place as Record<string, unknown>;
 }
 
-/** The layout a registration's place draws, which a place without one fails on by name. */
 function layoutOf(body: Record<string, unknown>): string {
   const layout = placeOf(body).layout;
   if (typeof layout !== "string") {

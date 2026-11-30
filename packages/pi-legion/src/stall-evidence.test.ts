@@ -305,10 +305,6 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-// ---------------------------------------------------------------------------------------------
-// The telling: who hears, and how often.
-// ---------------------------------------------------------------------------------------------
-
 /** What the rig's listener answers one publish: a string makes the publish throw that message,
  * and an `EnvoyApiError` is thrown as the transport throws it. */
 type RigAnswer =
@@ -322,25 +318,14 @@ interface TellerRig {
   readonly entries: StallWatchRecord[];
   readonly published: PublishInput[];
   readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
-  /** Each wait the teller asked its `sleep` for, in milliseconds; the fake resolves at once. */
   readonly waits: number[];
-  /** What the listener answers every publish that `nextAnswers` does not. */
   publishAnswer: RigAnswer;
-  /** What the listener answers the next publishes, one each, in order. */
   nextAnswers: RigAnswer[];
-  /** Whether Envoy is on for this session. */
   envoy: boolean;
-  /** Whether `pi.appendEntry` takes the record. */
   transcriptWritable: boolean;
-  /** What the daemon answers the claim owes, which names the architect that owns it; a string
-   * makes the read throw that message. */
   owed: LegionOwed | string;
-  /** Every question the teller asked the owed route, in order. */
   readonly asked: OwedInput[];
-  /** The session's claim as the teller reads it at each moment. */
   claim: ClaimCapability | undefined;
-  /** The publisher's build, which settles before the publisher is handed over; the publisher is at
-   *  hand at once while it is undefined. */
   buildPublisher: (() => Promise<void>) | undefined;
 }
 
@@ -410,8 +395,6 @@ function tellerRig(
   return Object.assign(state, { teller });
 }
 
-/** The daemon's owed answer for the implementer of INFRA-1274, naming `architect` as the
- * architect that owns its claim, or naming none when it is undefined. */
 function owedNaming(architect: string | undefined): LegionOwed {
   return {
     owes: true,

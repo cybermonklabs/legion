@@ -6,14 +6,11 @@ import { awaitSettled, transcriptEntries, transcriptSettled } from "./transcript
 
 const KIND = "legion.stall-watch";
 
-/** A directory of this file's own, removed after the test that made it. */
 const scratchDir = temporaryDirectories("transcript-entries");
 
-/** A transcript entry as a pane writes one. */
 const entry = (customType: string, n: number): string =>
   JSON.stringify({ customType, data: { n, openMs: 7_004 } });
 
-/** A sessions directory holding one `.jsonl` whose text is `text`. */
 async function sessions(text: string): Promise<string> {
   const dir = scratchDir();
   await writeFile(path.join(dir, "session.jsonl"), text);

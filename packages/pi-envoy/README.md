@@ -438,12 +438,6 @@ ln -sfn "$PWD/packages/pi-envoy/extensions/envoy.ts" \
   ~/.omp/agent/extensions/envoy.ts
 ```
 
-The repository root `package.json` likewise loads `extensions/envoy.ts` for dev sessions inside
-this repo. The Legion entry (`packages/pi-legion/extensions/legion.ts`) is inert without
-`LEGION_TREE`/`LEGION_ROLE`/`LEGION_CONTROLLER` in the environment and is not loaded there; the
-Legion daemon spawns every root and phase-worker process, and `legion controller start` the
-controller, with both installed packages already active (`packages/pi-legion/README.md`).
-
 ## Local checks
 
 From this directory:

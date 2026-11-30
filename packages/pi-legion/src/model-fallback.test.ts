@@ -56,19 +56,11 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   const setThinkingLevelCalls: string[] = [];
   const saved: FallbackCooldownState[] = [];
   const warnings: string[] = [];
-  /** The model below each selector in this deployment's chain. */
   const chain = new Map<string, string>();
-  /** Selectors the host itself holds suppressed. */
   const suppressed = new Set<string>();
-  /** Selectors this session can use no model for. */
   const unresolvable = new Set<string>();
-  /** Every model below a selector in this deployment's chain, in order, where a case names more
-   * than the one `chain` holds. */
   const chainList = new Map<string, string[]>();
-  /** The family the host's catalog gives each selector; a selector absent here names none. */
   const families = new Map<string, string>();
-  /** The default thinking level a selector's model names (`thinking.defaultLevel`); a selector
-   * absent here names none. */
   const defaultLevels = new Map<string, string>();
   const hostModel = (selector: string): HostModel => {
     const family = families.get(selector);
@@ -79,24 +71,15 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
   const live = {
     now: 1_000_000_000,
     current: startOn,
-    /** The session's thinking level, as the newest `thinking_level_change` names it. */
     thinkingLevel: undefined as string | undefined,
     setModelAnswers: true,
-    /** Whether the pane is on this session when a timer fires. */
     onPane: true,
-    /** The session the context is on, which `getSessionId` reads live. */
     sessionId: "session-a",
-    /** Whether the pane runs no turn now, which `isIdle` reads live. */
     idle: true,
-    /** Whether a message waits to steer or follow the turn, which `hasPendingMessages` reads. */
     pending: false,
-    /** A switch of the model calls this once it has started, then waits for `setModelHeld`, when
-     * either is set. */
     onSetModel: undefined as (() => void) | undefined,
     setModelHeld: undefined as Promise<void> | undefined,
   };
-  /** Every callback the runner handed the host's timer, with the delay it asked for and the
-   * moment the timer runs, in order. */
   const timers: {
     readonly callback: () => Promise<void>;
     readonly delayMs: number;
@@ -236,11 +219,8 @@ function fixture(startOn = OPUS, limits = { baseMs: HOUR, maxMs: 8 * HOUR }) {
     /** A change of the session's thinking level: the host's walk to a model whose selector names
      * one, or the operator's `/thinking`. */
     thinkingLevel: appendLevel,
-    /** The state the last save recorded. */
     last: () => saved[saved.length - 1],
     timers,
-    /** Runs, in order, every timer due by now, as the host does when its clock reaches them, and
-     * answers how many ran. */
     fireTimers: async (): Promise<number> => {
       const due = timers.filter((timer) => timer.at <= live.now);
       for (const timer of due) timers.splice(timers.indexOf(timer), 1);
@@ -283,7 +263,6 @@ describe("a fallback the host applied", () => {
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    // Nothing is refused yet, so no selector's wait has doubled.
     expect(pane.last()?.levels).toEqual({});
   });
 
@@ -302,11 +281,8 @@ describe("a fallback the host applied", () => {
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    // The level rises as it does for the plugin's own walk: the next refusal waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
-    // The host's own replay of that turn succeeded, so the settled turn reads clean and the
-    // arming the event made is the whole of it.
     const saves = pane.saved.length;
     await pane.runner.turnSettled(CLEAN, pane.ctx);
     expect(pane.saved.length).toBe(saves);
@@ -330,9 +306,6 @@ describe("a fallback the host applied", () => {
     pane.hostFallback(SONNET);
     pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
 
-    // The host's replay of the turn was refused too, after the model had sent text: a second
-    // refusal, of the model the host had just moved the session to, which no fallback was
-    // applied for.
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.setModelCalls).toEqual([GPT]);
@@ -378,8 +351,6 @@ describe("a fallback the host applied", () => {
     pane.hostFallback(SONNET);
     pane.runner.armFromEvent(applied(OPUS, SONNET, "default", BUSY_REASON), pane.ctx);
 
-    // The host walked for the overload, not for a filter, so the filter that ends this turn is
-    // the fallback model's own refusal and no fallback was applied for it.
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.setModelCalls).toEqual([GPT]);
@@ -403,7 +374,6 @@ describe("a fallback the host applied", () => {
 
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
-    // The host walked the chain for this refusal, so the plugin only re-reads the arming.
     expect(pane.setModelCalls).toEqual([]);
     expect(pane.last()?.arming).toEqual({
       restoreTo: OPUS,
@@ -414,7 +384,6 @@ describe("a fallback the host applied", () => {
       thinkingLevel: "auto",
       fallbackLevel: "auto",
     });
-    // The next refusal of that model waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
 
@@ -629,17 +598,14 @@ describe("the return to the session's own model", () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // One timer, at the due time the arming records.
     const dueAt = pane.last()?.arming?.dueAt;
     expect(dueAt).toBe(pane.live.now + HOUR);
     expect(pane.timers.map((timer) => timer.at)).toEqual([pane.live.now + HOUR]);
 
-    // The pane sits idle: no request runs a hook, and the host runs the timer when it is due.
     pane.live.now += HOUR;
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
     expect(pane.last()).toEqual({ levels: { [OPUS]: 2 } });
-    // The return wrote no arming, so it set no timer of its own.
     expect(pane.timers).toEqual([]);
   });
 
@@ -649,7 +615,6 @@ describe("the return to the session's own model", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     const dueAt = pane.last()?.arming?.dueAt ?? 0;
 
-    // The host's clock ran it one millisecond before this runner's says the wait is over.
     pane.live.now = dueAt - 1;
     for (const timer of pane.timers.splice(0)) await timer.callback();
     expect(pane.setModelCalls).toEqual([SONNET]);
@@ -683,8 +648,6 @@ describe("the return to the session's own model", () => {
     pane.live.now = (pane.timers[0]?.at ?? 0) + 1;
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
-    // The pane comes back onto the same arming, as a session switch back does: the timer that
-    // arming has is still the one set, so no second one is.
     pane.runner.restore(pane.last(), pane.ctx);
     expect(pane.timers).toHaveLength(1);
 
@@ -734,8 +697,6 @@ describe("the return to the session's own model", () => {
 
     const returning = pane.fireTimers();
     await started.promise;
-    // The switch back is under way when the pane moves to another session, whose own state
-    // `restore` reads: a fallback of its own, its wait not over.
     pane.runner.restore(
       {
         arming: {
@@ -752,7 +713,6 @@ describe("the return to the session's own model", () => {
     held.resolve();
     await returning;
 
-    // The first session's `restored` is not written over the other session's arming.
     expect(pane.saved.length).toBe(saves);
   });
 
@@ -765,14 +725,11 @@ describe("the return to the session's own model", () => {
     pane.live.now += HOUR;
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([SONNET]);
-    // The next request of a session that is one still makes the return.
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
   });
 
   test("sets the timer of the arming a session is restored with, and the timer makes its return", async () => {
-    // A relaunched worker: the transcript records an arming due in an hour, on the fallback the
-    // branch's newest model change made.
     const pane = fixture();
     const entryId = pane.hostFallback(SONNET);
     const dueAt = pane.live.now + HOUR;
@@ -782,7 +739,6 @@ describe("the return to the session's own model", () => {
     );
     expect(pane.timers.map((timer) => timer.at)).toEqual([dueAt]);
 
-    // No request runs a hook: the timer alone makes the return.
     pane.live.now = dueAt;
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([OPUS]);
@@ -801,7 +757,6 @@ describe("the return to the session's own model", () => {
     expect(pane.setModelCalls).toEqual([SONNET]);
     expect(pane.timers.map((timer) => timer.delayMs)).toEqual([250]);
 
-    // The turn's next request runs the `context` hook, which makes the return.
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
   });
@@ -845,14 +800,12 @@ describe("the return to the session's own model", () => {
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([SONNET]);
 
-    // The continuation streams: still no switch.
     pane.live.pending = false;
     pane.live.idle = false;
     pane.live.now += 250;
     await pane.fireTimers();
     expect(pane.setModelCalls).toEqual([SONNET]);
 
-    // Its next request's `context` hook makes the return.
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
   });
@@ -866,7 +819,6 @@ describe("the return to the session's own model", () => {
     await pane.fireTimers();
     expect(pane.timers).toHaveLength(1);
 
-    // The turn's `context` hook makes the return while the pane is still busy.
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, OPUS]);
 
@@ -891,7 +843,6 @@ describe("the return to the session's own model", () => {
     expect(pane.warnings).toContain(
       "legion: the pane moved to another session while the model it fell back from was set again"
     );
-    // Session B gets no `restored` record of session A's arming.
     expect(pane.saved.length).toBe(saves);
   });
 
@@ -958,8 +909,6 @@ describe("the return to the session's own model", () => {
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([OPUS]);
 
-    // The level the record carried is the one the next refusal of that model waits on: the base
-    // doubled twice, and the level climbs again.
     pane.chain.set(OPUS, SONNET);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.last()?.arming?.dueAt).toBe(pane.live.now + 4 * HOUR);
@@ -1041,7 +990,6 @@ describe("the thinking level the return sets", () => {
     pane.hostFallback(KIMI);
     pane.thinkingLevel("max");
     pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
-    // A person's `/thinking` on the fallback model.
     pane.thinkingLevel("high");
 
     pane.live.now += HOUR;
@@ -1053,8 +1001,6 @@ describe("the thinking level the return sets", () => {
     expect(pane.last()?.arming).toBeUndefined();
   });
 
-  // An entry between a switch's `model_change` and the level it sets changes nothing: the return
-  // compares levels, not entries.
   test("is set when an entry no turn wrote stands between the fallback's switch and its level", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);
@@ -1079,8 +1025,6 @@ describe("the thinking level the return sets", () => {
     pane.hostFallback(KIMI);
     pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
     pane.branch.push({ type: "message", id: "turn-1", message: { role: "assistant" } });
-    // A person's `/thinking` after that turn: the first level entry after the switch, and no
-    // entry of the switch's own.
     pane.thinkingLevel("high");
 
     pane.live.now += HOUR;
@@ -1099,7 +1043,6 @@ describe("the thinking level the return sets", () => {
     pane.thinkingLevel("max");
     pane.chain.set(SONNET, GPT);
     pane.runner.armFromEvent(applied(OPUS, SONNET), pane.ctx);
-    // The settled filter re-arms the same fallback as a refusal's (`settled`), level and all.
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.last()?.arming?.cause).toBe("refusal");
     expect(pane.last()?.arming?.thinkingLevel).toBe("high");
@@ -1115,9 +1058,7 @@ describe("the thinking level the return sets", () => {
     const pane = fixture(OPUS);
     pane.thinkingLevel("high");
     pane.chain.set(OPUS, SONNET);
-    // The switch keeps `high` and writes no level entry.
     await pane.runner.turnSettled(REFUSED, pane.ctx);
-    // A person's `/thinking` in the idle pane, before any turn on the fallback model.
     pane.thinkingLevel("low");
 
     pane.live.now += HOUR;
@@ -1155,7 +1096,6 @@ describe("the thinking level the return sets", () => {
     pane.hostFallback(SONNET);
     pane.thinkingLevel("max");
     pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
-    // The fallback model refuses too, and the plugin walks one step further from it.
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([GPT]);
     expect(pane.last()?.arming?.thinkingLevel).toBe("high");
@@ -1186,8 +1126,6 @@ describe("the thinking level the return sets", () => {
   });
 
   test("comes back from the transcript's record, and a record with none sets the model alone", async () => {
-    /** A relaunched worker on the fallback model at its level, with the arming its record holds,
-     * due now. */
     const relaunched = (thinkingLevel?: string) => {
       const pane = fixture(SONNET);
       const entryId = pane.hostFallback(SONNET);
@@ -1242,8 +1180,6 @@ describe("a return that falls due after a launch moved the session to another mo
   const FALLBACK = "anthropic/claude-opus-4-8";
   const LAUNCHED = "anthropic/claude-opus-5-5";
 
-  /** A session the host walked from the role's model to the fallback for a refusal, armed from
-   * the host's own event: its return falls due an hour later. */
   const armed = () => {
     const pane = fixture(ROLE);
     pane.modelChange(ROLE);
@@ -1278,8 +1214,6 @@ describe("a return that falls due after a launch moved the session to another mo
 
   test("read back from the transcript by a worker relaunched on a newer model sets no model", async () => {
     const before = armed();
-    // The relaunch: a new process on the model its launch named, with the branch the old one
-    // wrote and the arming that branch records.
     const after = fixture(LAUNCHED);
     after.branch.push(...before.branch);
     after.runner.restore(before.last(), after.ctx);
@@ -1293,8 +1227,6 @@ describe("a return that falls due after a launch moved the session to another mo
   });
 
   test("armed from the branch of a worker relaunched on a newer model sets no model", async () => {
-    // The relaunch finds no arming of this plugin's, and the newest model change on its branch is
-    // the host's walk to the fallback, so the session is armed from that entry's own time.
     const pane = fixture(LAUNCHED);
     pane.branch.push(
       { type: "model_change", id: "entry-role", model: ROLE, role: "default" },
@@ -1342,7 +1274,6 @@ describe("a session this runner finds already on a fallback", () => {
     pane.modelChange(OPUS);
     const entry = pane.hostFallback(SONNET);
     const walkedAt = pane.live.now;
-    // The relaunch: half an hour after the walk, with nothing of this plugin's in the branch.
     pane.live.now += HOUR / 2;
 
     pane.runner.restore(undefined, pane.ctx);
@@ -1358,7 +1289,6 @@ describe("a session this runner finds already on a fallback", () => {
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
-    // The rest of the wait runs from the walk, not from the restore.
     await pane.runner.maybeRestore(pane.ctx);
     expect(pane.setModelCalls).toEqual([]);
     pane.live.now += HOUR / 2;
@@ -1417,7 +1347,6 @@ describe("a session this runner finds already on a fallback", () => {
   test("whose entry carries no readable time waits the base cooldown from the restore", () => {
     const pane = fixture();
     pane.modelChange(OPUS);
-    // An entry a build that stamped none wrote, or one whose stamp is no date.
     pane.branch.push({
       type: "model_change",
       id: "entry-unstamped",
@@ -1450,8 +1379,6 @@ describe("a session this runner finds already on a fallback", () => {
     armed.runner.restore(own, armed.ctx);
     expect(armed.saved).toEqual([]);
 
-    // A session whose newest model change is the operator's own, or the host's own restore, is
-    // on nobody's fallback.
     const ordinary = fixture();
     ordinary.modelChange(OPUS);
     ordinary.modelChange(SONNET);
@@ -1482,8 +1409,6 @@ describe("a session this runner finds already on a fallback", () => {
       pane.ctx
     );
 
-    // The pane is switched to a session that never fell back: nothing of the old session's is
-    // armed on it, and the model it runs on is its own business.
     const switched = fixture();
     switched.modelChange(OPUS);
     pane.runner.restore(undefined, switched.ctx);
@@ -1504,7 +1429,6 @@ describe("the cyber_policy ladder's weaker model of the same family", () => {
     pane.families.set(WEAKER_GPT, "openai");
     pane.chainList.set(GPT, [SONNET, WEAKER_GPT]);
 
-    // Sonnet is first in the chain and of another family: passed over.
     expect(await pane.runner.sameFamilyFallback(pane.ctx)).toMatchObject(model(WEAKER_GPT));
   });
 
@@ -1557,12 +1481,10 @@ describe("the cyber_policy ladder's weaker model of the same family", () => {
 // the pane's process: what they read of when a wait ended is the time this clock gave.
 describe("a clock a test holds (fallbackClock)", () => {
   const directory = temporaryDirectory("fallback-clock");
-  /** Writes `at` as the clock's reading, a new file renamed over the old one, as a test does. */
   const set = (file: string, at: number): void => {
     writeFileSync(`${file}.next`, String(at));
     renameSync(`${file}.next`, file);
   };
-  /** A log that keeps each warning's message, as Oh My Pi's logger would write it. */
   const warningsLog = () => {
     const warnings: string[] = [];
     return { warnings, log: { warn: (message: string) => void warnings.push(message) } };
@@ -1609,8 +1531,6 @@ describe("a clock a test holds (fallbackClock)", () => {
     expect(warnings).toEqual([expect.stringContaining("cannot be watched")]);
   });
 
-  // The wall clock here is the test's own (`setSystemTime`), so what the clock reads is a number
-  // this row set, not a reading of the machine's clock.
   test("whose file can no longer be read reads the wall clock for good, with one warning, and runs its timers on the process's own", async () => {
     const wallAt = 1_234_567;
     setSystemTime(new Date(wallAt));
@@ -1627,14 +1547,12 @@ describe("a clock a test holds (fallbackClock)", () => {
       expect(clock.now()).toBe(wallAt);
       expect(clock.now()).toBe(wallAt);
       expect(warnings).toEqual([expect.stringContaining("could not be read")]);
-      // The timer armed on the held clock was due at 1500, which the wall clock is past.
       await until("the timer armed before the read failed to run", () => ran.length === 1);
       clock.arm(() => ran.push("armed after"), 0);
       await until("the timer armed on the wall clock to run", () => ran.length === 2);
       expect(ran).toEqual(["armed before", "armed after"]);
       expect(warnings).toHaveLength(1);
 
-      // A file that holds no reading is the same failure.
       const garbled = join(directory, "garbled");
       writeFileSync(garbled, "not a time");
       const garbledLog = warningsLog();

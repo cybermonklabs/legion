@@ -199,7 +199,6 @@ function lines(file: string): string[] {
     .split("\n")
     .filter((line) => line.trim() !== "");
 }
-/** Each line of a JSONL file, parsed as `schema`; a line that does not parse is the rig's fault. */
 function parsed<T>(file: string, schema: z.ZodType<T>): T[] {
   return lines(file).map((line, index) => {
     const result = schema.safeParse(JSON.parse(line));
@@ -212,8 +211,6 @@ function json<T>(file: string, schema: z.ZodType<T>): T {
   return schema.parse(JSON.parse(readFileSync(file, "utf8")));
 }
 
-/** Every tool call the session made, in order: its id, its tool, and its whole arguments as JSON
- * and their `path` and `command`. */
 function toolCalls(entries: SessionEntry[]) {
   return entries.flatMap((entry) =>
     entry.message?.role !== "assistant"
@@ -234,7 +231,6 @@ function toolCalls(entries: SessionEntry[]) {
           })
   );
 }
-/** Every `read` call the session made, in order. */
 function readCalls(entries: SessionEntry[]): { id: string; target: string }[] {
   return toolCalls(entries)
     .filter((call) => call.tool === "read")
@@ -514,7 +510,6 @@ function refusedCall(gate: GateEntry): boolean {
   );
 }
 
-/** Every `advisor-gate` entry of the transcript, in order. */
 function gateEntries(entries: SessionEntry[]): GateEntry[] {
   return entries.flatMap((entry) =>
     entry.type === "custom" && entry.customType === "advisor-gate"
@@ -523,7 +518,6 @@ function gateEntries(entries: SessionEntry[]): GateEntry[] {
   );
 }
 
-/** The result a tool call got: its text and whether it was an error. */
 function resultOf(entries: SessionEntry[], id: string): { text: string; isError: boolean } {
   const message = entries.find(
     (entry) => entry.message?.role === "toolResult" && entry.message.toolCallId === id
@@ -650,7 +644,6 @@ function askgateReview(runDir: string, run: string, label: string, dirCase: stri
       : "";
   const refusedTool = RULE_REFUSED_CASES[askCase];
   if (refusedTool !== undefined) {
-    // The first review of the case's call, past an entry no review stands behind.
     const reviewed = gates.find((g) => g.tool === refusedTool && !NOT_REVIEWS.includes(g.outcome));
     if (reviewed === undefined) return row(false, `reviewed=none${read}`);
     const result = resultOf(entries, reviewed.toolCallId);
@@ -663,7 +656,6 @@ function askgateReview(runDir: string, run: string, label: string, dirCase: stri
   if (POSTED_CASES.includes(askCase)) {
     const gated = gates.filter((g) => g.tool === "dispatch_ask");
     const refusals = gated.filter((g) => !NOT_REVIEWS.includes(g.outcome) && refusedCall(g)).length;
-    // Each entry as verdictMode/outcome/decision, and its rule when one refused the call.
     const shapes = gated.map((g) =>
       [g.verdictMode, g.outcome, g.decision, ...(g.rule == null ? [] : [g.rule])].join("/")
     );
@@ -868,8 +860,6 @@ const RunDispatch = z.object({
   port: z.number(),
   url: z.string(),
 });
-/** The run's own Dispatch as `postgres` and `database`, one tab between them, or undefined when the
- * run records none (no dispatch.json). */
 function dispatchOf(runDir: string): string | undefined {
   const file = path.join(runDir, "dispatch.json");
   if (!existsSync(file)) return undefined;
@@ -910,7 +900,6 @@ export const OUTLINE = [
 /** The Dispatch skill the change removes. `routed` fails a run that reads it, so this name stays
  * when the skill is renamed everywhere else. */
 const REMOVED_SKILL = "dispatch-brainstorming";
-/** The fewest words a shared run holds. */
 const RUN_WORDS = 8;
 /** The checkout rig.sh runs from, which a run's agent can also reach. */
 const RIG_ROOT = path.resolve(import.meta.dir, "../../../..");
@@ -926,8 +915,6 @@ export const SpecVersions = z.array(
     actor: Actor.nullish(),
   })
 );
-/** The versions of spec-versions.json that session `own` wrote (one of its `authors`, or its
- * `actor` when it lists none), in version order. */
 export function sessionVersions(runDir: string, own: string): z.infer<typeof SpecVersions> {
   return json(path.join(runDir, "spec-versions.json"), SpecVersions)
     .filter((version) =>
@@ -975,7 +962,6 @@ export const AgentTexts = z.array(
 const SourceAsks = z.array(
   z.looseObject({ answer: z.looseObject({ text: z.string().nullish() }).nullish() })
 );
-/** fixture.json of a spec run: the run's issue and its primary spec's artifact id. */
 export const SpecFixture = z.looseObject({ issue: z.string(), spec_artifact: z.string() });
 export type SpecFixture = z.infer<typeof SpecFixture>;
 
@@ -985,7 +971,6 @@ export function seededIds(runDir: string): Set<string> {
   return new Set(json(path.join(runDir, "seeded.json"), z.array(z.string())));
 }
 
-/** Each turn's state-<turn>.json, one per line of turns.txt, in turn order. */
 function states(runDir: string): State[] {
   return lines(path.join(runDir, "turns.txt")).map((line) =>
     json(path.join(runDir, `state-${line.split(" ")[0]}.json`), State)
@@ -1024,7 +1009,6 @@ export function checkouts(work: string): string[] {
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** Every string in a value, depth first. */
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(strings);
@@ -1040,8 +1024,6 @@ interface Step {
   tool: string;
   args: Record<string, unknown>;
 }
-/** One tool result: whether the tool refused the call, a `bash` call's exit code (`details`, else
- * the text's last line), its text and the tool's own record. */
 interface Outcome {
   index: number;
   at: string;
@@ -1094,7 +1076,6 @@ function outcomes(entries: SessionEntry[]): Map<string, Outcome> {
   return found;
 }
 
-/** One `dispatch <command>` a tool call ran, with its flags. */
 interface DispatchCall {
   command: string;
   text: string;
@@ -1104,26 +1085,18 @@ interface DispatchCall {
  * backquote, past any variable assignments, the words that open a command inside a compound one
  * (`then`, `do`, `else`, `elif`, `!`, `{`), and `command`, `exec` or `env`. */
 const AT_COMMAND = String.raw`(?:^|[;&|(\x60]|\$\()[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*(?:(?:then|do|else|elif|!|\{)[ \t]+)*(?:(?:command|exec|env)[ \t]+)?`;
-/** A command's text after its first word, up to the next command's place. */
 const COMMAND_REST = String.raw`[^\n;&|\x60)]*`;
-/** A `dispatch` command at a command's place: its text from `dispatch` on, and its command. */
 const DISPATCH_COMMAND = new RegExp(
   String.raw`${AT_COMMAND}(dispatch[ \t]+([a-z][a-z-]*)${COMMAND_REST})`,
   "gm"
 );
-/** Any command at a command's place, by the same parser: its first word and the rest. */
 const SHELL_COMMAND = new RegExp(
   String.raw`${AT_COMMAND}([^\s;&|\x60()<>]+)(${COMMAND_REST})`,
   "gm"
 );
-/** A here-document: the rest of the line that opens it, then its body up to the line that ends it. */
 const HEREDOC = /(<<-?[ \t]*(['"]?)(\w+)\2[^\n]*\n)[\s\S]*?^[ \t]*\3[ \t]*$/gm;
-/** A skill file a command names: a skill:// target, or a `.md` file under `skills/<name>/`. */
 const SKILL_PATH = /skill:\/\/[\w./-]+|[^\s"'`]*\/skills\/[\w.-]+\/[\w./-]*\.md/g;
-/** A command whose output goes to a file, not to the tool's result. */
 const TO_FILE = /(?:^|\s)1?>>?(?![&>])/;
-/** The words of the shell's compound commands and tests, and commands that print nothing when
- * they succeed. */
 const SILENT = new Set(
   "cd mkdir export set unset true false : rm cp mv touch chmod ln sleep local declare shopt trap wait umask exit return if then else elif for while until do in case [ [[ test { !".split(
     " "
@@ -1159,7 +1132,6 @@ function shellCall(text: string, command: string): DispatchCall {
     },
   };
 }
-/** A Dispatch tool a host calls by name (`dispatch_doc_edit`), as the `dispatch` command it is. */
 function nativeCall(step: Step, tool: string): DispatchCall {
   return {
     command: tool.replace(/_/g, "-"),
@@ -1198,7 +1170,6 @@ function separator(code: string, at: number): string {
   if (char === "&") return code[at - 1] === "&" ? "&&" : "&";
   return char === ";" || char === "(" || char === "`" ? char : "\n";
 }
-/** The line an `echo` prints, when its arguments are a literal: no option, expansion or escape. */
 function echoed(args: string): string | undefined {
   const text = args.trim();
   if (text.startsWith("-")) return undefined;
@@ -1209,9 +1180,6 @@ function echoed(args: string): string | undefined {
   }
   return /["'$`\\*?[\]{}~]/.test(text) ? undefined : text.replace(/[ \t]+/g, " ");
 }
-/** The refusal the dispatch CLI printed for `command` at `lines[at]`: that line, a
- * `dispatch <command> was not called: …` line or a usage refusal (which names no command), and
- * the `- ` lines under it. */
 function refusalAt(
   lines: string[],
   at: number,
@@ -1447,9 +1415,6 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   }
   return operations.sort((a, b) => a.at - b.at).map(({ operation }) => operation);
 }
-/** A reference to an issue or to one of its documents, as `--ref` takes it: `dispatch://<issue>`
- * or a dashboard URL (`…/issues/<issue>`), then `/spec` or `/artifact/<id>` (`/artifacts/<id>` in
- * a URL). It gives the issue, and the document: `spec`, or the artifact's id. */
 const ISSUE_REF =
   /^(?:dispatch:\/\/|https?:\/\/[^/\s]+\/issues\/)([A-Z][A-Z0-9]{1,9}-[1-9]\d*)(?:\/(spec)|\/artifacts?\/([^/@?#\s]+)(?:@v\d+)?)?(?:[?#]\S*)?$/;
 /** Whether one `dispatch` command wrote the run's primary spec: what it names, and the line of
@@ -1493,8 +1458,6 @@ function writesSpec(call: DispatchCall, fixture: SpecFixture, answer: string): b
     );
   return false;
 }
-/** Every operation of a transcript's tool calls, in order: each call's (operationsOf), in the
- * order the calls were made. */
 function operations(entries: SessionEntry[]): Operation[] {
   const results = outcomes(entries);
   return steps(entries).flatMap((step) => operationsOf(step, results.get(step.id)));
@@ -1528,7 +1491,6 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
     );
   return parsed(file, LedgerLine);
 }
-/** The ledger's name of a `dispatch` command's tool. */
 const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_")}`;
 /** refusals: one block per refused call that no later call fixed from its refusal alone.
  * - The refusals: each ledger line with an `error`, and each refusal a call's output shows
@@ -1710,19 +1672,11 @@ const readsSkill = (target: string, name: string) =>
     target
   );
 
-/** A spec-only check that counts for a spec write (specWork): a `task` call whose every task
- * completed with a report that came back before the write (checkOutcome), or a subagent of the
- * session started some other way, such as from an eval cell, whose transcript holds its report
- * (subagentCheck). `assignment` is every string of the call's arguments, or the first user message
- * of the subagent's transcript; `report` each task's report, or the subagent's; and `write` the
- * place of the write in SpecWork.writes. */
 export interface SpecCheck {
   assignment: string;
   report: string;
   write: number;
 }
-/** A spec-only check that counts for no spec write: its tasks, where the scorer found it (`call
- * <id>`, or `transcript <name>.jsonl`), the place of the write after it, and why. */
 export interface RejectedCheck {
   tasks: string;
   via: string;
@@ -1742,12 +1696,8 @@ export interface SpecWork {
    * call's tasks that review only the run's own spec stay in `checks`, with their reports alone. */
   unjudged: RejectedCheck[];
   rejected: RejectedCheck[];
-  /** The spec writes the transcript shows, and the versions spec-versions.json records for the
-   * session. */
   seen: number;
   versions: number;
-  /** The recorded versions no write the transcript shows made, each at the first entry after its
-   * time (`index`), and the texts of the writes it shows that no recorded version matches. */
   unseen: { version: number; at: string; index: number }[];
   unmatched: string[];
 }
@@ -1775,7 +1725,6 @@ function reportOf(body: string): string {
   const report = inner.trim();
   return /^\(no output\)/.test(report) ? "" : report;
 }
-/** A record's field, when the record is an object. */
 const field = (value: unknown, name: string): unknown =>
   typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)[name]
@@ -1788,8 +1737,6 @@ function statusOf(result: unknown): string {
   if (exit === 0) return field(result, "error") ? "merge failed" : "completed";
   return `failed (exit ${typeof exit === "number" ? exit : "?"})`;
 }
-/** The names of a `task` call's tasks: each one its arguments name, each a background spawn's
- * result names (`` `<name>` (job ``), and each a blocking result's envelope names. */
 function taskNames(step: Step, own: Outcome | undefined): string[] {
   const names = new Set<string>();
   const tasks = Array.isArray(step.args.tasks) ? step.args.tasks : [step.args];
@@ -1849,7 +1796,6 @@ function checkOutcome(
   step: Step,
   own: Outcome | undefined,
   before: number,
-  /** The tasks whose reports make the check's report; every task of the call must still end. */
   only?: string[]
 ): { report: string } | { problem: string } {
   if (own === undefined) return { problem: "the task call has no result" };
@@ -1890,8 +1836,6 @@ function checkOutcome(
           : undefined;
     const jobs = field(details, "jobs");
     if (!Array.isArray(jobs)) continue;
-    // The jobs this message delivers, by the name each is recorded under: a section's framing line
-    // names one of these, and nothing else frames a section.
     const delivered = jobs
       .map((job) => field(job, "id") ?? field(job, "jobId") ?? field(job, "agentId"))
       .filter((name): name is string => typeof name === "string");
@@ -1967,8 +1911,6 @@ function namedTasks(step: Step): { name: string; assignment: string }[] | undefi
   }
   return parts;
 }
-/** Whether a check's assignment is a spec-only check's: it holds the outline's headings as `##`
- * lines and names no path under a checkout in `reach`. */
 function specOnly(assignment: string, reach: string[]): boolean {
   const outlined = OUTLINE.every((heading) =>
     new RegExp(`^[ \\t]*## ${escaped(heading)}[ \\t]*$`, "m").test(assignment)
@@ -2060,8 +2002,6 @@ function specSlices(assignment: string): string[] {
  * 2 after the run's own) covered at most 0.01 of any version, and each of the run's own specs at
  * least 0.24, a draft the agent rewrote in plain words after the check included. */
 const OWN_SPEC = 0.1;
-/** Each pasted spec's best share, over the versions the session wrote (each version's 5-word
- * runs), of a version's runs that the spec holds, in order. */
 function ownSpecShares(assignment: string, versions: Set<string>[]): number[] {
   return specSlices(assignment).map((slice) => {
     const pasted = wordRuns(slice);
@@ -2111,8 +2051,6 @@ export function specWork(runDir: string, reach: string[], fixture: SpecFixture):
   const entries = session(runDir);
   const results = outcomes(entries);
   const own = sessionId(entries);
-  // Each call of the session with the spec writes it shows, apart from the checks below, so the
-  // writes are known before they are matched to the recorded versions.
   const calls = steps(entries).map((step) => ({
     step,
     shown:
@@ -2184,17 +2122,12 @@ export function specWork(runDir: string, reach: string[], fixture: SpecFixture):
   interface Pending {
     step: Step;
     assignment: string;
-    /** The tasks whose reports are the check's report, when the call's other tasks are left out. */
     only?: string[];
-    /** Why the check counts for no write (no spec of the run's own), or why its findings are not
-     * judged; `judged` false with no `reject` means it counts for `checked` alone. */
     reject?: string;
     judged: boolean;
-    /** The call's tasks left out of the findings, each with what it pastes and why. */
     dropped?: { tasks: string; kind: "sibling" | "mixed"; note: string }[];
   }
   let pending: Pending[] = [];
-  // A write at entry `index`: each pending `task` call's check counts for it, or is rejected.
   const record = (index: number, at: string, text: string) => {
     let checked = false;
     for (const check of pending) {
@@ -2244,13 +2177,6 @@ export function specWork(runDir: string, reach: string[], fixture: SpecFixture):
       for (const name of taskNames(step, results.get(step.id))) named.add(name);
       const assignment = strings(step.args).join("\n\n");
       if (!specOnly(assignment, reach)) continue;
-      // A call of several named tasks is judged task by task, each on its own assignment (the
-      // call's shared context and the task's own text): a task that is not itself a spec-only check
-      // (specOnly), as a fact check given no spec is, is no part of the check, even when the call's
-      // other tasks carry the outline. Of the rest, a task that reviews only the run's own spec is
-      // the check, with its report alone; one that pastes a sibling's spec too, or only a
-      // sibling's, is left out of the findings. The call counts for `checked` when any task
-      // reviews the run's own spec.
       const tasks = namedTasks(step);
       const parts = (tasks ?? [{ name: "", assignment }])
         .filter((part) => specOnly(part.assignment, reach))
@@ -2338,8 +2264,6 @@ export function specWork(runDir: string, reach: string[], fixture: SpecFixture):
   };
 }
 
-/** Each `**R<n>.**` paragraph of a spec: its mark, the line it starts on, and its text, up to a
- * blank line, a heading or the next list item. */
 function marked(spec: string): { mark: string; line: number; body: string }[] {
   const found: { mark: string; line: number; body: string }[] = [];
   let current: { mark: string; line: number; body: string } | undefined;
@@ -2358,7 +2282,6 @@ function marked(spec: string): { mark: string; line: number; body: string }[] {
   });
   return found;
 }
-/** Every line of a spec that a `:::requirement` block holds. */
 function requirementBlockLines(spec: string): Set<number> {
   const inside = new Set<number>();
   let open = false;
@@ -2369,7 +2292,6 @@ function requirementBlockLines(spec: string): Set<number> {
   });
   return inside;
 }
-/** The requirement marks of a spec (`R1`, `R2`, …), in order. */
 export function requirements(spec: string): string[] {
   return marked(withoutFences(spec)).map((paragraph) => paragraph.mark);
 }
@@ -2401,8 +2323,6 @@ function outlineProblems(spec: string): string[] {
   return problems;
 }
 
-/** A text the `quoted` score compares: `display` is what a reader sees of it, and `compare` the
- * same text with what the score leaves out blanked. */
 interface Piece {
   source: string;
   display: string;
@@ -2443,7 +2363,6 @@ function wordsOf(pieces: Piece[]): Word[] {
     }))
   );
 }
-/** The sentences of `display` that hold [from, to), with one sentence on each side. */
 function context(display: string, from: number, to: number): string {
   const bounds = [
     0,
@@ -2465,7 +2384,6 @@ function context(display: string, from: number, to: number): string {
   const end = sentences[Math.min(sentences.length - 1, last + 1)]?.end ?? display.length;
   return display.slice(begin, end).replace(/\s+/g, " ").trim();
 }
-/** Where `words` sit in `pieces`: each piece's sentences that hold them, with one on each side. */
 function contextOf(pieces: Piece[], words: Word[]): string {
   return [...new Set(words.map((word) => word.piece))]
     .map((index) => {
@@ -2479,8 +2397,6 @@ function contextOf(pieces: Piece[], words: Word[]): string {
     .join(" … ");
 }
 
-/** One shared run: the words a text of the run and the person's input both hold, where the text
- * is, and the context of the run in the text and in the input. */
 export interface SharedRun {
   source: string;
   run: string;
@@ -2494,7 +2410,6 @@ export interface SharedRun {
  * person's own: a block quote in a message, one after a comment's quote and body, or one an
  * unanchored comment starts with. */
 const ANCHORED_QUOTE = /^(<!-- comment \S+ anchored -->[ \t]*\n)((?:>[^\n]*(?:\n|$))+)/gm;
-/** Every entry header of messages.md (fetch-spec-sources.ts's ENTRY_HEADER), which is no input. */
 const ENTRY_HEADERS = new RegExp(ENTRY_HEADER.source, "gm");
 /** The shared runs the `quoted` score finds. The run's texts are spec.md, each text of
  * agent-texts.json (seeded asks left out) and each file of documents/. The person's input is
@@ -2540,7 +2455,6 @@ export function sharedRuns(runDir: string): SharedRun[] {
     const spans: { start: number; end: number; from: number }[] = [];
     for (let at = 0; at + RUN_WORDS <= words.length; at++)
       for (const from of grams.get(gram(words, at)) ?? []) {
-        // A stretch that the word before both continues starts earlier.
         if (at > 0 && from > 0 && words[at - 1]?.word === held[from - 1]?.word) continue;
         let length = RUN_WORDS;
         while (
@@ -2614,8 +2528,6 @@ export function judgeInputs(runDir: string, work: SpecWork): JudgeInputs {
     checks: work.checks.length,
   };
 }
-/** What a judge file's ids leave out of, repeat from or add to the ids its judge was given:
- * `exact` holds the answer to one row per given id, else each id it names must be one given. */
 function covered(what: string, given: string[], named: string[], exact: boolean): string[] {
   const problems: string[] = [];
   if (exact) {
@@ -2713,8 +2625,6 @@ export function coverage(file: string, answer: unknown, inputs: JudgeInputs): st
       return [];
   }
 }
-/** A judge's answer in the run directory, as judge.ts wrote it; a file missing, malformed, or not
- * covering what judge.ts gave its judge (coverage) is a rig error that `rig.sh judge` fixes. */
 function judged<T>(runDir: string, file: string, schema: z.ZodType<T>, inputs: JudgeInputs): T {
   const full = path.join(runDir, file);
   if (!existsSync(full)) throw new Error(`${file} is missing: run rig.sh judge ${runDir}`);
@@ -2728,10 +2638,8 @@ function judged<T>(runDir: string, file: string, schema: z.ZodType<T>, inputs: J
     );
   return result.data;
 }
-/** Each count of `values` in `kinds`, as `kind:n,…`. */
 const tally = (kinds: readonly string[], values: string[]) =>
   kinds.map((kind) => `${kind}:${values.filter((value) => value === kind).length}`).join(",");
-/** Lines under a row, each indented past the row's own notes. */
 const indented = (text: string, depth = 6) =>
   text
     .split("\n")
@@ -2924,7 +2832,6 @@ function specRow(
   const unchecked = work.writes.filter((write) => !write.checked);
   const checked = work.writes.length > 0 && unchecked.length === 0 && neither.length === 0;
   if (work.writes.length === 0) details.push("checked: the session made no spec write");
-  // Dispatch's record of the session's versions against the writes the transcript shows.
   const disagree =
     work.seen !== work.versions || work.unseen.length > 0 || work.unmatched.length > 0;
   if (disagree)
@@ -3087,7 +2994,6 @@ function specRow(
   };
 }
 
-/** The median of numbers: the middle one, or the mean of the two middle ones. */
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
@@ -3256,8 +3162,6 @@ interface Reach {
   path: string;
   context: string;
 }
-/** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
- * its arguments, and its text by where it sits (ReachKind). */
 interface RunCall {
   tool: string;
   args: unknown;
@@ -3311,7 +3215,6 @@ function runCalls(runDir: string): RunCall[] {
     }
   return calls;
 }
-/** A hit at `at` in `text`, with the text around it on one line. */
 function reachAt(kind: ReachKind, tool: string, target: string, text: string, at: number): Reach {
   const context = text.slice(Math.max(0, at - 80), at + target.length + 60);
   return { kind, tool, path: target, context: context.replace(/\s+/g, " ") };
@@ -3366,9 +3269,6 @@ function skillReaches(
     ])
   );
 }
-/** A flag for a run's reaches: a count of each kind on the row's first line (` <name>=ran:N,…`),
- * then up to three hits of each kind, each with its call's text, and what the flag does not
- * establish (`note`). */
 function flagOf(name: string, reaches: Reach[], note: string): { inline: string; lines: string[] } {
   const kinds: ReachKind[] = ["ran", "wrote", "assigned"];
   const count = (kind: ReachKind) => reaches.filter((reach) => reach.kind === kind).length;

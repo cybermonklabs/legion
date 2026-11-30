@@ -11,8 +11,6 @@ test("the start waits its pass less the rest of the pass, where the rest fits", 
 });
 
 test("a pass too short for the rest gives the start half of it, never 0 ms", () => {
-  // ENVOY_HEARTBEAT_MS=5000 ENVOY_PASS_DEADLINE_MS=7500: before, 7.5 s less 10 s left 0 ms, and
-  // the start failed "within 0 s" at once (the review of dc8dc9ea7a, F3).
   expect(startTradeBoundMs(7_500)).toBe(3_750);
   expect(startTradeBoundMs(1_000)).toBe(500);
   for (const pass of [1, 2_500, 7_500, 15_000, 19_999]) {
@@ -25,7 +23,6 @@ test("a switch's follow takes its pass less the rest of the pass, its own most a
   expect(followBoundMs(30_000)).toBe(FOLLOW_DEADLINE_MS);
   // A shorter pass bounds it (ENVOY_HEARTBEAT_MS=10000 ENVOY_PASS_DEADLINE_MS=10000).
   expect(followBoundMs(10_000)).toBe(10_000 - FOLLOW_REST_MS);
-  // A pass too short for the rest gives the follow half of it, never 0 ms.
   expect(followBoundMs(3_000)).toBe(1_500);
   for (const pass of [1, 2_500, 3_999]) expect(followBoundMs(pass)).toBeGreaterThan(0);
 });

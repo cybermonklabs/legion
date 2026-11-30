@@ -124,20 +124,15 @@ type QuestionKey = (typeof QUESTIONS)[number]["key"];
 
 /** The model of the labels artifact (`anthropic/claude-sonnet-5-5`). */
 export const MODEL = "claude-sonnet-5-5";
-/** Anthropic's own endpoint, for the --key-file route. */
 const ANTHROPIC_URL = "https://api.anthropic.com";
 /** Every setting of the call is fixed here, as the baseline judge sent it (its chat judge's
  * maxTokens, and thinking off). The model refuses `temperature`, `top_k` and a forced tool. */
 const MAX_TOKENS = 4096;
 const THINKING = { type: "between_tools" } as const;
 const ANTHROPIC_VERSION = "2023-06-01";
-/** How many model calls and how many Dispatch reads run at once. */
 const CONCURRENCY = 8;
-/** How many times one model call is tried before its comment fails. */
 const MODEL_TRIES = 8;
-/** The longest one model call may take. */
 const MODEL_TIMEOUT_MS = 120_000;
-/** The longest the key command may run. */
 const KEY_COMMAND_TIMEOUT_MS = 30_000;
 
 /** The text judge's system prompt (packages/ai/src/judgment/text-judge.md of the pinned Oh My Pi,
@@ -180,7 +175,6 @@ function escapeState(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-/** The user message of one comment: the text judge's tagged state, then its tail. */
 function stateMessage(issue: string, comment: Comment): string {
   const state: Record<string, string | null> = {
     issue,
@@ -209,7 +203,6 @@ interface Labelled {
   readonly comment: Comment;
 }
 
-/** One row of labels.jsonl. */
 export interface LabelRow {
   readonly issue: string;
   readonly comment_id: string;
@@ -218,7 +211,6 @@ export interface LabelRow {
   readonly yes: Record<QuestionKey, boolean>;
 }
 
-/** The rule of the labels artifact: a chance above 0.5 is yes. */
 export function isYes(chance: number): boolean {
   return chance > 0.5;
 }
@@ -242,7 +234,6 @@ async function runKeyCommand(file: string): Promise<string> {
   return key;
 }
 
-/** Why the model call failed, from Anthropic's error JSON when the body is one. */
 function modelError(status: number, text: string): string {
   try {
     const shape = JSON.parse(text) as { error?: { type?: unknown; message?: unknown } };
@@ -256,13 +247,11 @@ function modelError(status: number, text: string): string {
   return `the model answered ${status}`;
 }
 
-/** The wait that a `retry-after` header asks for, in milliseconds, or 0. */
 function retryAfterMs(response: Response): number {
   const seconds = Number(response.headers.get("retry-after"));
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(60_000, seconds * 1000) : 0;
 }
 
-/** The chances that the model gave for one comment. Throws naming why it has no label. */
 async function label(
   item: Labelled,
   route: ModelRoute,
@@ -320,7 +309,6 @@ async function label(
 
 const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
 
-/** Where `word` first stands as a whole word in `text`, case folded, or -1. */
 function wordAt(text: string, word: string): number {
   const lower = text.toLowerCase();
   for (let from = 0; ; ) {
@@ -333,7 +321,6 @@ function wordAt(text: string, word: string): number {
   }
 }
 
-/** The text judge's yes/no rule: the first of yes/true or no/false in the answer wins. */
 function yesNo(answer: string): boolean | undefined {
   const yes = [wordAt(answer, "yes"), wordAt(answer, "true")].filter((at) => at >= 0);
   const no = [wordAt(answer, "no"), wordAt(answer, "false")].filter((at) => at >= 0);
@@ -343,9 +330,6 @@ function yesNo(answer: string): boolean | undefined {
   return Math.min(...yes) < Math.min(...no);
 }
 
-/** The chances in a Messages API answer, read as the text judge reads its reply: one line per
- * question, `<id>: <answer>` (a list bullet, backquotes, `=` or ` - ` allowed). Throws when a
- * question has no answer. */
 function chancesOf(text: string): Record<QuestionKey, number> {
   let answer: { content?: unknown };
   try {
@@ -381,7 +365,6 @@ function chancesOf(text: string): Record<QuestionKey, number> {
   return chances;
 }
 
-/** The ISO week of a time, as `<year>-W<week>`, in UTC. */
 function isoWeek(createdAt: string): string {
   const ms = Number((parseInstant(createdAt) ?? 0n) / 1_000_000n);
   const date = new Date(ms);
@@ -445,7 +428,6 @@ const FLAGS: Record<string, keyof Arguments> = {
   "--key-file": "keyFile",
 };
 
-/** The arguments, or the refusal that names the bad one. */
 function parseArguments(argv: readonly string[]): Arguments | string {
   const values: Partial<Record<keyof Arguments, string>> = {};
   for (let index = 0; index < argv.length; index += 2) {
@@ -464,7 +446,6 @@ function parseArguments(argv: readonly string[]): Arguments | string {
   return { ...values, since, until, out };
 }
 
-/** The model route that the arguments name, or the refusal. */
 function modelRoute(args: Arguments): ModelRoute | string {
   const { gateway, keyCommand, keyFile } = args;
   const refusal =
@@ -581,7 +562,6 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
     io.err(`label-comments: ${messageFor(error)}`);
     return 1;
   } finally {
-    // Gone after a rename. Left only by a write or rename that failed.
     rmSync(partial, { force: true });
   }
 }

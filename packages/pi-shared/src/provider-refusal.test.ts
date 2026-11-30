@@ -142,7 +142,6 @@ describe("a turn no provider ended badly", () => {
 });
 
 describe("an error text on its own", () => {
-  /** Every filter text the module matches, and the outcome it reads as. */
   const FILTERS: readonly [string, ProviderTurnOutcome][] = [
     ["Refusal", { kind: "content-filter" }],
     ["Refusal (csam): we cannot help with that", { kind: "content-filter", category: "csam" }],

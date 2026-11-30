@@ -20,7 +20,6 @@ describe("readRoleTopics", () => {
       })
     );
     expect(read.error).toBeUndefined();
-    // A topic named twice is followed once.
     expect(read.topicsFor("ops-owner")).toEqual([ALERTS]);
     expect(read.topicsFor("legion-acme-controller")).toEqual([
       ALERTS,
@@ -107,7 +106,6 @@ describe("readRoleTopics", () => {
   test("says which subjects it names, for the resume rule that tells a role's topic from the session's own", () => {
     const read = readRoleTopics(JSON.stringify({ "ops-owner": ["notifications.team.alerts.>"] }));
     expect(read.error).toBeUndefined();
-    // A `>` topic names its own base and itself, as a subscription expands it.
     expect(read.names("notifications.team.alerts")).toBe(true);
     expect(read.names("notifications.team.alerts.>")).toBe(true);
     expect(read.names("notifications.team.other")).toBe(false);
@@ -154,8 +152,6 @@ describe("createRoleTopicFollows", () => {
     const open = follows(ALERTS);
     open.open("ops-owner", "ses_a");
 
-    // The role wants both; only BUILDS is the role's alone, so the role's end closes only it and
-    // leaves the session's own ALERTS followed.
     expect(open.subjects()).toEqual([ALERTS, BUILDS]);
     expect(open.has(ALERTS)).toBe(true);
     expect(open.roleOnly(ALERTS)).toBe(false);
@@ -168,16 +164,11 @@ describe("createRoleTopicFollows", () => {
     const open = follows(ALERTS);
     open.open("ops-owner", "ses_a");
 
-    // The session drops its own claim on ALERTS while the role holds it: it stays followed, now
-    // for the role alone, so the role's end closes it.
     expect(open.releaseOwn(ALERTS)).toBe(true);
     expect(open.releaseOwn(ALERTS)).toBe(false);
     expect(open.roleOnly(ALERTS)).toBe(true);
-    // A subject the role does not want is not the role's to keep.
     expect(open.releaseOwn("notifications.slack.*.C0OTHER.message")).toBe(false);
 
-    // The session subscribes to BUILDS, which the role wanted alone: it is its own too now, so
-    // the role's end leaves it.
     expect(open.claimOwn(BUILDS)).toBe(true);
     expect(open.claimOwn(BUILDS)).toBe(false);
     expect(open.close()).toEqual([ALERTS]);
@@ -209,22 +200,16 @@ describe("createRoleTopicFollows", () => {
   test("opened for another role, it drops the first role's claims and answers what only that role wanted", () => {
     const open = follows(BUILDS);
     expect(open.open("ops-owner", "ses_a")).toEqual([]);
-    // The reviewer role names BUILDS alone, which the session follows itself: switching to it
-    // drops ops-owner's claims, and ALERTS, which only ops-owner wanted, is the caller's to close.
     expect(open.open("reviewer", "ses_a")).toEqual([ALERTS]);
     expect(open.role()).toEqual({ role: "reviewer", sessionID: "ses_a" });
     expect(open.subjects()).toEqual([BUILDS]);
     expect(open.has(ALERTS)).toBe(false);
-    // Opened for the role it holds already, it drops nothing.
     expect(open.open("reviewer", "ses_a")).toEqual([]);
   });
 
   test("a subject two roles name stays followed and becomes the new role's", () => {
     const open = follows();
     expect(open.open("ops-owner", "ses_a")).toEqual([]);
-    // `reviewer` names BUILDS, which `ops-owner` also named and this open followed: only ALERTS,
-    // which `reviewer` does not name, comes back for the caller to close. BUILDS stays followed
-    // and is the new role's alone, since the session never wanted it itself.
     expect(open.open("reviewer", "ses_a")).toEqual([ALERTS]);
     expect(open.has(BUILDS)).toBe(true);
     expect(open.roleOnly(BUILDS)).toBe(true);
@@ -240,7 +225,6 @@ describe("createRoleTopicFollows", () => {
     expect(open.owed()).toBe(true);
     open.registered([ALERTS, BUILDS]);
     expect(open.owed()).toBe(false);
-    // A role the variable names no topic for follows nothing and owes nothing.
     open.close();
     open.open("architect", "ses_a");
     expect(open.subjects()).toEqual([]);
@@ -256,7 +240,6 @@ describe("createRoleTopicFollows", () => {
     // A later open of the same role does not ask for it again, so no heartbeat re-sends it.
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([BUILDS]);
-    // The role's end forgets the refusal: the next hold asks for it once more.
     open.close();
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([ALERTS, BUILDS]);

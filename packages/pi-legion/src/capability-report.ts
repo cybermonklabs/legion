@@ -23,9 +23,7 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors";
  * behind `CapabilityHost`, so a test fakes it; `ompCapabilityHost()` is the production one.
  */
 
-/** The budget of one check; a check still pending at it is a failing row. */
 export const CAPABILITY_CHECK_TIMEOUT_MS = 8_000;
-/** The budget of the whole report; a row still pending at it is a failing row. */
 export const CAPABILITY_REPORT_TIMEOUT_MS = 10_000;
 /** The one query the web-search check runs, against a subject every provider answers. */
 export const WEB_SEARCH_PROBE_QUERY = "jujutsu version control";
@@ -59,21 +57,17 @@ export const LIVE_CAPABILITIES = [
 
 export type LiveCapability = (typeof LIVE_CAPABILITIES)[number];
 
-/** What one web search answered, as far as the check reads it. */
 export interface SearchQueryResult {
   readonly content?: readonly { readonly type: string; readonly text?: string }[];
   readonly details?: unknown;
 }
 
-/** The slice of Oh My Pi's MCP server manager the mcp check drives. */
 export interface MCPServerManager {
   waitForPendingConnections(): Promise<void>;
   getConnectionStatus(name: string): string;
   disconnectAll(): Promise<void>;
 }
 
-/** What a finished child command left: its exit code (null when a signal ended it), and both
- * streams in full. */
 export interface CommandResult {
   readonly code: number | null;
   readonly stdout: string;
@@ -91,7 +85,6 @@ export interface CapabilityHost {
   readonly discoverAgents: (
     cwd: string
   ) => Promise<{ readonly agents: readonly { readonly name: string }[] }>;
-  /** The `task.disabledAgents` setting (`cfgTaskDisabledAgents.get(settings)`). */
   readonly disabledAgents: () => Promise<readonly string[]>;
   /** `runSearchQuery`: one web search through the session's configured provider. */
   readonly runSearchQuery: (
@@ -103,8 +96,6 @@ export interface CapabilityHost {
     readonly configs: Readonly<Record<string, unknown>>;
     readonly sources: Readonly<Record<string, { readonly path: string }>>;
   }>;
-  /** `discoverMCPServers(cwd)`: a manager connecting to every configured server, and the errors
-   * the connections raised. */
   readonly discoverMCPServers: (
     cwd: string
   ) => Promise<{ readonly manager: MCPServerManager; readonly errors: readonly unknown[] }>;
@@ -136,7 +127,6 @@ export interface CapabilityInput {
   readonly agentsExposed: boolean;
 }
 
-/** The two budgets; a test shortens them. */
 export interface CapabilityBudgets {
   readonly checkMs: number;
   readonly reportMs: number;
@@ -166,12 +156,10 @@ function firstLine(text: string): string {
   return text.trim().split("\n", 1)[0] ?? "";
 }
 
-/** A command's failure as its first stderr line, else its exit code. */
 function commandFailure(result: CommandResult): string {
   return firstLine(result.stderr) || `exit code ${result.code ?? "none"}`;
 }
 
-/** The first executable `name` on `process.env.PATH`, or `name` itself when none is. */
 function whichOnPath(name: string): string {
   return Bun.which(name, { PATH: process.env.PATH ?? "" }) ?? name;
 }
@@ -308,7 +296,6 @@ async function kindOf(file: string): Promise<"file" | "directory" | undefined> {
 }
 
 interface RepositoryEntry {
-  /** Absolute. */
   readonly path: string;
   /** A directory extension: discovered when a discovered module path is inside it. */
   readonly directory: boolean;
@@ -463,7 +450,6 @@ function isSpace(code: number): boolean {
   );
 }
 
-/** `text` cut to at most `max` UTF-8 bytes on a character boundary. */
 function truncateUtf8(text: string, max: number): string {
   let bytes = 0;
   let end = 0;
@@ -476,16 +462,12 @@ function truncateUtf8(text: string, max: number): string {
   return text.slice(0, end);
 }
 
-/** One credential shape `cleanDetail` replaces: the shared fixture's name for it (`pattern` in
- * `capability-redaction.json`), every regular expression it runs, by name, and the text with every
- * credential of that shape redacted. */
 export interface CredentialRule {
   readonly name: string;
   readonly patterns: Readonly<Record<string, RegExp>>;
   readonly redact: (text: string) => string;
 }
 
-/** The rule that replaces every match of `pattern` with `replacement`. */
 function replacing(name: string, pattern: RegExp, replacement: string): CredentialRule {
   return {
     name,
@@ -501,19 +483,12 @@ function replacing(name: string, pattern: RegExp, replacement: string): Credenti
  * place of a look-behind for a scheme character, which recheck's automaton checker cannot read. */
 const URL_USERINFO = /([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)[^ /?#]+@|[a-z0-9+.-]+/gi;
 
-/** `text` with every URL's userinfo replaced by `***`, its scheme kept. */
 function redactUserinfo(text: string): string {
   return text.replace(URL_USERINFO, (match, scheme: string | undefined) =>
     scheme === undefined ? match : `${scheme}***@`
   );
 }
 
-/** A JWT's first segment and the dot that ends it, from each of its three starts, each read only
- * at the `eyJ` it starts on (`jwtStartAt` says which, from the text before it): a first segment
- * that runs across a `JWT_FIRST_HELD_SEQUENCE`; one right after held, which crosses no held
- * character and no opener, only a C1 introducer; and one right after a held `[`, its parameters
- * and an optional final byte or `\uXXXX`, which holds a C1 introducer and crosses nothing else
- * held. */
 const JWT_FIRST_UNHELD = new RegExp(
   String.raw`eyJ(?:[A-Za-z0-9_-]|${JWT_FIRST_HELD_SEQUENCE}){8,}\.`,
   "y"
@@ -527,7 +502,6 @@ const JWT_FIRST_AFTER_SEQUENCE = /eyJ[A-Za-z0-9_-]*\ufffe(?:[A-Za-z0-9_-]|\ufffe
 const JWT_SECOND = new RegExp(String.raw`(?:[A-Za-z0-9_-]|${HELD_SEQUENCE}){8,}\.`, "y");
 const JWT_THIRD = new RegExp(`(?:[A-Za-z0-9_-]|${HELD_SEQUENCE})*`, "y");
 
-/** Whether `code` is a hexadecimal digit, `0`–`9`, `A`–`F` or `a`–`f`. */
 function isHexDigit(code: number): boolean {
   return (
     (code >= 0x30 && code <= 0x39) ||
@@ -550,7 +524,6 @@ function isJwtValue(code: number): boolean {
   );
 }
 
-/** Whether a `\uXXXX` escape ends at `end` in `text`. */
 function escapeEndsAt(text: string, end: number): boolean {
   if (end < 6 || text.charCodeAt(end - 6) !== 0x5c || text.charCodeAt(end - 5) !== 0x75) {
     return false;
@@ -559,7 +532,6 @@ function escapeEndsAt(text: string, end: number): boolean {
   return true;
 }
 
-/** Whether a percent escape (`%` and two hexadecimal digits) ends at `end` in `text`. */
 function percentEndsAt(text: string, end: number): boolean {
   return (
     end >= 3 &&
@@ -586,11 +558,6 @@ function sequenceEndsAt(text: string, end: number): boolean {
   return escapeEndsAt(text, end) && parametersEndAt(text, end - 6);
 }
 
-/** The JWT rule's first segment that may read the `eyJ` at `at` in `text`, as the text before it
- * allows, or undefined where none may. At most one does: after a held `[` and its parameters
- * (`sequenceEndsAt`), only `JWT_FIRST_AFTER_SEQUENCE`; right after held, only
- * `JWT_FIRST_AFTER_HELD`; and `JWT_FIRST_UNHELD` after neither, where no value character stands
- * right before `eyJ` or a percent or `\uXXXX` escape ends there. */
 function jwtStartAt(text: string, at: number): RegExp | undefined {
   if (sequenceEndsAt(text, at)) return JWT_FIRST_AFTER_SEQUENCE;
   const before = at > 0 ? text.charCodeAt(at - 1) : -1;
@@ -601,13 +568,11 @@ function jwtStartAt(text: string, at: number): RegExp | undefined {
   return undefined;
 }
 
-/** Where the sticky `pattern`, read at `at` in `text`, ends, or -1 where it does not match there. */
 function matchEnd(pattern: RegExp, text: string, at: number): number {
   pattern.lastIndex = at;
   return pattern.test(text) ? pattern.lastIndex : -1;
 }
 
-/** Where the JWT that starts at `at` in `text` ends, or -1 where none starts there. */
 function jwtEnd(text: string, at: number): number {
   const first = jwtStartAt(text, at);
   if (first === undefined) return -1;
@@ -617,8 +582,6 @@ function jwtEnd(text: string, at: number): number {
   return afterSecond === -1 ? -1 : matchEnd(JWT_THIRD, text, afterSecond);
 }
 
-/** `text` with every JWT replaced by `***`, searched as a global regular expression is: at each
- * `eyJ` from where the last JWT ended, from the one start the text before it allows. */
 function redactJwts(text: string): string {
   let redacted = "";
   let kept = 0;
@@ -805,7 +768,6 @@ function withoutTrailingSpaces(text: string): string {
   return text.slice(0, end);
 }
 
-/** `text` without its last code point, a surrogate pair's two halves together. */
 function withoutLastCodePoint(text: string): string {
   const last = text.charCodeAt(text.length - 1);
   return text.slice(0, last >= 0xdc00 && last <= 0xdfff && text.length > 1 ? -2 : -1);
@@ -866,7 +828,6 @@ export function budgetLabel(ms: number): string {
   return ms % 1_000 === 0 ? `${ms / 1_000} s` : `${ms} ms`;
 }
 
-/** `work`'s answer, or `onDeadline()` once `ms` have passed without one. */
 async function withinBudget<T>(work: Promise<T>, ms: number, onDeadline: () => T): Promise<T> {
   const deadline = Promise.withResolvers<T>();
   const timer = setTimeout(() => deadline.resolve(onDeadline()), ms);

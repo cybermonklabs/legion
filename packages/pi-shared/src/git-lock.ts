@@ -15,9 +15,6 @@ const GIT_LOCK_REPORTS: readonly LockReport[] = [
   ["Unable to create '", "': File exists"],
 ];
 
-/** Each path `report` names on `line`, in order: from each opening to the first closing at least
- * one character after it. A line with no closing after its first opening has none after any later
- * opening either, so the read ends there. */
 function lockPaths(line: string, report: LockReport): string[] {
   const [opening, closing] = report;
   const paths: string[] = [];

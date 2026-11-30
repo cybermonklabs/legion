@@ -13,7 +13,6 @@ const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
-/** One of a person's direct messages to this session, as the listener publishes it. */
 function personSends(
   body: string,
   overrides: {
@@ -52,8 +51,6 @@ function personSends(
   });
 }
 
-/** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
- *  and what it was asked, in the order it happened. */
 function host(
   input: {
     readonly accept?: (id: string, attempt: number) => unknown;

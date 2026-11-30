@@ -25,7 +25,6 @@ analyzerRows(
   WITHOUT_VERDICT
 );
 
-/** `HELD_SEQUENCE` and `JWT_FIRST_HELD_SEQUENCE` of capability-report.ts, for the two forms below. */
 const HELD_SEQUENCE = String.raw`\ufffe|\ufdd0|\uffff(?:\[[0-?]*[@-~])?`;
 const JWT_FIRST_HELD_SEQUENCE = String.raw`\ufffe|\uffff(?:\[[0-?]*[@-~])?`;
 
@@ -44,9 +43,6 @@ interface RedactionFixture {
   readonly linear: readonly { readonly unit: string }[];
 }
 
-/** Every text `capability-report.test.ts`'s rows clean: the shared fixture's details and what
- * each reads cleaned, each branch's upstream text and its redaction, and each linear unit repeated
- * to 64 KiB. */
 function rowTexts(): string[] {
   const fixtures = path.resolve(import.meta.dir, "../../contracts/fixtures");
   const redaction = JSON.parse(
@@ -59,8 +55,6 @@ function rowTexts(): string[] {
   ];
 }
 
-/** `text` in the alphabet the rules read: U+009B as the C1 introducer and every other control
- * character held, as `cleanDetail` marks a detail before its rules run. */
 function held(text: string): string {
   let marked = "";
   for (const char of text) {
@@ -71,8 +65,6 @@ function held(text: string): string {
   return marked;
 }
 
-/** `body` at the start of a line, between words, at its end, twice over and glued to itself,
- * each right after `before`. */
 function placed(before: string, body: string): string[] {
   return [
     `${before}${body} after`,
@@ -83,8 +75,6 @@ function placed(before: string, body: string): string[] {
   ];
 }
 
-/** URLs with a userinfo, each right after every kind of character the look-behind tested: each
- * scheme character, upper and lower case, and characters that are none. */
 function userinfoTexts(): string[] {
   const urls = [
     "https://user:secret@host/path",
@@ -104,16 +94,12 @@ function userinfoTexts(): string[] {
   return [...before, ...extra].flatMap((prefix) => urls.flatMap((url) => placed(prefix, url)));
 }
 
-/** A JWT as one is made: each part base64url-encoded and the three joined by dots. */
 function jwt(header: string, payload: string, signature: string): string {
   return [header, payload, signature]
     .map((part) => Buffer.from(part).toString("base64url"))
     .join(".");
 }
 
-/** JWTs and near misses, each right after every context the look-arounds tested: nothing, a value
- * character, a separator, a percent or `\u` escape whole and cut short, held, a C1 introducer, an
- * opener, and a held `[` with parameters and a final byte, a `\uXXXX` escape or neither. */
 function jwtTexts(): string[] {
   const jwts = [
     jwt(`{"alg":"HS256"}`, `{"sub":"1234"}`, "signature"),
@@ -220,8 +206,6 @@ describe("the patterns the analyzer reads", () => {
       [...new Set([...ran].filter((pattern) => !listed.has(pattern)).map(String))],
       "cleanDetail ran these, which no rule's or reading's list names, so no analyzer row reads them"
     ).toEqual([]);
-    // And the wrap saw them: each listed pattern ran over these texts, so a list holding a pattern
-    // its code no longer runs is caught too.
     expect([...listed].filter(([pattern]) => !ran.has(pattern)).map(([, name]) => name)).toEqual(
       []
     );

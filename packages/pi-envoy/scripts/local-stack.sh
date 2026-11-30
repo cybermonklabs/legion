@@ -66,9 +66,6 @@ natsd_serving() {
   grep -q 'Server is ready' "$1"
 }
 
-# natsd_port LOG client|monitor VAR: assigns VAR the client or monitoring port natsd reports in LOG
-# that it bound ("Listening for client connections on 127.0.0.1:<port>", "Starting http monitor
-# on 127.0.0.1:<port>"). Non-zero while LOG holds no such line.
 natsd_port() {
   local pattern match
   case "$2" in

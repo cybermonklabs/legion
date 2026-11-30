@@ -19,7 +19,6 @@ const REMINDER =
 const RESTART =
   "Your turn was ended because its `eval` call (toolu_msg_2_0) had been running 13 seconds with no result.";
 
-/** A Messages request whose messages are `messages`. */
 function body(...messages: unknown[]): Record<string, unknown> {
   return { messages };
 }
@@ -45,11 +44,9 @@ test("the reminder ahead of a user turn is taken off, in each form the host send
       body({ role: "user", content: [{ type: "text", text: `${REMINDER}\nSecond question.` }] })
     )
   ).toEqual([{ role: "user", content: [{ type: "text", text: "Second question." }] }]);
-  // A string content, prefixed with a blank line.
   expect(ownMessages(body({ role: "user", content: `${REMINDER}\n\nSecond question.` }))).toEqual([
     { role: "user", content: "Second question." },
   ]);
-  // A text block of its own ahead of the turn's blocks.
   expect(
     ownMessages(
       body({
@@ -79,7 +76,6 @@ test("a side question is a side question when the host sends its reminder after 
   const turn = { role: "user", content: [{ type: "text", text: "Go on." }] };
   const path = "/anthropic/v1/messages";
   expect(isSelfCheck({ path, body: body(question, reminder) })).toBe(true);
-  // A turn after a side question's exchange is no side question.
   expect(isSelfCheck({ path, body: body(question, turn, reminder) })).toBe(false);
 });
 

@@ -1,7 +1,3 @@
-// The rules by which `withSessionAnswers` keeps every list sent and appends a change, on reads
-// through the real `readSessionAnswers`, as the extension reads: each from a Dispatch stand-in of
-// its own and on a clock of its own (`now`), handed on by `carriedAnswers`, the mapping the
-// extension's `sessionAnswersText` calls.
 import { expect, test } from "bun:test";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -33,12 +29,10 @@ import {
   withSessionAnswers,
 } from "./session-answers-context";
 
-/** A state directory of the case's own, for the read's `answers.json`. */
 const stateDir = temporaryDirectories("session-answers-read");
 
 const NOW = Date.parse("2026-10-27T12:00:00.000Z");
 
-/** A person's answer to the session's ask. */
 const ANSWER: SessionAnswer = {
   ...ITEM,
   kind: "answer",
@@ -47,20 +41,16 @@ const ANSWER: SessionAnswer = {
   ask: { id: "ask-1", question: "Which way should the fix go?" },
 };
 
-/** A person's comment in a thread the session is in. */
 const COMMENT: SessionAnswer = {
   ...ITEM,
   kind: "comment",
   relation: "replied_in_a_comment_thread",
 };
 
-/** `item` with `id`, written `hours` hours before `NOW`, saying `text`. */
 function writtenBefore(hours: number, id: string, text: string, item = ITEM): SessionAnswer {
   return { ...item, id, at: new Date(NOW - hours * 3_600_000).toISOString(), text };
 }
 
-/** The message a request carries the list `text` in, as `userTextMessage` adds it: the list, then
- *  the sentence saying it replaces every earlier list. */
 function listMessage(text: string | undefined): unknown {
   return {
     role: "user",
@@ -73,8 +63,6 @@ function listMessage(text: string | undefined): unknown {
 }
 
 let dispatchCount = 0;
-/** A read through `readSessionAnswers` at `now()`, from a Dispatch of its own that answers
- *  `items()` whole, handed on by `carriedAnswers`. */
 function readingDispatch(items: () => readonly SessionAnswer[], now: () => number) {
   dispatchCount += 1;
   const session = `ses_answers_dispatch_${dispatchCount}`;

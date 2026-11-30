@@ -11,9 +11,6 @@ import type { Component } from "@oh-my-pi/pi-tui";
  * per extension — partial copies drift.
  */
 
-/** A model as the host names it: the provider and the id a model selector resolves to
- * (`ExtensionModelQuery`, `packages/coding-agent/src/extensibility/extensions/types.ts:579-597` in
- * Oh My Pi at tag `v18.18.6-sami.20261118-101239`, read on that build). */
 export interface HostModel {
   readonly provider: string;
   readonly id: string;
@@ -147,9 +144,6 @@ export interface SessionContext {
    * a plain abort, whose queue the next run takes.
    */
   readonly hasPendingMessages?: () => boolean;
-  /** The models the host holds, the one the session runs now, and what one selector such as
-   * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
-   * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
   readonly models?: {
     readonly list: () => readonly HostModel[];
     readonly current: () => HostModel | undefined;
@@ -216,8 +210,6 @@ export interface ModelChangeEntry {
   readonly resolvedModelIsFallback?: boolean;
 }
 
-/** The branch entry a thinking-level change leaves (`session/session-entries.ts:143-152` at the
- * pinned tag). */
 export interface ThinkingLevelChangeEntry {
   readonly type: "thinking_level_change";
   readonly id: string;
@@ -255,14 +247,12 @@ export interface AsyncJob {
    * tool may register another, so it stays a string.
    */
   readonly type: string;
-  /** Every status the manager writes on Oh My Pi 18.12.2. */
   readonly status: "running" | "completed" | "failed" | "cancelled";
   readonly label: string;
   readonly command?: string;
   /** Epoch milliseconds. */
   readonly startTime: number;
   readonly endTime?: number;
-  /** The subagent the job belongs to, and the session or agent that owns it. */
   readonly agentId?: string;
   readonly ownerId?: string;
 }
@@ -345,7 +335,6 @@ export interface ToolResultEvent {
   readonly isError: boolean;
 }
 
-/** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
@@ -509,7 +498,6 @@ export interface ToolExecutionEndEvent {
  * which carries no `stopReason` of its own.
  */
 export interface TurnEndEvent {
-  /** The assistant message this turn settled on; how it ended is its `stopReason`. */
   readonly message?: AgentEndMessage;
 }
 
@@ -578,7 +566,6 @@ export interface PiEventContract {
   /** Every turn of a run, each provider request and each tool round; it carries nothing an
    *  extension reads here. */
   readonly turn_start: { readonly event: unknown; readonly result: undefined };
-  /** The end of one such turn, which closes every tool call the stall watch holds open for it. */
   readonly turn_end: { readonly event: TurnEndEvent; readonly result: undefined };
   /** A retry moved the session onto another model; the host fires no event for any other model or
    *  thinking-level change. */
@@ -650,8 +637,6 @@ export interface ImageContent {
   readonly mimeType: string;
 }
 
-/** What a tool result, a custom message and a user prompt may carry (`AgentToolResult.content`,
- *  `CustomMessageContent`, `sendUserMessage`'s array form). */
 export type ContentBlock = TextContent | ImageContent;
 
 export interface ToolResult {
@@ -706,11 +691,6 @@ export interface MessageRenderOptions {
   readonly expanded: boolean;
 }
 
-/**
- * The slice of the host `Theme` a message renderer needs to paint a bordered
- * card: color/style helpers for exactly the tokens this package renders
- * with, and the rounded box-drawing glyphs.
- */
 export interface MessageRendererTheme {
   readonly fg: (
     color: "borderMuted" | "customMessageLabel" | "customMessageText",
@@ -727,10 +707,6 @@ export interface MessageRendererTheme {
   };
 }
 
-/**
- * Extension-injected message entry handed to a registered {@link
- * MessageRenderer}: the host's `string | (TextContent | ImageContent)[]`.
- */
 export interface RenderableMessage {
   readonly customType: string;
   readonly content: string | readonly ContentBlock[];

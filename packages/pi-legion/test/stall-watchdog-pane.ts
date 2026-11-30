@@ -1,8 +1,3 @@
-// The pane the stall watch's live proof drives: one Legion phase-worker session on the real Oh My
-// Pi, with the stand-in that is its model gateway, its daemon and its Envoy listener, and the
-// helpers a case reads it with. The cases are in `extensions/legion-stall-watchdog-omp.test.ts`,
-// and what was measured to build them is in that file's own header; nothing here is a case, so
-// this module runs nothing on import but the constants below.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { stallSweepMs } from "@legion/pi-shared/stall-limits";
@@ -207,8 +202,6 @@ const NO_ABORT_EXTENSION = `export default function noAbort(pi) {
  * case can find the turn the steer started among the pane's own. */
 export const STEER_TEXT = "WATCH-STEER: your architect asks how the work is going.";
 
-/** The file the extension below writes one line into for each run end of its session, under the
- * pane's own state directory. */
 const AGENT_ENDS_FILE = "agent-ends.jsonl";
 
 /** What an extension of the pane is handed at one run end: the two fields a continuing end sets
@@ -273,33 +266,20 @@ export interface PaneOptions {
   /** Loads the extension above, so the host has no `abort()` and the ladder reaches its last
    * step. A pane that loads it may end its own process, which `until` then expects. */
   readonly denyAbort?: boolean;
-  /** Loads the steering extension above: `text` is delivered as the call whose arguments carry
-   * `when` begins. */
   readonly steer?: { readonly text: string; readonly when: string };
 }
 
-/** One running pane, and what a case may ask of it. */
 export interface StallPane {
-  /** Every request the stand-in served: the gateway's, the daemon's and the listener's. */
   readonly requests: Request[];
-  /** The turns of the pane's own conversation, in order. */
   readonly turns: () => Request[];
   /** Every `POST /v1/messages/publish` the pane made: the stuck call's notice, and the notice
    * that the ladder stopped short of a step. */
   readonly publishes: () => Record<string, unknown>[];
-  /** This launch's stall-watch records, in the order its transcript holds them. */
   readonly records: () => Promise<StallWatchRecord[]>;
-  /** The text of each message the worker sent its own session to start the work again. */
   readonly restarts: () => Promise<string[]>;
-  /** Every RPC frame omp printed, in order: what the host says it did, beside what the plugin
-   * recorded that it did. */
   readonly frames: () => Record<string, unknown>[];
-  /** What each run end of this session handed an extension, in order; empty for a pane that
-   * loads no steering extension (`steerExtension`). */
   readonly agentEnds: () => Promise<AgentEndSeen[]>;
-  /** The status omp exited with, once it has. */
   readonly exited: Promise<number>;
-  /** Whether omp is still running. */
   readonly running: () => boolean;
   /** Waits until a read of the transcript finds it ending on a finished line. A case that reads
    * an empty result as proof a record is absent calls this first, after the quiet period in
@@ -390,9 +370,6 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, the
-    // publish below, and any other `/v1/` read answer with an interest. A path outside it is a
-    // route this stand-in does not serve, and it is refused.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -568,7 +545,6 @@ export async function childOf(pane: StallPane, pidFile: string): Promise<number>
   return pid;
 }
 
-/** The records of one kind this launch wrote. */
 export function ofKind<K extends StallWatchRecord["kind"]>(
   records: readonly StallWatchRecord[],
   kind: K
@@ -578,7 +554,6 @@ export function ofKind<K extends StallWatchRecord["kind"]>(
   );
 }
 
-/** The step of `kind` this launch recorded, if it has recorded one. */
 export function stepOf(
   records: readonly StallWatchRecord[],
   step: "end-processes" | "abort-turn" | "exit-process"

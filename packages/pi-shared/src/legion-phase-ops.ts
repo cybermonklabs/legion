@@ -641,9 +641,6 @@ export async function executePhaseOp(
     case "read_release_records":
       return releaseRecords(runtime, args.since);
     case "handoff_complete": {
-      // The claim names the one issue a completion reports, so an `issue` in the call is only
-      // checked against it and never sent: one naming another issue is refused here, before the
-      // record is read or a grant minted.
       const named = args.issue?.trim() ?? "";
       if (named !== "" && named !== claim.issue) {
         throw new Error(
@@ -739,8 +736,6 @@ export async function executePhaseOp(
         round: args.round,
         ...(head === "" ? {} : { head }),
       });
-      // The answer names the signal the daemon has and the head it misses, and carries the
-      // lookup's own message, so the worker can repair what it names.
       return failure === undefined
         ? {}
         : {
@@ -764,7 +759,6 @@ export async function executePhaseOp(
  * again at once (`docs/kubernetes.md`, "Idle release"). */
 const WOKEN_SOON_MS = 10 * 60 * 1000;
 
-/** How many rows of each `key`, the key's own order kept. */
 const countedBy = <Row>(
   rows: readonly Row[],
   key: (row: Row) => string
@@ -905,15 +899,11 @@ async function releaseRecords(
   };
 }
 
-/** The rating of the plan a completion carries, under the daemon's names: the two together, which
- * `PhaseOpArguments` takes only together. */
 interface PlanRatingGiven {
   readonly planRating: number;
   readonly planReason: string;
 }
 
-/** One attempt of `handoff_complete` (`executePhaseOp`'s doc comment), with the rating of the plan
- * the call gave, or none. */
 async function completeHandoff(
   runtime: PhaseOpRuntime,
   args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,

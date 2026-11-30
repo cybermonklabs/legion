@@ -195,7 +195,6 @@ export async function ownerWalkIssues(
   );
 }
 
-/** `capture-scored <file> <run dir>`: captured.json, the world's Dispatch records after the run. */
 export async function captureScored(file: string, runDir: string): Promise<void> {
   const fixture = OwnerWalkFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;

@@ -198,7 +198,6 @@ async function agentAction(
  * declares them. Naming none answers the summary. */
 const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
-/** One claim as the summary shows it, the architect's or a phase worker's. */
 type SummaryClaim = NonNullable<LegionIssue["architect"]>;
 
 /** Who acted on a pause, in the summary's words: the controller with `session`, the session it
@@ -767,7 +766,6 @@ function registrationBasis(
   };
 }
 
-/** `read`'s answer, a failure named as `operation`'s lookup of `reference` on `issue`. */
 async function lookUpDocument<T>(
   operation: "register_gate" | "register_plan",
   issue: string,
@@ -783,7 +781,6 @@ async function lookUpDocument<T>(
   }
 }
 
-/** Each operation's document id, as its request to the daemon takes it. */
 const DOCUMENT_ID = {
   register_gate: LegionGateRegisterRequest.shape.artifactId,
   register_plan: LegionPlanRegisterRequest.shape.artifactId,

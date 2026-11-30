@@ -102,7 +102,6 @@ export const DECISION_DOCUMENT_PREFIX = "askgate-decisions-";
 const DOCUMENT_KEY_PREFIX = "askgate-doc";
 const RECORD_KEY_PREFIX = "askgate-rec";
 
-/** The plugin that wrote the record, as the record names it: the manifest's own name and version. */
 const PLUGIN = `${pkg.name}@${pkg.version}`;
 
 /** Where the session ran: a Legion role's pod, or a person's own machine. */
@@ -218,7 +217,6 @@ export interface RecordRequest {
   sessionId: string;
   /** The directory whose Dispatch configuration the write uses: the session's own. */
   directory: string;
-  /** The record's `id`: what tells it from the session's others. */
   id: string;
 }
 
@@ -242,16 +240,10 @@ export interface DecisionRecorder {
    * waits on.
    */
   shutdown(): Promise<void>;
-  /**
-   * Gives up every record in flight with `RECORD_SHUT_DOWN`, and gives up every later one as it
-   * starts: what `shutdown` does once its delay has run out.
-   */
   cut(): void;
-  /** Settles once every record in flight has answered its caller: what a shutdown waits for. */
   settled(): Promise<void>;
 }
 
-/** A variable that is set and holds something, or nothing; the three settings below read alike. */
 function nonEmpty(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed === undefined || trimmed === "" ? undefined : trimmed;
@@ -271,11 +263,8 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
    * This promise never rejects.
    */
   const writing = new Map<string, Promise<void>>();
-  /** Every record whose caller is still waiting: what `settled` waits for. */
   const pending = new Set<Promise<void>>();
-  /** The one call that ends each record in flight, with the reason its caller is told. */
   const stops = new Set<(why: string) => void>();
-  /** Set by `cut`: the session is shutting down, so a record that starts after it is given up at once. */
   let cutShort = false;
 
   const record = async ({
@@ -384,8 +373,6 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
       }
       return undefined;
     };
-    // This session's records, one at a time: the next starts once this write has settled, however
-    // it settled.
     const queued = writing.get(sessionId);
     const mine = queued === undefined ? write() : queued.then(write);
     // What the next record of this session waits for: this write however it settled, so neither a
@@ -398,8 +385,6 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
         () => undefined
       )
     );
-    // The caller's own wait, which `settled` holds the shutdown for: it ends at the write or at
-    // the cut, whichever comes first, and never after.
     const { promise: answered, resolve: answer } = Promise.withResolvers<void>();
     pending.add(answered);
     try {
@@ -423,8 +408,6 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
   };
 
   const settled = async (): Promise<void> => {
-    // A record that starts while this waits is waited for as well; past the cut each of those is
-    // given up as it starts, so the wait ends with the records the session had.
     while (pending.size > 0) await Promise.allSettled([...pending]);
   };
 

@@ -39,14 +39,10 @@ const REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 
-/** An answers message as a request carries it (`userTextMessage`): one user message with a text
- *  block for each of `blocks`, stamped 0. */
 function sent(...blocks: string[]) {
   return { role: "user", content: blocks.map((text) => ({ type: "text", text })), timestamp: 0 };
 }
 
-/** A list as this copy appends it: the list, then the sentence saying it replaces every earlier
- *  list. */
 function listOf(text: string) {
   return sent(text, REPLACES);
 }
@@ -154,7 +150,6 @@ function carry(text: string | undefined, since = SINCE): CarriedAnswers | undefi
   return { text, words: sessionAnswersWords(items), since };
 }
 
-/** A read that records each call and answers `text`. */
 function reading(text: string | undefined): {
   readonly read: () => Promise<CarriedAnswers | undefined>;
   readonly calls: () => number;
@@ -193,8 +188,6 @@ test("after a tool round the list follows the tool result, which keeps its own c
 const LATER = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · bob sent you a message\nAlso check the docs.\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
 const later = listOf(LATER);
 
-/** A read that answers each of `reads` in turn (a text as `carry` gives it; undefined: no text
- *  and no words), then the last one again. */
 function readingEach(
   ...reads: (string | CarriedAnswers | undefined)[]
 ): () => Promise<CarriedAnswers | undefined> {
@@ -207,7 +200,6 @@ function readingEach(
 
 const FAILURE = sessionAnswersFailureLine("Dispatch did not answer within 800 ms");
 const failureLine = sent(FAILURE);
-/** A read that failed for `reason` with no list to give: the failure line naming that reason. */
 const failedRead = (reason: string) => ({ text: sessionAnswersFailureLine(reason), reason });
 
 // The prefix cases: each request after a change begins with every byte of the request before it,
@@ -245,8 +237,6 @@ const deep = [...opened, readCall, readResult, grepCall, grepResult];
 const asked = [...deep, done, docs];
 const followed = [...asked, docsCall, docsResult];
 
-/** What one session's requests carry for `opened`, `deep`, `asked` and `followed`, in turn: one
- *  request for each of `reads` (`readingEach`). */
 async function deepRequests(
   session: object,
   ...reads: (string | CarriedAnswers | undefined)[]
@@ -269,8 +259,6 @@ function keepsSent(
   expect(JSON.stringify(next?.slice(0, previous?.length))).toBe(JSON.stringify(previous));
 }
 
-/** A list appended after the last message: `text`, then the sentence, matched by its opening
- *  words. */
 function listWithSentence(text: string) {
   return {
     role: "user",
@@ -282,7 +270,6 @@ function listWithSentence(text: string) {
   };
 }
 
-/** The list `LIST` with alice's answer edited. */
 const EDITED = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it after the docs.`;
 
 test("prefix case: a new answer goes after the last message, and the list sent stays where it went", async () => {
@@ -350,7 +337,6 @@ test("prefix case: after a restart the first request carries every answers messa
     docsCall,
     docsResult
   );
-  // A session object of its own: nothing this process kept for `session` reaches the request.
   const resumed = await withSessionAnswers([...followed], requestOf(readingEach(LATER), branch));
   expect(resumed).toEqual([...(changed ?? []), docsCall, docsResult]);
   keepsSent(changed, resumed);
@@ -410,10 +396,7 @@ test("a comment deleted, or edited, appends a list showing it so with the senten
   ] as const) {
     const session = {};
     const [placed, next] = await deepRequests(session, readOf(COMMENT), readOf(changed));
-    // The list sent, alice's words in it, is re-sent with every byte where it went.
     keepsSent(placed, next);
-    // After the last message: the list as the read renders it, with none of the words it
-    // replaced, then exactly the sentence saying it replaces every earlier list.
     expect(next?.slice(placed?.length)).toEqual([
       readCall,
       readResult,
@@ -443,7 +426,6 @@ test("a list with no new item stays where it first went: the request still ends 
     ask,
     list,
   ]);
-  // Two tool rounds later, with nothing new: the list is where the first request put it.
   const turn = [skill, ask, readCall, readResult, grepCall, grepResult];
   for (let request = 0; request < 3; request += 1) {
     const carried = await withSessionAnswers([...turn], requestOf(read, noBranch, session));
@@ -600,7 +582,6 @@ test("a read with no text while the session compacts, or right after a compactio
   const whole = [...turn, grepCall, grepResult];
   expect(await withSessionAnswers([...turn], requestOf(read, branch, session))).toBeUndefined();
   expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toBeUndefined();
-  // After that, the list is back where it went first.
   expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toEqual([
     skill,
     ask,
@@ -612,10 +593,6 @@ test("a read with no text while the session compacts, or right after a compactio
   ]);
 });
 
-// The same path with a read that gives text: the text goes after the last message, with no
-// message sent rebuilt before it, and is not recorded. The next request with no compaction
-// running rebuilds the messages sent and compares its read with the newest of them, so the change
-// this path showed is appended again.
 test("a read with text while the session compacts goes after the last message and is not recorded", async () => {
   const session = {};
   const read = readingEach(LIST, LATER);
@@ -733,8 +710,6 @@ test("a failure line is appended once; a second failure and a recovery to an emp
   expect(listed).toEqual([skill, ask, failureLine, ...tools.slice(2), reply, list]);
 });
 
-// A recovery to an empty window compares its words with the newest list sent, not with the failure
-// line after it: an item of that list withdrawn inside the window appends the "no item" list.
 test('a recovery to an empty window after a failure line appends the "no item" list when the newest list sent shows an item it withdrew', async () => {
   const session = {};
   const read = readingEach(LIST, failedRead("Dispatch did not answer within 800 ms"), {
@@ -763,7 +738,6 @@ test("a list whose place left the conversation, as a compaction leaves it, goes 
   const session = {};
   const read = readingEach(LIST);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
-  // The compaction summarized the question the list followed.
   const compacted = [summary, skill, readCall, readResult];
   expect(await withSessionAnswers([...compacted], requestOf(read, noBranch, session))).toEqual([
     ...compacted,
@@ -838,7 +812,6 @@ test("a main-loop request between a compaction's cut and its whole conversion le
   ]);
   const converted = await withSessionAnswers([...whole], requestOf(read, branch, session, true));
   expect(converted?.slice(0, cut.length)).toEqual(cut);
-  // Once the compaction is over, the list is back where it went first.
   expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toEqual([
     skill,
     ask,
@@ -903,8 +876,6 @@ test("each session on one sessionManager has its own failure episode", async () 
     ["ses_b", down, true],
   ];
   expect(told).toStrictEqual(both);
-  // ses_a's episode is still open: its next failed read keeps the failure line sent where it went
-  // and tells nothing.
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], failingFor("ses_a"))).toEqual([
     skill,
@@ -942,9 +913,6 @@ test("no text to carry adds no message", async () => {
   expect(calls()).toBe(1);
 });
 
-// The entry a request records is what every later request rebuilds the message from: the key of
-// the message it went after, the request's last; its blocks; and the read's words, which the next
-// read is compared with. A failure line's read gives no words, and its entry holds none.
 test("the entry recorded names the request's last message and holds the blocks sent and the read's words", async () => {
   const session = {};
   const read = readingEach(LIST, failedRead("database is down"));
@@ -1006,9 +974,6 @@ test("two overlapping requests on one shared read: the next request carries the 
   ]);
 });
 
-// The same two requests, each on a read of its own, the later request's coming back first: the
-// earlier request still decides first, and the later one decides from the branch as the earlier
-// one left it, whichever read settles first.
 test("two overlapping requests whose reads settle out of order: the earlier request decides first", async () => {
   const session = {};
   await withSessionAnswers([skill, ask], requestOf(readingEach(LIST), noBranch, session));
@@ -1060,7 +1025,6 @@ test("a request whose host moved to another session while its read waited decide
     readCall,
     readResult,
   ]);
-  // Read before the read, and again after it.
   expect(reads).toBe(2);
 });
 
@@ -1080,8 +1044,6 @@ test("an entry an earlier release recorded with another sentence is rebuilt with
   ]);
 });
 
-// A reader passes over an entry it cannot read: no message is rebuilt from it, and the newest
-// message sent is the newest entry it can read.
 test("an entry whose data does not read as an answers message sent is passed over", async () => {
   const after = "toolResult@3#call-1";
   const words = carry(LATER)?.words;
@@ -1116,8 +1078,6 @@ test("a request an older copy already gave the list gets no second one and no re
   expect(
     await withSessionAnswers([skill, ask, olderList], requestOf(read, noBranch, session))
   ).toEqual([skill, ask, list]);
-  // The next request, with the same list after its last message, carries the list sent where it
-  // went and appends nothing.
   expect(
     await withSessionAnswers(
       [skill, ask, readCall, readResult, olderList],
@@ -1154,7 +1114,6 @@ const waitingList = sent(WAITING);
 test("an older copy's list the cap shortened is appended after the last message, and the list sent stays", async () => {
   const session = {};
   const fresh = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · bob sent you a message\nAlso check the docs.\n\n2026-10-27T10:00:00.000Z · alice answered your ask\nShip it.`;
-  // No read of this copy's own: the older copy's list is what gets placed.
   const { read, calls } = reading(LIST);
   await withSessionAnswers([skill, ask, sent(fresh)], requestOf(read, noBranch, session));
   const turn = [skill, ask, readCall, readResult];
@@ -1164,8 +1123,6 @@ test("an older copy's list the cap shortened is appended after the last message,
   expect(calls()).toBe(0);
 });
 
-// The one difference an older copy's list may show and keep its place and bytes: the line naming
-// the read (`withoutReadLine`).
 test("an older copy's list that differs only in the line naming its read keeps its place and bytes", async () => {
   const session = {};
   const { read, calls } = reading(LIST);
@@ -1186,7 +1143,6 @@ test("an older copy's list that differs only in the line naming its read keeps i
 test('a read with no text that gives words appends the "no item" list after a list an older copy placed', async () => {
   const session = {};
   const read = readingEach({ text: undefined, words: [], since: SINCE });
-  // No read of this copy's own: the older copy's list is what gets placed.
   expect(
     await withSessionAnswers([skill, ask, olderList], requestOf(read, noBranch, session))
   ).toEqual([skill, ask, list]);
@@ -1218,7 +1174,6 @@ test("an older copy's list naming a failed read tells that failure once per epis
     },
   };
   const waiting = listOf(WAITING);
-  // Appended, with the read line that names its failure.
   expect(await withSessionAnswers([skill, ask, waitingList], request)).toEqual([
     skill,
     ask,
@@ -1227,8 +1182,6 @@ test("an older copy's list naming a failed read tells that failure once per epis
   expect(told).toStrictEqual([["an earlier read is still waiting on Dispatch.", true]]);
   const turn = [skill, ask, readCall, readResult];
   const kept = [skill, ask, waiting, readCall, readResult];
-  // Kept, as it differs from the list sent only in its read line; it names no failure, so the
-  // episode ends, and the cached list after it begins another, kept and not shown.
   expect(await withSessionAnswers([...turn, olderList], request)).toEqual(kept);
   expect(await withSessionAnswers([...turn, cachedList], request)).toEqual(kept);
   const toldTwice: [string, boolean][] = [
@@ -1236,8 +1189,6 @@ test("an older copy's list naming a failed read tells that failure once per epis
     ["Dispatch did not answer within 800 ms.", false],
   ];
   expect(told).toStrictEqual(toldTwice);
-  // The failure line is appended, the cached list after it is appended, and a failure kept behind
-  // that list is not told: no read has answered since the episode began.
   const tools = [...turn, grepCall, grepResult];
   const failed = [...kept, grepCall, grepResult, failureLine];
   expect(await withSessionAnswers([...tools, failureLine], request)).toEqual(failed);
@@ -1278,9 +1229,6 @@ test("an older copy's list with no read line lets the next failure it names be t
   ]);
 });
 
-// A cached list a failed read gives names that read's failure on its read line. Appended, the
-// model reads it, so the episode's first failure is told as shown; the later reads of the same
-// episode keep the list sent and tell nothing, whatever failed them.
 test("a cached list appended for a failed read tells that failure once, shown; later failures of the episode tell nothing", async () => {
   const session = {};
   const told: [string, boolean][] = [];
@@ -1327,9 +1275,6 @@ test("a cached list appended for a failed read tells that failure once, shown; l
   expect(told).toEqual([["Dispatch did not answer within 800 ms", true]]);
 });
 
-// `readFailed` is told on the first failed read of an episode, whether the request shows the model
-// a message for it or not, and not again until a read answers: a cached list with the items sent
-// is kept and not shown, a failure line appended is shown.
 test("readFailed is told once per failure episode, shown or not, and again after a read that answered", async () => {
   const session = {};
   const told: [string, boolean][] = [];
@@ -1353,7 +1298,6 @@ test("readFailed is told once per failure episode, shown or not, and again after
   };
   await withSessionAnswers([skill, ask], request);
   const turn = [skill, ask, readCall, readResult];
-  // The cached list shows the items sent: kept, and not shown.
   expect(await withSessionAnswers([...turn], request)).toEqual([
     skill,
     ask,
@@ -1362,11 +1306,9 @@ test("readFailed is told once per failure episode, shown or not, and again after
     readResult,
   ]);
   expect(told).toStrictEqual([[timedOut, false]]);
-  // The same episode: the failure line is appended, and nothing is told.
   const tools = [...turn, grepCall, grepResult];
   expect((await withSessionAnswers([...tools], request))?.at(-1)).toEqual(downLine);
   expect(told).toStrictEqual([[timedOut, false]]);
-  // A read that answered ends the episode, so the next failure line is told, shown.
   expect((await withSessionAnswers([...tools, reply], request))?.at(-1)).toEqual(list);
   expect((await withSessionAnswers([...tools, reply, docs], request))?.at(-1)).toEqual(downLine);
   expect(told).toStrictEqual([
@@ -1489,12 +1431,10 @@ test("two copies of the extension and an empty list: one HTTP read, answered ins
         }),
       ])
     );
-    // Dispatch answers 600 ms in: the deadline has not run out by then.
     jest.advanceTimersByTime(600);
     answer.resolve();
     expect(await beforeTheRowsDeadline("copy A's handler returning", copyA)).toBeUndefined();
     expect(sources).toEqual(["fresh"]);
-    // Copy B's, on the array A passed on, with the clock where Dispatch answered.
     expect(
       await beforeTheRowsDeadline(
         "copy B's handler returning",
@@ -1561,7 +1501,6 @@ test("the handoff prompt stays last and is not read for", async () => {
     )
   ).toBeUndefined();
   expect(calls()).toBe(0);
-  // The same words from the person are their prompt.
   const typed = { ...handoffPrompt, attribution: "user" };
   expect(
     await withSessionAnswers([skill, ask, reply, typed], requestOf(read, branchOf(ask, reply)))
@@ -1657,7 +1596,6 @@ test("a repeat carries the list when the session is not compacting, the branch g
     ...conversation,
     list,
   ]);
-  // A failed reply joined the branch: a retry, which carries the list.
   const failed = { ...reply, content: [], stopReason: "error", timestamp: delivery.timestamp + 1 };
   const retried = {};
   await withSessionAnswers([...conversation], requestOf(read, branch, retried, true));
@@ -1667,7 +1605,6 @@ test("a repeat carries the list when the session is not compacting, the branch g
       requestOf(read, branchOf(ask, reply, deliveryEntry, failed), retried, true)
     )
   ).toEqual([...conversation, list]);
-  // Another session's conversion is not the one before this session's.
   await withSessionAnswers([...conversation], requestOf(read, branch, {}, true));
   expect(await withSessionAnswers([...conversation], requestOf(read, branch, {}, true))).toEqual([
     ...conversation,

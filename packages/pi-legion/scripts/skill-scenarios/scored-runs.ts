@@ -87,24 +87,18 @@ function jsonLines<T>(dir: string, file: string, schema: z.ZodType<T>): T[] {
       return [parsed.data];
     });
 }
-/** Every string in a value, depth first. */
 function stringsOf(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(stringsOf);
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsOf);
   return [];
 }
-/** "a", "a and b", "a, b and c". */
 function listed(items: readonly string[]): string {
   return items.length <= 1
     ? (items[0] ?? "")
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-// The transcripts.
-
-/** Every transcript under the run's sessions/, the run's own and each subagent's at any depth, in
- * the order of their paths. */
 function transcriptFiles(dir: string): string[] {
   const walk = (at: string): string[] =>
     existsSync(at)
@@ -208,13 +202,10 @@ export function modelProblem(dir: string, entries: SessionEntry[]): string | und
   return undefined;
 }
 
-// owner-walk.
-
 /** The clause a run cut at its bound fails: the part's rule beside the check's sentences, with an
  * id no stage clause has. */
 export const BOUND_CLAUSE = { id: "bound", sentence: "the run ended within its bound" } as const;
 
-/** The text of a message's text parts. */
 const textOf = (entry: SessionEntry) =>
   (entry.message?.content ?? [])
     .filter((part) => part.type === "text")
@@ -222,7 +213,6 @@ const textOf = (entry: SessionEntry) =>
     .join("\n");
 /** The words of a text, lowercased: its runs of letters and digits. */
 const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-/** The first run of `n` words in a row that `text` and `source` both hold, or undefined. */
 function sharedWords(text: string, source: string, n: number): string | undefined {
   const runs = new Set<string>();
   const words = wordsOf(source);
@@ -234,7 +224,6 @@ function sharedWords(text: string, source: string, n: number): string | undefine
   }
   return undefined;
 }
-/** A block of text in a fence longer than any run of backticks in it. */
 function fenced(text: string, language = ""): string {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
@@ -245,8 +234,6 @@ function fenced(text: string, language = ""): string {
  * Dispatch tool of that name. */
 const PLANS_READ =
   /\bdispatch\s+plans\b|\/api\/v1\/projects\/[^/\s"'`]+\/plans\b|\bdispatch_plans\b/;
-/** Each read of earlier plans the run's agents made, with what it printed: in every transcript,
- * each tool call whose arguments PLANS_READ matches, and the text of its result. */
 function plansReads(dir: string): { call: string; printed: string }[] {
   return transcriptFiles(dir).flatMap((file) => {
     const entries = parsedSession(file);
@@ -272,8 +259,6 @@ function plansReads(dir: string): { call: string; printed: string }[] {
   });
 }
 
-/** The texts of a run its judged clauses need, as judge-input.md: what each item needs, and no
- * label, run name or form letter. */
 function judgeInput(input: {
   judged: OwnerWalkClause[];
   captured: Captured;

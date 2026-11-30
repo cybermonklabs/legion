@@ -21,11 +21,8 @@ const modelRoles: Record<string, string> = { implementer: "anthropic/claude-opus
 let retry = { enabled: true, modelFallback: true };
 /** Selectors `ctx.models.resolve` answers nothing for: a model this session cannot use. */
 const unresolvable = new Set<string>();
-/** Selectors `ctx.models.resolve` throws for, as a host whose resolution fails does. */
 const throwing = new Set<string>();
-/** Set when a host module itself fails, as one does when the chain settings are unreadable. */
 let chainsThrow = false;
-/** The role hint each resolution was keyed by. */
 const roleHints: Array<string | undefined> = [];
 
 mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({

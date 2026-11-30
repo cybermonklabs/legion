@@ -213,8 +213,6 @@ export default function legionExtension(pi: PiApi): void {
   }
   if (controllerProcess(process.env)) legionRoleClaimBridge().watchedWorkflowsRoleOwned = true;
 
-  // Gates session_start and the session-change re-claim below, one call per hook; its settled
-  // answer is kept, so it runs once per session.
   const checkSubagentSession = subagentSessionCheck();
 
   // The endless phase reminder (src/phase-stall.ts, src/phase-reminder.ts). It runs only in a
@@ -249,8 +247,6 @@ export default function legionExtension(pi: PiApi): void {
   // it is settled by the time any of these hooks runs.
   const modelFallbackSession = async (context: SessionContext): Promise<boolean> =>
     !(await checkSubagentSession(context)) && legionClaimSession(context);
-  // The claim this pane holds, read live from whatever session the pane is on: the reminder's
-  // notice, the stall watch's evidence and its owner's notice each name it.
   const paneClaim = () =>
     paneContext === undefined
       ? undefined
@@ -366,7 +362,6 @@ export default function legionExtension(pi: PiApi): void {
       (
         await import("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure")
       ).isRecordableCyberPolicyRefusal(message),
-    // `pi`'s own method, called on `pi` as every other send of this entry is.
     sendMessage: (message, options) => pi.sendMessage(message, options),
     sameFamilyFallback: (context) => modelFallback.sameFamilyFallback(context),
     stepDownTo: (context, model) => modelFallback.stepDownTo(context, model),
@@ -441,7 +436,6 @@ export default function legionExtension(pi: PiApi): void {
    */
   const mayLogActivityFailure = createFailureLogGate(Date.now);
   let lastActivity: SessionActivityReport | undefined;
-  /** Whether a report sent between turns is still waiting for the daemon's answer. */
   let betweenTurnsOpen = false;
   const reportActivity = async (
     context: SessionContext,
@@ -726,8 +720,6 @@ export default function legionExtension(pi: PiApi): void {
     );
   };
 
-  // The recreated-workspace notice this process owes its first run: set at session_start below,
-  // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
 
   pi.on("session_start", async (_event, context) => {
@@ -766,9 +758,6 @@ export default function legionExtension(pi: PiApi): void {
     // activity period below is not the ladder's to set.
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
-    // The controller registers through the controller session and gets the `legion` tool's
-    // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
-    // mints its own controller grant.
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
       // The controller reports no activity — the daemon releases no pod of its — so it has no
@@ -977,7 +966,6 @@ export default function legionExtension(pi: PiApi): void {
     // pane was left on is a Legion role's at all: the controller's claim moves to it, and a
     // phase worker's stays on the session it was registered for.
     restoreModelFallback(context);
-    // A pass of the cyber_policy ladder belonged to the session the pane left.
     cyberPolicyLadder.reset();
   };
   pi.on("session_switch", (_event, context) => afterSessionChange(context));
@@ -1149,8 +1137,6 @@ export default function legionExtension(pi: PiApi): void {
       const refusal = envoyPluginRefusal();
       if (refusal !== undefined) throw new Error(refusal);
       await controllerSession.claim(context);
-      // The claim is registered, so this session is the controller's: the arming and the
-      // doubling levels its branch records are read back here, as session_start reads a worker's.
       restoreModelFallback(context);
       registerLegionTool();
       await activateLegionTool();
@@ -1160,7 +1146,6 @@ export default function legionExtension(pi: PiApi): void {
   pi.registerCommand("legion-controller-start", {
     description:
       "Claim the Legion controller and send its start message as the session's first turn; `legion controller start` passes this command on Oh My Pi's command line",
-    // Why a command and not a claim from session_start: `controllerSession.startCommand`.
     handler: async (_args, context) => {
       await controllerSession.startCommand(context);
       // The operator-launched controller registers its claim nowhere else, so this is where a

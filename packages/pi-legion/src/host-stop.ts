@@ -12,9 +12,7 @@ import { postmortem } from "@oh-my-pi/pi-utils";
  */
 export const HOST_STOP_GRACE_MS = 5_000;
 
-/** How a failed claim ends the process (`exitAfterHostStop`). */
 export interface HostStopExit {
-  /** Ends the process with the code it is given. */
   readonly exitProcess: (code: number) => never;
   /** The host's stop once it has begun: a promise that settles when the stop ends. Undefined
    * while no stop has begun. `ompHostStop` in Oh My Pi; a test passes its own. */

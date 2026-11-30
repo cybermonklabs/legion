@@ -77,13 +77,10 @@ role_field() {
   jq -r "$3" "${work}/answer.json"
 }
 
-# role_holder ROLE: the session id the listener names as the role's holder, empty for none.
 role_holder() {
   role_field "$1" 200 '.holder // ""'
 }
 
-# role_instance ROLE: the client instance the listener names as the holder's process, empty for a
-# role no live holder's claim names (GET /v1/roles/<role>'s client_instance_id).
 role_instance() {
   role_field "$1" 200 '.client_instance_id // ""'
 }

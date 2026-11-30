@@ -34,13 +34,10 @@ export interface AcceptedUserTurn {
  */
 export const HANDLED_ATTEMPT_ENTRY = "envoy-dispatch-handled-attempt";
 
-/** One attempt's key in the set of handled attempts: a message id and an attempt number. */
 export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
-/** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
- *  holds, in the order written. */
 function handledRecords(
   entries: readonly unknown[]
 ): { readonly messageId: string; readonly attempt: number }[] {
@@ -58,7 +55,6 @@ function handledRecords(
   return records;
 }
 
-/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
 export function handledAttempts(entries: readonly unknown[]): Set<string> {
   return new Set(
     handledRecords(entries).map(({ attempt, messageId }) => handledAttemptKey(messageId, attempt))

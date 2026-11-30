@@ -6,7 +6,6 @@ import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 const SESSION = "01a01111-2222-7333-4444-555555555555";
 const PEER = "01a0cccc-dddd-7eee-ffff-0123456789ab";
 
-/** A theme that adds no colour, so a row reads the card's characters alone. */
 const theme: MessageRendererTheme = {
   fg: (_color, text) => text,
   bold: (text) => text,
@@ -31,11 +30,6 @@ function renderer(): MessageRenderer {
   return registered;
 }
 
-/**
- * The rows of the card's text as a terminal 200 columns wide draws it, collapsed or expanded,
- * each without the box's border and indent: from the card's first line, `envoy:`, to its last
- * row before the box's bottom padding.
- */
 function textRows(content: string, expanded: boolean): string[] {
   const component = renderer()({ customType: "envoy-message", content }, { expanded }, theme);
   if (component === undefined) throw new Error("renderer returned no component");
@@ -48,7 +42,6 @@ function textRows(content: string, expanded: boolean): string[] {
   return rows.slice(from, to);
 }
 
-/** `content`'s lines as `textRows` reads them. */
 function trimmed(lines: readonly string[]): string[] {
   return lines.map((line) => line.trim());
 }

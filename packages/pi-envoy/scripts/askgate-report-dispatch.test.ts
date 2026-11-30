@@ -1,5 +1,3 @@
-// The `--dispatch-project` reader: a Dispatch project's decision documents, read and counted. The
-// session-file report's tests, and the command line's, are in `askgate-report.test.ts`.
 import { describe, expect, test } from "bun:test";
 import {
   computeDispatchReport,
@@ -9,7 +7,6 @@ import {
   readDecisionDocuments,
 } from "./askgate-report-dispatch";
 
-/** The targets of the records below, each as the gate writes one. */
 const ASK_1 = "dispatch_ask issue=ACME-1";
 const EDIT_2 = "dispatch_doc_edit issue=ACME-2 artifact=spec";
 const SPEC = "dispatch_issue project=ACME";
@@ -21,11 +18,9 @@ const PROJECT = "ACME";
 const POD_SESSION = "ses-pod";
 const MACHINE_SESSION = "ses-machine";
 
-/** One decision record's line, in the wire shape `extensions/askgate/decision-record.ts` writes. */
 function decision(e: {
   time: string;
   session: string;
-  /** What tells the record from the session's others; its own time unless a test repeats one. */
   id?: string;
   source: "pod" | "machine";
   target?: string;
@@ -38,7 +33,6 @@ function decision(e: {
   ruleAsksCut?: number;
   /** The call was judged on part of its asks: its upload's stored version could not be read. */
   ruleAsksPartial?: boolean;
-  /** The checks' mode: `block` unless the record says otherwise. */
   verdictMode?: "warn" | "block";
   /** The asks an unmarked write carried, as the CLI counted them from its own text. */
   asksCarried?: number;
@@ -68,11 +62,6 @@ function decision(e: {
   });
 }
 
-/**
- * A decision document as the recorder writes one (`extensions/askgate/decision-record.ts`): the
- * header its create carries, which holds no record of its own, and then one block appended per
- * record, the session's first included.
- */
 function decisionDocument(session: string, lines: readonly string[]): string {
   const header =
     `AskGate rule decisions of session ${session}. One fenced block per decision follows, ` +
@@ -86,7 +75,6 @@ interface ProjectDocument {
   markdown: string | null;
 }
 
-/** A Dispatch project holding documents, as the reader's two calls see it. */
 function dispatchProject(documents: readonly ProjectDocument[]): ReportClient {
   return {
     listProjectArtifacts: async (key: string) => {
@@ -107,7 +95,6 @@ function dispatchProject(documents: readonly ProjectDocument[]): ReportClient {
   };
 }
 
-/** Every count of one source at zero: the fixtures below name only what they change. */
 const NO_DECISIONS = {
   calls: 0,
   refusals: 0,
@@ -122,8 +109,6 @@ const NO_DECISIONS = {
   unmarkedAsks: 0,
 };
 
-// The pod session: a refusal a rebuttal on the same target overrode, a refusal whose request did
-// not carry every ask whole, and a rules call that errored.
 const POD_DOCUMENT = decisionDocument(POD_SESSION, [
   decision({ time: at(1), session: POD_SESSION, source: "pod", rule: "no_change", target: ASK_1 }),
   decision({
@@ -152,8 +137,6 @@ const POD_DOCUMENT = decisionDocument(POD_SESSION, [
   }),
 ]);
 
-// The machine session: one refusal, a rules call that timed out with no error text of its own,
-// and one allowed call whose request clipped an ask.
 const MACHINE_DOCUMENT = decisionDocument(MACHINE_SESSION, [
   decision({
     time: at(1),
@@ -178,7 +161,6 @@ const MACHINE_DOCUMENT = decisionDocument(MACHINE_SESSION, [
   }),
 ]);
 
-/** The day's project: the two sessions' documents, and one document that is not a decision one. */
 const DAY: ProjectDocument[] = [
   { name: `askgate-decisions-${POD_SESSION}.md`, markdown: POD_DOCUMENT },
   { name: "spec.md", markdown: "The project's specification, which holds no decision." },
@@ -372,7 +354,6 @@ describe("the Dispatch reader", () => {
         markdown: decisionDocument(POD_SESSION, [
           twice,
           twice,
-          // Another call of the same session: its own id, so it is a decision of its own.
           decision({
             time: at(2),
             session: POD_SESSION,
@@ -412,8 +393,6 @@ describe("the Dispatch reader", () => {
   });
 
   test("records written before the gate gave each an id are each counted, duplicates and all", async () => {
-    // A document a released gate wrote before this change holds no id: two of its records are two
-    // decisions, since nothing in them says otherwise.
     const old = JSON.stringify({
       ...JSON.parse(
         decision({ time: at(1), session: POD_SESSION, source: "pod", rule: "no_change" })
@@ -463,8 +442,6 @@ describe("the Dispatch reader", () => {
   });
 
   test("the asks a request did not carry whole are counted from the records, by source", async () => {
-    // Two pod calls whose request clipped an ask, one machine call whose request carried its asks
-    // whole: what the rules check judged short of the call's own text is the count's whole point.
     const documents: ProjectDocument[] = [
       {
         name: `askgate-decisions-${POD_SESSION}.md`,
@@ -494,7 +471,6 @@ describe("the Dispatch reader", () => {
       },
     ];
     const { read, report } = await reportOf(documents, SINCE);
-    // The count is of the calls that lost text, not of the asks they lost: five asks, two calls.
     expect(read.records.map((record) => record.ruleAsksCut)).toEqual([4, 1, 0]);
     expect([report.total.cut, report.pod.cut, report.machine.cut]).toEqual([2, 2, 0]);
     expect(dispatchReportLines(report, false)).toContain(
@@ -606,7 +582,6 @@ describe("the Dispatch reader", () => {
       [{ name: `askgate-decisions-${POD_SESSION}.md`, markdown }],
       SINCE
     );
-    // The override is a record like any other: three records read, none of them unparsed.
     expect(read.records).toHaveLength(3);
     expect(report.unparsedLines).toBe(0);
     expect(report.pod).toEqual({
@@ -621,8 +596,6 @@ describe("the Dispatch reader", () => {
     expect(text).toContain("rules calls: 2 (pod 2, machine 0)");
     expect(text).toContain("overrides: 1 (pod 1, machine 0)");
     expect(text).toContain("rules errors: 1 (pod 1, machine 0)");
-    // One of the two rules calls errored. The override is in neither the count nor its divisor,
-    // which a denominator of three records would have made 33.3%.
     expect(text).toContain("rules error rate: 50.0% (pod 50.0%, machine n/a)");
   });
 
@@ -691,7 +664,6 @@ describe("the Dispatch reader", () => {
     expect(text).toContain("unmarked writes refused in block mode: 1 (pod 1, machine 0)");
     expect(text).toContain("unmarked writes posted in warn mode: 2 (pod 1, machine 1)");
     expect(text).toContain("asks those unmarked writes carried: 6 (pod 3, machine 3)");
-    // The one rules call is the pod's third record: the unmarked writes move no other count.
     expect(text).toContain("rules calls: 1 (pod 1, machine 0)");
     expect(text).toContain("refusals: 0 (pod 0, machine 0)");
     expect(text).toContain("overrides: 0 (pod 0, machine 0)");

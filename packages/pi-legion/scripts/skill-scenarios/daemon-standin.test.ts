@@ -1,7 +1,3 @@
-// daemon-standin.ts as the rig runs it: a real process on a port of its own. Each row starts its
-// own stand-in and reads what it answered and what it wrote to its log. register_plan's rows, with
-// a stub Dispatch and a planted label entry, are daemon-standin-plan.test.ts's; what both files
-// share is daemon-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -76,7 +72,6 @@ test("a sign_off and a move back are logged with their bodies", async () => {
         body: backward,
       });
 
-      // A body the schema refuses: a field LegionSignOffRequest does not name.
       const odd = await post(standin, "/legion/v1/signoff", { ...signOff, extra: "x" });
       expect(odd.status).toBe(400);
       expect(LegionErrorResponse.parse(await odd.json()).error).toContain("LegionSignOffRequest");
@@ -118,7 +113,6 @@ test("an activity report is answered and logged with its backgroundWork", async 
       expect(JSON.stringify(line.body)).not.toContain(claim.claimToken);
       expect(JSON.stringify(line.body)).not.toContain(SESSION);
 
-      // Another session's secret is refused, and a report without its activity does not parse.
       const foreign = await post(standin, "/legion/v1/claims/activity", {
         ...report,
         secret: fixtureSecret("other"),
@@ -261,9 +255,6 @@ test("an --issues file that gives the claim's issue another phase or tree is ref
   expect(tree.stderr).toContain("LWEVAL-7");
 });
 
-// Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
-// gates/register answered 404, answered with something other than {}, or logged without its body,
-// a refused one included.
 test("tasks/stop, release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
   const dir = freshDir();
   await withStandin(
@@ -290,7 +281,6 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
         expect(lineOf(standin, route)).toMatchObject({ status: 200, grantId, body });
       }
 
-      // A grant the stand-in never minted is refused, and its line still keeps the body.
       const unknown = { grantId: randomUUID(), issue: "LWEVAL-8", task: "rig-task" };
       expect((await post(standin, "/legion/v1/tasks/stop", unknown)).status).toBe(403);
       expect(
@@ -341,7 +331,6 @@ test.skipIf(skipGo)(
           },
         };
         expect((await post(standin, "/legion/v1/claims/activity", report)).status).toBe(204);
-        // A completion that names no test record is refused, so the phase stays open.
         const completion = await post(standin, "/legion/v1/handoff/complete", {
           grantId: await grant(standin, claim),
           summary: "the tests pass",

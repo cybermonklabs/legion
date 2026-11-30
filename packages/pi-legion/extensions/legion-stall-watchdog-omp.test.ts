@@ -158,9 +158,6 @@ test.skipIf(skip)(
       toolCallId: evidence.toolCallId,
     });
 
-    // The notice asks the daemon what this claim owes for the architect that owns it, and never
-    // reads the whole project body (dispatch://INFRA-2694): the stall evidence takes that reader
-    // from the plugin's wiring.
     const paths = pane.requests.map((request) => request.path);
     expect(paths).toContain("/legion/v1/claims/owed");
     expect(paths).not.toContain("/legion/v1/state");
@@ -182,8 +179,6 @@ test.skipIf(skip)(
     await gone(pane, child);
     expect(await runs(kernelOf(evidence).pid)).toBe(true);
 
-    // The cell was waiting on that child, so the call came back on its own: the next turn carries
-    // its result, and the ladder never took a second step.
     const after = await pane.until("the turn that answers the call's result", () =>
       pane.turns().find((turn) => conversation(turn).includes("the child is gone"))
     );
@@ -233,8 +228,6 @@ test.skipIf(skip)(
     expect(await runs(kernelOf(evidence).pid)).toBe(true);
     expect(pane.publishes().map((publish) => publish.topic)).toEqual([ARCHITECT_TOPIC]);
 
-    // The cell went on without its child, so the second step ran: the host's own abort ended the
-    // turn, and the worker put one message in front of its own session.
     const aborted = await pane.until("the second step of the ladder", async () =>
       stepOf(await pane.records(), "abort-turn")
     );
@@ -359,8 +352,6 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const state = scratchDir("unreadable-state");
-    // A counter file this worker may not read: a count it cannot trust is one it will not end its
-    // own process on.
     const file = exitsFile(state);
     await writeFile(
       file,
@@ -490,8 +481,6 @@ test.skipIf(skip)(
     expect(ended.outcome).toBe("ended 1 process of the call");
     await gone(pane, runner.pid);
 
-    // Ending the runner ends the call: the host hands back a dead kernel, so the ladder takes no
-    // second step and this worker goes on with its work.
     const after = await pane.until("the turn that answers the call's result", () =>
       pane.turns().find((turn) => conversation(turn).includes("Kernel died"))
     );
@@ -608,9 +597,6 @@ test.skipIf(skip)(
     });
     const shell = await childOf(pane, pidFile);
 
-    // What the host does with a shell command that does not return: it backgrounds the command
-    // and ends the call itself, with no error and the job still running (measurement 1 and
-    // measurement 5 in `@legion/pi-shared/stall-watchdog`'s header).
     const end = await pane.until("the host's own end of the call", () =>
       pane.frames().find((frame) => frame.type === "tool_execution_end")
     );

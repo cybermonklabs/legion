@@ -29,13 +29,11 @@ const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
  *  (`DefaultGrace`, `packages/daemon/internal/shim`). */
 const SHIM_GRACE_MS = 5_000;
 
-/** The claim standing for a role: the session it is held under, and the process that made it. */
 interface Claim {
   readonly session: string;
   readonly instance: string | undefined;
 }
 
-/** One call the fake listener took, in the order it arrived. */
 type Call =
   | { readonly kind: "register"; readonly session: string; readonly instance: string | undefined }
   | {
@@ -61,7 +59,6 @@ interface FakeListener {
   readonly stop: () => void;
 }
 
-/** The process each registration from the `from`th call on named, in the order they came. */
 function registeredInstances(listener: FakeListener, from = 0): (string | undefined)[] {
   return listener.calls
     .slice(from)
@@ -69,11 +66,6 @@ function registeredInstances(listener: FakeListener, from = 0): (string | undefi
     .map((call) => call.instance);
 }
 
-/**
- * A listener over HTTP that answers what a session's start, claim and stop send. With
- * `releaseAnswers` false it takes a release and never answers it, and frees nothing: the stop
- * whose release runs out of time.
- */
 function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListener {
   const calls: Call[] = [];
   const claims = new Map<string, Claim>();
@@ -136,8 +128,6 @@ function fakeListener(options: { readonly releaseAnswers: boolean }): FakeListen
           await unanswered.promise;
           return Response.json({ removed: [] });
         }
-        // The release frees the claims naming this session and the process that asks, and no
-        // other (`store.RoleReleaseAuthority`).
         for (const topic of topics) {
           if (!topic.startsWith(ROLE_TOPIC_PREFIX)) continue;
           const role = topic.slice(ROLE_TOPIC_PREFIX.length);
@@ -251,7 +241,6 @@ async function readyLine(
   );
 }
 
-/** Starts one instance of the extension on `listener`, in a process and a home of its own. */
 async function startInstance(
   listener: FakeListener,
   options: {
@@ -263,7 +252,6 @@ async function startInstance(
   const scratch = mkdtempSync(join(tmpdir(), "envoy-stopping-session-"));
   scratches.add(scratch);
   const configFile = join(scratch, "envoy.json");
-  // No Dispatch or Envoy section, and AskGate off: Envoy comes from the variables below alone.
   writeFileSync(configFile, `${JSON.stringify({ askgate: { enabled: false } })}\n`);
   const child = Bun.spawn([process.execPath, "--preload", HOST_STUB, CHILD], {
     cwd: scratch,
@@ -299,7 +287,6 @@ async function startInstance(
   return { child, entries: ready.entries, claim: ready.claim };
 }
 
-/** Sends the instance SIGTERM and waits for it to end: its status, and how long it took. */
 async function stopWithSigterm(
   instance: Instance
 ): Promise<{ readonly status: number; readonly ms: number }> {
@@ -330,8 +317,6 @@ describe("a stopping session gives back its role claims before it deletes its re
       ]);
       expect(listener.claims.has(ROLE)).toBe(false);
 
-      // The relaunch: a new process of the same session, carrying its transcript, whose start
-      // claims the role the transcript records, softly, as every pass does.
       const relaunched = listener.calls.length;
       const second = await startInstance(listener, { mode, transcript: first.entries });
       const [secondInstance] = registeredInstances(listener, relaunched);

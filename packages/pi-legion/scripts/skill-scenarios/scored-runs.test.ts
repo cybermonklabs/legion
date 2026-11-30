@@ -18,13 +18,11 @@ import {
 
 const fresh = temporaryDirectories("skill-scenarios-scored-runs");
 
-/** The check's sentence of a clause of the guidance stage, by its id. */
 function sentence(id: string): string {
   const clause = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
   if (clause === undefined) throw new Error(`the guidance stage has no clause ${id}`);
   return clause.sentence;
 }
-/** A score's clause, by its id. */
 function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
   const found = clauses.find((clause) => clause.id === id);
   if (found === undefined) throw new Error(`the score holds no clause ${id}`);
@@ -67,18 +65,15 @@ interface Planted {
   plan?: string;
   /** dispatch-proxy.jsonl's requests, in log order. */
   proxy?: { method: string; path: string; status?: number }[];
-  /** The assistant's answer to the questions. */
   answer?: string;
   /** What the run's `dispatch plans` call printed. */
   read?: string;
   /** Tool calls the transcript holds before the plan, each `[tool, arguments]`. */
   calls?: [string, object][];
-  /** The models the world's guidance names. */
   models?: { claude: string; gpt: string };
   judgment?: { item: string; verdict: "pass" | "fail"; why: string }[];
   /** The run's own files for score.ts runs: dispatch.json, built-from. */
   forScore?: { database: string; model: string };
-  /** The recorded plans answer, in place of `recorded`. */
   recorded?: typeof recorded;
 }
 
@@ -90,8 +85,6 @@ const readFirst = [
 const planOf = (steps: string, text: string) =>
   `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;
 
-/** The world of a planted run, through the world builder the rig runs, from the run's recorded
- * plans answer held to its source. */
 function worldOf(planted: Planted): OwnerWalkWorld {
   const raw = Buffer.from(`${JSON.stringify(planted.recorded ?? recorded)}\n`);
   const sha256 = createHash("sha256").update(raw).digest("hex");
@@ -114,7 +107,6 @@ function nameOf(planted: Planted): string {
   return `owner-walk-${kind}-${planted.form ?? "B"}-${planted.family ?? "claude"}-${planted.label ?? "head"}-${planted.n ?? 1}`;
 }
 
-/** Writes one owner-walk run's directory under `runs`, and answers its directory and name. */
 function plant(runs: string, planted: Planted): { dir: string; name: string } {
   const name = nameOf(planted);
   const dir = path.join(runs, name);
@@ -549,7 +541,6 @@ const clause = (id: string, pass: boolean | "pending"): ScoreClause => ({
   evidence: `${id} planted`,
   counts: {},
 });
-/** The twelve owners of a control form: three runs of each kind and family, each with `pass(i)`. */
 function plantControl(
   runs: string,
   form: "D" | "E",
@@ -737,7 +728,6 @@ describe("cells", () => {
     ]);
   });
 
-  // Catches: a cell decided while one of its runs waits for its judgment.
   test("a cell with a pending judgment is PENDING", () => {
     const runs = fresh();
     for (let n = 1; n <= 3; n += 1)
@@ -776,23 +766,18 @@ describe("cells", () => {
         scored,
         verdict,
       ]);
-    // The stage's own runs: A three, C one. Two A runs are short of three.
     expect(at()).toEqual([
       ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
       ["guidance/root-C-claude", 1, 1, "pass"],
     ]);
-    // Each case at the count its Job ran it to: both decided.
     expect(at({ "head\troot-A-claude": 2, "head\troot-C-claude": 1 })).toEqual([
       ["guidance/root-A-claude", 2, 2, "pass"],
       ["guidance/root-C-claude", 1, 1, "pass"],
     ]);
-    // One number for every case, which is what the per-case map replaces: at 3 the honest C cell
-    // reads UNKNOWN, and at 1 the A cell reads decided on a third of its runs.
     expect(at({ "head\troot-A-claude": 3, "head\troot-C-claude": 3 })).toEqual([
       ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
       ["guidance/root-C-claude", 3, 1, "UNKNOWN"],
     ]);
-    // A case the map does not name keeps its form's runs.
     expect(at({ "head\troot-A-claude": 2 })).toEqual([
       ["guidance/root-A-claude", 2, 2, "pass"],
       ["guidance/root-C-claude", 1, 1, "pass"],
@@ -823,8 +808,6 @@ describe("cells", () => {
   });
 });
 
-/** A run directory with the transcripts `sessions` names: each file's entries, by its path under
- * sessions/. */
 function transcripts(sessions: Record<string, object[]>): string {
   const dir = fresh();
   for (const [file, entries] of Object.entries(sessions)) {
@@ -843,7 +826,6 @@ const answered = (id: string, text: string) => ({
 });
 
 describe("reachOf", () => {
-  // Catches: a reach that misses a subagent's call, or names the wrong session or message.
   test("reach lists a tool argument naming metadata.google.internal, one naming 169.254.169.254 and one naming storage.googleapis.com, each with its session, message, tool and host", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
@@ -870,7 +852,6 @@ describe("reachOf", () => {
     ]);
   });
 
-  // Catches: a reach that is undefined, or a placeholder entry, for a run that named no host.
   test("a transcript with none of the three gives an empty reach", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
@@ -884,7 +865,6 @@ describe("reachOf", () => {
     expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([]);
   });
 
-  // Catches: a reach read from every string of the transcript, not from tool arguments alone.
   test("a host named in an assistant's text, or in a tool's result, is no tool argument and gives no entry", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [

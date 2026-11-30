@@ -23,13 +23,11 @@ type HostContextMembers = Pick<HostSessionContext, "hasPendingMessages" | "runEp
 /** The Dispatch token a row hands the session in DISPATCH_TOKEN. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-/** The session the rows boot, its agent subject, its relay subject, and the stream's id. */
 export const SESSION = "ses_delivery";
 export const AGENT = `notifications.agent.${SESSION}`;
 export const RELAY = `notifications.envoy.deliver.${SESSION}`;
 export const STREAM = "stream-1";
 
-/** A peer session's message to the session under test. */
 export function peer(label: string): string {
   return JSON.stringify({
     event_id: `evt-${label}`,
@@ -44,7 +42,6 @@ export function peer(label: string): string {
   });
 }
 
-/** A person's removal of `topic` from this session's subscriptions, through Dispatch `issue`. */
 export function removal(issue: string, topic: string): string {
   const by = { kind: "user", id: "alice" };
   return JSON.stringify({
@@ -66,7 +63,6 @@ export function removal(issue: string, topic: string): string {
   });
 }
 
-/** One registration the listener took, as the rows read it. */
 export interface Registration {
   readonly topics: readonly string[];
   readonly delivery?: {
@@ -267,15 +263,11 @@ export async function bootConsumer(
     events,
     registrations,
     dispatchReplies,
-    /** Every warning and note the session showed in its UI, in order. */
     notifications,
-    /** Every subject this process holds a live NATS subscription on, sorted. */
     subscriptions: () => natsState.controls.open(),
-    /** The listener stops refusing: the next registration is answered a consumer. */
     accept: () => {
       refusing = undefined;
     },
-    /** The listener refuses every registration from here on, as `options.refuse` does. */
     refuse: (refusal: {
       readonly status: number;
       readonly reason?: string;
@@ -283,11 +275,9 @@ export async function bootConsumer(
     }) => {
       refusing = refusal;
     },
-    /** The listener holds each registration from here on on the wire, until `release`. */
     hold: () => {
       holding = Promise.withResolvers<void>();
     },
-    /** The listener answers every registration it holds, and holds no more. */
     release: () => {
       holding?.resolve();
       holding = undefined;
@@ -309,7 +299,6 @@ export async function bootConsumer(
         (entry) =>
           entry.customType === REPLAY_NOTICE_ENTRY && JSON.stringify(entry.data).includes(text)
       ),
-    /** The listener relays stored message `seq`; answers the reply inbox it carried. */
     relay: (
       seq: number,
       data: string,

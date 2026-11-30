@@ -7,7 +7,6 @@ import type { InboundConnection } from "@legion/envoy-client/inbound-connection"
  * asks which it holds.
  */
 export interface SessionInbound extends InboundConnection {
-  /** What a log line calls it. */
   readonly name: "NATS connection" | "relay socket";
   /** Whether it carries the agent stream a live view takes: the relay socket carries none, and
    *  refuses the control subject (`subject_not_granted`). */
@@ -24,7 +23,6 @@ export interface SessionInbound extends InboundConnection {
   keep(): () => void;
 }
 
-/** `connection`, each of whose `InboundConnection` methods answers as its own, with `traits`. */
 export function sessionInbound(
   connection: InboundConnection,
   traits: Pick<SessionInbound, "name" | "liveView" | "follow" | "keep">

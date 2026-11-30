@@ -7,24 +7,16 @@ import { refusedForRoleNotHeld, subscribeLegionNotice } from "@legion/pi-shared/
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { logger } from "@oh-my-pi/pi-utils";
 
-/** The `customType` of what this process tells its session of its watched workflows: shown in
- * the transcript, and no turn of its own, as Envoy's own notices are (`tellWatched`). */
 const WATCHED_WORKFLOWS_NOTICE = "legion-watched-workflows";
 
-/** One topic of the project's watched workflows: the entry, as `legion.yaml` names it
- * (`<owner>/<repo>/<file>`), one of its events, and the default-branch topic of that workflow's
- * completed runs of that event. */
 export interface WatchedTopic {
   readonly entry: string;
   readonly event: string;
   readonly topic: string;
 }
 
-/** The claim a watched subscription is made for (`subscribeWatchedTopics`). */
 interface WatchedClaim {
-  /** The plugin API whose session is told of its watched topics (`tellWatched`). */
   readonly pi: PiApi;
-  /** The session the controller's registration names. */
   readonly sessionID: string;
   /** The session the claim's context is on now: its session manager's id, read live. The host
    * moves it at a `/new` or `/resume`, before the session change's re-claim runs; once it is not
@@ -32,7 +24,6 @@ interface WatchedClaim {
   readonly liveSession: () => string;
   /** The role the claim took, which each watched subscription lasts as long as. */
   readonly claimToken: string;
-  /** The context the claim hands Envoy's bridge with each of its own subscriptions. */
   readonly envoyContext: SessionContext | undefined;
   /** Hears that Envoy refused a watched subscription because the session's stop has begun
    * (`claimRefusedForStop`): that stop is the claim's too. */
@@ -46,8 +37,6 @@ interface WatchedClaim {
   readonly toldWaiting: Map<string, string | undefined>;
 }
 
-/** What a watched task's attempt throws, before it reaches Envoy, once the claim's context is on
- * another session than the one the task subscribes for (`subscribeWatchedTopic`). */
 class SessionMovedError extends Error {
   override readonly name = "SessionMovedError";
 
@@ -77,21 +66,11 @@ function watchedWorkflowsOf(registration: LegionControllerRegistration): Watched
   return topics;
 }
 
-/** `topics` as a log line names them: each entry with its event, or "none". */
 function listed(topics: readonly WatchedTopic[]): string {
   if (topics.length === 0) return "none";
   return topics.map(({ entry, event }) => `${entry} (${event})`).join(", ");
 }
 
-/**
- * The watched workflows a claim subscribes. `kept` is the list this process's first registration
- * named, and undefined until that registration. A process keeps one list for its whole life, as
- * it keeps its Slack channels. So the first registration's own list is the answer once, and `kept`
- * is the answer for every later registration. A later registration that names another list changes
- * nothing in this process. It writes one warning line, which says that the changed list takes
- * effect at the controller's next launch. The session is told nothing of it. A list is the topics
- * it names: the same topics in another order are the same list.
- */
 export function watchedWorkflowsKept(
   kept: readonly WatchedTopic[] | undefined,
   registration: LegionControllerRegistration

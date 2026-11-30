@@ -42,7 +42,6 @@ import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./tas
  * reaches.
  */
 
-/** What a registration carries, less the client instance id this module mints and sends itself. */
 export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
 /**
@@ -93,7 +92,6 @@ export interface RegistrationStateDeps {
   /** The listener client, read at each call: it throws while Envoy is off for this session, as
    *  `requireEnvoy()` does, and the queues exist whatever the session resolved. */
   readonly client: () => EnvoyClient;
-  /** Whether `id` is the session open here, for this instance and the host alike. */
   readonly sessionOpen: (id: string) => boolean;
   /**
    * Whether this session's stop has begun, read at each step of a role move. The stop hands back
@@ -103,7 +101,6 @@ export interface RegistrationStateDeps {
   readonly stopping: () => boolean;
   /** The deadline each queued task gets, read afresh when that task starts. */
   readonly deadlineMs: () => number;
-  /** Tells the pane what a state write decided. */
   readonly notify: (message: string, level: "warning") => void;
   readonly log: RegistrationStateLog;
   /**
@@ -159,7 +156,6 @@ interface RoleEnded {
   readonly pluginHeld: boolean;
 }
 
-/** What a heartbeat's re-assertion of a held role decided. */
 interface RoleReassertion {
   /** False when the hold moved off this role while the listener was read or claimed. */
   readonly decided: boolean;
@@ -188,8 +184,6 @@ export interface TaskHandle {
    */
   readonly check: () => void;
 
-  // — registration —
-  /** Registers the session at the listener, carrying this instance's client instance id. */
   readonly register: (input: RegistrationInput) => Promise<SubscribeResult>;
 
   // — the session a pass converges to —
@@ -198,11 +192,8 @@ export interface TaskHandle {
   /** Forgets every agent session but `host`; answers the ones whose subject the caller must close.
    */
   readonly forgetOtherAgentSessions: (host: string) => readonly string[];
-  /** Records that this process may have `id`'s agent subject open. */
   readonly markAgentSessionOpen: (id: string) => void;
-  /** Records that `id`'s agent subject, stream watch and registered interests are open in full. */
   readonly markInboundOpen: (id: string) => void;
-  /** Records that a pass decided the role for `id`. */
   readonly markRoleSettled: (id: string) => void;
 
   // — the role —
@@ -280,11 +271,9 @@ export interface TaskHandle {
    * step the acquisition itself outran: the task ends rather than acting on the connection.
    */
   readonly connect: () => Promise<SessionInbound>;
-  /** Opens `topic`'s subjects; answers whether any were new. */
   readonly subscribe: (topic: string) => Promise<boolean>;
 }
 
-/** What a task that decided nothing left behind, for the caller that has to say so. */
 interface TaskRefusal {
   /**
    * Whether the listener granted this task's claim after its session had moved, so the role is
@@ -294,7 +283,6 @@ interface TaskRefusal {
   readonly claimAdopted: boolean;
 }
 
-/** The module's surface: the two queues, the named operations, and the readers of its state. */
 export interface RegistrationState {
   /**
    * This extension instance's client instance id, minted here so an ACP host running several
@@ -302,7 +290,6 @@ export interface RegistrationState {
    * shutdown deregistration, where the listener compares it.
    */
   readonly clientInstanceID: string;
-  /** Reconcile passes: one at a time, each converging this process to the host's session. */
   readonly passes: TaskQueue<TaskHandle, TaskRefusal>;
   /**
    * Role moves: the model's `envoy_role_set`, a plugin's claim, and each pass's own settle. Each
@@ -319,8 +306,6 @@ export interface RegistrationState {
    * the answer, that session is the one registered and the registration clock is now.
    */
   readonly refreshRegistration: (input: RegistrationInput) => Promise<SubscribeResult>;
-  /** Whether a registration this process made for `sessionID` was accepted less than `ms` ago. A
-   *  registration accepted for another session, or none at all, reads as older than any age. */
   readonly registrationFresherThan: (sessionID: string, ms: number) => boolean;
   /** Deregisters the session at the listener, carrying this instance's client instance id so a
    *  successor instance's registration under the same id is left alone; within `timeoutMs`,
@@ -338,23 +323,13 @@ export interface RegistrationState {
    * one.
    */
   readonly handBackAllHolds: (log: RegistrationStateLog) => Promise<void>;
-  /** Forgets the role the listener refused to this session, so a pass may claim it again. */
   readonly clearRefusal: (sessionID: string) => void;
-  /**
-   * Ends, as a session event lands, the role this process holds when the host session's own
-   * records rule it out: a recorded release, another role, or no record while the hold is not
-   * under `host` or a session `host` continues (`lineage`). The hold becomes a pending hand-back
-   * under the id it was held as.
-   */
   readonly endUnwantedRole: (
     host: string,
     recordedRole: string | null | undefined,
     lineage: readonly string[]
   ) => void;
-  /** Marks subjects as taken only while this session holds `role`; answers the ones newly marked.
-   */
   readonly markRoleBoundSubjects: (subjects: readonly string[], role: string) => readonly string[];
-  /** Unmarks subjects whose subscription never opened. */
   readonly unmarkRoleBoundSubjects: (subjects: readonly string[]) => void;
   /** Records a claim the listener granted after its task was abandoned: the hold is real at the
    *  listener, so the next pass hands it back. */
@@ -372,12 +347,8 @@ export interface RegistrationState {
     previousHoldID: string | undefined
   ) => Promise<void>;
 
-  // — readers —
-  /** The role this session holds, if any. */
   readonly heldRole: () => string | undefined;
-  /** Whether `topic` is the role topic this session holds. */
   readonly holdsRoleTopic: (topic: string) => boolean;
-  /** The session id the listener names for the role this session holds. */
   readonly holdSessionID: () => string | undefined;
   /** Whether the session follows `subject` only while it holds its role: a notice subject a plugin
    *  marked (`markRoleBoundSubjects`), or one only the held role's topics want (`roleTopics`). The
@@ -394,9 +365,7 @@ export interface RegistrationState {
   readonly holdIsUnconfirmed: () => boolean;
   /** The session the last pass converged to in full. */
   readonly establishedFor: () => string;
-  /** The session whose agent subject, stream watch and registered interests a pass opened. */
   readonly inboundOpenSession: () => string;
-  /** The session whose role the last pass decided. */
   readonly roleSettledSession: () => string;
 }
 
@@ -411,8 +380,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   // listener granted: nothing has checked it at the listener since, so a pass claims it softly,
   // naming it, before trusting it.
   let holdUnconfirmed = false;
-  // The holds this process gave up and still owes the listener: both books, their keys, the
-  // release itself and the reading of a refused claim against an abandoned hold.
   const holds = createHandBackLedger({
     client: deps.client,
     clientInstanceID,
@@ -441,11 +408,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   let registeredAt = -Infinity;
   // The session whose agent subject, registration and Dispatch binding the last pass converged to.
   let establishedSession = "";
-  // The session whose role the last pass decided.
   let roleSettledFor = "";
-  // The sessions whose agent subject this process may have open.
   const agentSessions = new Set<string>();
-  // The session whose agent subject, stream watch and registered interests a pass opened in full.
   let inboundOpenFor = "";
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
@@ -699,7 +663,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         // Only a soft claim is refused. A holder that is this process's own abandoned hold is
         // waited out, since the listener reaps it; any other is the newer holder.
         const waitingOnReap = await holds.observeAbandonedHold(topic, role, result.holder, live);
-        // Read across a wait too: once the session's stop has begun, nothing is recorded or said.
         refuseOnceStopping(
           `the role move that claimed ${role} for session ${id} ended: the session's stop began before the refusal was recorded`
         );

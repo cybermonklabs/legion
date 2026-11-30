@@ -23,12 +23,8 @@ import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
 // (that cap's own doc says why): the rows that send the start hold the sent mark short of its cap,
 // and one holds a start the daemon never delivered to that cap and no further.
 
-/** Twice the 30 s an earlier version capped an unsent mark's hold at, from the wake's first read
- *  of it. */
 const TWO_OLD_CAPS_MS = 60_000;
 
-/** Runs the wake's checks for `ms` of the fake clock, one poll at a time: each sends no wake, and
- *  arms the next read of the mark one poll later. */
 async function holdsFor(host: CardWakeHarness, ms: number): Promise<void> {
   for (let held = 0; held < ms; held += STARTUP_TURN_POLL_MS) {
     host.advance(STARTUP_TURN_POLL_MS);
@@ -52,8 +48,6 @@ async function heldTerminal(label: string): Promise<CardWakeHarness> {
   return host;
 }
 
-/** The phase is over once the wake went: the wake armed no further check, and an idle card is an
- *  aside that starts its own turn. */
 async function phaseOver(host: CardWakeHarness, sent: number): Promise<void> {
   const armed = host.delays.length;
   await host.fire();
@@ -66,7 +60,6 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
   test("the start sent and taken: a start held 60 s unsent, and sent 29 s before its run begins, is still the session's first turn, and its agent_end sends the one wake", async () => {
     const host = await heldTerminal("before-the-send");
     await holdsFor(host, TWO_OLD_CAPS_MS);
-    // The phase holds however long the start takes: a card now is a startup card too.
     const later = host.card("still-held");
     expect(later.delivery).toMatchObject(followUp);
     host.message(later.message);

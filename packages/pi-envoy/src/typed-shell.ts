@@ -68,8 +68,6 @@ const SHELL_DRAIN_GRACE_MS = 1_000;
 
 const NOTHING_PRINTED = "The command printed nothing.";
 
-/** What the agent is told before the command and its output: it is the person's command, not a
- *  request of its own. */
 const SHELL_COMMAND_HEADING =
   "A person ran this shell command in this session from Dispatch. Nothing is asked of you; this is the command and what it printed.";
 
@@ -281,7 +279,6 @@ export async function runShellCommand(
   command: string,
   options: {
     readonly cwd: string;
-    /** How long the command is given before its group is killed, in milliseconds. */
     readonly limitMs: number;
     /** Handed the kill of the command's whole process group, before this call's first await, so
      *  a session that must stop the command before its limit - one shutting down - holds it from
@@ -444,15 +441,10 @@ export function shellCommandMessage(report: string): string {
   return `${SHELL_COMMAND_HEADING}${SHELL_COMMAND_REPORT_SEPARATOR}${report}`;
 }
 
-/** The answer a `!` nothing ran for: the person's line as they sent it, the separator, and the
- *  one sentence saying why nothing ran. The three refusals below are this text and a reason, so
- *  the shape a refusal has is written here alone. */
 function shellCommandRefusal(line: string, why: string): string {
   return `${line}${SHELL_COMMAND_REPORT_SEPARATOR}The command was not run: ${why}`;
 }
 
-/** The answer a `!` gets while this session still runs one: the line, and the command it waits
- *  on. One command runs for a session at a time, and a second is refused rather than queued. */
 export function shellCommandBusyReport(line: string, running: string): string {
   return shellCommandRefusal(line, `this session is still running !${running}.`);
 }

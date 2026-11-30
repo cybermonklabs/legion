@@ -142,7 +142,6 @@ test("a fill holding a leftover temporary file caches nothing", async () => {
   expect(await missing(path.join(root, await cacheDigest(binary)))).toBe(true);
 });
 
-// A fill that writes nothing at all, as a failed write and its cleanup leave it.
 test("a fill whose extraction writes no native caches nothing", async () => {
   const dir = await scratch();
   const binary = await standIn(

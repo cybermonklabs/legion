@@ -10,7 +10,6 @@ import {
   type ShutdownWarn,
 } from "./session-shutdown";
 
-/** A warn sink that keeps each line, and the call that runs the race with it. */
 function shutdownRace(deregistration: Promise<void>, draining: Promise<void> = Promise.resolve()) {
   const warned: {
     readonly message: string;
@@ -37,7 +36,6 @@ test("the shutdown deadline falls inside the host's limit, and holds the release
 });
 
 test("a DELETE still pending at the deadline is given up and logged at warn with the session id", async () => {
-  // The listener never answers: only the deadline ends the race.
   const deletion = Promise.withResolvers<void>();
   const race = shutdownRace(deletion.promise);
   race.deadline.resolve();

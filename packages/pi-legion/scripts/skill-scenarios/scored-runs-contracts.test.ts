@@ -25,19 +25,16 @@ interface Schema {
   safeParse(value: unknown): { success: boolean };
 }
 
-/** The names of the cases whose schema parses their value, in the cases' order. */
 function parsing(cases: Record<string, readonly [Schema, unknown]>): string[] {
   return Object.entries(cases)
     .filter(([, [schema, value]]) => schema.safeParse(value).success)
     .map(([name]) => name);
 }
 
-/** `value` without its field `key`. */
 function without(value: object, key: string): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 }
 
-/** The message of the error `run` throws. */
 function refusal(run: () => unknown): string {
   try {
     run();
@@ -377,7 +374,6 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
   ).toEqual([]);
 });
 
-/** A clause of a run's score or row, by its id, with a planted sentence and evidence. */
 function clause(id: string, pass: boolean | "pending") {
   return {
     id,

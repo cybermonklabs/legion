@@ -25,7 +25,6 @@ export class ServerClock {
     this.#now = now;
   }
 
-  /** `fetch` as given, reading each reply's `Date` before it hands the reply on. */
   observing(fetch: EnvoyFetch): EnvoyFetch {
     return async (input, init) => {
       const response = await fetch(input, init);
@@ -34,7 +33,6 @@ export class ServerClock {
     };
   }
 
-  /** A reply arrived now carrying `date`, its `Date` header; one with none or no time is ignored. */
   observe(date: string | null): void {
     if (date === null) return;
     const server = Date.parse(date);
@@ -42,10 +40,6 @@ export class ServerClock {
     this.#offset = this.#now() - server;
   }
 
-  /**
-   * How many milliseconds this machine's clock runs ahead of the listener's (negative: behind), from
-   * the latest dated reply; undefined before one.
-   */
   offset(): number | undefined {
     return this.#offset;
   }

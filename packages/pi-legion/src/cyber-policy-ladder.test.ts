@@ -50,19 +50,12 @@ function named(name: string, message: string): Error {
   return error;
 }
 
-/** What a case does inside the ladder's collaborators, set after the rig is made. */
 interface Hooks {
-  /** Runs inside the host's classifier of a refusal, and is awaited before it answers. */
   onRefusalCheck?: () => void | Promise<void>;
-  /** Runs inside the host's classifier of OpenAI's own refusal, before it answers. */
   onRecordableCheck?: () => void;
-  /** Runs inside `sameFamilyFallback`, before it answers. */
   onFallback?: () => void;
-  /** Runs inside `wait`, before it answers. */
   onWait?: () => void;
-  /** Runs inside `stepDownTo` once it has begun the switch, before it answers. */
   onStep?: () => void;
-  /** What `stepDownTo` answers; true by default. */
   stepAnswer?: boolean;
 }
 
@@ -71,9 +64,7 @@ function rig(options: { weaker?: HostModel; compact?: "ok" | "fails" | "absent" 
   const waits: number[] = [];
   const warnings: string[] = [];
   const hooks: Hooks = {};
-  /** The handlers the ladder registered on `session_before_compact`. */
   const beforeCompact: Array<(event: SessionBeforeCompactEvent) => void> = [];
-  /** The settle budgets the ladder asked for, each a controller the case can abort. */
   const budgets: Array<{ readonly ms: number; readonly controller: AbortController }> = [];
   let failCompaction: ((error: Error) => void) | undefined;
   let finishCompaction: (() => void) | undefined;
@@ -245,7 +236,6 @@ describe("one pass of the ladder", () => {
     expect(pane.calls).toEqual([]);
 
     expect(await pane.stop(refused())).toMatchObject({ continue: true });
-    // The retry's own send was held: the pass goes on to its next rung.
     expect(await pane.stop(held())).toMatchObject({
       additionalContext: DEFAULT_CYBER_POLICY_MESSAGE,
     });
@@ -353,19 +343,16 @@ describe("one pass of the ladder", () => {
     const pane = rig({ weaker: WEAKER, compact: "absent" });
     await pane.stop(refused());
     await pane.stop(refused());
-    // The switch fails, and the pane moved to another session meanwhile.
     pane.hooks.stepAnswer = false;
     pane.hooks.onStep = () => pane.ladder.reset();
     expect(await pane.stop(refused())).toBeUndefined();
     pane.hooks.onStep = undefined;
-    // The new session's first refusal still gets a pass, from the retry.
     expect(await pane.stop(refused())).toMatchObject({ additionalContext: CYBER_POLICY_CONTINUE });
     expect(pane.waits.at(-1)).toBe(15_000);
   });
 
   test("an old session's turn classed across a session change ends nothing of the new session's pass", async () => {
     const pane = rig();
-    // The old session's last turn ended in another provider error, and is still being classed.
     const gate = Promise.withResolvers<void>();
     pane.hooks.onRefusalCheck = () => gate.promise;
     const oldTurn = pane.stop(otherError());
@@ -385,7 +372,6 @@ describe("one pass of the ladder", () => {
   test("a session change while OpenAI's own refusal is classed starts the new session at the retry", async () => {
     const pane = rig();
     pane.hooks.onRecordableCheck = () => pane.ladder.reset();
-    // That refusal was the old session's: it climbs nothing.
     expect(await pane.stop(refused())).toBeUndefined();
     pane.hooks.onRecordableCheck = undefined;
     expect(await pane.stop(refused())).toMatchObject({ additionalContext: CYBER_POLICY_CONTINUE });
@@ -396,7 +382,6 @@ describe("one pass of the ladder", () => {
     const pane = rig({ compact: "absent" });
     await pane.stop(refused());
     await pane.stop(refused());
-    // No weaker model of the family, and the pane moved to another session meanwhile.
     pane.hooks.onFallback = () => pane.ladder.reset();
     expect(await pane.stop(refused())).toBeUndefined();
     pane.hooks.onFallback = undefined;
@@ -584,7 +569,6 @@ describe("the ladder's compaction", () => {
     expect(widened.firstKeptEntryId).toBe("leaf");
     expect(widened.recentMessages).toEqual(["refused"]);
 
-    // Once the ladder's compaction is over, the host's own compactions are left as prepared.
     pane.finishCompaction();
     await settle();
     const untouched = preparation();

@@ -548,8 +548,6 @@ describe("envoy OMP extension", () => {
       .parse(JSON.parse(new TextDecoder().decode(answer?.data))).frames;
   };
 
-  /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
-   *  role and Dispatch message, and each tool result's call, in the order the answer gives them. */
   const viewerReplay = async (session: string, inbox: string) =>
     (await replayFrames(session, inbox)).flatMap((frame) => {
       if (frame.kind === "tool-result") {
@@ -652,8 +650,6 @@ describe("envoy OMP extension", () => {
     },
   ];
 
-  /** What `viewerReplay` reads of `resumedTranscript(sent)`: the same frames the process that ran
-   *  those turns recorded, the Send tagged with its Dispatch message as it was then. */
   const resumedTurns = (sent: string) => [
     { dispatchMessageId: sent, id: `u10:${sent}`, role: "user" },
     { dispatchMessageId: undefined, id: "a20", role: "assistant" },

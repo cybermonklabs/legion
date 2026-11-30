@@ -10,13 +10,9 @@ import { listenerRoleName } from "./listener-role-name";
  */
 export const ROLE_TOPICS_VAR = "ENVOY_ROLE_TOPICS";
 
-/** The topics `ENVOY_ROLE_TOPICS` names for each role, or why the variable was refused. */
 export interface RoleTopics {
-  /** The topics the holder of `role` follows: none for a role the variable does not name. */
   readonly topicsFor: (role: string) => readonly string[];
-  /** Whether `subject` is one the topics of any role expand to. */
   readonly names: (subject: string) => boolean;
-  /** Why the variable was refused, naming it; undefined when it was taken or is unset. */
   readonly error?: string;
 }
 
@@ -163,15 +159,11 @@ export interface RoleTopicFollows {
   /** The role `open` last claimed subjects for, until `close`, and the session it was opened
    *  for: a host move to another session leaves the claims of a role that session never held. */
   readonly role: () => { readonly role: string; readonly sessionID: string } | undefined;
-  /** Whether the role wants `subject`. */
   readonly has: (subject: string) => boolean;
-  /** Whether only the role wants `subject`, so the session follows it for no reason of its own. */
   readonly roleOnly: (subject: string) => boolean;
-  /** Every subject the role wants, in the order `open` claimed them. */
   readonly subjects: () => readonly string[];
   /** Whether a subject `open` newly followed is one no registration has carried since. */
   readonly owed: () => boolean;
-  /** A registration carrying `topics` went out. */
   readonly registered: (topics: readonly string[]) => void;
 }
 
@@ -183,7 +175,6 @@ export interface RoleTopicFollowsDeps {
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
-  // Every subject the role wants, and the part of them the session does not want itself.
   const wanted = new Set<string>();
   const onlyRole = new Set<string>();
   const refused = new Set<string>();

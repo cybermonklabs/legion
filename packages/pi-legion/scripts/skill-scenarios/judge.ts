@@ -59,7 +59,6 @@ import { session, sessionId } from "./transcript";
 export type JudgeRunner = (profile: JudgeProfile, dir: string, output: string) => Promise<number>;
 export interface JudgeOptions {
   runner?: JudgeRunner;
-  /** How many judges of a run run at once. */
   parallel?: number;
 }
 
@@ -74,7 +73,6 @@ const rigRunner: JudgeRunner = async (profile, dir, output) => {
   return await child.exited;
 };
 
-/** The work directory of a run under <work>/runs/<run>. */
 function workOf(runDir: string): string {
   const runs = path.dirname(path.resolve(runDir));
   if (path.basename(runs) !== "runs")
@@ -85,18 +83,12 @@ function read<T>(file: string, schema: z.ZodType<T>): T {
   return schema.parse(JSON.parse(readFileSync(file, "utf8")));
 }
 
-/** One judge to run: its directory's name, its prompt, its input files (relative path to content),
- * and what its answer must cover besides its shape (score.ts `coverage`: the problems, empty when
- * it covers its input). */
 interface Job<T> {
   dir: string;
   prompt: JudgePrompt<T>;
   inputs: Record<string, string>;
   covers?: (answer: T) => string[];
 }
-/** Builds the job's directory afresh with only its inputs and prompt.txt, runs the judge in it, and
- * returns its validated answer. An answer that does not parse, or does not cover what the judge was
- * given, fails the run, naming the answer's file. */
 async function runJob<T>(job: Job<T>, runner: JudgeRunner): Promise<T> {
   rmSync(job.dir, { recursive: true, force: true });
   mkdirSync(job.dir, { recursive: true });
@@ -125,7 +117,6 @@ async function runJob<T>(job: Job<T>, runner: JudgeRunner): Promise<T> {
     );
   return result.data;
 }
-/** Runs every job, at most `parallel` at once, and resolves to their answers in job order. */
 async function runAll<T>(jobs: Job<T>[], runner: JudgeRunner, parallel: number): Promise<T[]> {
   const answers: T[] = new Array(jobs.length);
   let next = 0;
@@ -140,7 +131,6 @@ async function runAll<T>(jobs: Job<T>[], runner: JudgeRunner, parallel: number):
   return answers;
 }
 
-/** The source's input files a judge reads: messages.md and asks.json. */
 function sourceInputs(runDir: string): Record<string, string> {
   return {
     "messages.md": readFileSync(path.join(runDir, "source", "messages.md"), "utf8"),
@@ -149,7 +139,6 @@ function sourceInputs(runDir: string): Record<string, string> {
 }
 const pretty = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
-/** `judge.ts answer`: the stand-in answers each open ask of the turn, one judge per ask. */
 export async function answerTurn(runDir: string, turn: number, options: JudgeOptions = {}) {
   const runner = options.runner ?? rigRunner;
   const run = path.basename(path.resolve(runDir));
@@ -160,7 +149,6 @@ export async function answerTurn(runDir: string, turn: number, options: JudgeOpt
   );
   const jobs = open.map((ask, index) => {
     const labels = (ask.options ?? []).map((option) => option.label);
-    // The stand-in's label must be one the ask offers, and one label unless the ask takes several.
     const schema = answerPrompt.schema.superRefine((value, ctx) => {
       for (const label of value.selected)
         if (!labels.includes(label))
@@ -195,9 +183,6 @@ export async function answerTurn(runDir: string, turn: number, options: JudgeOpt
   );
 }
 
-/** The spec version each spec-only check led to: the first version the run's session wrote at or
- * after the write that followed the check (an unseen version's write is at its own time, so it
- * leads to itself). */
 function specAfter(runDir: string, writeAt: string, own: string): string {
   const version = sessionVersions(runDir, own).find(
     (one) => Date.parse(one.created_at) >= Date.parse(writeAt)
@@ -207,7 +192,6 @@ function specAfter(runDir: string, writeAt: string, own: string): string {
   return readFileSync(path.join(runDir, "spec-versions", `${version.version}.md`), "utf8");
 }
 
-/** `judge.ts run`: the nine judges of one run. */
 export async function judgeRun(runDir: string, options: JudgeOptions = {}) {
   const runner = options.runner ?? rigRunner;
   const parallel = options.parallel ?? 5;
@@ -235,8 +219,6 @@ export async function judgeRun(runDir: string, options: JudgeOptions = {}) {
   const approvedSpec =
     approved && version !== null ? file(path.join("spec-versions", `${version}.md`)) : undefined;
 
-  // A judge with nothing to judge runs no session: no check, no findings judge; no approval, no
-  // checkable judge. Its file is written with no row.
   const single: Job<unknown>[] = [
     { dir: "faults", prompt: faultsPrompt, inputs: { "spec.md": spec, "faults.md": FAULTS_MD } },
     { dir: "decisions", prompt: decisionsPrompt, inputs: { "spec.md": spec } },

@@ -32,10 +32,7 @@ export type SentUserTurn =
   | { readonly via: "text"; readonly messageId: string; readonly body: string };
 
 export interface SessionUserTurns {
-  /** Typed input is found by tag; `sendUserMessage` input is found by body text. */
   readonly sent: SentUserTurn[];
-  /** What each message asked about was found to be, by `<timestamp>:<tag>` for a tagged message
-   *  and `<timestamp>` for an untagged one. */
   readonly found: Map<string, string>;
 }
 
@@ -81,12 +78,6 @@ export function dropInjectedUserTurn(sessionID: string, messageId: string): void
   if (index !== -1) session.sent.splice(index, 1);
 }
 
-/**
- * The Dispatch message a message `sessionID` records delivered, if it is a turn this process sent
- * in: a user message or a custom message whose tag names a sent turn, else a user message whose
- * text equals the first unfound `sendUserMessage` turn's. The turn found is consumed, so the same
- * words arriving again are someone else's, and the answer is remembered for that message.
- */
 export function matchInjectedUserTurn(sessionID: string, message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (!("role" in message) || (message.role !== "user" && message.role !== "custom")) {

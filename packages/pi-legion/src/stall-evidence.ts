@@ -87,10 +87,6 @@ export const STALL_DIGEST_LIMIT = 512;
  * session — a person, or the live proof's harness — subscribes to one thing. */
 export const STALL_WATCH_ENTRY = "legion-stall-watch";
 
-/** One process of the agent's tree as the reader found it: what the evidence carries, plus the
- * three things it never carries — the parent, which is how the tree is built, the command line
- * whole, and the few environment names `src/stall-recovery.ts` reads to decide what belongs to a
- * call. */
 export interface StallScannedProcess extends StallProcess {
   readonly ppid: number;
   /** `/proc/<pid>/cmdline` as the kernel holds it, NULs included, one character per byte
@@ -98,25 +94,15 @@ export interface StallScannedProcess extends StallProcess {
    * empty where it could not be read. `command` is the bounded, one-line digest of it that the
    * evidence prints, which two different command lines can share. */
   readonly cmdline: string;
-  /** The names of `STALL_READ_ENVIRONMENT` this process carries, and nothing else. Empty for the
-   * agent's own process, whose environment is never read (measurement 1). */
   readonly environment: Readonly<Record<string, string>>;
 }
 
-/** The agent's tree as the reader found it, or the fact that it could not be read: a machine
- * whose `/proc` the reader cannot read records that it could not read the tree, never an empty
- * one. */
 export type StallProcessScan =
   | { readonly read: true; readonly processes: readonly StallScannedProcess[] }
   | { readonly read: false; readonly reason: string };
 
 export interface StallProcessReaderDeps {
-  /** The agent's own process, the root of the tree the evidence reports; `process.pid` unless a
-   * test names another. */
   readonly agentPid?: number;
-  /** Where the kernel's process table is mounted; `/proc` unless a test points the reader at a
-   * path it cannot read, which is the machine this reader must report rather than answer empty
-   * for. */
   readonly procRoot?: string;
 }
 
@@ -145,7 +131,6 @@ export async function readStallProcesses(
     };
   }
 
-  /** Every process on the machine, by pid: the parent of each is what makes the agent's tree. */
   const all = new Map<number, ProcessStat>();
   const numbered = entries.filter((entry) => {
     const pid = Number.parseInt(entry, 10);
@@ -178,8 +163,6 @@ export async function readStallProcesses(
   }
 
   const processes: StallScannedProcess[] = [];
-  // One level of the tree at a time, so a level's nodes are read together. The order is the
-  // breadth-first one the record documents: the agent, then its children by pid, then theirs.
   let level = [agentPid];
   while (level.length > 0) {
     const nodes = level.flatMap((pid) => {
@@ -316,7 +299,6 @@ function commandOf(cmdline: string | undefined, comm: string): string {
   return boundedText(oneLine(argv.length === 0 ? `[${comm}]` : argv.join(" ")), STALL_DIGEST_LIMIT);
 }
 
-/** How many times `readWithinOneExec` reads a process again while its command line moves. */
 const ONE_EXEC_TRIES = 5;
 
 /**
@@ -440,7 +422,6 @@ export interface StallEvidenceRecord {
   readonly arguments: string;
   /** When the host handed the call to its tool, which is when it started being judged. */
   readonly startedAt: string | null;
-  /** How long the call has been open. */
   readonly openMs: number;
   /** How long it was allowed to be: its own deadline plus the grace, or its role's bound. */
   readonly allowedMs: number;
@@ -448,7 +429,6 @@ export interface StallEvidenceRecord {
   readonly tree: StallEvidenceTree;
 }
 
-/** One step of the ladder, as the transcript records it. */
 export interface StallStepTranscript {
   readonly kind: "step";
   readonly at: string;
@@ -459,7 +439,6 @@ export interface StallStepTranscript {
   readonly outcome: string;
 }
 
-/** The ladder stopping short of a step it would otherwise have run. */
 export interface StallStoppedTranscript {
   readonly kind: "stopped";
   readonly at: string;
@@ -470,14 +449,11 @@ export interface StallStoppedTranscript {
 
 export type StallWatchRecord = StallEvidenceRecord | StallStepTranscript | StallStoppedTranscript;
 
-/** Who this session is, for a record that names it. */
 export interface StallSessionIdentity {
   readonly session: LegionSessionKind;
   readonly claim: ClaimCapability | undefined;
 }
 
-/** How long the rule that judged this call allowed it to run. The words a notice says about it
- * are this module's; the two numbers are `StallRule`'s. */
 function allowedMs(rule: StallRule): number {
   return rule.kind === "deadline" ? rule.deadlineMs + rule.graceMs : rule.boundMs;
 }
@@ -516,7 +492,6 @@ export function stallEvidenceRecord(
   };
 }
 
-/** The sentence the owner is sent, with the whole record travelling as the message's payload. */
 export function stallNoticeMessage(record: StallEvidenceRecord): string {
   const open = Math.round(record.openMs / 1_000);
   const allowed = Math.round(record.allowedMs / 1_000);
@@ -539,7 +514,6 @@ export function stallNoticeMessage(record: StallEvidenceRecord): string {
   );
 }
 
-/** Where one session's notice goes, or why it goes nowhere. */
 export type StallNotice =
   | { readonly kind: "topic"; readonly topic: string }
   | { readonly kind: "none"; readonly why: string };
@@ -552,8 +526,6 @@ export interface StallNoticeInput {
   /** The architect claim the daemon names as the owner of this session's claim in its owed answer
    * (`LegionOwed.architect`), or undefined when it named none or could not be asked. */
   readonly owner: string | undefined;
-  /** Which notice is routed: the one that opens the ladder (`tellOverdue`), or the one that says
-   * the ladder stopped short of a step (`tellStopped`). */
   readonly notice: "overdue" | "stopped";
 }
 
@@ -616,7 +588,6 @@ export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
 
 export interface StallTellerDeps {
   readonly now: () => number;
-  /** This session's Legion identity (`classifySession`), which decides who is told. */
   readonly session: () => LegionSessionKind;
   /** This session's claim, or undefined before it has registered one. */
   readonly claim: () => ClaimCapability | undefined;

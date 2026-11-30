@@ -5,9 +5,7 @@ import { liveContext, transcriptPictures, withDeliveredPictures } from "./delive
 
 const session = "01a1058e-f14f-7684-87eb-3dc885955551";
 const address = `dispatch://agent/${session}/artifact/shot-png@v1`;
-/** A picture Dispatch no longer serves. */
 const gone = `dispatch://agent/${session}/artifact/gone-png@v1`;
-/** A picture whose read never answers: the delivery's timeout, or Dispatch unreachable. */
 const unreachable = `dispatch://agent/${session}/artifact/slow-png@v1`;
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 
@@ -92,7 +90,6 @@ test("a picture Dispatch cannot serve is named and costs the delivery neither it
     `- not shown: ${gone}`,
     `- not shown: ${unreachable}`,
   ]);
-  // Every picture unavailable: the delivery goes out as its text alone.
   expect(
     await withDeliveredPictures("plain", [gone, unreachable], client, true, new Set())
   ).toEqual({ content: "plain", shown: [] });
@@ -144,7 +141,6 @@ test("a delivery leaves the session's pictures as they were: the caller adds wha
     content: `envoy: second\n\nPictures:\n- not shown: ${address} (shown earlier this session; dispatch doc-read shows it again)`,
     shown: [],
   });
-  // A person's own turn keeps their text exactly as they sent it.
   expect(turn).toEqual({ content: body, shown: [] });
 });
 
@@ -186,7 +182,6 @@ test("a transcript's pictures are those its results and cards name as shown and 
       ],
       display: true,
     },
-    // A person's turn whose every picture was shown beside it.
     message("user", [
       { type: "text", text: `Look:\n\n![a.png](${picture("turn")})\n![a.png](${picture("turn")})` },
       image,
@@ -196,7 +191,6 @@ test("a transcript's pictures are those its results and cards name as shown and 
       { type: "text", text: `![b.png](${picture("one")})\n![c.png](${picture("other")})` },
       image,
     ]),
-    // Text that quotes a picture line without starting a line with it, and a turn with no image.
     message("assistant", [
       { type: "text", text: `See "- image 1: ${picture("quoted")} (q.png)".` },
     ]),
@@ -212,7 +206,6 @@ test("a transcript's pictures are those its results and cards name as shown and 
   ]);
 });
 
-/** What `liveContext` may read of an entry before the cut. */
 const CUT_FIELDS: ReadonlySet<PropertyKey> = new Set(["type", "id", "firstKeptEntryId"]);
 
 /**
@@ -241,7 +234,6 @@ const turnShowing = (id: string, slug: string) => ({
     content: [{ type: "text", text: `Look:\n\n![${slug}.png](${live(slug)})` }, image],
   },
 });
-/** A delivered card that shows the picture `slug`. */
 const cardShowing = (id: string, slug: string) => ({
   type: "custom_message",
   id,
@@ -268,14 +260,12 @@ const compaction = (id: string, firstKeptEntryId: string) => ({
   tokensBefore: 150_000,
 });
 const resetBoundary = (id: string) => ({ type: "reset_boundary", id });
-/** Where each entry of `context` stands on `branch`. */
 const positions = (branch: readonly unknown[], context: readonly unknown[]) =>
   context.map((entry) => branch.indexOf(entry));
 
 test("a branch's live context starts at the latest compaction's first kept entry and reads nothing else of an entry before it", () => {
   const branch = [
     beforeCut(turnShowing("e0", "early")),
-    // An older compaction: the latest one decides.
     beforeCut(compaction("e1", "e0")),
     beforeCut(reply("e2")),
     reply("e3"),

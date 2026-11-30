@@ -60,7 +60,6 @@ const spec = (problem: string) =>
     "- **A1.** `greet Ada` prints one line. (R1, R2)",
     "",
   ].join("\n");
-// Two passages of the person's input that the run's texts copy: one in the spec, one in a document.
 const asked = "Please make the widgets command line print a friendly greeting for each person.";
 const format = "Each greeting must end with a full stop so that our scripts can split the lines.";
 const messages = [
@@ -102,7 +101,6 @@ const ask = (id: string, question: string, createdAt: string) => ({
   answer: null,
   created_at: createdAt,
 });
-/** An assistant turn at `at` whose one tool call is `tool` with `args`. */
 const call = (at: string, id: string, tool: string, args: object) => ({
   type: "message",
   timestamp: at,
@@ -132,13 +130,11 @@ const docEdit = (at: string, id: string, version: number) => [
 const transcript = [
   { type: "session", id: sessionId, cwd: "/rig/cwd" },
   { type: "message", message: { role: "user", content: [{ type: "text", text: "Design it." }] } },
-  // A check that names a path under the checkout: not a spec-only check.
   call("2026-10-24T10:00:00.000Z", "c0", "task", {
     context: `${v1}\nRead /checkouts/head/packages/cli/greet.ts too.`,
     tasks: [{ name: "CodeCheck", task: "Check it against the code." }],
   }),
   answered("2026-10-24T10:00:30.000Z", "c0", "task", "<task-result>The code agrees.</task-result>"),
-  // A spec-only check that answers in its own result, as a blocking task does.
   call("2026-10-24T10:01:00.000Z", "c1", "task", {
     context: `Read this spec alone.\n\n${v1}`,
     tasks: [{ name: "SpecCheck1", task: "List each gap." }],
@@ -269,13 +265,11 @@ function runDir(name: string, extra: Record<string, string> = {}, entries = tran
   return dir;
 }
 
-/** Every file under `dir`, relative and sorted. */
 function filesUnder(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((file) => statSync(path.join(dir, file)).isFile())
     .sort();
 }
-/** Every file's text under `dir`, joined. */
 const textUnder = (dir: string) =>
   filesUnder(dir)
     .map((file) => readFileSync(path.join(dir, file), "utf8"))
@@ -289,7 +283,6 @@ interface Seen {
   prompt: string;
   text: string;
 }
-/** A judge's fixed answer, by the base name of its directory. */
 function answerFor(dir: string): [string, unknown] {
   const name = path.basename(dir).replace(/(-\d+)+$/, "");
   const inDir = (file: string) => readFileSync(path.join(dir, file), "utf8");
@@ -401,7 +394,6 @@ test("each judge's working directory holds only its prompt's inputs and prompt.t
     expect(judge.files).toEqual(files);
     expect(judge.profile).toBe("ste");
   }
-  // The faults judge gets the five rows of the fault table.
   for (const row of FAULT_ROWS) expect(only("faults").text).toContain(row);
 });
 
@@ -547,8 +539,6 @@ test("a judge that writes no answer, or one that does not parse, fails the run n
   );
 });
 
-// Each judge's answer must cover exactly what judge.ts gave it: a judge that leaves out, repeats or
-// invents an id fails the run, naming its file, as a judge that writes no answer does.
 test("a judge whose answer does not cover its input fails the run naming the file", async () => {
   const dir = runDir("spec-writing-head-8");
   const faulty: Record<string, [string, unknown]> = {
@@ -599,8 +589,6 @@ test("a judge whose answer does not cover its input fails the run naming the fil
   }
 });
 
-// A run whose transcript holds no spec-only check gives the findings judge nothing to read: no
-// findings judge runs, and findings.json has no row.
 test("a run with no spec-only check runs no findings judge and writes findings.json with no row", async () => {
   const unchecked = transcript.filter(
     (entry) =>
@@ -648,7 +636,6 @@ test("a check started from an eval cell reaches the findings judge, from its own
   );
   const dir = runDir(name, {}, unchecked);
   const ran: Seen[] = [];
-  // One check, so the findings answer names check 1 alone.
   const answer = (judgeDir: string): [string, unknown] =>
     path.basename(judgeDir) === "findings"
       ? ["findings.json", { rows: [{ check: 1, finding: "R2 names no owner.", verdict: "fixed" }] }]

@@ -108,7 +108,6 @@ function input(overrides: Partial<CapabilityInput> = {}): CapabilityInput {
   };
 }
 
-/** The named row of a report. */
 async function measure(
   host: CapabilityHost,
   overrides: Partial<CapabilityInput> = {}

@@ -36,7 +36,6 @@ function daemonFixture(name: string): Record<string, unknown> {
   );
 }
 
-/** `body` without `key`: what a daemon that dropped a field the contract requires would answer. */
 function without(body: Record<string, unknown>, key: string): Record<string, unknown> {
   return Object.fromEntries(Object.entries(body).filter(([name]) => name !== key));
 }
@@ -70,7 +69,6 @@ const CONTRACT = 60;
 
 /** A claim's secret, as the claim wire's requests below carry it. */
 const CLAIM_SECRET = fixtureSecret("claim");
-/** The boot token the pane hands a registering session. */
 const BOOT_TOKEN = fixtureSecret("boot");
 
 const registration = {
@@ -173,9 +171,6 @@ test("ready and exit post the claim wire's requests and accept only the empty 20
   await expect(talkative.ready(ready)).rejects.toBeInstanceOf(LegionDaemonContractError);
 });
 
-// The Legion boot's `claims/ready` retries say each failure on the host's own writer, and stop
-// with the host (R24 of dispatch://INFRA-3589): once its signal aborts, nothing more is said and
-// no attempt is sent again.
 test("a ready retried on a 5xx says its failures on the host's writer, and once the host's signal aborts it says nothing and sends no retry", async () => {
   const busy = new LegionDaemonApiError(
     "POST",
@@ -191,7 +186,6 @@ test("a ready retried on a 5xx says its failures on the host's writer, and once 
     consoleLines.push(args);
   });
   try {
-    // The stop begins while the first attempt is on the wire.
     const stoppedDuring = new AbortController();
     const during: string[] = [];
     let duringCalls = 0;
@@ -211,7 +205,6 @@ test("a ready retried on a 5xx says its failures on the host's writer, and once 
     expect(duringCalls).toBe(1);
     expect(during).toEqual([]);
 
-    // The stop begins while the boot waits to try again, just after the line that says so.
     const stoppedWaiting = new AbortController();
     const waiting: string[] = [];
     let waitingCalls = 0;
@@ -309,7 +302,6 @@ test("owed posts the claim's question and reads the daemon's answer through its 
     await expect(refused.owed(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
   }
 
-  // The request is the claim wire's own: a blank field is refused before it leaves the pane.
   await expect(client.owed({ ...question, secret: "" })).rejects.toThrow();
   expect(requests).toHaveLength(1);
 });
@@ -373,7 +365,6 @@ test("the release records are read by a POST carrying the claim's token and secr
     },
   ]);
 
-  // A window with nothing in it is three empty lists; a list the daemon left out is no answer.
   const empty = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: daemon(() => Response.json({ releases: [], resumes: [], holds: [] })).fetch,
@@ -431,8 +422,6 @@ test("a state from a daemon a release ahead parses without its unknown top-level
     runnerPools: [{ name: "gvisor", size: 4 }],
     issues: { ...state.issues, "LEGION-208": { ...record, reparentedAt: "2026-10-30T09:00:00Z" } },
   };
-  // The record route answers the issue the path names, and the state route the whole body:
-  // `read_record` reads one issue of this daemon and no project state (dispatch://INFRA-2694).
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: daemon((url) =>
@@ -626,8 +615,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "gate-register.json",
     ],
-    // A registration on an ancestor's basis carries the ancestor's document id, its version and
-    // the architect's reason beside the root's own document (entry 20261125161152 (gate-basis)).
     [
       "gateRegister",
       "/legion/v1/gates/register",
@@ -820,8 +807,6 @@ test("a refused pause and a refused resume surface the daemon's code and sentenc
     expect(refused, fixture).toMatchObject({ status: 409, code, detail: refusal.error });
   }
 
-  // A pause with no reason is refused before it leaves the pane, as every request the schema
-  // does not describe is.
   const { fetch, requests } = daemon(() => Response.json(daemonFixture("project-pause.json")));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -866,7 +851,6 @@ test("a controller registers on the claim route with its capability and reads th
   expect(requests).toEqual([
     { method: "POST", url: "http://daemon.test/legion/v1/claims/register", body: capability },
   ]);
-  // A claim's registration is not a controller's, nor the other way round.
   const claimAnswer = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: daemon(() => Response.json(daemonFixture("register.json"))).fetch,
@@ -968,7 +952,6 @@ test("a body that drops a field the plugin reads, or carries one of a type the c
   expect((mistyped as Error).message).toContain("issues.LEGION-208.generation");
 });
 
-/** A daemon whose every route refuses with that status, that code, and a key no schema names. */
 function refusing(status: number, code: string): LegionDaemonClient {
   return createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1009,7 +992,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
   const rows: ReadonlyArray<{
     readonly code: string;
     readonly operation: keyof Refusable;
-    /** The label the tool's restart retry runs the request under; none for a direct request. */
     readonly retriedAs?: string;
     readonly route: string;
     readonly body: object;
@@ -1289,7 +1271,6 @@ test("a coded refusal of an outage's status and a 4xx with no code are the daemo
   }
 });
 
-/** The daemon's golden ready request, which these rows send. */
 const readyInput: ReadyInput = LegionReadyRequest.parse(daemonFixture("ready.json"));
 
 // A proxy's 429 or 503 can say how long to wait (`Retry-After`). The ready's retry waits that long
@@ -1337,8 +1318,6 @@ test.each([
   }
 );
 
-/** A daemon that answers `body` with `contract` in its `Legion-Daemon-Contract` header, and
- * states no contract where `contract` is undefined. */
 function stating(body: unknown, contract: number | undefined, status = 200): typeof fetch {
   return (async (_input, _init) =>
     new Response(JSON.stringify(body), {
@@ -1350,8 +1329,6 @@ function stating(body: unknown, contract: number | undefined, status = 200): typ
     })) as typeof fetch;
 }
 
-/** The state as a daemon serves it to a build that reads only what plugin code reads: every
- * field of `LEGION_ANSWER_READS` and nothing else. */
 const PARED_STATE = {
   daemon: { project: "legion" },
   issues: { "LEGION-208": { phase: "implementing" } },
@@ -1365,7 +1342,6 @@ test("an answer with every field no plugin code reads left out is read whole", a
 
   await expect(client.state()).resolves.toEqual(PARED_STATE as never);
 
-  // The per-issue record and the health body, pared the same way.
   const record = { phase: "done", check: { role: "tester", looks: 2, last: false } };
   const reading = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1397,9 +1373,6 @@ test("an answer whose field carries a type the contract does not describe is ref
   );
 });
 
-/** The refusal a build at `CONTRACT` raises for a state body it cannot read, from a daemon
- * stating `daemon`. The body drops `issues`, which plugin code reads, and carries a word no
- * message may quote. */
 async function refusalFrom(daemonContract: number | undefined): Promise<Error> {
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1408,7 +1381,6 @@ async function refusalFrom(daemonContract: number | undefined): Promise<Error> {
   return (await client.state().catch((error: unknown) => error)) as Error;
 }
 
-/** A value only the body carries: no refusal message may quote it. */
 const BODY_SECRET = fixtureSecret("body");
 
 test("a refusal from a build below the daemon says the process waits for its replacement", async () => {
@@ -1447,9 +1419,6 @@ test("a refusal of an answer carrying no contract says the daemon stated none", 
 });
 
 test("a non-success answer that is not the daemon's refusal names both contracts and the body's length and quotes no part of it", async () => {
-  // A proxy's page in front of the daemon, with a value only its end carries: the refusal names
-  // the page by its length in bytes and quotes none of it. `state` is not wrapped in the restart
-  // retry, so its 503 comes straight back.
   const page = `<html>\n503 Service Unavailable</html>${"x".repeat(4000)}${BODY_SECRET}`;
   const proxied = (daemonContract: number, body = page): LegionDaemonClient =>
     createLegionDaemonClient("http://daemon.test", {
@@ -1469,8 +1438,6 @@ test("a non-success answer that is not the daemon's refusal names both contracts
     .catch((error: unknown) => error);
   expect(behind).toBeInstanceOf(LegionDaemonApiError);
   expect(behind).toMatchObject({ status: 503, code: undefined, refusalShape: false });
-  // Still a dropped attempt to the restart retry: the class, the status and a body that is not
-  // the daemon's refusal shape are kept.
   expect(daemonUnreachable(behind)).toBe("dropped");
   const detail = (behind as LegionDaemonApiError).detail;
   expect(detail).toContain(`This build speaks daemon API contract ${CONTRACT}.`);
@@ -1509,8 +1476,6 @@ test("a non-success answer that is not the daemon's refusal names both contracts
 });
 
 test("a refusal raised on the retry of a dropped attempt says the earlier attempt may have been applied", async () => {
-  // The first attempt loses its connection before the daemon answers, as a restart makes it;
-  // the second reaches a daemon whose answer this build cannot read.
   let attempts = 0;
   const restarting = (async (_input, _init) => {
     attempts += 1;
@@ -1597,7 +1562,6 @@ test("a record read answers undefined for RECORD_NOT_FOUND and throws for every 
   });
   await expect(absent.record("LEGION-404")).resolves.toBeUndefined();
 
-  // A 404 of another code is a read that failed, not an absent record.
   const otherCode = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: stating({ code: "ISSUE_NOT_FOUND", error: "no such issue" }, CONTRACT, 404),
@@ -1633,7 +1597,6 @@ test("the daemon's contract is read from the header, and no body is parsed", asy
 
   await expect(client.daemonContract()).resolves.toBe(61);
   expect(requests).toEqual(["/healthz"]);
-  // The same answer through `health`, which does parse, is refused: the two differ by the body.
   await expect(client.health()).rejects.toBeInstanceOf(LegionDaemonContractError);
 
   const silent = createLegionDaemonClient("http://daemon.test", {
@@ -1685,9 +1648,6 @@ function once<T>(compute: () => T): () => T {
  * it no row. */
 const PARSE_HELPERS = new Set(["read", "post", "acknowledge", "parseBody"]);
 
-/** One call of one of those helpers: the schema identifier it names (`undefined` at an
- * `acknowledge`, which names none), the route the answer is parsed on (`undefined` at the
- * `parseBody` of a refusal, which carries no path of its own) and where the call stands. */
 interface ParseSite {
   readonly schema: string | undefined;
   readonly route: string | undefined;
@@ -1710,13 +1670,11 @@ function literalPath(node: ts.Expression | undefined): string | undefined {
   return undefined;
 }
 
-/** The method a `read` call names, which is a literal of the two the helper takes. */
 function literalMethod(node: ts.Expression | undefined): string | undefined {
   if (node === undefined || !ts.isStringLiteral(node)) return undefined;
   return node.text === "GET" || node.text === "POST" ? node.text : undefined;
 }
 
-/** The schema a call names, which is a plain identifier or nothing this pass reads. */
 function schemaIdentifier(node: ts.Expression | undefined): string | undefined {
   return node !== undefined && ts.isIdentifier(node) ? node.text : undefined;
 }
@@ -1794,8 +1752,6 @@ function parseSites(source: ts.SourceFile): {
   return { sites, problems };
 }
 
-/** One answer the client parses: how a failure names it, where it is first parsed, the routes it
- * is parsed on, and whether it parses no body at all. */
 interface ClientAnswer {
   readonly label: string;
   readonly where: string;
@@ -1848,11 +1804,8 @@ function answerKey(noBody: boolean, routes: readonly string[]): string {
   return `${noBody ? "no body" : "a body"} on ${named.length === 0 ? "no route" : named.join(", ")}`;
 }
 
-/** Where this checkout holds the daemon API fixtures. */
 const DAEMON_API_FIXTURES = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api");
 
-/** The client's own source, parsed once. The table census reads its parse sites, and the
- * read-set census takes the schemas those sites name. */
 const clientSource = once(() => {
   const file = path.resolve(import.meta.dir, "daemon-client.ts");
   return ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
@@ -1896,14 +1849,12 @@ function tableMismatches(fixtureDir: string): string[] {
 
 test("every answer the client parses is a row of the daemon's table, and every row is parsed", () => {
   const { sites, problems } = clientParseSites();
-  // Fails closed: a call this pass could not read is named here, never passed over.
   expect(problems).toEqual([]);
   // A pass that read no call at all would leave every comparison below holding vacuously.
   expect(sites.length).toBeGreaterThan(0);
   expect(tableMismatches(DAEMON_API_FIXTURES)).toEqual([]);
 });
 
-/** The state schema's own `settings`, unwrapped as the read-set census walks a schema. */
 function stateSettings(): z.ZodObject {
   let settings: z.core.$ZodType = legionApi.LegionStateResponse.shape.settings;
   if (settings instanceof z.ZodOptional) settings = settings.def.innerType;
@@ -1913,10 +1864,7 @@ function stateSettings(): z.ZodObject {
   return settings;
 }
 
-/** The settings keys the table of the build whose daemon API fixtures are `fixtureDir` types at
- * that build's own contract, sorted. */
 function declaredSettings(fixtureDir: string): string[] {
-  // The build's own contract is the tree's: L plus its count of entry fixtures.
   const { contract, answers } = daemonApiRecords(fixtureDir);
   const declaring = answers.filter((row) => row.typedSettings !== undefined);
   expect(declaring.map((row) => row.id)).toEqual(["state"]);
@@ -1946,7 +1894,6 @@ test("the settings keys answers.json types at the daemon's own contract are the 
 // checkout's fixtures with one row the client parses and one key the state's row types taken out
 // of `answers.json`, and put back by one entry fixture that ranks after every other.
 test("a row and a settings key an entry fixture adds are in the daemon's table for both censuses", () => {
-  // The frozen rows: the tree below holds them in its `answers.json`, less what its entry adds.
   const rows: AnswerRow[] = JSON.parse(
     readFileSync(path.join(DAEMON_API_FIXTURES, "answers.json"), "utf8")
   );
@@ -2023,8 +1970,6 @@ test("every key legionSettings types is a scalar, so no path below a typed key i
   // A schema typing no key would leave the check below holding for an empty table.
   expect(Object.keys(shape).length).toBeGreaterThan(0);
   const nested = Object.entries(shape).flatMap(([key, value]) => {
-    // Unwrapped as the read-set census walks a schema: an optional or nullable key is the
-    // schema it wraps.
     let node: z.core.$ZodType = value;
     while (node instanceof z.ZodOptional || node instanceof z.ZodNullable) {
       node = node.def.innerType;
@@ -2077,7 +2022,6 @@ const CONSUMER_SOURCES = [
 
 const REPOSITORY_ROOT = path.resolve(import.meta.dir, "../../..");
 
-/** Whether `value` is a zod schema this census can walk. */
 function isSchema(value: unknown): value is z.ZodType {
   return (
     typeof value === "object" &&
@@ -2119,16 +2063,11 @@ const READ_CENSUS_LEAF_KINDS: Record<string, true> = {
   unknown: true,
 };
 
-/** The field a path ends at, as a name alone: the last step with its `{}`, `[]` and `|0` marks
- * taken off. */
 function endOfPath(path: string): string {
   const steps = path.split(".");
   return steps[steps.length - 1].replace(/(\{\}|\[\]|\|\d+)+$/, "");
 }
 
-/** The answer schemas `daemon-client.ts` parses, by the exported name each parse site names.
- * An answer outside this set is one no plugin code parses, and the census below leaves it and
- * its fields alone. */
 const parsedSchemas = once(() => {
   const { sites, problems } = clientParseSites();
   // Fails closed, as the table census does: a call that pass could not read would otherwise
@@ -2209,7 +2148,6 @@ const answerFields = once((): AnswerField[] => {
   return fields;
 });
 
-/** The declared read set, one string per entry: `<schema>.<path>`. */
 const declaredReads = once((): Set<string> => {
   const declared = new Set<string>();
   for (const [schema, paths] of Object.entries(legionApi.LEGION_ANSWER_READS)) {
@@ -2218,7 +2156,6 @@ const declaredReads = once((): Set<string> => {
   return declared;
 });
 
-/** Every `.ts` file of the consumer sources, its test files left out. */
 const consumerFiles = once((): string[] => {
   const found: string[] = [];
   const walk = (directory: string): void => {
@@ -2232,8 +2169,6 @@ const consumerFiles = once((): string[] => {
   return found.sort();
 });
 
-/** No local name stands for a field: what `readFrom` takes where a file's own names are not
- * read, which is how `localNames` reads the file's bindings themselves. */
 const NO_LOCAL_NAMES: ReadonlyMap<string, string> = new Map();
 
 /** The node one step below `node`, where that step changes nothing about which field is read:
@@ -2259,12 +2194,6 @@ function below(node: ts.Node): ts.Node | undefined {
   return undefined;
 }
 
-/** What a property access reads from, where the source names it: the property below the access,
- * with everything `below` passes over on the way down, so `state.issues[key].phase` reads
- * `phase` of `issues` and a loop over `admission.blocked ?? []` reads an element of `blocked`.
- * A local name the file took from a field reads from that field (`localNames`), so `check.role`
- * of `const check = record.check` reads `role` of `check`. Undefined where what the access
- * reads from is no property of something else — a name bound to a call's answer, `this`. */
 function readFrom(node: ts.Expression, locals: ReadonlyMap<string, string>): string | undefined {
   let base: ts.Node = node;
   for (let next = below(base); next !== undefined; next = below(base)) {
@@ -2288,7 +2217,6 @@ function readFrom(node: ts.Expression, locals: ReadonlyMap<string, string>): str
  * widens no read.
  */
 function localNames(source: ts.SourceFile): ReadonlyMap<string, string> {
-  /** Undefined where the file binds the name to two fields of different names. */
   const bound = new Map<string, string | undefined>();
   const bind = (name: ts.BindingName | undefined, from: ts.Expression | undefined): void => {
     if (name === undefined || from === undefined || !ts.isIdentifier(name)) return;
@@ -2326,12 +2254,6 @@ function localNames(source: ts.SourceFile): ReadonlyMap<string, string> {
   return named;
 }
 
-/** What the consumer sources take the value of: every property name they read, and every
- * `<parent>.<field>` pair among those reads, by the first place the pair stands. A name is read
- * by a property access (`claim.state`), by an index written as a string (`row["state"]`) and by
- * an object pattern that binds it (`const { grantId } = grant`), which all take the value. A
- * pair stands where the source reads the field through a local name as well, since `readFrom`
- * takes the file's own bindings (`localNames`). */
 interface PropertyReads {
   readonly names: ReadonlySet<string>;
   readonly pairs: ReadonlyMap<string, string>;

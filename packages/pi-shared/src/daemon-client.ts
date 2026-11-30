@@ -99,7 +99,6 @@ export type ReadyInput = z.input<typeof LegionReadyRequest>;
  * is not there. */
 export type ReadyForUpdateInput = z.input<typeof LegionReadyForUpdateRequest>;
 
-/** `claim.ExitRequest`: the agent reporting its own end, and why. */
 export interface ExitInput {
   readonly claimToken: string;
   readonly sessionId: string;
@@ -127,8 +126,6 @@ export interface LegionDaemonClient {
     issue: string,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionIssue | undefined>;
-  /** That the daemon is serving, and the project it serves: one word for the controller's boot
-   * check, which read the whole state for it before. */
   readonly health: (options?: { readonly signal?: AbortSignal }) => Promise<LegionHealth>;
   /** The contract the daemon states on its answer, or `undefined` where it states none. It
    * reads the health route's header and parses no body, so it answers for a daemon whose health
@@ -653,14 +650,6 @@ export async function retryWhileDaemonRestarts<T>(
   }
 }
 
-/** `work`'s answer, or a rejection once `ms` have passed without one, when the signal `work` was
- * handed is aborted so what it started does not outlive the bound. The rejection, and the abort's
- * reason, is `no answer within <ms>ms`. The phase reminder's owed read (`readOwedWithin` in
- * `src/phase-reminder.ts`) and the two activity reports (`reportActivityWithin` at a turn end and
- * `reportActivityBetweenTurns` between turns, in `src/session-activity.ts`) are bounded through
- * it, so a daemon that does not answer is named the same way in every log line. `withinBudget` in
- * `packages/pi-legion/src/capability-report.ts` is the same shape, with a fallback answer in place
- * of the throw. */
 export async function withBound<T>(
   work: (signal: AbortSignal) => Promise<T>,
   ms: number
@@ -746,9 +735,6 @@ export interface LegionDaemonClientOptions {
   readonly fetch?: typeof fetch;
 }
 
-/** The request header a caller states its own contract in
- * (`packages/daemon/internal/api/shaping.go`), and the response header the daemon states its own
- * in (`packages/daemon/internal/api/server.go`). */
 const PLUGIN_CONTRACT_HEADER = "Legion-Plugin-Contract";
 const DAEMON_CONTRACT_HEADER = "Legion-Daemon-Contract";
 

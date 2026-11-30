@@ -89,7 +89,6 @@ const JJ_REVERT_PARTS = [
   `"This reverts commit " ++ commit_id ++ ".\\n"`,
 ];
 
-/** A trailer the overlay writes: its key, then a value the writer checked. */
 type Trailer = readonly [key: string, value: string];
 
 export function sessionIdFromTranscript(sessionFile: string): string | undefined {
@@ -142,9 +141,6 @@ function templatesTable(pair: readonly Trailer[]): string {
     `"\\n"`,
     ...pair.map(([key, value]) => `"${key}: ${value}\\n"`),
   ];
-  // A duplicate keeps the description of its source and adds each line of the pair that no
-  // trailer of the source holds with the same key and value. A description with no trailer holds
-  // no line of the pair, so it takes a blank line before them. An empty description stays empty.
   const missing = pair.map(([key, value]) => {
     const held = `trailers.any(|t| t.key() == "${key}" && t.value() == "${value}")`;
     return `    if(!${held}, "${key}: ${value}\\n"),\n`;
@@ -285,7 +281,6 @@ export async function exportJjSessionAttribution(
   // noPropertyAccessFromIndexSignature, which refuses a dot on an index signature.
   // biome-ignore-start lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access
   const active = env["JJ_CONFIG"];
-  // Already active — never rewrite a live layer; the caller still learns the live chain.
   if (active?.split(":").includes(overlay)) return active;
   const base = (active ? withoutOverlays(active) : "") || (await resolveBase());
   if (!base) return undefined;

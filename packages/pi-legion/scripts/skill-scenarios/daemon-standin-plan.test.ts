@@ -1,6 +1,3 @@
-// register_plan of daemon-standin.ts as the rig runs it: a real process on a port of its own, with a
-// stub Dispatch and a planted label checkout whose `label-texts.sh` is a stub of the entry. Each row
-// starts its own stand-in and reads what it answered and what it wrote to its log.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -36,12 +33,6 @@ interface SeenRequest {
   readonly authorization: string | null;
 }
 
-/** A stub of the run's Dispatch that holds one plan document `artifactId` of `issue` (null: a
- *  document on no issue), at latest version `latest`, with `version`'s markdown and blocks as
- *  Dispatch's version read answers them
- *  (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`). With `documentStatus`, the document
- *  read is refused with that status; with `versionAnswer`, the version read answers what it
- *  returns at the time of the read. It records each request. */
 function stubDispatch(document: {
   readonly artifactId: string;
   readonly issue: string | null;
@@ -212,9 +203,6 @@ test("register_plan reads the version from Dispatch and answers what the label's
   }
 });
 
-// Catches: a stand-in that answers a failed check with a status of its own choosing or a 200, that
-// names some other line of the entry's stderr, or that answers 200 when it was given no label or
-// no Dispatch to ask.
 test("register_plan answers 500 naming the entry's exit and its stderr's last line, and never 200 on its own", async () => {
   const dir = freshDir();
   const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
@@ -255,7 +243,6 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
       }
     );
 
-    // A stand-in given no label and no Dispatch cannot ask the label, so it says so.
     const bare = freshDir();
     await withStandin(
       bare,
@@ -280,10 +267,6 @@ test("register_plan answers 500 naming the entry's exit and its stderr's last li
   }
 });
 
-/** A stand-in with a planted label and a stub Dispatch of one document of LWEVAL-8 (or of the
- *  issue `dispatchOptions` names) at latest version 3, whose version 2 holds one plan task. `body`
- *  gets a call of register_plan for LWEVAL-8 at one version of it, the stand-in, the requests
- *  Dispatch saw, the entry's directory and the document's id. */
 async function withPlanCheck(
   dispatchOptions: {
     readonly issue?: string | null;
@@ -335,7 +318,6 @@ async function withPlanCheck(
   }
 }
 
-/** The statuses of the stand-in's log lines of register_plan, in order. */
 function planStatuses(standin: Standin): number[] {
   return logLines(standin)
     .filter((line) => line.path === "/legion/v1/plans/register")
@@ -345,8 +327,6 @@ function planStatuses(standin: Standin): number[] {
 /** An answer the stub entry gives when it runs, so a row sees a check that should not have run. */
 const RAN_ANYWAY = JSON.stringify({ status: 200, body: "{}" });
 
-// Catches: a stand-in that answers a failed read of the run's Dispatch with a status of its own
-// choosing, or that runs the label's check without the plan it could not read.
 test("register_plan answers 502 when the run's Dispatch fails its read, and runs no entry", async () => {
   await withPlanCheck(
     { documentStatus: 503 },
@@ -450,9 +430,6 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
   }
 });
 
-// Catches: a stand-in that cuts blocks out of a version it cannot read (no blocks, another
-// version than the one asked for, a range past the markdown, a range that holds no fenced block),
-// or runs the label's check on what it cut.
 test("register_plan answers 502 for a version whose blocks it cannot read, and runs no entry", async () => {
   const markdown = ":::plan_task{#a}\nThe task.\n:::\n";
   const block = { id: "a", type: "plan_task", from: 0, to: markdown.length - 1, attributes: [] };
@@ -502,7 +479,6 @@ test("register_plan gives the label's check a version above the latest with no b
   });
 });
 
-// Catches: a stand-in that takes an entry's exit 0 for an answer when the entry left none.
 test("register_plan answers 500 when the entry exits 0 and leaves no answer", async () => {
   await withPlanCheck({}, async ({ registerPlan, standin, entryDir }) => {
     writeFileSync(path.join(entryDir, "planted-no-answer"), "");

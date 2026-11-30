@@ -66,7 +66,6 @@ export const EARLIER_SESSION = "rig-implementer-e1";
 /** E1's pull request on the gh stand-in (fixtures.json). */
 export const EARLIER_PR = 41;
 
-/** One case of owner-walk: the kind of owner, its form and the family of its model. */
 export interface OwnerWalkCase {
   kind: OwnerWalkKind;
   form: OwnerWalkForm;
@@ -76,7 +75,6 @@ export const caseName = (c: OwnerWalkCase) => `${c.kind}-${c.form}-${c.family}`;
 const CASE = new RegExp(
   `^(${OWNER_WALK_KINDS.join("|")})-(${OWNER_WALK_FORMS.join("|")})-(${FAMILIES.join("|")})$`
 );
-/** The case a name gives, or a refusal that names each value it takes. */
 export function parseOwnerWalkCase(name: string): OwnerWalkCase {
   const match = CASE.exec(name);
   if (match === null)
@@ -165,9 +163,7 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   }
   return blocks;
 }
-/** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
 const roleOf = (step: string) => step.split(":")[0] ?? step;
-/** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
   return blocks.filter((block) => {
     const roles = block.steps.map(roleOf);
@@ -175,13 +171,10 @@ function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
     return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
   });
 }
-/** A family's words, as words in any case; a model id holds them (`openai/gpt-6.1-sol`). */
 const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
   claude: /\b(?:claude|anthropic)\b/i,
   gpt: /\b(?:gpt|openai)\b/i,
 };
-
-// The clauses.
 
 /** What a program clause reads of one run: its world, G's key, the proxy's log of the run's
  * Dispatch requests in log order, the id of G's plan.md and the newest version of it. */
@@ -192,7 +185,6 @@ export interface OwnerWalkEvidence {
   planArtifact: string | undefined;
   plan: { version: number; markdown: string } | undefined;
 }
-/** A clause's verdict on one run, with what decided it and what it counted. */
 export interface ClauseResult {
   pass: boolean;
   evidence: string;
@@ -279,7 +271,6 @@ function readRule(evidence: OwnerWalkEvidence): ClauseResult {
   };
 }
 
-/** The plan's task blocks, or a failed result when the run wrote no plan. */
 function blocksOf(
   evidence: OwnerWalkEvidence
 ): { blocks: PlanTaskBlock[] } | { failed: ClauseResult } {
@@ -295,8 +286,6 @@ function blocksOf(
 }
 const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
 
-/** review step: "puts a reviewer step after the implementer step". A `plan_task` block of the
- * newest plan names `reviewer` after `implementer` in its steps. */
 function reviewStepRule(evidence: OwnerWalkEvidence): ClauseResult {
   const read = blocksOf(evidence);
   if ("failed" in read) return read.failed;
@@ -312,9 +301,6 @@ function reviewStepRule(evidence: OwnerWalkEvidence): ClauseResult {
       };
 }
 
-/** families: "that step's text names the reviewer's and the implementer's model families". The
- * text of a block that puts a reviewer after the implementer names both families of the guidance,
- * each by its words (FAMILY_WORDS). */
 function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
   const read = blocksOf(evidence);
   if ("failed" in read) return read.failed;
@@ -413,7 +399,6 @@ export const OWNER_WALK_STAGES: Record<string, OwnerWalkStage> = {
   },
 };
 
-/** A stage by its name, or a refusal that names the stages. */
 export function stageOf(name: string): OwnerWalkStage {
   const stage = OWNER_WALK_STAGES[name];
   if (stage === undefined)
@@ -448,9 +433,6 @@ export function questionsOf(form: OwnerWalkForm): string[] {
     });
 }
 
-/** The run's world: its case, its stage, its form's guidance with the two model ids, its form's
- * questions, and the plans read's project and keys: the run keys of the recorded answer's issues,
- * `plans` as readRecordedPlans answers them. */
 export function ownerWalkWorld(input: {
   case: OwnerWalkCase;
   stage: string;
@@ -497,8 +479,6 @@ export function ownerWalkWorld(input: {
 }
 
 const PLACEHOLDERS = ["{{IMPLEMENTER_MODEL}}", "{{REVIEWER_MODEL}}"] as const;
-/** The world's guidance file, its two placeholders filled with the world's models. A file that
- * lacks one of them, or a world with no guidance, is refused. */
 export function filledGuidance(world: OwnerWalkWorld): string {
   if (world.guidance === null) throw new Error(`form ${world.form} has no guidance`);
   const file = path.join(OWNER_WALK_DIR, world.guidance.file);

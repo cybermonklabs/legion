@@ -1,6 +1,3 @@
-// The rules check's own units, driven without the gate: the verdict parser, the asks list the
-// request renders, and `runRulesCheck` with the walk and the Dispatch the core lends it. The gate
-// tests of the same check — a refusal, the breaker, the notice — are in `askgate.test.ts`.
 import { describe, expect, test } from "bun:test";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
@@ -14,7 +11,6 @@ import {
 } from "./rules-check";
 
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
-/** The rules call's answer, as its request asks for it. */
 const rulesAnswer = (matches: readonly Partial<RuleMatch>[], reason = "") =>
   JSON.stringify({ matches, reason });
 const RULES_NONE = rulesAnswer([]);
@@ -41,7 +37,6 @@ describe("parseRuleVerdict", () => {
     ]) {
       expect(parseRuleVerdict(text, 1)).toBeUndefined();
     }
-    // Each ask is listed once, with its first rule.
     expect(
       parseRuleVerdict(
         rulesAnswer([
@@ -55,16 +50,12 @@ describe("parseRuleVerdict", () => {
 });
 
 describe("describeAsks (E6)", () => {
-  /** Each ask's text as the list carries it, in order. */
   const bodiesOf = (list: string) =>
     list
       .split(/<ask n="\d+"[^>]*>\n/)
       .slice(1)
       .map((body) => body.replace(/\n<\/ask>\n?$/, ""));
   test("a call's every ask is listed, each clipped to its share of the list (E6)", () => {
-    // The call the review reproduced: three long ask blocks, then the one whose own
-    // recommendation is to change nothing. Spending the list first-come left that fourth ask out
-    // of the request, so no rules check ever saw it and the call recorded `none`.
     const long = "x".repeat(9 * 1024);
     const described = describeAsks([
       ...Array.from({ length: 3 }, (_, index) => ({
@@ -83,7 +74,6 @@ describe("describeAsks (E6)", () => {
     expect(described.list).toContain('<ask n="4" kind="block" id="a3">');
     expect(described.list.match(/<ask n=/g)).toHaveLength(4);
     expect(bytes(described.list)).toBeLessThanOrEqual(32 * 1024);
-    // Four asks, each clipped: the cut counts each of them once and no ask is left out.
     expect(described.asksCut).toBe(4);
   });
   test("a call whose asks all fit is listed whole, with nothing counted cut (E6)", () => {
@@ -98,8 +88,6 @@ describe("describeAsks (E6)", () => {
     expect(described.asksCut).toBe(0);
   });
   test("an ask the escaping pushes past the bound is clipped and counted as cut (E6)", () => {
-    // Under 8 KiB as written, over it once `<`, `>` and `&` become entities, which is the text
-    // the bound clips.
     const described = describeAsks([
       { kind: "block", id: "a1", text: "<&>".repeat(2 * 1024), opening: "<&>" },
     ]);
@@ -108,9 +96,6 @@ describe("describeAsks (E6)", () => {
     expect(described.asksCut).toBe(1);
   });
   test("a clipped ask keeps its start and the recommendation at its end (E6)", () => {
-    // The review's three rows. A clip that kept only an ask's head cut the recommendation
-    // `no_change` reads at the end of every one of them, so the rule could not match and each
-    // call recorded `none` for asks nobody judged.
     const recommendation = "My recommendation is to keep it as it is.";
     for (const [count, size] of [
       [1, 9 * 1024],
@@ -206,7 +191,6 @@ describe("describeAsks (E6)", () => {
       expect(bytes(described.list)).toBeLessThanOrEqual(32 * 1024);
       for (const body of bodiesOf(described.list).slice(1)) {
         const [head, elided, tail] = body.split(/ … \[elided (\d+) bytes\](?: … )?/);
-        // Each side holds whole entities and whole characters and nothing else.
         expect(head.replace(/&(?:lt|amp|gt);|€/g, "")).toBe("");
         expect(tail.replace(/&(?:lt|amp|gt);|€/g, "")).toBe("");
         expect(Number(elided)).toBe(escapedBytes - bytes(head) - bytes(tail));
@@ -218,7 +202,6 @@ describe("describeAsks (E6)", () => {
 describe("runRulesCheck: which asks a call opens", () => {
   /** The document Dispatch holds for the uploads below, under the name it trimmed on the way in. */
   const BRIEF = ":::ask{#window}\nWhich deployment window?\n:::\n";
-  /** A Dispatch serving X-1 and its one document, as `readDocumentBlocks` reads it. */
   const serving = () => {
     const body = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), {
@@ -275,7 +258,6 @@ describe("runRulesCheck: which asks a call opens", () => {
       serverUrls: ["https://dispatch.example"],
     });
   };
-  /** One rules check on its own, driven with the walk and the Dispatch the core lends it. */
   const checkRules = (
     call: Pick<RulesCheckCall, "toolName" | "tool" | "input">,
     deps: Partial<RulesCheckDeps> = {}
@@ -407,7 +389,6 @@ describe("runRulesCheck: which asks a call opens", () => {
     });
     expect(check?.names).toEqual(["The ask block #window that starts 'Which deployment window?'"]);
   });
-  /** A session whose Dispatch does not resolve: the de-duplication read fails on every call. */
   const noDispatch: Partial<RulesCheckDeps> = { dispatchClient: async () => undefined };
   test("an upload whose de-duplication read fails judges the openers with no id and leaves the id-carrying ones alone", async () => {
     // Without the read nothing says which asks the stored version already holds, and an opener
@@ -426,7 +407,6 @@ describe("runRulesCheck: which asks a call opens", () => {
     );
     expect(check?.names).toEqual(["The ask block that starts 'Which region?'"]);
     expect(check?.asksPartial).toBe(true);
-    // No ask was judged without its own text: the upload carries the text of every ask it holds.
     expect(check?.textMissing).toBe(false);
   });
   test("an unchanged document re-uploaded when the de-duplication read fails is not refused", async () => {
@@ -439,7 +419,6 @@ describe("runRulesCheck: which asks a call opens", () => {
       },
       {
         ...noDispatch,
-        // The rule the stored ask block would match, were it judged as an ask this upload adds.
         walk: async () => {
           walks += 1;
           return {
@@ -483,7 +462,6 @@ describe("runRulesCheck: which asks a call opens", () => {
         },
       },
       {
-        // The read takes 7 ms of the clock, and that is all the check spends.
         now: () => clock,
         dispatchClient: async () => {
           clock += 7;
@@ -533,7 +511,6 @@ describe("runRulesCheck: which asks a call opens", () => {
           content: `${BRIEF}\n:::ask{#new}\nShould I change the cache path? Recommendation: keep it as it is.\n:::\n`,
         },
         directory: async () => {
-          // 4 s of the gate's 30 s pass before the read asks for its client.
           clock += 4_000;
           return "/work";
         },
@@ -546,7 +523,6 @@ describe("runRulesCheck: which asks a call opens", () => {
     expect(handed).toEqual([26_000]);
   });
   test("a re-upload whose stored version holds every opener opens no new ask, and the check answers nothing", async () => {
-    // The other fact behind an empty judged list: the read answered, and every ask is already held.
     let walks = 0;
     const check = await checkRules(
       {

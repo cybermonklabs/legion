@@ -45,9 +45,6 @@ import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
  * is followed by another, for as long as the daemon answers that the work is owed. */
 export type PhaseStall = "active" | "waiting" | "awaiting-update";
 
-/** The state and how many reminders the worker has done nothing about: `count` climbs by one on
- * every reminder the host actually put in front of the worker and drops to 0 as soon as the worker,
- * or the daemon, does anything at all. */
 export interface PhaseStallState {
   readonly state: PhaseStall;
   readonly count: number;
@@ -81,11 +78,8 @@ export type PhaseStallInput =
    * last reminder, so this earns no reminder of its own: the runner waits out its delay and
    * reminds once (`src/phase-reminder.ts`). */
   | { readonly kind: "refused"; readonly message: string }
-  /** The host has just delivered a reminder to the worker. */
   | { readonly kind: "reminded" };
 
-/** How one turn ended, which is the whole of what the host classifies for `PhaseReminder.settle`:
- * the worker's own settling words, or the provider's refusal of the turn. */
 export type TurnEnd = Extract<PhaseStallInput, { kind: "settle" | "refused" }>;
 
 export interface PhaseStallStep {
@@ -381,7 +375,6 @@ export function turnEndOf(message: unknown): TurnEnd {
  * kind of, which a restored session times out as it always did. */
 export type RecordedPhaseStall = Exclude<PhaseStall, "awaiting-update">;
 
-/** The state as a record holds it (`RecordedPhaseStall`). */
 export function recordedPhaseStall(state: PhaseStall): RecordedPhaseStall {
   return state === "awaiting-update" ? "waiting" : state;
 }

@@ -15,14 +15,12 @@
 rpc_poll=10
 rpc_ready_bound=300
 
-# rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
 rpc_now() {
   local t=$EPOCHREALTIME
   local s=${t%.*} u=${t#*.}
   printf '%(%Y-%m-%dT%H:%M:%S)T.%sZ %s\n' "$s" "$u" "$s${u:0:3}"
 }
 
-# rpc_send COMMAND writes one RPC command to the session's stdin and records it.
 rpc_send() {
   local now
   now=$(rpc_now)
@@ -30,8 +28,6 @@ rpc_send() {
   printf '{"at":"%s","ms":%s,"sent":%s}\n' "${now% *}" "${now#* }" "$1" >>"$R/rpc-sent.jsonl"
 }
 
-# rpc_answer ID FIELD prints FIELD of the session's response to the command ID, waiting up to 30 s,
-# or nothing when none came.
 rpc_answer() {
   local i answer
   for ((i = 0; i < 120; i++)); do
@@ -44,7 +40,6 @@ rpc_answer() {
   printf '%s\n' "$answer"
 }
 
-# rpc_state prints get_state's isStreaming, true or false, or `unanswered`.
 rpc_state() {
   local id=state-${EPOCHREALTIME/./} answer
   rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')"
@@ -52,12 +47,8 @@ rpc_state() {
   printf '%s\n' "${answer:-unanswered}"
 }
 
-# rpc_ms is the jq definition of an instant's epoch milliseconds, for the stand-in's `at`.
 rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fromdateiso8601) * 1000 + ((.f // "") + "000" | .[0:3] | tonumber);'
 
-# rpc_turn SINCE prints the session's turn as `<state> <its agent_end's ms> <its agent_start's ms>`:
-# none (no turn yet), running (agent_start last), ended (agent_end last, and both at or after
-# SINCE, epoch milliseconds: the turn ran after SINCE), or before (its last turn ran before SINCE).
 rpc_turn() {
   jq -rs --argjson since "$1" '
     [.[] | select((.got | type) == "object" and (.got.type == "agent_start" or .got.type == "agent_end"))] as $turns
@@ -68,9 +59,6 @@ rpc_turn() {
       else "before \($last.ms) \($start.ms // 0)" end' "$R/rpc-events.jsonl"
 }
 
-# rpc_activity AFTER prints the session's newest claims/activity report in the stand-in's log at or
-# after AFTER (epoch milliseconds) as `<running> <nextReminderAt or null> <kinds, comma-separated>`,
-# or `none`.
 rpc_activity() {
   [ -f "$R/daemon.log" ] || { echo none && return 0; }
   jq -rRs --argjson after "$1" "$rpc_ms"'
@@ -95,8 +83,6 @@ rpc_settled() {
   [[ $activity == "false null"* ]]
 }
 
-# rpc_ready waits, bounded (rpc_ready_bound), for the stand-in's log to show the claim's
-# claims/ready, and fails when Oh My Pi exits first.
 rpc_ready() {
   local i
   for ((i = 0; i < rpc_ready_bound * 2; i++)); do
@@ -129,8 +115,6 @@ rpc_prompt() {
   done
 }
 
-# rpc_wait SINCE DEADLINE waits, a look every rpc_poll seconds, until the run has ended
-# (rpc_settled SINCE), and fails past DEADLINE (bash's SECONDS), or when Oh My Pi exits first.
 rpc_wait() {
   while :; do
     rpc_settled "$1" && return 0
@@ -140,15 +124,11 @@ rpc_wait() {
   done
 }
 
-# rpc_reminders prints how many reminders of Legion's the run's transcripts hold
-# (`legion-phase-reminder` messages).
 rpc_reminders() {
   find "$R/sessions" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
     jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
-# rpc_bound BOUND SINCE ends a run at its bound: held.txt says what held it (the turn, the
-# background work, or the reminder and the count of reminders), and out.txt ends `exit=bound`.
 rpc_bound() {
   local state started activity running at kinds reason
   read -r state _ started < <(rpc_turn "$2")
@@ -171,8 +151,6 @@ rpc_bound() {
   rpc_end
 }
 
-# rpc_end closes the session's stdin, waits up to 15 s for Oh My Pi to exit, stops what is left,
-# and writes rpc.jsonl.
 rpc_end() {
   local i
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; }
@@ -211,7 +189,6 @@ launch_rpc() {
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
   rm -f "$R/rpc.in"
-  # The session's stdin carries every prompt the rig sends; it is its owner's alone, as the pane is.
   mkfifo -m 0600 "$R/rpc.in"
   # The rig's end of the session's stdin. Every child inherits it, so the script closes it first:
   # while any process held it open, rpc_end's close would give Oh My Pi no end of input, and it

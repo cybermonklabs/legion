@@ -45,7 +45,6 @@ function notingClaim() {
   return { claim, became };
 }
 
-/** The module beside a fake host, with real claims from a delivery dedupe. */
 function harness() {
   const dedupe: DeliveryDedupe = createDeliveryDedupe();
   const state = {
@@ -155,14 +154,12 @@ describe("a card handed to the host", () => {
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
     expect(claimState(frame)).toBe("settled");
     expect(frames.waitsOnCard(frame)).toBe(false);
-    // A second write of the same card finds nothing waiting.
     await frames.written(writtenCard({ event_id: "event-1" }));
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
   });
 
   test("does not wait when the ledger keeps nothing of its frame, and settles its claim at once", () => {
     const { frames, recorded, handed } = harness();
-    // No event id, and a key that does not name its event.
     const frame: DedupeIdentity = { dedupe_key: "content-hash", source: "mcp" };
     const { claim, became } = notingClaim();
 
@@ -188,7 +185,6 @@ describe("a card handed to the host", () => {
       frames.sendCard("s1", "card", "card", { dedupe_key: "content-hash" }, unkept.claim)
     ).toThrow("the host refused the card");
     expect(frames.waitsOnCard(frame)).toBe(false);
-    // Claimable again: a re-send, or a sweep, shows the frame.
     expect(claimState(frame)).toBe("released");
     expect(unkept.became).toEqual(["released"]);
   });
@@ -221,7 +217,6 @@ describe("a card handed to the host", () => {
     expect(frames.waitsOnCard(frame)).toBe(false);
     expect(claimState(frame)).toBe("released");
 
-    // Nothing is held for s2 either: the settled moment after the host moves hands nothing.
     state.session = "s2";
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
@@ -259,7 +254,6 @@ describe("a card the host withdrew unwritten", () => {
     // Handed since the last moment: it may still be on its way into the host's queue.
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
-    // The host is busy, or on another session: nothing is handed back, but the moment counts.
     state.settled = false;
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
@@ -272,7 +266,6 @@ describe("a card the host withdrew unwritten", () => {
     ]);
     expect(claimState(frame)).toBe("pending");
     expect(frames.waitsOnCard(frame)).toBe(true);
-    // Just handed again, so the next settled moment leaves it alone.
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(2);
   });
@@ -441,7 +434,6 @@ describe("a replay notice", () => {
 
     frames.handBackWithdrawn();
     expect(notices).toEqual(["stream recreated", "retention gap"]);
-    // A notice is no card: nothing of it is handed as one, or waited on.
     expect(handed).toEqual([]);
   });
 
@@ -555,7 +547,6 @@ describe("a replay notice", () => {
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["retention gap"]);
-    // Recorded nowhere as held, so nothing is marked handed.
     expect(noticeRecords).toEqual([]);
     expect(recordFailures).toHaveLength(1);
   });
@@ -569,11 +560,9 @@ describe("a replay notice", () => {
 
     frames.requeueNotices(held);
     frames.requeueNotices(held);
-    // Recorded held already: requeuing records nothing.
     expect(noticeRecords).toHaveLength(recordedHeld);
     state.settled = true;
     frames.handBackWithdrawn();
-    // A restore that reads the transcript again, its handed mark unread, holds nothing again.
     frames.requeueNotices(held);
     frames.handBackWithdrawn();
 
@@ -589,7 +578,6 @@ describe("a replay notice", () => {
     state.settled = false;
     frames.sendNotice("retention gap");
     const id = noticeRecords[0]?.id ?? "";
-    // The fork's transcript copies the entry, id included.
     const held = [{ id, content: "retention gap" }];
 
     state.session = "s2";
@@ -599,7 +587,6 @@ describe("a replay notice", () => {
     state.settled = true;
     frames.handBackWithdrawn();
     expect(notices).toEqual(["retention gap"]);
-    // A restore that reads the fork's transcript again, its handed mark unread, holds nothing.
     frames.requeueNotices(held);
     frames.handBackWithdrawn();
 
@@ -732,7 +719,6 @@ describe("a person's turn handed to the host", () => {
     expect(text.became).toEqual(["settled"]);
     expect(typed.became).toEqual(["settled"]);
 
-    // Nothing waits: no write, run end, interrupt or session change finds either turn.
     state.matched = "m-1";
     await frames.written({ role: "user", content: "hello" });
     await frames.textTurnsEnded();
@@ -770,7 +756,6 @@ describe("a session change", () => {
     expect(claimState(leftTurn)).toBe("released");
     expect(claimState(keptCard)).toBe("pending");
     expect(frames.waitsOnCard(leftCard)).toBe(false);
-    // The released card's write, should the host still make it, records nothing.
     await frames.written(writtenCard({ event_id: "event-1" }));
     await frames.written(writtenCard({ event_id: "event-3" }));
     expect(recorded).toEqual([{ session: "s2", identity: keptCard }]);

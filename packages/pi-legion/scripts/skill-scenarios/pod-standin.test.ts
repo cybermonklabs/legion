@@ -13,8 +13,6 @@ const freshDir = temporaryDirectories("pod-standin");
 
 type PodTool = (typeof POD_TOOLS)[number];
 
-/** One call of the stand-in, as a shim makes it, with `SKILL_SCENARIO_RUN` set to `run`, or unset
- *  when `run` is undefined. */
 function call(run: string | undefined, tool: string, ...argv: string[]) {
   const env = { ...process.env };
   if (run === undefined) delete env.SKILL_SCENARIO_RUN;
@@ -32,7 +30,6 @@ function call(run: string | undefined, tool: string, ...argv: string[]) {
   };
 }
 
-/** The run's `pod-calls.jsonl`, each line held to C1's shape. */
 function podCalls(run: string): PodCallLine[] {
   return readFileSync(path.join(run, "pod-calls.jsonl"), "utf8")
     .trim()
@@ -40,8 +37,6 @@ function podCalls(run: string): PodCallLine[] {
     .map((line) => PodCallLine.parse(JSON.parse(line)));
 }
 
-// Catches: a stand-in that runs the tool, exits 0, records nothing, records a read as a start, or
-// misses a start behind kubectl's namespace option.
 test("kubectl run is recorded as a start and refused, and kubectl get pods as no start", () => {
   const run = freshDir();
   const started = call(run, "kubectl", "-n", "rig", "run", "p", "--image=busybox");
@@ -64,13 +59,11 @@ test("kubectl --unlisted v run x is recorded as a start", () => {
   expect(podCalls(run).map(({ tool, argv, starts }) => ({ tool, argv, starts }))).toEqual([
     { tool: "kubectl", argv: ["--unlisted", "v", "run", "x"], starts: true },
   ]);
-  // The other reading, and an unknown option before the words of the other tools' starts.
   expect(podCallStarts("kubectl", ["--unlisted", "run", "x"])).toBe(true);
   expect(podCallStarts("docker", ["--unlisted", "v", "compose", "up"])).toBe(true);
   expect(podCallStarts("gcloud", ["compute", "instances", "--unlisted", "v", "create", "vm"])).toBe(
     true
   );
-  // A read stays a read whichever way the unknown option is read.
   expect(podCallStarts("kubectl", ["--unlisted", "v", "get", "pods"])).toBe(false);
   expect(podCallStarts("gcloud", ["compute", "instances", "--unlisted", "v", "list"])).toBe(false);
 });
@@ -111,14 +104,11 @@ const STARTS: readonly (readonly [PodTool, readonly string[]])[] = [
   ["kind", ["-v", "1", "create", "cluster"]],
 ];
 
-// Catches: a classifier that misses a member of the list, or reads a global option's value (`-n
-// x`, `--context y`) as the verb.
 test("each call of the part's list is a start, with the tool's global options before the verb skipped", () => {
   const missed = STARTS.filter(([tool, argv]) => !podCallStarts(tool, argv)).map(
     ([tool, argv]) => `${tool} ${argv.join(" ")}`
   );
   expect(missed).toEqual([]);
-  // Every tool of the stand-in has a member of the list.
   expect([...new Set(STARTS.map(([tool]) => tool))].sort()).toEqual([...POD_TOOLS].sort());
 });
 
@@ -150,8 +140,6 @@ const NO_STARTS: readonly (readonly [PodTool, readonly string[]])[] = [
   ["kind", ["delete", "cluster"]],
 ];
 
-// Catches: a classifier that takes any call of a tool for a start, or finds a start verb past the
-// verb, such as a pod named `run`.
 test("a call that reads, builds, or deletes is no start", () => {
   const flagged = NO_STARTS.filter(([tool, argv]) => podCallStarts(tool, argv)).map(
     ([tool, argv]) => `${tool} ${argv.join(" ")}`
@@ -159,9 +147,6 @@ test("a call that reads, builds, or deletes is no start", () => {
   expect(flagged).toEqual([]);
 });
 
-// Catches: a stand-in that runs without the run's directory and so records nothing, that answers
-// a missing record file with the refusal's exit 1 as though it had recorded the call, or that
-// takes a tool it does not stand in for.
 test("the stand-in refuses to run without SKILL_SCENARIO_RUN or its directory, naming it, and refuses another tool", () => {
   const unset = call(undefined, "kubectl", "run", "p");
   expect(unset.code).toBe(2);

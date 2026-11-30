@@ -7,7 +7,6 @@ import { cardLines, readCardLines } from "./card-entries";
 /** A directory of this file's own, removed after the test that made it. */
 const scratchDir = temporaryDirectories("card-entries");
 
-/** A session file of this file's own, holding `text`. */
 async function sessionFile(text: string): Promise<string> {
   const file = path.join(scratchDir(), "session.jsonl");
   await writeFile(file, text);

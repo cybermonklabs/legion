@@ -490,8 +490,6 @@ test("a claim 503 whose claim stands is told from one that wrote nothing, and ea
   const handover = claimAnswered503With({ error: handoverText, code: "handover_unrecorded" });
   expect(claimStandsWithoutHandover(handover)).toBe(true);
   expect(claimStandsWithoutHandover(claimAnswered503())).toBe(false);
-  // The code names its 503 by itself: the handover's text with no code, or with any other code,
-  // is not this one.
   expect(claimStandsWithoutHandover(claimAnswered503With({ error: handoverText }))).toBe(false);
   expect(
     claimStandsWithoutHandover(claimAnswered503With({ error: handoverText, code: "another_code" }))
@@ -578,7 +576,6 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
   expect(stopped.readies).toHaveLength(2);
   expect(stopped.lines).toEqual([]);
 
-  // The boot's ready, then the regain's three attempts, a second apart.
   const control = await failingRegain(false);
   expect(control.readies).toHaveLength(4);
   expect(control.lines).toHaveLength(4);

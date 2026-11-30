@@ -13,7 +13,6 @@ import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
  */
 export const MATERIAL_WAIT_MS = 15 * 60_000;
 
-/** The most cards whose delivery time `CardAges` keeps; past it the oldest is forgotten first. */
 export const CARD_AGES_LIMIT = 20_000;
 
 /**
@@ -37,7 +36,6 @@ export interface CardDelivered {
   readonly clock_offset?: number;
 }
 
-/** What `CardAges` asks of the extension around it. */
 export interface CardAgesDeps {
   readonly now: () => number;
   /**
@@ -67,7 +65,6 @@ interface Delivery {
   readonly clockOffset: number | undefined;
 }
 
-/** A card in a request's messages: its event id, and the text that holds its `envoy:` block. */
 interface CardText {
   readonly eventID: string;
   readonly text: string;
@@ -168,14 +165,6 @@ export class CardAges {
     this.#fromSession(key, sessionID, eventID, sessionReads(branch), () => this.#deps.now());
   }
 
-  /**
-   * `messages`, one model request's in session `sessionID`, with each card's delivery time and,
-   * when material, its wait; undefined when no card changed. A card this process holds no
-   * delivery for takes one in the order every caller reads (`#fromSession`), whose last source
-   * here is the time of this request when the host handed the card to this process after this
-   * instance started. `branch` is that session's entries, read at most once per request and only
-   * when a card's delivery in it is not known yet.
-   */
   annotate(
     messages: readonly unknown[],
     branch: () => readonly unknown[],
@@ -206,15 +195,6 @@ export class CardAges {
     return changed ? annotated : undefined;
   }
 
-  /**
-   * The delivery session `sessionID` gives the card naming `eventID` (held under `key`) when this
-   * process holds none, in the one order `written` and `annotate` both read: the delivery the
-   * session records for the event (`recordedDeliveries`), taken as it is and not recorded again;
-   * else the time the session's entries give the event (`branchTimes`: its ledger record, else
-   * the newest message time up to its first entry); else `otherwise()`, the caller's last source.
-   * A time read from the entries or from `otherwise` is fixed and recorded (`#fix`). Undefined
-   * when no source gives one.
-   */
   #fromSession(
     key: string,
     sessionID: string,
@@ -228,7 +208,6 @@ export class CardAges {
     return at === undefined ? undefined : this.#fix(key, sessionID, eventID, at);
   }
 
-  /** Now, for a card the host was handed after this instance started; undefined otherwise. */
   #handedHere(message: unknown): number | undefined {
     const handed =
       typeof message === "object" && message !== null && "timestamp" in message
@@ -237,10 +216,6 @@ export class CardAges {
     return typeof handed === "number" && handed >= this.#startedAt ? this.#deps.now() : undefined;
   }
 
-  /**
-   * Fixes `at`, with the clock difference measured now, as the delivery session `sessionID` gives
-   * the card naming `eventID` (held under `key`), and records it in the session.
-   */
   #fix(key: string, sessionID: string, eventID: string, at: number): Delivery {
     const delivery = this.#remember(key, { at, clockOffset: this.#deps.clockOffset?.() });
     this.#record(sessionID, eventID, delivery);
@@ -273,11 +248,6 @@ function deliveryKey(sessionID: string, eventID: string): string {
   return `${sessionID}\n${eventID}`;
 }
 
-/**
- * One call's reads of a session's entries (`CardAges.#fromSession`'s sources): the deliveries the
- * session records and the times its entries give, each computed at most once and only when asked,
- * from one read of the branch, so a request that shows many cards scans the branch once.
- */
 interface SessionReads {
   readonly recorded: () => Map<string, Delivery>;
   readonly times: () => Map<string, number>;
@@ -301,11 +271,6 @@ function sessionReads(branch: () => readonly unknown[]): SessionReads {
   };
 }
 
-/**
- * The delivery each card's event has in the session's entries (`CARD_DELIVERED_ENTRY`), by event
- * id: the newest record of it, which carries the clock difference once one was measured. Data that
- * does not read as a recorded delivery (`isCardDelivered`) is passed over.
- */
 function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
   const recorded = new Map<string, Delivery>();
   for (const data of customEntries(entries, CARD_DELIVERED_ENTRY)) {
@@ -315,10 +280,6 @@ function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> 
   return recorded;
 }
 
-/**
- * Whether `data` reads as a recorded delivery (`CardDelivered`): `event_id` a string that is not
- * empty, `at` a finite number, and `clock_offset`, when set, a finite number.
- */
 function isCardDelivered(data: unknown): data is CardDelivered {
   if (typeof data !== "object" || data === null) return false;
   if (!("event_id" in data) || typeof data.event_id !== "string" || data.event_id === "") {
@@ -377,7 +338,6 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
   return ledger;
 }
 
-/** The card `message` is, when it is an `envoy-message` card naming an event with an `envoy:` block. */
 function cardText(message: unknown): CardText | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (!("role" in message) || message.role !== "custom") return undefined;
@@ -453,7 +413,6 @@ export function withDelivery(
         `this machine's clock runs ${duration(Math.abs(skew))} ${way} the Envoy listener's, read from the listener's replies`
       );
     }
-    // A card delivered before it was sent, by this machine's clock less any difference measured.
     if (waitedMs <= -MATERIAL_WAIT_MS) {
       const early = duration(-waitedMs);
       said.push(
@@ -481,7 +440,6 @@ function toonString(raw: string): string {
   }
 }
 
-/** A wait in whole minutes: `52 min`, or `4 h 45 min`. */
 export function duration(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   const hours = Math.floor(minutes / 60);

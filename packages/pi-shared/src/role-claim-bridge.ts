@@ -179,11 +179,6 @@ export async function claimEnvoyRole(
   await boundInstance(sessionID, "a role claim").claim(sessionID, role, context, replaces);
 }
 
-/**
- * Adds a direct subscription through the Envoy adapter that owns delivery and recovery, the
- * instance serving that session (`boundInstance`), for as long as this session holds the role
- * `whileHolding` names (`LegionNoticeSubscription`).
- */
 export async function subscribeLegionNotice(
   sessionID: string,
   topic: string,

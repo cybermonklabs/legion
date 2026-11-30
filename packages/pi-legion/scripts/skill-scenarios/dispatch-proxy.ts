@@ -44,18 +44,11 @@ function refuse(message: string): never {
 const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
 if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
 if (rest.length !== 0 && (rest.length !== 3 || rest[0] !== "--plans")) refuse(USAGE);
-/** The upstream server's root, with no trailing `/`, which each request's path follows. */
 const upstream = upstreamArg.replace(/\/+$/, "");
 if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
 
-/** The JSON string tokens of a JSON text: each one whole, its quotes and escapes as written. */
 const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
 
-/**
- * The recorded answer with every whole key of `keyMap` replaced by its value (mapRecordedKeys).
- * Each JSON string of `raw` that holds a key is decoded, its keys replaced, and encoded again;
- * every other string, and every byte between strings, stays as recorded.
- */
 function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string {
   return raw.replace(STRING_TOKEN, (token) => {
     const text: unknown = JSON.parse(token);
@@ -65,8 +58,6 @@ function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string 
   });
 }
 
-/** The plans read the proxy answers, and the body it answers it with; undefined without
- *  `--plans`. */
 const plans = rest.length === 0 ? undefined : recordedPlans(rest[1] ?? "", rest[2] ?? "");
 
 function recordedPlans(
@@ -97,7 +88,6 @@ const HOP_HEADERS = [
   "host",
 ];
 
-/** The upstream server's answer to `request`, as it gave it. */
 async function forward(request: Request, url: URL): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of HOP_HEADERS) headers.delete(name);

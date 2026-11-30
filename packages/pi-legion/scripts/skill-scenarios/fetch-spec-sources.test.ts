@@ -79,7 +79,6 @@ function ask(fields: {
   };
 }
 
-/** Production Dispatch as the test serves it: path to answer. */
 const ROUTES: Record<string, unknown> = {
   "/api/v1/issues": [
     { key: "ACME-7", title: "Make the widget faster", status: "done" },
@@ -103,7 +102,6 @@ const ROUTES: Record<string, unknown> = {
     comment("c1", bob, "Why 5 s?", "2026-10-16T11:00:00Z", "The widget waits 5 s.\n\nIt is slow."),
     comment("c2", agent(), "Fixed.", "2026-10-16T13:00:00Z"),
     comment("c3", bob, "Good.", "2026-10-16T15:00:00Z"),
-    // An unanchored comment whose body starts with a block quote: the person's own paste.
     comment("c4", bob, "> The ticket says 5 s.\n\nIt is wrong.", "2026-10-16T15:30:00Z"),
   ],
   "/api/v1/issues/ACME-7/asks": [
@@ -194,7 +192,6 @@ const read = (file: string) => readFileSync(file, "utf8");
 
 test("an issue key and a project document each write their files; the document gets no old-spec.md", async () => {
   const out = path.join(dir("sources-run"), "sources");
-  // A stale file from an earlier fetch of the document does not survive the new fetch.
   mkdirSync(path.join(out, "acme-brief-md"), { recursive: true });
   writeFileSync(path.join(out, "acme-brief-md", "old-spec.md"), "stale\n");
   const { fetch, sent } = world();
@@ -303,8 +300,6 @@ test("--agent-texts writes every message, comment and ask by a session in the wi
   const lists = sent.filter(({ url }) => url.pathname === "/api/v1/issues");
   expect(lists).toHaveLength(1);
   expect(lists[0]?.url.search).toBe("");
-  // The ask at exactly --until and the ask before --since are left out, and so is every text by a
-  // person.
   expect(JSON.parse(read(path.join(out, "agent-texts.json")))).toEqual([
     {
       issue: "ACME-7",

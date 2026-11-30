@@ -34,12 +34,6 @@ afterEach(async () => {
 
 type Kind = "pane" | "controller";
 
-/**
- * Starts one claim's process: a phase worker's claim boot (`pane`) or the daemon-launched
- * controller's claim (`controller`). The daemon refuses its ready once the stop has begun
- * (`at-stop`) or at once (`now`). `ready` settles once the process wrote its first line, and
- * `lines` with every line it wrote, once it has ended.
- */
 function startClaim(kind: Kind, ready: "at-stop" | "now") {
   const child = Bun.spawn([process.execPath, CHILD], {
     cwd: SCRATCH,
@@ -78,7 +72,6 @@ function startClaim(kind: Kind, ready: "at-stop" | "now") {
   return { child, ready: first.promise, lines };
 }
 
-/** Waits for `child` to end, and answers its status. */
 async function ended(child: Subprocess): Promise<number> {
   const status = await child.exited;
   children.delete(child);

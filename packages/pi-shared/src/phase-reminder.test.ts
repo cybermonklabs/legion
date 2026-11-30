@@ -26,15 +26,12 @@ const implementer = {
   generation: 1,
 } as const;
 
-/** What the daemon calls the work it answers is owed (`LegionOwed.work`). */
 const WORK = "the implementing phase of LEGION-208";
 const OWES: LegionOwed = { owes: true, work: WORK };
 const OWES_NOTHING: LegionOwed = { owes: false, work: "" };
 
-/** A turn the worker ended by saying `text`, as `turnEndOf` classifies it on Oh My Pi. */
 const said = (text: string) => ({ kind: "settle", lastAssistantText: text }) as const;
 
-/** The line a failed read writes at warn level, once per claim per hour. */
 const UNREAD_LINE = "legion: the daemon did not say what this claim owes; no reminder is sent";
 
 /** A daemon nothing reaches: every read of what the claim owes fails. */
@@ -70,7 +67,6 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
   const continuation = await reminder.settle(said("Pushed."));
 
   expect(continuation).toBeUndefined();
-  // The claim asks about itself, authenticated as its other claim routes are.
   expect(asked).toEqual([
     {
       claimToken: "legion-legion-legion-208-implementer",
@@ -84,8 +80,6 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
   expect(warned).toEqual([UNREAD_LINE]);
 });
 
-/** A reminder over a real daemon client whose fetch is `answer`, recording every route the
- * check asks for and every line it logs at warn. */
 function overDaemon(answer: typeof fetch) {
   const routes: string[] = [];
   const warned: string[] = [];
@@ -112,9 +106,6 @@ function overDaemon(answer: typeof fetch) {
   return { reminder, routes, warned };
 }
 
-// The check keeps its two branches apart: the daemon's answer names the work the reminder gives,
-// and everything else is a read that failed, which reminds no one and writes its warn line
-// (dispatch://INFRA-2746 R7). It asks the owed route alone and never reads the whole project.
 test("the owed check asks one route: the answer names the work, a transport failure is the read that failed", async () => {
   const answered = overDaemon((async (_input, _init) => Response.json(OWES)) as typeof fetch);
 
@@ -136,7 +127,6 @@ interface ArmedTimer {
   readonly delayMs: number;
 }
 
-/** One line the runner wrote at warn level, with the context it was written with. */
 interface WarnLine {
   readonly message: string;
   readonly context: Record<string, unknown> | undefined;
@@ -144,15 +134,11 @@ interface WarnLine {
 
 interface Rig {
   readonly reminder: PhaseReminder;
-  /** Every timer the runner armed, in order; a case fires one by calling its callback. */
   readonly timers: ArmedTimer[];
-  /** Every reminder handed to `sendReminder`, delivered or not. */
   readonly sent: string[];
   readonly entries: PhaseStallEntry[];
   readonly published: PublishInput[];
-  /** Every warn line the runner wrote, with its context, in order. */
   readonly warnings: WarnLine[];
-  /** How many times the daemon was asked what the claim owes. */
   readonly asked: () => number;
   /** How many times the runner asked the host to send the session's activity report now
    * (`wakeChanged`). */
@@ -233,14 +219,12 @@ function rig(options: {
   };
 }
 
-/** Fires the last timer the runner armed. */
 function fireLast(timers: readonly ArmedTimer[]): void | Promise<void> {
   const timer = timers.at(-1);
   if (timer === undefined) throw new Error("no timer is armed");
   return timer.callback();
 }
 
-// The daemon's answer decides, each way, at the continuation and at every timer after it.
 test("a claim the daemon says owes work is reminded of the work the daemon named", async () => {
   const { reminder, timers, sent } = rig({});
 
@@ -340,8 +324,6 @@ test("a daemon that does not answer sends no reminder, and the log names each ca
   }
 });
 
-// The other side of the rows above, over the same real client: the daemon's success that the
-// claim owes nothing reminds of nothing too, and its timer asks the daemon again.
 test("a daemon that answers 200 that the claim owes nothing is reminded of nothing", async () => {
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -368,13 +350,11 @@ const tester: ClaimCapability = {
 const TESTING = "the testing phase of LEGION-208";
 
 interface StandInDaemon {
-  /** What the claim owes, read through the real client. */
   readonly owed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
   /** The daemon moves the issue out of the claim's phase. From then on the owed route answers
    * that the claim owes nothing, as `owedBy` (`packages/daemon/internal/api/owed.go`) answers once
    * the issue's phase is another role's. */
   readonly move: () => void;
-  /** How many times anything asked the stand-in for the daemon's whole state. */
   readonly stateReads: () => number;
 }
 
@@ -477,12 +457,10 @@ test("a failed read logs its cause once per claim per hour", async () => {
     now: () => clock,
   });
 
-  // Before the session holds a claim, the check has nothing to ask about, and says so once.
   expect(await reminder.settle(said("Booting."))).toBeUndefined();
   expect(await reminder.settle(said("Still booting."))).toBeUndefined();
   expect(warnings).toEqual([{ message: UNREAD_LINE, context: { cause: "no claim yet" } }]);
 
-  // The claim registers, and three of its reads fail inside one hour: one line, for that claim.
   claim = implementer;
   const line: WarnLine = {
     message: UNREAD_LINE,
@@ -498,7 +476,6 @@ test("a failed read logs its cause once per claim per hour", async () => {
   }
   expect(warnings.slice(1)).toEqual([line]);
 
-  // An hour after that line, the next failed read writes a second.
   clock = start + 60 * 60_000;
   expect(await reminder.settle(said("Pushed."))).toBeUndefined();
   expect(warnings.slice(1)).toEqual([line, line]);
@@ -579,16 +556,12 @@ test("a role woken by a role-topic message after its accepted completion is remi
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
 });
 
-// A daemon that answers the owed read later than the bound has the worker reminded of nothing and
-// its architect told nothing: the answer that comes after the bound, naming the work, is never
-// read.
 test("a read that times out sends no reminder and no notice", async () => {
   // A real daemon over HTTP that answers, saying the claim owes WORK, but only once the test
   // releases it, which it does after both checks were decided: every answer arrives later than
   // the bound. The reads are counted where the reminder makes them, since a read the bound
   // aborts on a loaded machine can end before the server sees its request.
   const release = Promise.withResolvers<void>();
-  // Each request the server took, answered once the test releases it.
   const taken: Promise<void>[] = [];
   let asked = 0;
   let answered = 0;
@@ -644,20 +617,15 @@ const child = {
   issue: "LEGION-209",
 };
 
-/** The child's own architect claim, and the tree's, as the daemon names them. */
 const CHILD_ARCHITECT = "legion-legion-legion-209-architect";
 const TREE_ARCHITECT = "legion-legion-legion-208-architect";
 
-/** What the daemon answers the child's implementer owes, naming its owner when one is given. */
 const childOwes = (architect?: string): LegionOwed => ({
   owes: true,
   work: "the implementing phase of LEGION-209",
   ...(architect === undefined ? {} : { architect }),
 });
 
-// The notice goes to the architect the daemon names as the claim's owner in its owed answer: a
-// child whose own architect claim is live owns its workers, so the daemon names that architect,
-// and the worker tells it. Nothing else of the daemon is read for it.
 test("a child whose own architect claim is live has its worker's notice go to that architect", async () => {
   const { reminder, timers, published, asked } = rig({
     claim: () => child,
@@ -794,12 +762,6 @@ test("still tells the architect for a role that works the current phase", async 
   expect(daemon.stateReads()).toBe(0);
 });
 
-// R8: the daemon moves an issue out of a role's phase while the role's turn runs. On 2026-11-17 a
-// conflict moved INFRA-1117 and INFRA-3080 out of testing, and their testers were reminded at
-// every turn end after it. From the move on the daemon answers that the tester owes nothing, so
-// the turn ends with no continuation, no timer after it reminds, and no run of settles past
-// `architectAfter` tells the architect. The tester made no completion call: the daemon's answer
-// alone ends the reminding.
 test("a tester the daemon moved out of its phase while in a turn ends that turn with no reminder, having made no handoff_complete call", async () => {
   const daemon = standInDaemon({ owes: true, work: TESTING });
   const run = rig({ claim: () => tester, owed: daemon.owed });
@@ -827,8 +789,6 @@ test("a tester the daemon moved out of its phase while in a turn ends that turn 
   expect(daemon.stateReads()).toBe(0);
 });
 
-/** The reviewer of LEGION-208, and the work the daemon answers is its own while the issue is in
- * review. */
 const reviewer: ClaimCapability = {
   ...implementer,
   role: "reviewer",
@@ -836,11 +796,6 @@ const reviewer: ClaimCapability = {
 };
 const REVIEWING = "the reviewing phase of LEGION-208";
 
-// R8: a role's own backward move is a move out of its phase too. The reviewer finds the change
-// wrong and calls request_backward_move, which the daemon takes: the issue is back in
-// implementing, and from then on the daemon answers that the reviewer owes nothing. The reviewer
-// made no completion call, and nothing reminds it: not the turn's end, not a timer, not a run of
-// settles past `architectAfter`.
 test("a reviewer moved out of its phase by its own request_backward_move is reminded of nothing", async () => {
   const daemon = standInDaemon({ owes: true, work: REVIEWING });
   const run = rig({ claim: () => reviewer, owed: daemon.owed });
@@ -902,9 +857,6 @@ test("a reminder timer armed before the daemon moved the issue out of its phase 
   const daemon = standInDaemon({ owes: true, work: TESTING });
   const run = rig({ claim: () => tester, owed: daemon.owed });
 
-  // The tester's turn ends while its phase is open, and the continuation goes. The turn the
-  // continuation starts ends with no completion too, and its settle arms the timer of the next
-  // reminder.
   expect(await run.reminder.settle(said("Ran the suite; two tests fail."))).toBe(
     reminderText("Ran the suite; two tests fail.", TESTING)
   );
@@ -913,7 +865,6 @@ test("a reminder timer armed before the daemon moved the issue out of its phase 
   expect(run.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.reminderMs]);
   expect(run.reminder.phaseWake().nextReminderAt).not.toBeNull();
 
-  // The daemon moves the issue back to implementing, and then the timer fires.
   daemon.move();
   await fireLast(run.timers);
 
@@ -1029,8 +980,6 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
     },
   });
 
-  // The run's continuation, then the timer reminder that brings the count to the threshold, whose
-  // publish the listener has not answered yet.
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
@@ -1038,7 +987,6 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
   const firstKey = published[0]?.idempotencyKey;
   expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
 
-  // The worker answers in the reminder's own turn, and its next settle opens a new run.
   reminder.apply({ kind: "tool-call" });
   expect(await reminder.settle(said("Working on it."))).toBeString();
 
@@ -1051,7 +999,6 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
     lastMessage: "Working on it.",
   });
 
-  // The new run reaches the threshold and tells the architect under a key of its own.
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
   expect(published).toHaveLength(2);
@@ -1077,20 +1024,17 @@ test("a notice whose publisher was still being built when the run ended tells no
     },
   });
 
-  // The run reaches the threshold; its notice waits for the publisher.
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
   await building.promise;
 
-  // The worker acts meanwhile, which ends the run, and the publisher is built after.
   reminder.apply({ kind: "tool-call" });
   built.resolve();
   await delivered;
   expect(published).toEqual([]);
   expect(entries.at(-1)).toMatchObject({ count: 0, reported: false });
 
-  // The next run reaches the threshold and tells the architect of its two reminders.
   expect(await reminder.settle(said("Working on it."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
@@ -1111,7 +1055,6 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
     },
   });
 
-  // The run reaches the threshold, and its claim ends before the reminder that would tell.
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   claimed = false;
@@ -1120,8 +1063,6 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
   expect(published).toEqual([]);
 });
 
-// A failure other than "no live session holds the role" is not dropped: the next delivered
-// reminder of the run publishes the same notice again, under the same key, until one is accepted.
 test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
   let attempt = 0;
   const { reminder, timers, entries, published, warnings } = rig({
@@ -1154,7 +1095,6 @@ test("a notice the listener failed is published again by the run's next reminder
   expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
   expect(entries.at(-1)).toMatchObject({ count: 3, reported: true, reportKey: failed?.reportKey });
 
-  // Accepted once is told once.
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
   expect(published).toHaveLength(2);
@@ -1209,16 +1149,13 @@ test("the owner notice is kept", async () => {
   await fireLast(timers);
 
   expect(published).toHaveLength(1);
-  // The notice asks for no `keep`, and none reaches the listener.
   expect(published[0]).not.toHaveProperty("keep");
   expect(requests[0]).not.toHaveProperty("keep");
-  // Nobody was told, and that is not this worker's doing: no warning, and the notice stands.
   expect(warnings).toEqual([]);
   const kept = entries.at(-1);
   expect(kept).toMatchObject({ count: 2, reported: false });
   expect(kept?.reportKey).toBe(published[0]?.idempotencyKey);
 
-  // The next reminder publishes again, under the same key. This answer names no time.
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
   expect(published).toHaveLength(2);
@@ -1228,7 +1165,6 @@ test("the owner notice is kept", async () => {
   expect(timeless).toMatchObject({ count: 3, reported: false });
   expect(timeless).not.toHaveProperty("reportKey");
 
-  // So the reminder after it publishes under a new key.
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
   expect(published).toHaveLength(3);
@@ -1343,7 +1279,6 @@ test("a reminder the host failed to deliver is not counted, and the next is arme
   expect(warnings).toMatchObject([
     { message: "legion: a phase reminder did not reach this worker; it comes again later" },
   ]);
-  // Still at the continuation's count: the failed one counted for nothing, so it told no one.
   expect(entries.at(-1)).toMatchObject({ state: "active", count: 1 });
   expect(published).toEqual([]);
   expect(timers).toHaveLength(2);
@@ -1400,7 +1335,6 @@ test("a refused turn reminds once, after the delay and not before", async () => 
 
   await fireLast(timers);
 
-  // Once: the delivered reminder arms no second timer, and the next turn settles its own.
   expect(sent).toEqual([reminderText("", WORK)]);
   expect(timers).toHaveLength(1);
 
@@ -1445,7 +1379,6 @@ test("a refused turn whose claim the daemon failed reminds nothing", async () =>
   expect(
     await reminder.settle({ kind: "refused", message: "Refusal (reasoning_extraction)" })
   ).toBeUndefined();
-  // The refused settle asks nothing: it earns no reminder of its own, only the timer.
   expect(asked()).toBe(0);
 
   expect(timers).toHaveLength(1);
@@ -1469,7 +1402,6 @@ test("the wait an update answer creates arms no reminder, where a WAITING reply 
 
   expect(timers).toEqual([]);
   expect(sent).toEqual([]);
-  // Nothing is asked of the daemon in this wait either: no reminder is due.
   expect(asked()).toBe(0);
   // The record holds the wait as the plain `waiting` it is a kind of: nothing restores a record
   // without a relaunch, and that relaunch is this round over (`recordedPhaseStall`).

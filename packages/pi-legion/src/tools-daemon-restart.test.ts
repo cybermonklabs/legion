@@ -57,8 +57,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** The daemon after its restart: it answers each route from the golden fixtures, or `refuse`'s
- * status and body for the route it names, and records the path of every request it answered. */
 function liveDaemon(refuse?: { path: string; status: number; body: object }) {
   const answered: string[] = [];
   const server = Bun.serve({
@@ -125,7 +123,6 @@ function restartingClient(live: string, down: string, outage: number) {
   return createLegionDaemonClient(live, { pluginContract: CONTRACT, fetch: fetchFn });
 }
 
-/** A virtual clock: each wait is recorded and moves time on at once. */
 function virtualClock() {
   let time = 0;
   const waits: number[] = [];
@@ -171,7 +168,6 @@ function toolFor(
   });
 }
 
-/** Runs one tool call, collecting each partial result the tool sends the agent. */
 async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
   const updates: string[] = [];
   const onUpdate = (partial: { content: Array<{ text: string }> }) => {
@@ -315,8 +311,6 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
 });
 
 test("an aborted call stops waiting and sends nothing more, even with the daemon back up", async () => {
-  // Three attempts are refused; the daemon is back for the fourth, and the agent aborts during
-  // the third wait, so the cancelled sign_off must never reach it.
   const live = liveDaemon();
   const clock = virtualClock();
   const abort = new AbortController();

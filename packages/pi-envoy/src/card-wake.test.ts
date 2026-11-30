@@ -845,7 +845,6 @@ describe("while the start-turn mark names the session", () => {
         await host.fire();
         expect(host.sent).toEqual([]);
 
-        // The person's next turn reads the folded card; no stale check wakes for it later.
         host.setIdle(false);
         host.run();
         host.message({ role: "user", content: "typed" });
@@ -1063,7 +1062,6 @@ describe("unreadCards", () => {
     expect(count(reply("error"), reply("stop"))).toBe(1);
     expect(count(reply("stop"), cardEntry("later"), reply("stop"))).toBe(0);
     expect(count(reply("stop"), user, reply("toolUse"))).toBe(0);
-    // The same branch reads a card that is not owed at the start turn's reply.
     expect(unreadCards([cardEntry("owed"), user, reply("stop")], owed)).toBe(0);
   });
 });

@@ -59,7 +59,6 @@ declare module "@oh-my-pi/pi-coding-agent" {
     readonly details?: unknown;
   }>;
 
-  /** The manager `discoverMCPServers` connects the configured servers through. */
   export interface MCPServerManager {
     waitForPendingConnections(): Promise<void>;
     getConnectionStatus(name: string): string;
@@ -80,7 +79,6 @@ declare module "@oh-my-pi/pi-coding-agent" {
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
   /** The host's live settings object; the `cfg*` accessors read it. */
   export class Settings {
-    /** The configured selector of a model role (`modelRoles.<role>`), or undefined when it is unset. */
     getModelRole(role: string): string | undefined;
     /**
      * A read-only view of the operator's own layers, without the project layer: a repository's
@@ -97,7 +95,6 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/settings" {
   import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
   export const cfgDisabledExtensions: { get(settings: Settings): string[] };
   export const cfgSkills: { get(settings: Settings): Record<string, unknown> };
-  /** `extensionHandlers.toolCallTimeoutMs`: the runner's ceiling for one `tool_call` handler. */
   export const cfgExtensionHandlersToolCallTimeoutMs: { get(settings: Settings): number };
 }
 
@@ -147,7 +144,6 @@ declare module "@oh-my-pi/pi-coding-agent/config/model-resolver" {
 
 declare module "@oh-my-pi/pi-coding-agent/session/settings" {
   import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-  /** The `retry.*` settings; only the two the fallback walk reads are declared. */
   export const cfgRetry: {
     get(settings: Settings): { readonly enabled: boolean; readonly modelFallback: boolean };
   };
@@ -167,7 +163,6 @@ declare module "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains" {
     modelLookup: RetryFallbackModelLookup;
   }
   export function getRetryFallbackChains(settings: Settings): Record<string, string[]>;
-  /** The chain key (a model role or a model selector) whose chain follows `currentSelector`. */
   export function resolveRetryFallbackChainKey(
     context: RetryFallbackResolutionContext,
     currentSelector: string,
@@ -189,14 +184,12 @@ declare module "@oh-my-pi/pi-coding-agent/session/session-context" {
     readonly id: string;
     readonly type: string;
   }
-  /** The messages the session's model sees on the branch that ends at `leafId`. */
   export function buildSessionContext(
     entries: SessionEntry[],
     leafId?: string | null
   ): { readonly messages: readonly unknown[] };
 }
 
-/** The host's model client: one-shot completions, as an extension calls a model of its own. */
 declare module "@oh-my-pi/pi-ai" {
   export type Api = string;
   export interface Model<TApi extends Api = Api> {
@@ -250,8 +243,6 @@ declare module "@oh-my-pi/pi-ai" {
   ): Promise<AssistantMessage>;
 }
 
-/** The host's error classifiers (`packages/ai/src/error/` of cybermonklabs/oh-my-pi, the `./error`
- * subpath of its package). */
 declare module "@oh-my-pi/pi-ai/error" {
   /** Whether `error` (an error, its causes, an assistant message or a message string) is OpenAI's
    * `cyber_policy` refusal, or a request the host held after one (`flags.ts:1044` at the pinned
@@ -292,7 +283,6 @@ declare module "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader" {
 }
 
 declare module "@oh-my-pi/pi-coding-agent/mcp/config" {
-  /** Every configured MCP server by name, and the file each configuration came from. */
   export function loadAllMCPConfigs(cwd: string): Promise<{
     readonly configs: Record<string, unknown>;
     readonly sources: Record<string, { readonly path: string }>;

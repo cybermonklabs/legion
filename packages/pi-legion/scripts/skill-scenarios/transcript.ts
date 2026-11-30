@@ -42,7 +42,6 @@ export const SessionEntry = z.looseObject({
 });
 export type SessionEntry = z.infer<typeof SessionEntry>;
 
-/** The session id the transcript's header names, or undefined when it has no header. */
 export function sessionId(entries: SessionEntry[]): string | undefined {
   const id = entries.find((entry) => entry.type === "session")?.id;
   return typeof id === "string" ? id : undefined;

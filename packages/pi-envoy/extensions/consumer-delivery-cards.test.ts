@@ -470,8 +470,6 @@ describe("consumer delivery", () => {
     const CUT_COMMENT = "44444444-4444-4444-8444-444444444444";
     const CARRIED = "The first paragraph.";
     const WHOLE = `${CARRIED}\n\nThe second paragraph, past where the event stopped.`;
-    /** The topic the session follows, and the subject the comment event is published on: the
-     *  frame reaches the session as its own consumer's relay of that subject. */
     const CUT_TOPIC = legacyDispatchIssueSubject("INFRA-370", ">");
     const CUT_SUBJECT = legacyDispatchIssueSubject("INFRA-370", "comment.created");
 
@@ -543,7 +541,6 @@ describe("consumer delivery", () => {
       const session = await bootConsumer(name);
       await session.follow(CUT_TOPIC);
       await settle();
-      // The listener's own answers go on being answered; the comment read is the test's.
       const listener = globalThis.fetch;
       globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         read(new URL(input.toString()).pathname) ?? (await listener(input, init))) as typeof fetch;

@@ -44,7 +44,6 @@ function openingInJson(frame: string): string {
   if (opening === "") throw new Error("a frame file opens with no line");
   return JSON.stringify(opening).slice(1, -1);
 }
-/** The system prompt of a request the charter check sends: its own frame heads it. */
 const isGateRequest = (request: Request): boolean =>
   JSON.stringify(request.body.system ?? "").includes(openingInJson(charterFrame));
 /** The rules check's own frame, which a `dispatch ask` brings beside the charter call. */
@@ -143,7 +142,6 @@ async function runSession(options: {
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     // An unavailable open-asks read arms no run-end self-check.
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    // The fake Dispatch takes an ask.
     if (url.pathname === ASKS)
       return Response.json({
         id: "ask-1",
@@ -245,7 +243,6 @@ test.skipIf(omp === undefined && !onActions)(
       (request) => request.path === "/anthropic/v1/messages" && isRuleRequest(request)
     );
     expect(rules).toHaveLength(1);
-    // The request body is JSON, so the listed ask is looked for as JSON escapes it.
     expect(JSON.stringify(rules[0]?.body.messages)).toContain(
       JSON.stringify('<ask n="1" kind="ask">\nShip the release today?\n</ask>').slice(1, -1)
     );
@@ -313,7 +310,6 @@ for (const [language, code] of [
 const REFUSED = "dispatch ask was not called: AskGate is on for this session";
 /** The CLI's own line that the ask is stored: a command that failed after its post posted once too. */
 const ASKED = "Asked ask-1 on DSP-1";
-/** The ask's argument vector as a JS or Python list literal, the CLI called by its path. */
 const askArgv = (dispatch: string) =>
   JSON.stringify([dispatch, "ask", "--issue", "DSP-1", "--question", "Ship the release today?"]);
 const asksPosted = (requests: readonly Request[]) =>

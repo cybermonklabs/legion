@@ -147,7 +147,6 @@ function wakeReportsAfter(pane: LegionPaneProgress, turn: number): (number | nul
   });
 }
 
-/** The live wakes of `wakeReportsAfter`: a report that names no live wake is left out. */
 function wakesAfter(pane: LegionPaneProgress, turn: number): number[] {
   return wakeReportsAfter(pane, turn).filter((wake): wake is number => wake !== null);
 }
@@ -218,8 +217,6 @@ const STALL_RECORD = {
   created_at: "2026-10-09T08:00:00Z",
 };
 
-/** One handoff record of STALL-2 as the stand-in Dispatch holds it: `phase` is the phase's word,
- * and `body` the text the writer sent. */
 interface HandoffRecord {
   readonly id: string;
   readonly issue_key: string;
@@ -306,8 +303,6 @@ const ROLE_PHASE = {
 
 type StallRole = keyof typeof ROLE_PHASE;
 
-/** The phase a completion the stand-in takes moves STALL-2 to: the one after the phase it took
- * the completion of, as the workflow moves an issue on. */
 const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
   planning: "implementing",
   implementing: "testing",
@@ -320,31 +315,20 @@ const NEXT_PHASE: Partial<Record<LegionPhase, LegionPhase>> = {
  * a change is the daemon moving the issue, and the next owed answer and state read follow it.
  */
 interface StallRecord {
-  /** The phase STALL-2 stands in. */
   phase: LegionPhase;
 }
 
-/**
- * The stand-in's owed answer from its record, as `owedBy` (packages/daemon/internal/api/owed.go)
- * answers in the shapes this file runs: the claim owes its phase while STALL-2 stands in the
- * phase its role works, and owes nothing while the issue stands in a phase of another role.
- */
 function owedOf(role: StallRole, record: StallRecord): LegionOwed {
   return record.phase === ROLE_PHASE[role].phase
     ? { owes: true, work: `the ${record.phase} phase of STALL-2` }
     : OWES_NOTHING;
 }
 
-/** The stand-in's answer to a completion it takes, its default: the workflow takes the completion
- * of the phase the issue stands in, and STALL-2 moves on to its next phase. */
 function takeCompletion(record: StallRecord): Response {
   record.phase = NEXT_PHASE[record.phase] ?? record.phase;
   return Response.json({});
 }
 
-/** The daemon's refusal of a completion of a phase the issue no longer stands in
- * (`HANDOFF_NOT_CURRENT_PHASE`, packages/daemon/internal/api/handoff.go), which records nothing
- * and moves nothing. */
 function refuseNotCurrentPhase(record: StallRecord): Response {
   return Response.json(
     {
@@ -366,9 +350,7 @@ function refuseNotCurrentPhase(record: StallRecord): Response {
  */
 const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
 
-/** What a step of a stall pane's life (`StallStep`) is handed. */
 interface StallScene {
-  /** The stand-in daemon's record of STALL-2, which the step may move. */
   readonly record: StallRecord;
   /** The bare repository the pane's workspace pushes to, which holds `legion/STALL-2`. */
   readonly origin: string;
@@ -378,10 +360,8 @@ interface StallScene {
   readonly roleMessage: (summary: string) => Promise<void>;
 }
 
-/** One thing a case does to its running stall pane in place of the daemon's prompt (`PaneStep`). */
 type StallStep = (scene: StallScene) => Promise<void>;
 
-/** The session id the pane registered with the listener: the one its newest registration names. */
 function sessionOf(requests: readonly Request[]): string {
   const named = requests
     .filter((request) => request.path === "/v1/interests/subscribe")
@@ -426,7 +406,6 @@ function userText(request: Request): string {
   );
 }
 
-/** The names of the tools a Messages request offers the model. */
 function toolNames(request: Request): string[] {
   const tools = Array.isArray(request.body.tools) ? request.body.tools : [];
   return tools.map((tool: unknown) =>
@@ -468,8 +447,6 @@ interface PaneOptions
   /** What the stand-in answers a completion (`POST /legion/v1/handoff/complete`), given its
    * record; `takeCompletion` by default. */
   readonly complete?: (record: StallRecord) => Response;
-  /** The daemon's prompts and the case's steps of the pane's first life, in order
-   * (`LegionPaneOptions.prompt`); the implementer's assignment by default. */
   readonly prompt?: string | readonly (string | StallStep)[];
 }
 
@@ -483,7 +460,6 @@ const PANE_ROOTS = [
   path.resolve(import.meta.dir, "../../envoy-client/src"),
 ];
 
-/** Where a case keeps its pane's timer record. */
 const timerRecordDirectory = temporaryDirectories("legion-phase-stall-timers");
 
 /** The line of pi-shared's phase reminder that arms its timer (`armReminder`'s `deps.armTimer`),
@@ -538,9 +514,6 @@ async function stallPane(
   let relayed = 0;
   /** The claim's role topic: the harness names the claim `legion-<name>-<issue>-<role>`. */
   const topic = roleTopic(`legion-stall-stall-2-${role}`);
-  /** Sends the session one message published to its claim's role topic
-   * (`StallScene.roleMessage`), relayed on the connection the first of them opens. `requests`
-   * are the pane's requests so far, which name the session the listener relays to. */
   const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
     if (connection === undefined) {
       const opened = await connect({ servers: run.nats });
@@ -680,8 +653,6 @@ async function stallPane(
           const word = handoff[1] ?? "";
           const ofWord = records.filter((written) => written.phase === word);
           if (handoff[2] === undefined) {
-            // A `dispatch handoff-write`: the next version of the phase it names, written by the
-            // actor it names.
             const written = {
               id: randomUUID(),
               issue_key: "STALL-2",
@@ -781,13 +752,6 @@ function recordReadingCalls(pane: StallPane): number {
   return calls.size;
 }
 
-/**
- * What every both-sides row asserts of a role that owes nothing
- * (dispatch://INFRA-2746/spec#b-r3 and #b-r5): no reminder reached it, as a turn's text, as a
- * timer's message or as a count its transcript records; its architect was told nothing; and the
- * pane read the issue's record only for its own `legion` calls, never for the reminder
- * (`RECORD_ANSWER_MS`).
- */
 async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
   for (const turn of pane.turns()) {
     expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
@@ -940,8 +904,6 @@ test.skipIf(skip)(
         .filter((route) => route !== "/legion/v1/claims/turn-outcome")
         .at(-1)
     ).toBe("/legion/v1/claims/owed");
-    // The threshold was crossed at the second reminder; the notice the architect took there
-    // stopped nothing, and the third reminder earned no second notice.
     expect(pane.publishes()).toHaveLength(1);
     expect(pane.completions()).toHaveLength(1);
     // And no reminder follows the fifth turn: the report its settle sent names no live wake
@@ -1151,7 +1113,6 @@ test.skipIf(skip)(
     // is told.
     expect(notices[1]?.topic).toBe("notifications.role.legion-stall-stall-1-architect");
     expect(String(notices[1]?.message)).toContain("STALL-2");
-    // The notice names the work the daemon answered was owed.
     expect(String(notices[1]?.message)).toContain(
       `its turns keep ending with ${STALL_WORK} still owed`
     );
@@ -1177,10 +1138,6 @@ test.skipIf(skip)(
     const wakes = wakesAfter(pane, 7);
     expect(wakes.length).toBeGreaterThan(0);
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(reminderMs);
-    // And that reminder is never sent: the timer's question was answered that nothing is owed,
-    // since the completion has landed, so it cleared the wake and reported no wake at all
-    // (`armReminder` in phase-reminder.ts), which leaves no timer to remind the worker; the
-    // seventh turn is the last.
     expect(pane.owedAnswers().at(-1)).toEqual(OWES_NOTHING);
     expect(wakeReportsAfter(pane, 7).at(-1)).toBeNull();
   },
@@ -1403,7 +1360,6 @@ const QUICK_LIMITS = {
   LEGION_STALL_ARCHITECT_AFTER: "2",
 };
 
-/** The worker's completion: the `legion` tool's `handoff_complete`. */
 const COMPLETE: Reply = [
   {
     type: "tool_use",
@@ -1472,11 +1428,6 @@ const ROLE_MESSAGE_WAKE =
   "hour ended before you came back, and Envoy tells its sender when it drops one. " +
   "A message sent with keep: false is not kept, and its sender sends it again.";
 
-/**
- * Pushes one commit to `legion/STALL-2` at `origin` from a clone of its own, as another role of
- * the issue pushes from its own checkout: a child of the branch's tip, made as the pane's
- * identity. Answers the commit it pushed.
- */
 async function pushAsAnotherRole(origin: string): Promise<string> {
   const clone = path.join(path.dirname(origin), "another-role");
   await runAsPane(
@@ -1501,11 +1452,6 @@ async function pushAsAnotherRole(origin: string): Promise<string> {
  * runs the bundle a build makes, and a checkout holds none. */
 const DISPATCH_CLI = path.resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts");
 
-// INFRA-4567's implementer, whose second completion was refused: STALL-2 stands in testing, which
-// the implementer does not work, so the daemon refuses its completion HANDOFF_NOT_CURRENT_PHASE
-// and answers that it owes nothing. The turn after the refusal ends with a WAITING line, and so
-// does the turn an Envoy message starts: each buys a wait of half a second, and each wait ends
-// with the daemon asked again and nothing sent.
 test.skipIf(skip)(
   "a role whose completion was refused HANDOFF_NOT_CURRENT_PHASE is reminded of nothing, and its WAITING lines after it change nothing",
   async () => {
@@ -1535,7 +1481,6 @@ test.skipIf(skip)(
       }
     );
 
-    // Three turns: the completion's, the reply to its refusal, and the Envoy message's.
     expect(pane.turns()).toHaveLength(3);
     expect(pane.completions()).toHaveLength(1);
     expect(pane.toolResults()).toContainEqual(
@@ -1584,11 +1529,8 @@ test.skipIf(skip)(
       }
     );
 
-    // Four turns: the completion's, the reply to it, and the two of the Envoy message's run.
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    // The head moved after the completion was taken: the branch at origin is the other role's
-    // commit, and not the one the completion named.
     expect(pushed).not.toBe(pane.pushedTip);
     expect(
       await runAsPane(
@@ -1617,7 +1559,6 @@ test.skipIf(skip)(
       setup(),
       [
         [call("bash", { command: "echo ran the suite" })],
-        // The move lands while the turn runs, between its two tool calls.
         () => {
           record.phase = "implementing";
           return [call("bash", { command: "echo read the results" })];
@@ -1745,7 +1686,6 @@ test.skipIf(skip)(
       [relaunched("role planner reports generation 5 exited (code 1)")]
     );
 
-    // Two processes, each of which registered its claim: the first life and the relaunch.
     expect(
       pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
     ).toHaveLength(2);
@@ -1883,7 +1823,6 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(3);
     expect(pane.completions()).toHaveLength(1);
-    // The write reached the stand-in Dispatch after the completion, as version 2 of the phase.
     const routes = pane.requests.map((request) => request.path);
     expect(routes.indexOf("/api/v1/issues/STALL-2/handoffs/implement")).toBeGreaterThan(
       routes.indexOf("/legion/v1/handoff/complete")
@@ -1998,13 +1937,6 @@ function bootReminder(): {
   };
 }
 
-// L12, which INFRA-3118's architect asked for
-// (dispatch://INFRA-2746/comment/6332db57-454d-4ea4-9237-0b3ad7efb0c8): a fresh implementer
-// session, started with no transcript and no completion of its own, while the stand-in daemon's
-// record of STALL-2 already stands in testing, a phase of another role. The resume reminder its
-// boot arms comes due first, asks the daemon and decides not to remind; then a message on its role
-// topic starts a turn, which ends with no completion. The control after it is the same pane while
-// the record stands in implementing, so the stand-in answers that the claim owes.
 test.skipIf(skip)(
   "a fresh session whose record already stands in another role's phase is reminded of nothing at startup or at a later turn end, and its architect is told nothing",
   async () => {
@@ -2043,11 +1975,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// L12's control: the same fresh implementer session while the stand-in's record stands in
-// implementing, its own phase, so the daemon answers that the claim owes. The boot's reminder puts
-// the owed work in front of the worker and starts a turn, the end of that turn reminds it again
-// and tells its architect at that second reminder, and its completion then moves STALL-2 on to
-// testing, after which nothing is owed and the reminding stops.
 test.skipIf(skip)(
   "the control of a fresh session: one whose record stands in its own phase is reminded at startup and at its turn end, and its architect is told",
   async () => {
@@ -2072,8 +1999,6 @@ test.skipIf(skip)(
       }
     );
 
-    // Three turns: the boot's reminder's, the turn-end reminder's, and the reply to the
-    // completion's tool result.
     const turns = pane.turns();
     expect(turns).toHaveLength(3);
     expect(userText(turns[0] as Request)).toContain(
@@ -2132,11 +2057,7 @@ test.skipIf(skip)(
       }
     );
 
-    // One turn, and the span proves no second: the user's own. The agent said it is not waiting
-    // on anyone, so the whole stop cost one hidden call the user never saw.
     expect(pane.turns()).toHaveLength(1);
-    // Both entries loaded but no LEGION_* in the environment: a person's own session gets no
-    // `legion` tool, and the Legion entry never speaks to the daemon.
     expect(toolNames(pane.turns()[0] as Request)).not.toContain("legion");
     expect(
       pane.requests.map((request) => request.path).filter((p) => p.startsWith("/legion/"))
@@ -2180,7 +2101,6 @@ test.skipIf(skip)(
     );
 
     const turns = pane.turns();
-    // Two, and the span proves no third: the user's turn, and the one nudge continuation.
     expect(turns).toHaveLength(2);
     expect(userText(turns[0] as Request)).not.toContain("no open ask in Dispatch");
     expect(userText(turns[1] as Request)).toContain(

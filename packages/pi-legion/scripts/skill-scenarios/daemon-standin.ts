@@ -178,15 +178,11 @@ const SESSION_SECRET = fixtureSecret("reg");
 const TREE = options.tree ?? issue;
 
 const startedAt = new Date().toISOString();
-/** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
- * phase the role works, or the one the ninth argument names, with no handoff record. */
 const [PHASE = "", HANDOFF_WORD = ""] =
   phaseArg === undefined
     ? runDaemonPane(DAEMON_MODULE, ["phase", role]).split("\n")
     : [phaseArg, ""];
 
-/** The label's plugin as far as the stand-in reads it: the contract its manifest states, which a
- *  manifest in a checkout leaves out from the daemon API contract cutover on. */
 const LabelPlugin = z.object({
   legion: z.object({ daemonApiVersion: z.number().int().positive().optional() }).optional(),
 });
@@ -234,7 +230,6 @@ function dispatchOf(
   return { url: url.replace(/\/+$/, ""), token };
 }
 
-/** The world's issues of `--issues`, none without it. */
 const WORLD = options.issues === undefined ? [] : worldIssues(options.issues);
 
 function worldIssues(file: string): StandinIssue[] {
@@ -252,7 +247,6 @@ if (claimInWorld !== undefined && (claimInWorld.tree !== TREE || claimInWorld.ph
   );
 }
 
-/** The issues the daemon records: the claim's, then each issue of the world in a phase. */
 const RECORDED = [
   { key: issue, tree: TREE, phase: PHASE, status: claimInWorld?.status ?? "in_progress" },
   ...WORLD.flatMap((each) =>
@@ -373,7 +367,6 @@ function forbidden(message: string): Response {
   return json(403, { error: message });
 }
 
-/** A workflow refusal in the daemon's `Failure` shape, `{code, error}` (`writeFailure`). */
 function failure(status: number, code: string, message: string): Response {
   return json(status, { code, error: message });
 }
@@ -390,7 +383,6 @@ function numberField(body: unknown, key: string): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
-/** A body parsed with its route's schema, or the 400 that names the schema it is not. */
 function parseBody<T>(
   schema: string,
   result: ZodSafeParseResult<T>
@@ -436,8 +428,6 @@ const DispatchVersion = z.object({
     .nullish(),
 });
 
-/** One read of the run's Dispatch with its bearer, parsed with `schema`, or the 502 naming what
- * Dispatch answered, and whether Dispatch answered that it has no such thing (404). */
 async function dispatchRead<T>(
   dispatch: { readonly url: string; readonly token: string },
   route: string,
@@ -508,8 +498,6 @@ function cutBlocks(
   return { blocks };
 }
 
-/** `register_plan`'s answer: the version from the run's Dispatch, given to the label's own route
- * through the entry, once the document is the request's issue's (documentOfIssue's rule). */
 async function planCheck(request: {
   readonly issue: string;
   readonly artifactId: string;
@@ -611,16 +599,12 @@ async function runEntry(label: string, request: PlanRequest): Promise<Response> 
  *  response can be made with). */
 const BODILESS_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
-/** What one request is answered, and what its log line keeps beside the request's own fields: the
- * grant a grant request minted, and `body`. */
 interface Answer {
   readonly response: Response;
   readonly mintedGrantId?: string;
   readonly logged?: Record<string, unknown>;
 }
 
-/** The owner's routes the stand-in answers `{}`, each body parsed with its route's schema;
- * undefined for any other route. */
 function ownerBody(
   route: string,
   body: unknown

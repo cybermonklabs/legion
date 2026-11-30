@@ -239,7 +239,6 @@ export interface CarriedAnswers {
   readonly answered?: boolean | undefined;
 }
 
-/** A read that gave text: what `showsNew` compares the newest answers message sent with. */
 type ShownAnswers = CarriedAnswers & { readonly text: string };
 
 /**
@@ -335,9 +334,6 @@ function withoutReadLine(text: string): string {
     : text;
 }
 
-/** Why the read that produced `text` failed, as the line naming that read (`READ_LINE_PREFIX`)
- *  says it: the sentence after `this read failed: `, as the renderer wrote it. Undefined when
- *  `text` has no such line: a list rendered from a read Dispatch answered, or the failure line. */
 function readLineFailure(text: string): string | undefined {
   const line = text.split("\n")[1];
   if (line?.startsWith(READ_LINE_PREFIX) !== true) return undefined;
@@ -346,8 +342,6 @@ function readLineFailure(text: string): string | undefined {
   return at < 0 ? undefined : line.slice(at + failed.length);
 }
 
-/** Whether `text` is a list of what people wrote, rather than the failure line, which says the
- *  list could not be read and shows nothing a person wrote. */
 function isList(text: string): boolean {
   return text.startsWith(SESSION_ANSWERS_MARKER);
 }
@@ -400,14 +394,10 @@ function showsNew(sent: AnswersSent, next: ShownAnswers): boolean {
   return sessionAnswersChanged(sent.words, next.words, next.since);
 }
 
-/** Whether `value` is an array of strings. */
 function isTexts(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-/** Whether `data` reads as an answers message sent (`AnswersSent`): `after` a string, `blocks`
- *  strings of which there is at least one and the first is a list or the failure line
- *  (`isSessionAnswersText`), and `words`, when set, strings. */
 function isAnswersSent(data: unknown): data is AnswersSent {
   if (typeof data !== "object" || data === null) return false;
   if (!("after" in data) || typeof data.after !== "string") return false;
@@ -503,9 +493,6 @@ function whileCompacting(
   return added === undefined ? undefined : [...messages, userTextMessage(...added)];
 }
 
-/** The blocks of the answers message `carried` appends after `present`, the answers messages sent
- *  that the request holds, in branch order, under `withAnswersSent`'s rule; undefined when it
- *  appends none. */
 function addedBlocks(
   present: readonly AnswersSent[],
   carried: CarriedAnswers | undefined
@@ -599,20 +586,11 @@ export interface SessionAnswersRequest {
    *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
    *  first. */
   readonly branch: () => readonly unknown[] | undefined;
-  /** The session the request is for (its `sessionManager`): the key of its last conversion, and
-   *  with `id` the key of its failure episode. */
   readonly session: object;
-  /** The session's id (`sessionManager.getSessionId`) as the request began: with `session`, the
-   *  key of its failure episode. */
   readonly id: string;
   /** Whether Oh My Pi is compacting the session now: the live `AgentSession`'s `isCompacting`, or
    *  its `compactionSpeculation` reading `"running"`. */
   readonly compacting: () => boolean;
-  /** This request's read (`carriedAnswers`): the list or the failure line, a read with no text
-   *  that still gives its words, or undefined when it gave neither. A read with text is appended
-   *  when it shows something the newest answers message sent did not; a read with no text appends
-   *  the "no item" list when its words show an item of the newest list sent withdrawn inside the
-   *  window; any other read appends nothing (`withAnswersSent`). */
   readonly read: () => Promise<CarriedAnswers | undefined>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one

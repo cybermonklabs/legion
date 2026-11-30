@@ -152,7 +152,6 @@ function isTurn(request: Request): boolean {
   );
 }
 
-/** Whether a turn is the subagent's: it carries the assignment and none of the parent's conversation. */
 function isSubagentTurn(request: Request): boolean {
   const messages = JSON.stringify(request.body.messages);
   return messages.includes(ASSIGNMENT) && !messages.includes("First question.");
@@ -165,7 +164,6 @@ function isSideTurn(request: Request): boolean {
   return messagesOf(request).some((message) => textOf(message).includes("<btw>"));
 }
 
-/** Whether a Messages request is Anthropic remote compaction's: it carries `compaction`. */
 function isRemoteCompaction(request: Request): boolean {
   return "compaction" in request.body;
 }
@@ -178,7 +176,6 @@ function isHandoff(request: Request): boolean {
   );
 }
 
-/** Whether a Messages request is a turn of the main loop: a turn that is none of the above. */
 function isMainTurn(request: Request): boolean {
   return (
     isTurn(request) && !isSideTurn(request) && !isRemoteCompaction(request) && !isHandoff(request)
@@ -191,7 +188,6 @@ function messagesOf(request: Request): unknown[] {
   return ownMessages(request.body);
 }
 
-/** The text of a message as the binary sent it: string content, or its text blocks joined. */
 function textOf(message: unknown): string {
   if (typeof message !== "object" || message === null || !("content" in message)) return "";
   const { content } = message;
@@ -220,7 +216,6 @@ const REPLACES =
  *  has no list to give: its first block. */
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 
-/** How the failure line, which stands in for a list that could not be read, begins. */
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
 /** A list's text as a request carries it: the stand-in model takes text only (`input: [text]`),
@@ -256,12 +251,10 @@ function listsOf(request: Request): { readonly index: number; readonly text: str
   );
 }
 
-/** Whether any message of the request is a list or the failure line. */
 function carriesList(request: Request): boolean {
   return messagesOf(request).some((message) => isSessionAnswersText(textOf(message)));
 }
 
-/** The request's messages without its answers messages. */
 function withoutList(request: Request): unknown[] {
   return messagesOf(request).filter((message) => !isSessionAnswersText(textOf(message)));
 }
@@ -309,7 +302,6 @@ function expectPrefixes(requests: readonly Request[]): void {
   }
 }
 
-/** A cached list's read time and the reason its header gives, from the header's second line. */
 function cachedOf(text: string): { readonly readAt: string; readonly reason: string } {
   const match = /^As read at (\S+); this read failed: (.+)\.$/m.exec(text);
   if (match?.[1] === undefined || match[2] === undefined) {
@@ -320,7 +312,6 @@ function cachedOf(text: string): { readonly readAt: string; readonly reason: str
 
 const MINUTE = 60_000;
 
-/** A person's answer to the session's ask, written `minutesAgo` minutes ago. */
 function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
   return {
     kind: "answer",
@@ -659,9 +650,6 @@ async function runSession(
   };
 }
 
-/** A reply that answers the turn after `prompt` with a `task` call handing `ASSIGNMENT` to one
- *  subagent, calling `onTask` as it does; resolves `subagent` when the subagent's first turn
- *  arrives. Every other turn is answered `Done.`. */
 function delegating(prompt: string, onTask: (setRoute: (route: Route) => void) => void = () => {}) {
   const subagent = Promise.withResolvers<void>();
   let delegated = false;
@@ -962,7 +950,6 @@ test.skipIf(skipped)(
 
     const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    // `dispatch answers` fails against that Dispatch too, so neither request names it.
     for (const turn of [first as Seen, second as Seen]) {
       expect(carriesList(turn)).toBe(false);
       expect(JSON.stringify(messagesOf(turn))).not.toContain("dispatch answers");
@@ -989,9 +976,6 @@ test.skipIf(skipped)(
     const [n, next, ...rest] = session.turns;
     if (n === undefined || next === undefined) throw new Error("want two turns");
     expect(rest).toEqual([]);
-    // N+1 begins with every message of N, N's list included, so a change appends a list after
-    // N+1's last message rather than move or edit the one N sent, which stays right after the
-    // message it followed.
     expectPrefixes([n, next]);
     const [placed] = listsOf(n);
     if (placed === undefined) throw new Error("request N carries no list");
@@ -999,12 +983,10 @@ test.skipIf(skipped)(
     const lists = listsOf(next);
     expect(lists.map(({ index }) => index)).toEqual([placed.index, messagesOf(next).length - 1]);
     expect(textOf(messagesOf(next)[placed.index - 1])).toBe("First question.");
-    // Neither list carries a cache anchor.
     for (const { index } of lists) {
       expect(messagesOf(next)[index]).toMatchObject({ role: "user" });
       expect(JSON.stringify(messagesOf(next)[index])).not.toContain("cache_control");
     }
-    // Each list shows a new item, so each went after its request's last message, and they differ.
     const olderList = sentList(renderSessionAnswers([older], { now: Date.now() }));
     expect(lastListOf(n)).toBe(olderList);
     expect(lists.map(({ text }) => text)).toEqual([
@@ -1075,8 +1057,6 @@ test.skipIf(skipped)(
       expect(textOf(messagesOf(request).at(-1))).toBe(prompt);
       expect(textOf(messagesOf(request)[listAt(request) - 1])).toBe("First question.");
     }
-    // Turn 2's messages through its last cache anchor, which comes after the list, are turn 3's
-    // first, the same content once the anchors are set aside (`bare`).
     const anchor = messagesOf(second).findLastIndex((message) =>
       JSON.stringify(message).includes("cache_control")
     );
@@ -1115,7 +1095,6 @@ test.skipIf(skipped)(
       { prompt: "Sixth question." },
       { route: { kind: "list", items: [second, edited] } },
       { prompt: "Seventh question." },
-      // Each retraction leaves the read while the answer's time is inside the window.
       { route: { kind: "list", items: [second] } },
       { prompt: "Eighth question." },
       { route: { kind: "list", items: [] } },
@@ -1124,14 +1103,11 @@ test.skipIf(skipped)(
     ]);
 
     expect(session.turns).toHaveLength(10);
-    // The turns after the compaction, which summarized the message the first list followed.
     const turns = session.turns.slice(3);
     const messages = turns.map(messagesOf);
     expect(JSON.stringify(messages[0])).not.toContain("First question.");
     expect(JSON.stringify(messages[0])).toContain(session.summary);
     expectPrefixes(turns);
-    // The fourth question's request ends with a list and the fifth's with its prompt; each change
-    // adds one list after the last message; the turn with no change adds none.
     const lists = turns.map(listsOf);
     expect(lists.map((sent) => sent.length)).toEqual([1, 1, 2, 3, 4, 5, 5]);
     expect(
@@ -1184,9 +1160,6 @@ test.skipIf(skipped)(
     expect(JSON.stringify(messages[0])).not.toContain("First question.");
     expect(JSON.stringify(messages[0])).toContain(session.summary);
     expectPrefixes(turns);
-    // The first failed read, with nothing cached that renders, puts the failure line after the
-    // last message; the second failure and the recovery to an empty window add nothing and end
-    // with their prompts; the list goes after the last message, the failure line kept at its place.
     const lists = turns.map(listsOf);
     expect(lists.map((sent) => sent.length)).toEqual([0, 0, 1, 1, 1, 2]);
     const [failure] = lists[2] ?? [];
@@ -1201,12 +1174,9 @@ test.skipIf(skipped)(
 
     console.log(`(q) the failure line: ${failure.text}`);
     expect(failure.text).toStartWith(FAILURE_MARKER);
-    // The failure line alone, with no sentence after it.
     expect(failure.text).toEndWith("); run `dispatch answers`.]");
     expect(lists[5]?.[1]?.text).toBe(sentList(renderSessionAnswers([item], { now: Date.now() })));
 
-    // A failed read that gives the cached list, with the same item, keeps the list sent where it
-    // went, with its bytes, and adds nothing.
     const cached = await runSession(binary(), [
       { route: { kind: "list", items: [item] } },
       { prompt: "First question." },
@@ -1281,8 +1251,6 @@ test.skipIf(skipped)(
       { deliver: card },
       { prompt: "First question." },
       { restart: true },
-      // The same card, its event id and text, written again by the resumed process before its
-      // first request.
       { deliver: card, quiet: true },
       { prompt: "Second question." },
     ]);
@@ -1290,8 +1258,6 @@ test.skipIf(skipped)(
     const [a, b, c, ...rest] = session.turns;
     if (a === undefined || b === undefined || c === undefined) throw new Error("want three turns");
     expect(rest).toEqual([]);
-    /** The texts of the request's card messages, in order: the first is the card the first
-     *  process wrote. */
     const cardsOf = (request: Request): string[] =>
       messagesOf(request)
         .map(textOf)

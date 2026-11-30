@@ -220,7 +220,6 @@ export type RelayTake = {
     : never;
 }[keyof typeof relayFirstAnswers];
 
-/** What the table says of `word`, which holds no row for a word outside the protocol. */
 function relayAnswerMeaning(
   word: string
 ): { readonly takes: boolean; readonly means: string } | undefined {
@@ -231,7 +230,6 @@ function relayAnswerMeaning(
   )[word];
 }
 
-/** Whether `word`, a session's first answer, is one of those, read from the table alone. */
 function relayTakes(word: string): word is RelayTake {
   return relayAnswerMeaning(word)?.takes === true;
 }
@@ -242,8 +240,6 @@ function isRequestTimeout(error: unknown): boolean {
   return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
 }
 
-/** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
- *  time (`decodeRelayFrame`). */
 function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
@@ -405,14 +401,12 @@ export function roleLaneEnvelope(topic: string, summary: string, label: string):
   });
 }
 
-/** One page of JetStream's `$JS.API.STREAM.NAMES` answer, or its error. */
 const StreamNamesPage = z.object({
   total: z.number().optional(),
   streams: z.array(z.string()).nullable().optional(),
   error: z.object({ code: z.number(), description: z.string() }).optional(),
 });
 
-/** JetStream's `$JS.API.STREAM.DELETE.<name>` answer, or its error. */
 const StreamDeleted = z.object({
   success: z.boolean().optional(),
   error: z
@@ -424,7 +418,6 @@ const StreamDeleted = z.object({
  * answer carries with code 404 and "stream not found". */
 const STREAM_NOT_FOUND = 10059;
 
-/** The streams on the server that capture a session's relay subject, by JetStream's own match. */
 async function relayCapturingStreams(connection: RelayConnection): Promise<string[]> {
   const subject = deliverSubject("*");
   const names: string[] = [];
@@ -681,7 +674,6 @@ export function spawnRpc(
   };
 }
 
-/** The flags `spawnRpc` and `spawnInteractive` start omp with: only `extensions` loaded. */
 function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
@@ -734,8 +726,6 @@ async function transcripts(sessions: string): Promise<string[]> {
     .map((file) => path.join(sessions, file));
 }
 
-/** The session a resume reopens (`--resume <id>` among `spawnRpc`'s `args`): the newest
- *  transcript's id under `sessions`, the `<sessionId>` of its name. */
 export async function resumeId(sessions: string): Promise<string> {
   const newest = (await transcripts(sessions)).at(-1);
   if (newest === undefined) throw new Error(`no transcript to resume under ${sessions}`);
@@ -895,8 +885,6 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
   return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
 }
 
-/** What one refusal says: the filter's category and explanation, and whatever the model sent
- * before it refused. */
 export interface Refusal {
   /** The category Anthropic's `stop_details` names, which the host writes into the message's
    * error text as `Refusal (<category>): <explanation>`. */
@@ -979,8 +967,6 @@ export function refusalStream(id: string, refusal: Refusal = {}): string {
  */
 const DATE_CWD_REMINDER = /^<system-reminder>\nToday: [^\n]*\n<\/system-reminder>(\n\n?|$)/;
 
-/** `message` without the host's date/cwd reminder: the reminder taken off the start of its text,
- *  and undefined when the reminder was the whole message. */
 function withoutDateCwdReminder(message: unknown): unknown {
   if (typeof message !== "object" || message === null || !("content" in message)) return message;
   const { content } = message;
@@ -1015,8 +1001,6 @@ export function ownMessages(body: Record<string, unknown>): unknown[] {
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-/** The newest of a Messages request's own messages (`ownMessages`), as JSON: the message the turn
- *  the request asks for was started on. */
 export function newestMessage(body: Record<string, unknown>): string {
   return JSON.stringify(ownMessages(body).at(-1) ?? null);
 }
@@ -1031,15 +1015,12 @@ export function isSelfCheck(request: Request): boolean {
   return newestMessage(request.body).includes("<btw>");
 }
 
-/** A `tool_result` block as the host sent it back to the gateway. */
 export interface ToolResult {
   readonly tool_use_id: string;
   readonly is_error: boolean;
-  /** The result's string content, or its text blocks joined. */
   readonly text: string;
 }
 
-/** The `tool_result` blocks of a Messages request's user messages, in conversation order. */
 export function toolResultsIn(request: Request): ToolResult[] {
   const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
   return messages.flatMap((message) => {
@@ -1050,7 +1031,6 @@ export function toolResultsIn(request: Request): ToolResult[] {
       if (typeof block !== "object" || block === null) return [];
       if (!("type" in block) || block.type !== "tool_result") return [];
       if (!("tool_use_id" in block) || typeof block.tool_use_id !== "string") return [];
-      // The result's content is a string or content blocks, of which the text ones are its text.
       const content = "content" in block ? block.content : undefined;
       const text =
         typeof content === "string"
@@ -1092,7 +1072,6 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
-/** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 function systemText(request: Request): string {
   const system = request.body.system;
   if (typeof system === "string") return system;
@@ -1187,7 +1166,6 @@ export function ompNatsGuard(): OmpNatsGuard {
  */
 export type PaneStep = (requests: readonly Request[]) => Promise<void>;
 
-/** Which Legion pane `runLegionPane` runs, and what its stand-in answers beyond the runner's routes. */
 export interface LegionPaneOptions {
   /**
    * Names every fixture string a case's assertions may meet: the scratch root's `legion-<name>-`
@@ -1203,7 +1181,6 @@ export interface LegionPaneOptions {
    * one can register nothing and so claim nothing.
    */
   readonly nats: string;
-  /** `LEGION_ROLE`. */
   readonly role: string;
   /** `LEGION_TREE`. */
   readonly tree: string;
@@ -1260,10 +1237,7 @@ export interface LegionPaneOptions {
     readonly done: (pane: LegionPaneProgress) => boolean;
     readonly quiet?: { readonly ms: number; readonly why: string };
   };
-  /** The one word the gateway answers the run-end self-check with; `PROCEEDING` by default. */
   readonly selfCheck?: string;
-  /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
-   * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
   /**
    * Runs in the first life once every prompt's run has settled, before that life ends, with its
@@ -1283,8 +1257,6 @@ export interface TranscriptRecord {
   readonly data: unknown;
 }
 
-/** The entries of `customType` among `entries` (each a transcript line parsed whole), in order:
- *  each an object, not null, whose `customType` is that one. */
 function customEntriesIn(
   entries: readonly unknown[],
   customType: string
@@ -1320,9 +1292,7 @@ export interface LegionPane {
   readonly requests: Request[];
   /** The Messages requests that were turns of the conversation, in order. */
   readonly turns: () => Request[];
-  /** The Messages requests that were side turns (the self-check), in order. */
   readonly selfChecks: () => Request[];
-  /** Every `tool_result` the host sent back to the gateway, in conversation order. */
   readonly toolResults: () => ToolResult[];
   /** Every entry of the persisted transcript, each life's file in turn, in the order omp wrote
    * them, each parsed whole: its `type`, its `timestamp` by the omp process's own clock, and the
@@ -1473,8 +1443,6 @@ export async function runLegionPane(
       ...deliveryFor(url.pathname, body, sessionID),
     });
   });
-  /** The Messages requests that were turns of the conversation, and those that were side turns
-   * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
     requests.filter(
       (request) => request.path === "/anthropic/v1/messages" && !isSelfCheck(request)

@@ -193,10 +193,6 @@ test("a file holding anything this module did not write is a count the worker wi
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// Driven by the detector itself: the third step, counted in a real state directory.
-// ---------------------------------------------------------------------------------------------
-
 interface LadderRig {
   readonly watchdog: StallWatchdog;
   readonly tick: (ms: number) => void;
@@ -246,8 +242,6 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
   };
 }
 
-/** One stuck call carried the whole ladder: the PTY shell call this issue is about, overdue by
- * its own deadline and its grace, and a step gap between each step. */
 async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   const input = { command: "sleep 100000", pty: true };
   rig.watchdog.callRequested({ toolName: "bash", toolCallId, input });
@@ -260,7 +254,6 @@ async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   await rig.watchdog.sweep();
 }
 
-/** The call the host closed, which is a stuck call this session is done with. */
 function closed(rig: LadderRig, toolCallId: string): void {
   rig.watchdog.executionEnded({ toolCallId });
 }
@@ -302,14 +295,11 @@ test("the count survives the relaunch the exit earns, in the same pod's state di
   await stall(first, "toolu_1");
   expect(first.exitCodes).toEqual([STALL_EXIT_CODE]);
 
-  // A new process of the same pod, reading the count its predecessor left: its own exit is the
-  // second, which is the cap.
   const second = ladder(createStallExits(deps));
   await stall(second, "toolu_2");
   expect(second.exitCodes).toEqual([STALL_EXIT_CODE]);
   expect(createStallExits(deps).read()).toBe(STALL_EXIT_CAP);
 
-  // The third launch ends nothing at all and tells its owner instead.
   const third = ladder(createStallExits(deps));
   await stall(third, "toolu_3");
   expect(third.exitCodes).toEqual([]);
@@ -381,8 +371,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
   });
 
   await stall(rig, "toolu_1");
-  // The two cheap steps ran; the one that would have ended the process did not, and nothing was
-  // counted against this worker's budget.
   expect(steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn", "exit-process"]);
   expect(steps[2]?.outcome).toContain("the evidence for this call was not written");
   expect(rig.exitCodes).toEqual([]);

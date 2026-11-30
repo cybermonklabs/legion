@@ -18,7 +18,6 @@ export function markStartupTurnPending(sessionID: string): void {
   envoyPluginInterface().startupTurn = { session: sessionID, sentAt: undefined };
 }
 
-/** Marks `sessionID` as the session whose start was sent now. */
 export function markStartupTurnSent(sessionID: string): void {
   envoyPluginInterface().startupTurn = { session: sessionID, sentAt: Date.now() };
 }

@@ -41,7 +41,6 @@ const implementer: ClaimCapability = {
   generation: 5,
 };
 
-/** What the implementer's round reports in the pane: its record and its pushed tip. */
 const REPORT = {
   commit: "a".repeat(40),
   handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
@@ -72,7 +71,6 @@ function recordAnswer(key: string, state: Record<string, unknown>): Response {
  * (`HANDOFF_RECORD_MISMATCH`). */
 const RETRO_REPORT = { commit: "c".repeat(40) };
 
-/** A daemon refusal as its route answers it: the status, the code and the sentence. */
 type DaemonRefusal = { readonly status: number; readonly code: string; readonly error: string };
 
 /** A runtime over a stub daemon answering the golden fixtures, recording each route it is sent,
@@ -771,8 +769,6 @@ test("read_record with no issue answers the claim's own record; handoff_complete
       "handoff_complete reports this session's own issue LEGION-208; leave issue out, or name LEGION-208, not LEGION-209"
     )
   );
-  // The refusal read no record and minted no grant: the four routes are the four reads', each
-  // one of the record route the read names its issue on.
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -913,16 +909,12 @@ const openCheck = {
   last: false,
 };
 
-/** The record of a closed issue whose check is open, `fields` over the check above. */
 const checkRecord = (fields: Record<string, unknown> = {}) => ({
   check: { ...openCheck, ...fields },
 });
 
-/** The time a pending report names for its next look. */
 const NEXT_LOOK = "2026-09-29T09:00:00Z";
 
-/** A runtime whose daemon shows LEGION-208 in `done` with `record` on it, recording each request
- * body posted. `refusal` is what the daemon answers the completion with, success when none. */
 function closedRuntime(
   claim: ClaimCapability,
   record: Record<string, unknown>,
@@ -1390,15 +1382,11 @@ test("read_record answers the record of any issue the caller names, or the claim
       { op: "read_record" }
     )
   ).resolves.toEqual({ record: state.issues["LEGION-210"] });
-  // An architect reads a child's record on the same route: the route answers whatever issue the
-  // caller names, and the claim's own issue decides nothing here.
   const architect = runtime({ ...implementer, role: "architect" });
   await expect(
     executePhaseOp(architect.ops, { op: "read_record", issue: "LEGION-209" })
   ).resolves.toEqual({ record: state.issues["LEGION-209"] });
   expect(architect.routes).toEqual(["/legion/v1/issues/LEGION-209/record"]);
-  // The route's own 404 for an issue the daemon records nothing of, in the words read_record
-  // answered while it read the whole project.
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-999" })).rejects.toThrow(
     "The daemon has no record for LEGION-999"
   );
@@ -1457,7 +1445,6 @@ test("read_record hands on the place of an issue standing in the admission line"
     record: Record<string, unknown>;
   };
   expect(standing.record.waitingLine).toEqual(waitingLine);
-  // The issue holding a slot stands in no line, so its record carries no place at all.
   const holding = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })) as {
     record: Record<string, unknown>;
   };
@@ -1497,7 +1484,6 @@ test("read_record hands on what a reviewing issue's round waits on from GitHub",
     headUpdatedAt: "2126-09-22T08:58:40Z",
     checkRuns: 0,
   });
-  // An issue whose round waits on nothing from GitHub has no such wait at all.
   const working = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })) as {
     record: Record<string, unknown>;
   };
@@ -1547,9 +1533,6 @@ test("a failed claim carries its cause", async () => {
   });
 });
 
-/** A window the daemon served: three releases — one woken five minutes later, one woken three
- * hours later and one still released — three resumes of them, the last with no first turn, and
- * two holds of two reasons. */
 const RELEASE_RECORDS = {
   releases: [
     {
@@ -1632,8 +1615,6 @@ const RELEASE_RECORDS = {
   ],
 };
 
-/** A runtime whose daemon answers `records` on the release-records route and nothing else,
- * recording what was posted, with `asOf` as the clock an open release is measured against. */
 function recordsRuntime(records: unknown, asOf = "2026-11-01T18:00:00Z") {
   const posted: { readonly path: string; readonly body: unknown }[] = [];
   const stub = (async (input, init) => {
@@ -1681,7 +1662,6 @@ test("read_release_records posts the claim's own token and secret, and counts th
     // Five minutes, three hours, and the hour the third release has been open at `now`.
     podHoursReleased: 4.08,
     wokenWithinTenMinutes: { releases: 1, share: 0.333 },
-    // 120 and 360 seconds; the third resume has no first turn, so it is counted, not measured.
     wakeToFirstTurnSeconds: {
       measured: 2,
       withoutFirstTurn: 1,
@@ -1891,7 +1871,6 @@ test("a wake a project pause held ends the releases of its issue that came befor
   });
   const records = {
     releases: [
-      // Woken six minutes later by a held wake, and by nothing else.
       release(1, "LEGION-208", "2026-11-01T12:00:00Z"),
       // Woken an hour later by a held wake, then again at 15:00 by a wake of its other role, which
       // names the release: the first of the two ends it.
@@ -1923,14 +1902,10 @@ test("a wake a project pause held ends the releases of its issue that came befor
       readonly wakeToFirstTurnSeconds: Record<string, unknown>;
     };
 
-  // Six minutes and one hour, at a read six hours after the releases and at one a day after
-  // them: neither release is open, so neither grows with the clock.
   const atSixHours = await summary(records, "2026-11-01T18:00:00Z");
   const atADay = await summary(records, "2026-11-02T12:00:00Z");
   expect([atSixHours.podHoursReleased, atADay.podHoursReleased]).toEqual([1.1, 1.1]);
-  // The first release was wanted again within ten minutes, and the second was not.
   expect(atSixHours.wokenWithinTenMinutes).toEqual({ releases: 1, share: 0.5 });
-  // The held wakes are still measured in no wake-to-first-turn second.
   expect(atSixHours.wakeToFirstTurnSeconds).toEqual({
     measured: 1,
     withoutFirstTurn: 0,
@@ -1940,8 +1915,6 @@ test("a wake a project pause held ends the releases of its issue that came befor
     max: 120,
   });
 
-  // A held wake ends no release that came after it: this pod was released an hour after the
-  // wake, and nothing has woken it since, so it is open at the read, four hours later.
   const releasedAfter = {
     releases: [release(3, "LEGION-210", "2026-11-01T14:00:00Z")],
     resumes: [heldWake(4, "LEGION-210", "2026-11-01T13:00:00Z")],
@@ -1951,7 +1924,6 @@ test("a wake a project pause held ends the releases of its issue that came befor
   expect(open.podHoursReleased).toBe(4);
   expect(open.wokenWithinTenMinutes).toEqual({ releases: 0, share: 0 });
 
-  // Nor does it end a release of another issue.
   const otherIssue = {
     releases: [release(5, "LEGION-211", "2026-11-01T12:00:00Z")],
     resumes: [heldWake(6, "LEGION-212", "2026-11-01T12:06:00Z")],
@@ -2057,7 +2029,6 @@ test("ready_for_update answers for the round its task named, with the branch hea
     round,
   });
 
-  // The round is the one field the agent passes: the head is the plugin's to resolve.
   await expect(
     executePhaseOp(
       runtimeFor(async () => head),
@@ -2170,8 +2141,6 @@ function opsOver(stub: typeof fetch): PhaseOpRuntime {
   };
 }
 
-/** A daemon answering the health route alone, stating `contract` on it, and recording every
- * route it is asked for. A daemon that states none answers without the header. */
 function healthDaemon(contract: number | undefined) {
   const routes: string[] = [];
   const stub = (async (input) => {
@@ -2186,8 +2155,6 @@ function healthDaemon(contract: number | undefined) {
   return { ops: opsOver(stub), routes };
 }
 
-/** A daemon that does not answer the health route: one that refuses the request with a status
- * and a sentence, and one that is down, whose request fails in the transport. */
 function unansweringDaemon(how: "refuses" | "is down") {
   const routes: string[] = [];
   const stub = (async (input) => {

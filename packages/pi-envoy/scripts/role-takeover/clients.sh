@@ -148,7 +148,6 @@ claim_status() {
     "${proxy_log[$1]}" 2>/dev/null | tail -n 1
 }
 
-# claim_holder LABEL SESSION PREVIOUS: the holder the listener named in refusing that claim.
 claim_holder() {
   jq -r --arg sid "$2" --arg previous "$3" \
     'select(.path == "/v1/roles/set" and .request.session_id == $sid
@@ -168,8 +167,6 @@ first_claim_status() {
     "${proxy_log[$1]}" 2>/dev/null
 }
 
-# first_claim_holder LABEL SESSION PREVIOUS: the holder the listener named in refusing that
-# first claim.
 first_claim_holder() {
   jq -rs --arg sid "$2" --arg previous "$3" \
     'map(select(.path == "/v1/roles/set" and .request.session_id == $sid
@@ -186,7 +183,6 @@ instance_id() {
     "${proxy_log[$1]}" 2>/dev/null | tail -n 1
 }
 
-# registered_at LABEL SESSION: when that client last registered SESSION, 0 for never.
 registered_at() {
   local at
   at="$(jq -r --arg sid "$2" \
@@ -252,7 +248,6 @@ release_status() {
     "${proxy_log[$1]}" 2>/dev/null | tail -n 1
 }
 
-# release_instance LABEL SESSION TOPIC: the process that hand-back named as the one asking.
 release_instance() {
   jq -r --arg sid "$2" --arg topic "$3" \
     'select(.path == "/v1/interests/unsubscribe" and .request.session_id == $sid

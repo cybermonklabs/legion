@@ -104,12 +104,10 @@ interface ReadableMessage {
   readonly host: HostMessage;
 }
 
-/** One message or tool result the session may still replay. */
 interface RingEntry {
   readonly key: string;
   readonly at: number;
   readonly seq: number;
-  /** False once the host has settled this message; a settled entry is never replaced. */
   readonly streaming: boolean;
   readonly message: ReadableMessage;
   /** The Dispatch message a user message delivered, when the caller says it is one: a person's
@@ -138,8 +136,6 @@ export interface DispatchMessageCardDetails {
   readonly dispatchMessageId: string;
 }
 
-/** What a `settings` frame says without its envelope: what the session's host reports of its
- *  model and thinking level, or that it cannot report them. */
 export type AgentStreamSettingsState =
   | Omit<AgentStreamSettingsReported, "v" | "kind" | "seq">
   | Omit<AgentStreamSettingsUnreported, "v" | "kind" | "seq">;
@@ -160,9 +156,6 @@ export type AgentStreamContextTiming = Required<
   Pick<AgentStreamContextState, "interval" | "at" | "readAt">
 >;
 
-/** What the context slot holds without its envelope: a `context` frame's reading, or the
- *  `context-cleared` frame an answer of no window puts in its place, each with the caller's record
- *  of it where the caller gave one. */
 type AgentStreamContextSlot =
   | Omit<Extract<AgentStreamFrame, { kind: "context" }>, "v" | "seq">
   | Omit<Extract<AgentStreamFrame, { kind: "context-cleared" }>, "v" | "seq">;
@@ -198,7 +191,6 @@ export function modelReference(provider: unknown, id: unknown): string | undefin
   return `${provider}/${id}`;
 }
 
-/** The model an assistant message names, `provider/model` combined and capped. */
 function readModel(message: HostMessage): string | undefined {
   const model = modelReference(message.provider, message.model);
   return model === undefined
@@ -224,7 +216,6 @@ function readMessage(raw: unknown): ReadableMessage | null {
   };
 }
 
-/** A string field of an object the host handed over, if it is one. */
 function stringField(value: unknown, field: string): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const found: unknown = Reflect.get(value, field);
@@ -268,7 +259,6 @@ function keyFor(message: ReadableMessage): string | null {
     : `m:u${message.timestamp}:${message.tag}`;
 }
 
-/** Flattens a message's content parts to plain text, which is how a tool result reads. */
 function contentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -395,7 +385,6 @@ function cardText(text: string): string {
   return [head, words, ...notes].join("\n\n");
 }
 
-/** A card's parts: its text (`cardText`), then a placeholder for each picture it carries. */
 function cardParts(content: unknown): AgentStreamPart[] {
   const { partChars } = AGENT_STREAM_LIMITS;
   const blocks: unknown[] =
@@ -421,9 +410,6 @@ function cardParts(content: unknown): AgentStreamPart[] {
   return parts;
 }
 
-/** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
- *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
- *  each message its bound kept (`detached`). */
 function frameFor(entry: RingEntry): AgentStreamFrame {
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
@@ -482,9 +468,7 @@ function frameFor(entry: RingEntry): AgentStreamFrame {
 
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
-  /** Newest state per message or tool result, in the order each was first seen. */
   readonly #history = new Map<string, RingEntry>();
-  /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
   /** When each message was last put on the wire, so a token storm costs one frame per
    *  `snapshotIntervalMs` rather than one per delta. */
@@ -493,10 +477,7 @@ export class AgentStreamPublisher {
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
   #seq: number;
   #watchedUntil = 0;
-  /** The slash commands the session takes from Dispatch, capped and each name once, before the
-   *  byte fit; undefined for a session whose host cannot run typed input, which publishes none. */
   #listedCommands: readonly AgentStreamCommand[] | undefined;
-  /** The host-order prefix of `#listedCommands` that fits the replay, as last published. */
   #commands: readonly AgentStreamCommand[] | undefined;
   #commandsSeq = 0;
   /** What the last fit was computed from, so a frame that changes neither the list nor the room
@@ -525,7 +506,6 @@ export class AgentStreamPublisher {
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
   }
 
-  /** A viewer asked for this session: publish for the next `AGENT_STREAM_WATCH_TTL_MS`. */
   noteViewer(): void {
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
   }
@@ -690,9 +670,6 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  /** Keeps the host-order prefix of the listed commands whose frame fits the replay's byte budget
-   *  after the settings frame and the context slot's frame (a reading or the clearing frame), and
-   *  publishes it when it differs from the list last kept. */
   #fitCommands(subject: string): void {
     const listed = this.#listedCommands;
     if (listed === undefined) return;
@@ -797,7 +774,6 @@ export class AgentStreamPublisher {
     messages: readonly unknown[],
     dispatchMessageIdOf: (message: unknown) => string | undefined = () => undefined
   ): void {
-    // The newest message of each slot the ring would still hold, by the slot's place in it.
     const slots = new Map<string, number>();
     for (const [index, raw] of messages.entries()) {
       const message = readMessage(raw);
@@ -819,9 +795,6 @@ export class AgentStreamPublisher {
     this.#evict();
   }
 
-  /** Puts one message into the ring, dropping the oldest past the bound, and returns its entry;
-   *  undefined for a message this build does not carry, and for a late streaming update of a
-   *  message the host has already settled (see the class note). */
   #keep(
     raw: unknown,
     streaming: boolean,
@@ -849,8 +822,6 @@ export class AgentStreamPublisher {
     return entry;
   }
 
-  /** Drops the slot first taken, with what is held about it, until the ring is within its
-   *  bound. */
   #evict(): void {
     while (this.#history.size > AGENT_STREAM_LIMITS.historyMessages) {
       const oldest = this.#history.keys().next();

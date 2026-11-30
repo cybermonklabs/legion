@@ -1,11 +1,9 @@
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import type { ImageContent } from "@legion/pi-shared/pi-types";
 
-/** One typed turn's pictures, as `TypedPictures.admit` takes them. */
 export interface TypedPictureTurn {
   /** The text the turn was sent with, which is all the host's `input` event names it by. */
   readonly body: string;
-  /** The session the turn was sent into. */
   readonly sessionID: string;
   /** The `dispatch://` addresses of the pictures, which count as shown once its message starts. */
   readonly addresses: readonly string[];
@@ -43,8 +41,6 @@ export class TypedPictures {
     });
   }
 
-  /** The images of the first turn sent with `text` and not yet handed its pictures, which are
-   *  handed over now; undefined when no such turn waits. */
   handOver(text: string): readonly ImageContent[] | undefined {
     for (const admission of this.#admissions.values()) {
       if (admission.images === undefined || admission.body !== text) continue;

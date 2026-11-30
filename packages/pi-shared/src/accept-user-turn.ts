@@ -35,9 +35,7 @@ import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
 /** Why a frame kept its card, for the host to say in its own words. Dispatch not being
  *  configured is no refusal: there is nothing to accept with, and nothing to report. */
 export type UserTurnRefusal =
-  /** The attempt is one this session already delivered, as a card or as a turn. */
   | { readonly reason: "handled"; readonly delivery: DispatchDelivery }
-  /** Dispatch accepted the attempt and answered without the stored body to inject. */
   | { readonly reason: "no-body"; readonly delivery: DispatchDelivery }
   /** Dispatch recorded the accept and gave no copy of its answer (`DispatchWriteLandedError`):
    *  the accept landed and its answer was lost on the way back (`409 KEY_COMMITTED`), or the
@@ -50,19 +48,14 @@ export type UserTurnRefusal =
       readonly delivery: DispatchDelivery;
       readonly error: DispatchWriteLandedError;
     }
-  /** The accept call failed, timed out, or Dispatch refused it. */
   | { readonly reason: "failed"; readonly delivery: DispatchDelivery; readonly error: unknown };
 
-/** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
- *  injects. */
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
   readonly turn: AcceptedUserTurn;
 }
 
-/** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
-  /** The frame as the host rendered it. */
   readonly rendered: RenderInboundResult;
   /** Whether this session has already handled the attempt `key` names (`handledAttemptKey`):
    *  the Oh My Pi extension reads its transcript's entries, the Claude Code plugin its state
@@ -77,7 +70,6 @@ export interface UserTurnAcceptOptions {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The id this session accepts as, read at the call so a `/clear` moves it. */
   readonly actorId: string;
-  /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
 }
 
@@ -106,7 +98,6 @@ function isUserTurnCandidate(
   );
 }
 
-/** The fields of the accept's answer the session injects and tags, and nothing else. */
 const AcceptedDeliverySchema = z.object({
   message_id: z.string(),
   body: z.string(),

@@ -86,7 +86,6 @@ export const LONGEST_RUNG_WAIT_MS = 25_000;
  * so a handler that runs late starts no model switch and ends no hold after that. */
 const SETTLE_BUDGET_MS = 28_000;
 
-/** The message the second rung appends, unless `LEGION_CYBER_POLICY_RETRY_MESSAGE` sets another. */
 export const DEFAULT_CYBER_POLICY_MESSAGE =
   "The provider's content filter blocked your last response. Continue the task, and do not reproduce exploit code, payloads or credentials verbatim; describe them instead.";
 
@@ -119,13 +118,11 @@ const NOTHING_TO_COMPACT = "ManualCompactionNoOpError";
  * (`CompactionCancelledError`, `packages/agent/src/compaction/errors.ts:13-19`). */
 const COMPACTION_CANCELLED = "CompactionCancelledError";
 
-/** Each rung's wait and the second rung's message. */
 export interface CyberPolicyLadderSettings {
   readonly waitsMs: Readonly<Record<CyberPolicyRung, number>>;
   readonly message: string;
 }
 
-/** The variable each rung's wait is read from, and its default. */
 const WAIT_SETTINGS: Readonly<Record<CyberPolicyRung, { name: string; defaultMs: number }>> = {
   retry: { name: "LEGION_CYBER_POLICY_RETRY_WAIT_MS", defaultMs: 15_000 },
   message: { name: "LEGION_CYBER_POLICY_MESSAGE_WAIT_MS", defaultMs: 25_000 },
@@ -167,7 +164,6 @@ export function cyberPolicyLadderSettings(
   return { waitsMs, message: DEFAULT_CYBER_POLICY_MESSAGE };
 }
 
-/** The slice of the host's session context the ladder hands its collaborators. */
 export type CyberPolicyLadderContext = Pick<SessionContext, "compact">;
 
 export interface CyberPolicyLadderLog {
@@ -313,8 +309,6 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
   const startHeldTurn = (): void =>
     deps.sendMessage(CYBER_POLICY_RETRY_MESSAGE, { deliverAs: "nextTurn", triggerTurn: true });
 
-  /** `session_before_compact`: the ladder's own compaction summarizes the newest turn group too;
-   * every other compaction is left as the host prepared it. */
   const widen = (event: SessionBeforeCompactEvent): void => {
     if (!compacting) return;
     const leaf = event.branchEntries.at(-1);
@@ -328,7 +322,6 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
 
   const startCompaction = (ctx: Context): void => {
     const compact = ctx.compact;
-    // `settle` passes over the compacted rung where the host has no compaction.
     if (compact === undefined) return;
     if (!widening) {
       widening = true;
@@ -393,7 +386,6 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
         const recordable = await classify(deps.recordableRefusal, last);
         if (started !== pass || !recordable) return undefined;
       }
-      // A host with no compaction for extensions has no compacted rung: it is passed over.
       if (CYBER_POLICY_RUNGS[next] === "compact" && ctx.compact === undefined) {
         deps.log.warn(
           "legion: this host has no compaction for extensions; the ladder passes over it"
@@ -406,7 +398,6 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
         return undefined;
       }
       next += 1;
-      /** The rung is given up: the settle pass was aborted or ran past its budget. */
       const giveUp = (): undefined => {
         endPass("the settle pass was aborted or ran past its budget");
         return undefined;

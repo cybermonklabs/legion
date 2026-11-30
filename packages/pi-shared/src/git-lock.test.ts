@@ -40,7 +40,6 @@ function jjLockFailure(lock: string): string {
   return `2: The lock for resource '${lock.slice(0, -5)}' could not be obtained after 1.00s after 16 attempt(s). The lockfile at '${lock}' might need manual deletion.`;
 }
 
-/** The note for one lock NOTE_AGE_MS old, which most rows here read. */
 async function oneNote(): Promise<{ lock: string; text: string }> {
   const lock = await staleLock("index.lock", NOTE_AGE_MS);
   return {

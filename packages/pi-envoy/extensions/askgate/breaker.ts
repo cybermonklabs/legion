@@ -10,10 +10,8 @@ import type { RulesCheck } from "./rules-check";
 /** A call's arguments, as the dry run printed them or the device validated them. */
 type Input = Record<string, unknown>;
 
-/** The arguments that name the target a write lands on, beside the tool. */
 const BREAKER_KEYS = ["issue", "ask", "artifact", "project", "in_reply_to"] as const;
 
-/** Refusals of one thing on one target after which the next attempt at it goes out unreviewed. */
 export const GATE_BREAKER_REFUSALS = 2;
 
 /**
@@ -161,10 +159,6 @@ export class Breaker {
     }
     return tripsNext;
   }
-  /**
-   * Whether one of a call's things has been refused often enough on its target to send it
-   * unreviewed. The things are asked for only where the target holds a refusal.
-   */
   tripped(key: string, things: () => readonly string[]): boolean {
     const refusals = this.#held.get(key)?.refusals;
     if (refusals === undefined || refusals.size === 0) return false;
@@ -176,7 +170,6 @@ export class Breaker {
   clear(): void {
     this.#held.clear();
   }
-  /** How many times the gate answered revise on this target since its reset, the warn-mode ones included. */
   revises(key: string): number {
     return this.#held.get(key)?.revises ?? 0;
   }

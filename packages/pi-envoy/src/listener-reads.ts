@@ -15,22 +15,14 @@ export type InterestRead =
   | { readonly known: false }
   | { readonly known: true; readonly row: Interest | undefined };
 
-/** What this module writes: `logger` from the host satisfies it, as `RegistrationStateLog` does. */
 export interface ListenerReadsLog {
   readonly warn: (message: string, fields?: Record<string, unknown>) => void;
 }
 
-/**
- * What a role lookup answered. A failed read is `{ known: false }` and names no holder, so a
- * caller tells "nobody holds it" from "nobody could be asked", and the type refuses the third
- * state: a holder nobody could ask for.
- */
 export type RoleHolderRead =
   | { readonly known: false }
   | { readonly known: true; readonly holder: string | undefined };
 
-/** The sentences a failed unregistration is warned under: one for a bus that did not answer, and
- *  one for any other failure. */
 export interface UnregisterWarnings {
   readonly failed: string;
   readonly busUnanswered: string;

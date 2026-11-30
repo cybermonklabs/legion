@@ -39,9 +39,7 @@ import { budgetLabel } from "./capability-report";
 /** The earliest tick at which the architect measures: 30 s after the interval was registered,
  * which leaves the boot and the first task well clear. */
 export const CAPABILITY_FIRST_DUE_TICK = 6;
-/** The ticks between the end of one attempt and the next due tick: 25 s. */
 export const CAPABILITY_RETRY_TICKS = 5;
-/** The measurements one process makes in all. */
 export const CAPABILITY_ATTEMPTS = 3;
 /** How long one `claims/ready` carrying a report may take: the same 10 s the whole measurement is
  * bounded at (`CAPABILITY_REPORT_TIMEOUT_MS`, ./capability-report), and far inside the 25 s
@@ -75,7 +73,6 @@ export function createCapabilitySchedule(deps: {
    * is to abort the request with it (`LegionDaemonClient.ready`'s `signal`), so a daemon that
    * hangs is left no open request. */
   readonly send: (report: LegionCapabilityReportBody, signal: AbortSignal) => Promise<void>;
-  /** The bound on one send, `CAPABILITY_SEND_TIMEOUT_MS` in production. */
   readonly sendTimeoutMs: number;
   readonly log: (message: string, fields: Readonly<Record<string, string>>) => void;
 }): CapabilitySchedule {
@@ -93,7 +90,6 @@ export function createCapabilitySchedule(deps: {
   let running = false;
   /** A measured report whose send waits for an idle tick. */
   let held: LegionCapabilityReportBody | undefined;
-  /** True once the daemon has taken a report whose every row was present. */
   let settled = false;
 
   /** The live idle answer. Only `false` is busy; a throw is the host telling nothing, so it counts

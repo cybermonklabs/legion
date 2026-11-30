@@ -142,11 +142,6 @@ export function publishEnvoyPluginInterface(from: string): EnvoyPluginInterface 
   return iface;
 }
 
-/**
- * What a Legion entry finds: `absent` when no Envoy entry has published (the object may exist,
- * created by a consumer), `mismatch` when the publishers speak another version (with the first
- * publisher's URL), else `present`.
- */
 export function readEnvoyPluginInterface(): EnvoyPluginInterfaceReading {
   const iface = store[ENVOY_PLUGIN_INTERFACE_KEY];
   const from = iface?.publishers[0];

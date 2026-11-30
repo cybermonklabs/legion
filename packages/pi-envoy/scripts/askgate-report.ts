@@ -52,10 +52,6 @@ import {
   sessionDispatch,
 } from "./askgate-report-dispatch";
 
-/**
- * One advisor-gate entry, with the write's text: the arguments the model reviewed (`reviewedText`),
- * or, for an entry written before the gate recorded them, the text of its tool call.
- */
 export interface GateRecord {
   session: string;
   timestamp: string;
@@ -68,21 +64,15 @@ export interface GateRecord {
   latencyMs: number | null;
   cost: number | null;
   text: string | null;
-  /** The rule the first matching new ask broke: set exactly when the rules check refused the call. */
   rule: string | null;
-  /** How the rules check ended: `match`, `none`, `error`, `timeout`, `no-verdict`, `unjudged`, … */
   ruleOutcome: string | null;
-  /** The provider's error text, `timeout` or `no-verdict`. */
   ruleError: string | null;
-  /** An ask's text could not be read, so it was judged without it. */
   ruleTextMissing: boolean;
-  /** How many asks the rules request left out or cut. */
   ruleAsksCut: number | null;
   ruleLatencyMs: number | null;
   ruleModel: string | null;
   /** The call's breaker target, as `dispatch_ask issue=ACME-1`. */
   target: string | null;
-  /** Why no marker was minted though the decision let the write out: `call-ended`, or null. */
   mintSkipped: string | null;
   /**
    * On an unmarked write whose Dispatch record the host started: that record's own id,
@@ -104,47 +94,36 @@ export interface GateRecord {
 
 export interface ToolShare {
   tool: string;
-  /** Every gated call of the tool, reviewed or not. */
   calls: number;
   reviews: number;
   sentBack: number;
 }
 
 export interface RuleStats {
-  /** Entries with a ruleOutcome: the gated calls whose rules call ran. */
   calls: number;
   outcomes: Count[];
   latencyMedian: number | null;
   latencyP90: number | null;
   models: Count[];
-  /** Rules refusals by rule. */
   matches: Count[];
-  /** Entries with a ruleError. */
   errors: number;
-  /** The commonest error texts, most first. */
   errorTexts: Count[];
   textMissing: number;
-  /** Entries that left out or cut an ask, and how many asks they left out or cut. */
   cutEntries: number;
   cutAsks: number;
-  /** Entries with a rule. */
   refusals: number;
-  /** Rules refusals whose next entry on the same target was a rebuttal or a breaker. */
   overridden: { rebuttal: number; breaker: number };
 }
 
 export interface SessionOutcomes {
   session: string;
-  /** Each unreviewed outcome of that session and how many times it happened, by outcome name. */
   counts: Array<[string, number]>;
 }
 
 export interface Stats {
   gatedCalls: number;
   reviews: number;
-  /** Every gated call the gate did not pass as sent, reviewed or not (`isSentBack`). */
   sentBack: number;
-  /** Every write that posted with no review behind it (`isUnreviewed`). */
   unreviewed: number;
   latencyMedian: number | null;
   latencyP90: number | null;
@@ -166,13 +145,10 @@ export interface Stats {
   recordsUnconfirmed: number;
   perTool: ToolShare[];
   rules: RuleStats;
-  /** Every outcome seen and how many entries carried it, most first. */
   byOutcome: Array<[string, number]>;
-  /** The sessions where the gate reviewed nothing at least once, named with their counts. */
   unreviewedSessions: SessionOutcomes[];
 }
 
-/** The report over the session files on disk. */
 export interface SessionsArgs {
   mode: "sessions";
   sessions: string;
@@ -182,7 +158,6 @@ export interface SessionsArgs {
   seed: number | null;
 }
 
-/** The report over one Dispatch project's decision documents. */
 export interface DispatchArgs {
   mode: "dispatch";
   project: string;
@@ -194,7 +169,6 @@ export interface DispatchArgs {
 
 export type Args = SessionsArgs | DispatchArgs;
 
-/** One session entry's JSON object, as the reader walks its fields. */
 type Json = Record<string, unknown>;
 
 function callText(call: Json): string {
@@ -205,12 +179,6 @@ function callText(call: Json): string {
   return JSON.stringify(args ?? null);
 }
 
-/**
- * Reads every advisor-gate entry of one session file's text, each carrying what the session could
- * not confirm of its record on Dispatch: the `recordError` of the `advisor-gate-record` entry
- * written after it, which the gate names by the tool call id and the host, for an unmarked write,
- * by that record's own id. Lines that do not parse are skipped.
- */
 export function parseSessionText(text: string, session: string): GateRecord[] {
   const calls = new Map<string, string>();
   /** Each gated call whose decision record failed, by tool call id, and what stopped it. */
@@ -279,7 +247,6 @@ export function parseSessionText(text: string, session: string): GateRecord[] {
       target: strOrNull(data.target),
       mintSkipped: strOrNull(data.mintSkipped),
       recordId: strOrNull(data.recordId),
-      // Joined below, from the follow-up entry the record's failure wrote.
       recordError: null,
     });
   }
@@ -310,7 +277,6 @@ async function listJsonl(dir: string): Promise<string[]> {
   return found;
 }
 
-/** Reads every session file under dir, keeping entries at or after since (epoch ms). */
 export async function readSessions(dir: string, since: number): Promise<GateRecord[]> {
   const files = (await listJsonl(dir)).sort();
   const records: GateRecord[] = [];
@@ -358,10 +324,8 @@ export function isRefusal(record: GateRecord): boolean {
   );
 }
 
-/** How many of the commonest rules error texts the report prints. */
 const ERROR_TEXTS_SHOWN = 5;
 
-/** Counts the rules refusals the agent overrode, by what overrode each. */
 export function overriddenRefusals(records: GateRecord[]): RuleStats["overridden"] {
   const overridden = { rebuttal: 0, breaker: 0 };
   for (const { by } of overrides(records, (record) => record.timestamp)) overridden[by] += 1;
@@ -463,7 +427,6 @@ function ms(value: number | null): string {
   return value === null ? "n/a" : `${value} ms`;
 }
 
-/** How many code points of a rules error text the report prints. */
 const ERROR_TEXT_POINTS = 200;
 
 export function formatReport(stats: Stats, seed: number): string[] {
@@ -533,7 +496,6 @@ export function formatReport(stats: Stats, seed: number): string[] {
   ];
 }
 
-/** mulberry32: a small deterministic PRNG returning floats in [0, 1). */
 export function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -545,12 +507,10 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-/** Picks n of the reviews sent back (all of them when fewer), in a seeded order. */
 export function sampleSentBack(records: GateRecord[], n: number, seed: number): GateRecord[] {
   const pool = records.filter((r) => isReview(r) && isSentBack(r));
   const random = mulberry32(seed);
   const count = Math.min(n, pool.length);
-  // Partial Fisher-Yates shuffle.
   for (let i = 0; i < count; i++) {
     const j = i + Math.floor(random() * (pool.length - i));
     const picked = pool[j] as GateRecord;
@@ -594,7 +554,6 @@ const OPTIONS = {
   json: { type: "boolean", multiple: true },
 } as const;
 
-/** Parses the command line, in either mode. Throws an error naming the flag at fault. */
 export function parseArgs(argv: string[]): Args {
   const parsed = parseArgv({ args: argv, options: OPTIONS, strict: true, allowPositionals: false });
   const values: Record<string, string> = {};
@@ -629,7 +588,6 @@ export function parseArgs(argv: string[]): Args {
     throw new Error("--since must be an RFC 3339 time");
   }
   if (project !== undefined) {
-    // The Dispatch mode counts what the documents hold: it samples nothing and writes no file.
     for (const flag of ["--sample", "--out", "--seed"]) {
       if (values[flag] !== undefined) {
         throw new Error(`${flag} is not allowed with --dispatch-project`);

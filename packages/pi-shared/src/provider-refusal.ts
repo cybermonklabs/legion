@@ -65,8 +65,6 @@ const GOOGLE_FINISH_REASON = /Generation failed with finish reason: ([A-Z_]{1,64
 const GOOGLE_PROMPT_BLOCKED = /Request blocked by Google \(([^)]{0,200})\)/;
 const GOOGLE_FILTERS_BLOCKED = /Generation was blocked by content filters \(([^)]{0,200})\)/;
 
-/** `packages/ai/src/providers/amazon-bedrock.ts:1069-1073` at the pinned tag: the service's own
- * filters, and a guardrail the request configured. */
 const BEDROCK_FILTER_TEXTS = [
   "Response filtered by Amazon Bedrock content filters",
   "Response blocked by Amazon Bedrock guardrail",
@@ -133,13 +131,11 @@ function filterFromStopDetails(message: object): ProviderTurnOutcome | undefined
   return category === undefined ? { kind: "content-filter" } : { kind: "content-filter", category };
 }
 
-/** The message's error text, trimmed; empty when it carries none. */
 function errorText(message: object): string {
   if (!("errorMessage" in message) || typeof message.errorMessage !== "string") return "";
   return message.errorMessage.trim();
 }
 
-/** The filter one provider's error text names, or undefined when the text is some other failure. */
 function filterFromText(text: string): ProviderTurnOutcome | undefined {
   const anthropic = ANTHROPIC_REFUSAL.exec(text);
   if (anthropic !== null) {

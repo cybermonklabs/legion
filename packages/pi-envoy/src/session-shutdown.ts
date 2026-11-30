@@ -45,7 +45,6 @@ export const SHUTDOWN_DELETE_MS = 500;
  */
 export const SHUTDOWN_DEADLINE_MS = HOST_SHUTDOWN_HANDLER_MS - HOST_SHUTDOWN_MARGIN_MS;
 
-/** A warn line of the host's logger: its message and what it names. */
 export type ShutdownWarn = (
   message: string,
   context: { readonly sessionID: string; readonly detail: string }

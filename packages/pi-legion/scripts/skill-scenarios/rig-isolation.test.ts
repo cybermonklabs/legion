@@ -48,8 +48,6 @@ const scratch = temporaryDirectory("skill-scenarios-isolation", { real: true });
  */
 const stagings: (() => void)[] = [];
 
-/** Writes `text` to `file`, making its directory, and makes it executable when `mode` says so,
- *  when the staging runs. */
 function put(file: string, text: string, mode = 0o644) {
   stagings.push(() => {
     mkdirSync(path.dirname(file), { recursive: true });
@@ -365,7 +363,6 @@ test.skipIf(withoutPerl)(
       });
       expect(lines(path.join(dir, "pane.env"))).toContain(`DISPATCH_URL=${url}`);
       expect(lines(path.join(dir, "agent-env.txt"))).toContain(`DISPATCH_URL=${url}`);
-      // The run's world, its fixture and its capture, each through that server to that database.
       expect(seeds.filter((seed) => seed.database === database)).toEqual(
         ["project", "askgate", "capture-askgate"].map((command) => ({
           command,

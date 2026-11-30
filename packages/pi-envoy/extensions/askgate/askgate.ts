@@ -67,13 +67,7 @@ import type { Usage } from "./rules-check";
  */
 const SHARED_ACCOUNT_PROVIDERS_ID = "askgate.sharedAccountProviders";
 
-/** What the entry hands the gate from its own extension: where the switch lives, and where notices go. */
 export interface AskGateHost {
-  /**
-   * The session's envoy.json, found and read once by the extension that loads the gate: its path is
-   * named in the notice for an OMP_ASKGATE the gate ignores, and its Dispatch section is what the
-   * gate's own reads of a document and its decision records go through.
-   */
   readonly configFile: Extract<SessionConfigFile, { error: null }>;
   /** Where the gate's bind-time warning goes: the host shows it again at each session start. */
   readonly logger: { warn(message: string): void };
@@ -100,7 +94,6 @@ type Ctx = {
   sessionManager: { getEntries(): readonly SessionEntry[]; getLeafId(): string | null };
 };
 
-/** Appends to the dump, owner-only on every open (not only on creation), and never through a symlink. */
 function appendDump(p: string, text: string): void {
   const fd = fs.openSync(
     p,
@@ -181,11 +174,6 @@ export function registerAskGate(pi: PiApi, host: AskGateHost): AskGateRegistrati
   };
 }
 
-/**
- * Loads the Oh My Pi modules the gate needs, then binds the core to `pi` with its `tool_call`
- * handler kept back, which it returns: every other event, and `appendEntry`, reach the real `pi`.
- * Rejects when a module does not load or the core refuses to bind.
- */
 async function loadAskGate(
   pi: PiApi,
   host: AskGateHost,
@@ -230,7 +218,6 @@ async function loadAskGate(
       default: [],
     })) as { get(s: typeof settings): unknown };
 
-  /** The models after `primary` in `role`'s chain, each followed by its own chain, deduplicated; none when model fallback is off. */
   const fallbackModels = (ctx: unknown, primary: GateModel, role: GateRole): GateModel[] => {
     const retry = cfgRetry.get(settings);
     if (!retry.enabled || !retry.modelFallback) return [];
@@ -339,9 +326,6 @@ async function loadAskGate(
     }
   };
 
-  // The core binds to a `pi` that keeps its tool_call handler, which the one registered above
-  // runs, and passes every other event, and appendEntry, to the real `pi`. The core names its
-  // events as strings, each one in PiEventContract, and types its handlers' events itself.
   let handler: ToolCallHandler | undefined;
   const wrapped: Pi = {
     on: (event, listener) => {
@@ -350,8 +334,6 @@ async function loadAskGate(
     },
     appendEntry: (customType, data) => pi.appendEntry(customType, data),
   };
-  // This process as the owner of each session's record (`selfOwner`): its marker store, and the
-  // owner file setRecordMode rewrites with the current session's mode.
   const self = selfOwner(sessionStateRoot(process.env));
   createAskGate({
     env: process.env,
@@ -397,7 +379,6 @@ async function loadAskGate(
         : EXTENSION_HANDLER_TIMEOUT_MS;
     },
     dryRun: spawnDryRun,
-    // The store envoy.ts names in the session's record: the CLI state root's, for this process.
     markerStore: self.store,
     // Records the check mode into the record of the session this process is bound to now, which
     // envoy.ts named in DISPATCH_SESSION_ID. Keyed to the session, so a switch never changes

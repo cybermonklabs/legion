@@ -144,7 +144,6 @@ const OPTIONS_WITH_VALUES: Record<PodTool, ReadonlySet<string>> = {
   kind: new Set(["-v", "--verbosity", "--loglevel"]),
 };
 
-/** The verbs that start a pod or a container, for the tools whose verb is their first word. */
 const STARTING_VERBS: Record<"kubectl" | "helm" | "kind", ReadonlySet<string>> = {
   kubectl: new Set(["run", "create", "apply", "replace", "debug", "scale", "expose"]),
   helm: new Set(["install", "upgrade"]),
@@ -173,15 +172,12 @@ interface Reading {
  *  (`beta run deploy`). */
 const HEAD_WORDS = 3;
 
-/** What option `word` makes of the next word: the value of an option the table names, no value of
- *  one written with its value (`--name=value`, `-nx`), and maybe a value of any other. */
 function afterOption(tool: PodTool, word: string): Reading["next"] {
   if (OPTIONS_WITH_VALUES[tool].has(word)) return "value";
   if (word.includes("=") || (!word.startsWith("--") && word.length > 2)) return "free";
   return "maybe";
 }
 
-/** `reading` with `word` as the command's next word. */
 function withWord(reading: Reading, word: string): Reading {
   return {
     next: "free",
@@ -228,7 +224,6 @@ function readings(tool: PodTool, argv: readonly string[]): Reading[] {
   return [...current.values()];
 }
 
-/** Whether one reading of a call of `tool` starts a pod or a container. */
 function startsIn(tool: PodTool, { head, pair }: Reading): boolean {
   const [first = "", second = ""] = head;
   switch (tool) {

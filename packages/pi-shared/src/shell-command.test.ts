@@ -29,12 +29,6 @@ const lines = (...parts: string[]): string => parts.join("\n");
  * a byte-order mark and an ideographic space. Bash reads each as part of the word beside it. */
 const UNICODE_BLANKS = ["\u00a0", "\ufeff", "\u3000"];
 
-/** Commands built from every way a here-document can be opened, written and ended that the scan
- * and bash might read differently: `<<` and `<<-`; quoted, unquoted and double-quoted delimiters;
- * the Unicode blanks above beside the quotes, inside the delimiter and before and after the
- * terminator; spaces and tabs before and after the terminator; LF and CRLF line ends; the
- * terminator as the last line, before blank lines, and before a second command; two
- * here-documents; and the delimiter inside the body. */
 function hereDocumentCorpus(): string[] {
   const heads = [
     "dispatch message --issue LEGION-2 --body-file -",
@@ -140,7 +134,6 @@ function commentCorpus(): string[] {
   ];
 }
 
-/** Whether the scan reads `command` as one `dispatch` command. */
 const isDispatchCommand = (command: string): boolean => dispatchCommandHead(command) !== undefined;
 
 describe("a dispatch command's head", () => {
@@ -254,7 +247,6 @@ describe("a dispatch command's head", () => {
       const accepted = corpus.filter(isDispatchCommand);
       const disagreements = accepted.filter((command) => !bashRunsOneCommand(command));
       expect(disagreements).toEqual([]);
-      // The corpus reaches the scan's accepting paths, not only its refusals.
       expect(accepted).toContain(
         lines("dispatch message --issue LEGION-2 --body-file - <<'EOF'", "a body", "EOF")
       );

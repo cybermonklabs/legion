@@ -115,7 +115,6 @@ export type TestPi = {
   readonly appendEntry: PiApi["appendEntry"];
 };
 
-/** A message the extension sent through `pi.sendMessage`, as the host records it. */
 export type Delivery = {
   readonly content: string;
   readonly customType?: string;
@@ -124,10 +123,8 @@ export type Delivery = {
   readonly options: unknown;
 };
 
-/** An event handler the extension registered through `pi.on`. */
 export type EventHandler = (event: unknown, context: SessionContext) => Promise<unknown>;
 
-/** A custom entry the extension persisted, in the shape `getBranch()` and `getEntries()` return. */
 export type BranchEntry = {
   readonly type: "custom";
   readonly customType: string;
@@ -148,7 +145,6 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   const renderers = new Map<string, MessageRenderer>();
   const messages: string[] = [];
   const deliveries: Delivery[] = [];
-  // User turns the extension started, in the order it sent them.
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
   const pi: TestPi = {
@@ -224,12 +220,6 @@ export function processSessionContext(options: {
   };
 }
 
-/**
- * A listener in `globalThis.fetch` for such a script: `route` answers first where it answers at
- * all; then every registration is accepted with the session's own consumer, a role read answers
- * that no session holds it, and anything else answers `{}`. `route` is handed the path and the
- * request's JSON body.
- */
 export function standInListenerFetch(
   route: (
     pathname: string,

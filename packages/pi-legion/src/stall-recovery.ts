@@ -76,7 +76,6 @@ export const STALL_TOOL_RUNNERS: Readonly<Record<string, RegExp>> = {
   eval: /omp-python-runner-[^\s]*\.py/,
 };
 
-/** Which rule found the processes a step ended, or why it found none. */
 export type StallCallProcesses =
   | {
       readonly rule: "named-call" | "started-after" | "tool-runner";
@@ -87,14 +86,11 @@ export type StallCallProcesses =
 export interface StallCallProcessesInput {
   readonly call: StallCall;
   readonly scan: StallProcessScan;
-  /** The agent's own process, which is the root of the tree and is never ended. */
   readonly agentPid: number;
   /** The session file this session's tool runners name in `PI_SESSION_FILE`; undefined where the
    * host has not said, which leaves every runner alone. */
   readonly sessionFile: string | undefined;
-  /** Every call this session has open now. */
   readonly openCalls: readonly StallCall[];
-  /** What the host still runs as a background job of this session. */
   readonly backgroundJobs: readonly { readonly type: string }[];
 }
 
@@ -131,8 +127,6 @@ export function stallCallProcesses(input: StallCallProcessesInput): StallCallPro
     return undefined;
   };
 
-  /** Everything below a process, so a call's grandchildren go with it; each is spared on its own
-   * terms, so nothing of another call is taken along. */
   const withDescendants = (pids: readonly number[]): number[] => {
     const taken = new Set<number>(pids);
     for (const process of scan.processes) {
@@ -215,7 +209,6 @@ export interface StallProcessesDeps {
    * (`persistedTranscript`, `extensions/legion.ts:105-116`); undefined before the host has said,
    * which leaves every runner alone. */
   readonly sessionFile: () => string | undefined;
-  /** Every call this session has open now (`StallWatchdog.openCalls`). */
   readonly openCalls: () => readonly StallCall[];
   /** The background jobs the host still runs for this session, as
    * `ctx.getAsyncJobSnapshot()?.running` reports them; empty where the host has none or answers

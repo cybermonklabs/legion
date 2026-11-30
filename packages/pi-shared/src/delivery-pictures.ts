@@ -3,9 +3,7 @@ import { readPictures, shownPictureAddresses } from "@legion/envoy-client/dispat
 import { imageBlocks, pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import type { ContentBlock } from "./pi-types";
 
-/** What an Inbox delivery hands the model, and the pictures it shows. */
 export interface PictureDelivery {
-  /** `text` alone, or `text` followed by one image block per picture shown. */
   readonly content: string | ContentBlock[];
   /** The addresses of the pictures `content` shows, in its order. They join the session's
    *  `shownPictures` once the host took the delivery: a send that fails leaves them for the
@@ -37,7 +35,6 @@ export async function withDeliveredPictures(
   try {
     dispatch = await client();
   } catch {
-    // A Dispatch configuration that cannot be read costs the delivery its pictures, never its text.
     return textAlone;
   }
   if (dispatch === undefined) return textAlone;
@@ -52,13 +49,11 @@ export async function withDeliveredPictures(
   };
 }
 
-/** A transcript entry's message, as far as its pictures go. */
 interface TranscriptMessage {
   readonly role: unknown;
   readonly content: unknown;
 }
 
-/** A transcript entry's message: a message entry's own, or a custom message entry's content. */
 function entryMessage(entry: unknown): TranscriptMessage | undefined {
   if (typeof entry !== "object" || entry === null || !("type" in entry)) return undefined;
   if (entry.type === "custom_message") {
@@ -109,7 +104,6 @@ export function transcriptPictures(entries: readonly unknown[]): string[] {
   return [...shown];
 }
 
-/** `field` of a branch entry, read alone: no other member of the entry is touched. */
 function entryField(entry: unknown, field: "type" | "id" | "firstKeptEntryId"): unknown {
   if (typeof entry !== "object" || entry === null || !(field in entry)) return undefined;
   return Reflect.get(entry, field);

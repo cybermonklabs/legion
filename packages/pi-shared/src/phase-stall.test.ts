@@ -311,8 +311,6 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
       expect(alreadyRecorded[0]).toContain(step);
     }
 
-    // A settling message that holds a tool call written as text leads with the sentence that
-    // says so, and then carries the same reminder.
     const textCall =
       'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n</invoke>';
     expect(reminderText(textCall, work)).toBe(

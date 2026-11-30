@@ -423,7 +423,6 @@ export const GATE_ROLES = ["askgate", "default"] as const;
 export type GateRole = (typeof GATE_ROLES)[number];
 export const GATE_EFFORT = "high";
 const REBUTTAL_CAP = 64;
-/** How many undelivered notices the gate keeps (`notices`), as it caps unspent rebuttals. */
 const NOTICE_CAP = 64;
 const MODES = ["warn", "block"] as const;
 /** The custom entry type the experiments extension records a session's arms under. */
@@ -436,7 +435,6 @@ const SEPARATOR = "\n\n";
 export type Mode = (typeof MODES)[number];
 type Input = Record<string, unknown>;
 
-/** Both model calls' spend on one entry; undefined when neither was billed. */
 function addUsage(a: Usage | undefined, b: Usage | undefined): { usage: Usage } | undefined {
   if (a === undefined) return b === undefined ? undefined : { usage: b };
   if (b === undefined) return { usage: a };
@@ -493,18 +491,10 @@ export interface GateEntry {
    */
   revisesForKey: number;
   argsDigest: string;
-  /** The call's breaker target in readable form: the tool, then each of the issue, ask, artifact, project and reply it names. */
   target?: string;
-  /** Bytes of every prompt sent: the charter call's and, for a call that opens a new ask, the rules call's. */
   promptBytes?: number;
-  /**
-   * On every entry that asked the model: the call's arguments exactly as the model saw them (JSON,
-   * an upload's document text as `content`), cut at GATE_ARGS_MAX_BYTES as the request cut them.
-   */
   reviewedText?: string;
-  /** `provider/id` that answered (or, with no answer, the last one asked), on every entry that reached the model call. */
   model?: string;
-  /** Each model of the chain that answered with an error before `model` was asked, with that error. */
   failedModels?: Array<{ model: string; error: string }>;
   /**
    * The deadline this call raced: OMP_ASKGATE_TIMEOUT_MS or 90 s, clamped under the runner's
@@ -512,30 +502,18 @@ export interface GateEntry {
    * dry run failed, since the reads raced half of it.
    */
   deadlineMs?: number;
-  /** Every attempt's spend of both calls, the aborted one included. */
   usage?: Usage;
-  /** The rule the first new ask that matched broke. Set exactly when the rules check refused the call. */
   rule?: RuleName;
-  /** That ask's number in the rules request, from 1. */
   ruleAsk?: number;
-  /** The words of that ask the rules call quoted. */
   ruleQuote?: string;
-  /**
-   * How the rules check ended, on each call that opens a new ask and reached the model call, and
-   * `unjudged` on an upload whose read failed with every opener carrying an id: no model call.
-   */
   ruleOutcome?: RuleOutcome;
-  /** The provider's error text, `timeout` or `no-verdict`, on a rules call that gave no verdict. */
   ruleError?: string;
-  /** `provider/id` that answered the rules call (or, with no answer, the last one asked). */
   ruleModel?: string;
-  /** The rules check's own time, its document read included. */
   ruleLatencyMs?: number;
   /** The charter call's own time, on the clock `ruleLatencyMs` uses, so the two concurrent calls' shares of `latencyMs` can be told apart. */
   charterLatencyMs?: number;
   /** An ask's text could not be read, so the rules call judged that ask without it. */
   ruleTextMissing?: true;
-  /** New asks the rules request clipped to their share of its bounds; it lists every one. */
   ruleAsksCut?: number;
   /**
    * An upload whose stored version the gate could not read: the rules call judged only the
@@ -739,7 +717,6 @@ export function parseMode(raw: string | undefined): Mode | undefined {
   return (MODES as readonly (string | undefined)[]).includes(value) ? (value as Mode) : undefined;
 }
 
-/** The `on` value of the session's latest `experiments` entry's `askgate_block` arm, if it has one. */
 function blockArm(entries: readonly unknown[]): boolean | undefined {
   const latest = entries.findLast(
     (entry) =>
@@ -803,7 +780,6 @@ const WORD_END = " \t\n|&;()<>";
 /** An operator bash reads between commands, longest first. A newline is one too (`"\n"`). */
 const OPERATORS = ["&&", "||", ";;", "|&", ";", "&", "|", "(", ")"];
 
-/** A redirect at the start of a word: an optional descriptor number, then the operator. */
 const REDIRECT = /^(\d*)(&>>|&>|<<<|<<-|<<|<>|<&|>&|>>|>\||<|>)/;
 
 /** A here-document delimiter in single or double quotes, so the shell expands nothing in its body. */
@@ -836,7 +812,6 @@ type HeredocToken = {
   strip: boolean;
   /** The delimiter is one name in single or double quotes. */
   literal: boolean;
-  /** The body ended at a line that is the delimiter. */
   closed: boolean;
   bodyStart?: number;
 };
@@ -942,7 +917,6 @@ function expansionEnd(text: string, from: number): number {
   return from + 1 + (name?.[0].length ?? 0);
 }
 
-/** The word at `from`, read as bash reads it, up to an unquoted blank, newline or operator. */
 function readWord(text: string, from: number): WordToken {
   let value = "";
   const unread: string[] = [];
@@ -1036,8 +1010,6 @@ function readWord(text: string, from: number): WordToken {
   };
 }
 
-/** Reads the body of `doc` from `from`, the start of the line after its opener's line: the body
- * ends at the first line that is exactly the delimiter (leading tabs stripped under `<<-`). */
 function readBody(text: string, from: number, doc: HeredocToken): number {
   doc.bodyStart = from;
   for (let start = from; start < text.length; ) {
@@ -1131,8 +1103,6 @@ function shellTokens(text: string): ShellToken[] {
   return tokens;
 }
 
-/** A line of a pipe stage after the write that AskGate takes: `head` or `tail`, alone or with a
- * line count (`-n N`, `-nN` or `-N`), every word plain. */
 function headOrTail(words: readonly WordToken[]): boolean {
   const [program, ...options] = words.map((word) => (word.raw === word.value ? word.raw : ""));
   if (program !== "head" && program !== "tail") return false;
@@ -1157,8 +1127,6 @@ const LITERAL_UNQUOTED = /^[A-Za-z0-9._/+@%:,=-]$/;
 const namesCli = (value: string): boolean =>
   ["dispatch", "dispatch.js"].includes(value.split("/").at(-1) ?? "");
 
-/** How many leading words of a command run the Dispatch CLI: 1 for a word that names it, 2 for
- * `bun` and the bundle's path, 0 when they do not run it. */
 function cliProgramLength(words: readonly Pick<Word, "value">[]): number {
   const [first, second] = words;
   if (first === undefined) return 0;
@@ -1188,7 +1156,6 @@ function scanWord(text: string, from: number): { end: number; value: string; unr
       if (char === '"') quote = undefined;
       else if (REFUSED_DOUBLE_QUOTED.includes(char)) {
         unread.push(char);
-        // A backslash takes the next character with it.
         if (char === "\\") index++;
       } else value += char;
     } else if (char === " " || char === "\t") break;
@@ -1284,8 +1251,6 @@ function dispatchCommandHead(command: string): DispatchHead | undefined {
     if (cd.start === 0) leadingCd = path.value;
     index += 3;
   }
-  // One `dispatch` command, called by name, by a literal path ending in it or by `bun` and the
-  // bundle's literal path, that is no assignment, whose every word the shell takes as written.
   const words: WordToken[] = [];
   for (let token = tokens[index]; isWord(token); token = tokens[++index]) words.push(token);
   if (
@@ -1295,9 +1260,6 @@ function dispatchCommandHead(command: string): DispatchHead | undefined {
     cliProgramLength(words) === 0
   )
     return undefined;
-  // After its words: at most one `2>&1` and one here-document with a quoted delimiter, in either
-  // order, then at most one `| head` or `| tail` stage, then at most one override comment, then
-  // the end of the line.
   const drop: Array<[number, number]> = [];
   let stderr = false;
   let heredoc: HeredocToken | undefined;
@@ -1368,14 +1330,8 @@ function hasControlCharacter(text: string): boolean {
   return false;
 }
 
-/** A word as written and with its quotes removed. */
 type Word = { raw: string; value: string; start?: number; end?: number };
 
-/**
- * Whether `name` with `flags` is a write the gate reviews: a scoped command, with no flag under
- * which it stores nothing, an `issue` only with a spec, and an `artifact` unless its words show it
- * is no markdown document (`uploadMayBeDocument`).
- */
 function reviewedWrite(name: string, flags: readonly Word[]): boolean {
   if (!(SCOPED_COMMANDS as readonly string[]).includes(name)) return false;
   if (flags.some((flag) => NO_STORE_FLAGS.includes(flag.value))) return false;
@@ -1641,8 +1597,6 @@ export function commandArgv(command: unknown): string[] | undefined {
   return found.words.slice(cliProgramLength(found.words)).map((word) => word.value);
 }
 
-/** What puts a `bash` call that runs a gated write outside the literal grammar, as the note on its
- * refusal names it, in the order `nonLiteralCause` looks for them. */
 export type NonLiteralCause =
   | "lines-expansion"
   | "expansion"
@@ -1653,7 +1607,6 @@ export type NonLiteralCause =
   | "redirect"
   | "other";
 
-/** A `dispatch` word: the name, a path that ends in it, or the bundle `dispatch.js`. */
 const DISPATCH_WORD = /(^|[\s;&|(`'"=])(?:[^\s;&|()<>`'"]*\/)?dispatch(?:\.js)?(?=$|[\s;&|)`'"])/;
 const GATED_SUBCOMMAND = new RegExp(`(?:^|[\\s'"])(?:${SCOPED_COMMANDS.join("|")})(?=$|[\\s'"])`);
 /** The operators that join or end commands, which the literal grammar has none of but its own. */
@@ -1697,7 +1650,6 @@ export function nonLiteralCause(
   if (dispatchCommandHead(command) !== undefined) return undefined;
   const position = found.index + found[1].length;
   const tokens = shellTokens(command);
-  // The first and the last token of the simple command that holds the token at `at`.
   const bounds = (at: number): [number, number] => {
     let first = at;
     while (first > 0 && !separates(tokens[first - 1])) first--;
@@ -1732,7 +1684,6 @@ export function nonLiteralCause(
     return { cause: "assignment", detail: `${word.raw.split("=", 1)[0]}=` };
   // Inside a quoted string or an expansion: the program that reads it runs the write.
   if (!isWord(word) || !namesCli(word.value)) return runner(at);
-  // The simple command of the write, and a leading `cd <path> &&` the literal grammar allows.
   const [first, last] = bounds(at);
   const own = tokens.slice(first, last + 1);
   let lead = 0;
@@ -1757,7 +1708,6 @@ export function nonLiteralCause(
   const prefix = tokens.slice(first, at).filter(isWord);
   const wrapper = prefix.find((token) => !ASSIGNMENT.test(token.raw));
   if (wrapper !== undefined) return { cause: "wrapper", detail: snippet(wrapper.raw) };
-  // A pipe into the write, or a stage after it that is not one trailing `head` or `tail`.
   if (isPipe(tokens[first - 1])) return { ...runner(first - 2), cause: "pipe" };
   let allowedPipe: number | undefined;
   if (isPipe(tokens[last + 1])) {
@@ -1766,12 +1716,9 @@ export function nonLiteralCause(
     for (let token = tokens[next]; isWord(token); token = tokens[++next]) stage.push(token);
     if (!isOp(tokens[last + 1], "|") || !headOrTail(stage))
       return { cause: "pipe", detail: snippet(stage.map((token) => token.raw).join(" ") || "|") };
-    // A `head` or `tail` stage the grammar takes, with a further stage after it.
     if (isPipe(tokens[next])) return { ...runner(next + 1), cause: "pipe" };
     allowedPipe = last + 1;
   }
-  // Another command in the call: any operator but the leading `cd`'s `&&`, an allowed trailing
-  // pipe, and the new lines before the first command or after the last.
   const other = tokens.find(
     (token, index) =>
       token.kind === "op" &&
@@ -1807,7 +1754,6 @@ export function nonLiteralCause(
 const UNMARKED_WRITE =
   /AskGate is on for this session(?: in warn mode)?, and this call carries no AskGate marker/;
 
-/** The note a refused write gets: the cause the gate found in the call, and how to send it. */
 export function causeNote({ cause, detail }: { cause: NonLiteralCause; detail: string }): string {
   const fix: Record<NonLiteralCause, string> = {
     "lines-expansion": `A double-quoted value on more than one line holds \`$\`, a backtick or \`\\\` (\`${detail}\`), and the shell changes it. Put the text in a here-document with a quoted delimiter: \`--<field>-file - <<'EOF'\`, the text on the lines after it, and \`EOF\` on the last line.`,
@@ -1969,10 +1915,6 @@ function readReviewedFile(source: string): Buffer {
 function startedInBackground(details: unknown): boolean {
   return isRecord(details) && isRecord(details.async) && details.async.state === "running";
 }
-/**
- * Splits a top-level REBUTTAL_KEY off a device's JSON arguments, its `sent` the key and the value
- * as the agent gave it; anything else comes back unchanged.
- */
 function extractRebuttal(content: string): { rebuttal?: Rebuttal; content: string } {
   let parsed: unknown;
   try {
@@ -2069,7 +2011,6 @@ function renderMessage(message: Message): string {
 export function renderTranscript(messages: readonly Message[], capBytes: number): string {
   const rendered = messages.map(renderMessage).filter((text) => text !== "");
   const sizes = rendered.map(byteLength);
-  // Bytes of rendered[from..to) joined by SEPARATOR.
   const span = (from: number, to: number) =>
     sizes.slice(from, to).reduce((sum, size) => sum + size, 0) +
     SEPARATOR.length * Math.max(0, to - from - 1);
@@ -2082,14 +2023,12 @@ export function renderTranscript(messages: readonly Message[], capBytes: number)
     used = next;
   }
   if (first === rendered.length) {
-    // The newest message alone overflows the window: keep its head.
     rendered[rendered.length - 1] = clipBytes(rendered[rendered.length - 1], budget);
     first = rendered.length - 1;
   }
   return `… [elided ${span(0, first)} bytes of earlier transcript]${SEPARATOR}${rendered.slice(first).join(SEPARATOR)}`;
 }
 
-/** The verdict on the answer's last line (a closing code fence after it is ignored); a revise needs a non-empty reason. */
 export function parseVerdict(
   text: string
 ): { decision: "allow" | "revise"; reason?: string } | undefined {
@@ -2179,23 +2118,15 @@ const DRY_RUN_RAN =
   "To read this call AskGate ran the command it names with `--dry-run`, which sends nothing; the write itself was not sent.";
 const renderRevise = (reason: string, second: boolean, override: Override) =>
   `AskGate did not send this call.\n${agentFacing(reason)}\nSend the corrected call, or resend this one unchanged with ${override.how} to override; an override is always sent and recorded, and ${override.fate}.${override.what === "flag" ? `\n${DRY_RUN_RAN}` : ""}${override.note ? `\n${override.note}` : ""}${second ? `\n${SECOND_REVISE}` : ""}`;
-/** The refusal block mode returns for a call given up without a verdict, by cause. */
 const NO_VERDICT_REFUSAL: Record<"abandoned" | "shutdown", string> = {
   abandoned:
     "AskGate did not send this call: it was stopped before a verdict came back. Send it again if it is still wanted.",
   shutdown:
     "AskGate did not send this call: the session shut down before a verdict came back. Send it again from a live session if it is still wanted.",
 };
-/** The refusal for a call in a session where no model role the gate asks resolves. */
 const NO_MODEL_ROLE_REFUSAL = `AskGate did not send this call: it reviews each gated Dispatch write before it posts, and this session has no model for it. Set modelRoles.askgate or modelRoles.default in the Oh My Pi settings, then send the call again. To turn AskGate off for this session, set askgate.enabled to false in the session's envoy.json.`;
-/**
- * The refusal for a write that no review stands behind and whose record could not be written.
- * Every such write of a gated command is recorded, so that a reader of the session knows what
- * went out unreviewed; with no record the write does not go.
- */
 const recordFailureRefusal = (message: string, configFile: string) =>
   `AskGate did not send this call: no review stands behind it, and AskGate could not record that in the session (${message}). Every gated Dispatch write that posts unreviewed is recorded, so AskGate holds this one back. Send it again once the session takes its entries. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
-/** The refusal for a call whose marker could not be minted: the CLI would refuse it with none. */
 const mintFailureRefusal = (message: string, configFile: string) =>
   `AskGate did not send this call: the dispatch CLI posts a gated Dispatch write in this session only with a marker AskGate mints for it, and AskGate could not mint one (${message}). Send the call again once the CLI's state directory takes files. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
 /**
@@ -2204,7 +2135,6 @@ const mintFailureRefusal = (message: string, configFile: string) =>
  */
 const UNKEYED_REFUSAL =
   "AskGate did not send this call: it could not read the arguments the dispatch CLI gets from the command that runs, so it could not mint the marker the CLI needs to post the write. Send the write again as one bash call of literal words.";
-/** The note, in warn mode, of the same call: it runs, and the CLI posts it with a warning. */
 const UNKEYED_NOTE = `<advisor-gate advisor="AskGate" outcome="unkeyed">\nAskGate minted no marker for this Dispatch write: it could not read the arguments the dispatch CLI gets from the command that runs. The call ran, and the CLI posts it with a warning that it went out unreviewed.\n</advisor-gate>`;
 // A comment and an issue message are corrected in place, by their author alone, with
 // `dispatch edit-comment` and `dispatch edit-message`, so the note names those rather than one
@@ -2422,8 +2352,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
   return function askGate(pi: Pi): void {
     const rawMode = deps.env.OMP_ASKGATE;
     const envMode = parseMode(rawMode);
-    // An OMP_ASKGATE that is not a mode (`off` included) is not a switch: the gate stays on, and the
-    // first gated call says so once, naming the switch.
     let ignoredModeNotice =
       rawMode === undefined || envMode !== undefined
         ? undefined
@@ -2437,8 +2365,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       throw new Error(
         `extensionHandlers.toolCallTimeoutMs is ${ceiling} ms, which leaves no room for a verdict (it needs at least ${MIN_DEADLINE_MS + CEILING_MARGIN_MS} ms)`
       );
-    // A short deadline is no off switch: the gate binds, and says once how to give it more time. The
-    // ceiling is read again on each call (`decide`); this is the deadline the session starts with.
     const deadlineAtBind = Math.min(timeoutMs, ceiling - CEILING_MARGIN_MS);
     if (deadlineAtBind < WARN_DEADLINE_MS) {
       const raise = [
@@ -2462,7 +2388,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     // The system role holds only the gate's own text and its rules; the agent's system prompt and
     // transcript are data about the agent under review, escaped into the user message.
     const system = `${systemTemplate.trim()}\n\n${rules.trim()}`;
-    // The rules call's system role holds its own frame and the two rules, nothing of the charter's.
     const ruleSystem = `${ruleCheckSystem.trim()}\n\n${ruleCheckRules.trim()}`;
     const dumpPath = deps.env.OMP_ASKGATE_DUMP;
     // The fork binds this factory once per process and keeps the binding across /new, /resume
@@ -2475,7 +2400,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     // document across the switches the state below resets on.
     const recordDecision = deps.recordDecision;
     let failures = 0;
-    /** Rules calls in a row that ended without a rules verdict. */
     let ruleFailures = 0;
     let halted = false;
     /**
@@ -2498,10 +2422,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     // session").
     /** Why a waiting gate was given up: its own deadline, the user or the runner ending its call or run, or the session shutting down. */
     type Cause = "timeout" | "abandoned" | "shutdown";
-    /** Why a waiting gate was given up by something other than its own deadline. */
     type GivenUpCause = Exclude<Cause, "timeout">;
     type Abandon = (cause: GivenUpCause, graceMs?: number) => void;
-    /** Each waiting gated call's one stop, by its tool call id. */
     const inflight = new Map<string, Abandon>();
     /**
      * Everything one gated call waits on — its dry run, its document read, the charter call and the
@@ -2515,7 +2437,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       graceMs: number;
       /** Starts the call's deadline, once the model calls are about to go out. */
       arm(ms: number): void;
-      /** Ends the call: its timer, its entry in `inflight`, and anything of it still running. */
       close(): void;
     };
     const openStop = (toolCallId: string): Stop => {
@@ -2626,10 +2547,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     };
     pi.on("session_switch", reset);
     pi.on("session_branch", reset);
-    /**
-     * The calls whose handler is still running, by tool call id: the shutdown waits on each of
-     * them, and a call that ends while the gate still holds it goes into `ended`.
-     */
     const handling = new Map<string, Promise<ToolCallResult>>();
     /**
      * The calls whose own tool ended while the gate was still deciding them: no command of such a
@@ -2733,7 +2650,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       for (const toolCallId of markers.keys()) releaseMarker(toolCallId);
     });
 
-    /** A call without a verdict counts toward the halt; a verdict resets the count; anything else leaves it. */
     const settle = (effect: Decision["effect"], ctx: GateCtx) => {
       if (effect === "verdict") failures = 0;
       if (effect !== "failure") return;
@@ -2783,7 +2699,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     };
 
     type Base = Omit<GateEntry, "decision" | "outcome" | "latencyMs">;
-    /** What one gated call records, returns, and does to the halt count. */
     type Decision = {
       fields: Pick<GateEntry, "decision" | "outcome"> & Partial<GateEntry>;
       result?: ToolCallResult;
@@ -2859,7 +2774,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
             result: { additionalContext: renderUnreadable(found, mode) },
             effect: "none",
           };
-    /** The first of the gate's roles that resolves to a model in this session, with that model. */
     const resolveRole = (ctx: GateCtx): { role: GateRole; model: GateModel } | undefined => {
       for (const role of GATE_ROLES) {
         const model = ctx.models.resolve(`@${role}`);
@@ -2867,12 +2781,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       }
       return undefined;
     };
-    /**
-     * Whether this session's model is on an account the gate's model is not billed to, which is
-     * the `skipped` outcome. With no gate model there is no account to compare against, so a
-     * session that has a model of its own counts as off it and one that has none does not, which
-     * is what this comparison said before accounts were read at all.
-     */
     const offGateAccount = (ctx: GateCtx): boolean => {
       const gate = resolveRole(ctx)?.model.provider;
       if (gate === undefined) return ctx.model?.provider !== undefined;
@@ -2947,7 +2855,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       if (answer.kind === "error")
         return { outcome: "error", fields: { reason: answer.reason }, effect: "failure" };
       if (answer.kind === "timeout") return { outcome: "timeout", fields: {}, effect: "failure" };
-      // Abandoned or shut down: no verdict came back, which is the gate's stop and not its failure.
       if (answer.kind !== "answer") return { outcome: answer.kind, fields: {}, effect: "none" };
       if (verdict === undefined)
         return {
@@ -3070,9 +2977,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // nothing on. A refusal counts some of these same keys, so a call it warns of trips here.
       let keys: string[] | undefined;
       const thisCallKeys = () => (keys ??= callKeys(event.toolName, event.input));
-      // A tripped breaker sends the call unasked only where one of its own keys was refused
-      // enough times here. Any other call on the same target is something the gate has refused
-      // too few times or never, so the review runs and every count stays where it is.
       if (breaker.tripped(key, thisCallKeys)) {
         breaker.reset(key);
         return {
@@ -3102,7 +3006,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           .fallbackModels(ctx, model, role)
           .filter((next) => sameAccount(next.provider, model.provider, shared)),
       ];
-      // Both calls read one rendering of the agent under review, the newer of them reusing it.
       let rendered: { primarySystemPrompt: string; transcript: string } | undefined;
       const agentContext = () =>
         (rendered ??= {
@@ -3113,8 +3016,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // later read of the review has the text the model judged, not the command or a mutable file.
       const args = renderArgs(event.input);
       const walked = { toolCallId: event.toolCallId, stop };
-      // The charter call starts first (its request is rendered and started before this returns); a call
-      // that opens a new ask also gets the rules call, beside it on the same chain, deadline and stop.
       const charterRun = walk(
         ctx,
         walked,
@@ -3162,7 +3063,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         deadlineMs,
         reviewedText: args,
         charterLatencyMs: charterWalk.elapsedMs,
-        // Both calls' prompts and spend are the gated call's own.
         promptBytes: (charterWalk.called.promptBytes ?? 0) + (ruled?.promptBytes ?? 0),
         ...(addUsage(charterWalk.called.usage, ruled?.usage) ?? {}),
         ...(ruled === undefined
@@ -3179,8 +3079,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       };
       if (ruled !== undefined && ruled.matches.length > 0)
         return ruleRefusal(call, thisCallKeys, ruled, charter, called);
-      // No rule matched, or the rules check ended without a verdict: the charter decides, as it did
-      // before there was one.
       if (charter.outcome === "abandoned" || charter.outcome === "shutdown")
         return givenUp(base.verdictMode, charter.outcome, called);
       if (charter.outcome !== "verdict")
@@ -3219,7 +3117,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       };
     };
 
-    /** One model call of a gated call, raced against that call's one stop: its deadline, its tool's end, a stopped run or the shutdown. */
     const ask = async (req: Omit<CompleteRequest, "signal">, stop: Stop): Promise<Answer> => {
       try {
         const call = deps.complete({ ...req, signal: stop.signal });
@@ -3292,12 +3189,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
           throw new Error("the gate's deadline fired while its dry run was still reading");
         return stop.cause;
       };
-      /** Runs one script as the dry run runs: in `cwd`, under `limitMs`, stopped with the call. */
       const runScript = async (
         script: string,
         limitMs: number
       ): Promise<{ run: DryRunResult } | { cause: GivenUpCause }> => {
-        // Stopped like a waiting model call: the run's stop or the session's shutdown kills it.
         const run = await deps.dryRun(script, {
           cwd,
           env,
@@ -3519,7 +3414,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       return { args, review: { ...args, content: uploadText }, files, directory: commandDirectory };
     };
 
-    /** The fields every entry of a call carries; a gated call fills in its target's revise count and the digest. */
     const identity = (event: ToolCallEvent, mode: Mode): Base => ({
       advisor: "AskGate",
       tool: event.toolName,
@@ -3573,8 +3467,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A `dispatch` command with its override flag removed and put back as a shell comment,
       // which runs whatever the gate decides.
       let revised: Input | undefined;
-      // What the call's dry run printed and the digests of the files the gate read, which a
-      // marker for the command it ran binds.
       let dryRun: { args: Input; files: readonly FileDigest[] } | undefined;
       // OMP_ASKGATE when it is a mode; else this session's latest experiments entry, read per call
       // because one binding serves every session the process switches to.
@@ -3609,11 +3501,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command);
           if (scoped === undefined) return undefined;
-          // The surface an override of this call is written on, whether it carries one or not:
-          // both refusals say what becomes of one sent on it.
           const override = scoped.readsFile ? FILE_OVERRIDE : COMMAND_OVERRIDE;
-          // Whether the override this call carries stayed on the command the agent reads back,
-          // which the acknowledgement says.
           let kept = false;
           if (scoped.rebuttal !== undefined) {
             // The comment goes on before the review, so the acknowledgement the review renders
@@ -3715,7 +3603,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
               key,
               rebuttal,
               override: DEVICE_OVERRIDE,
-              // A device's field is removed before the call runs, always.
               kept: false,
               stop,
               directory: async () => ctx.cwd,
@@ -3746,7 +3633,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A refused call runs nothing, so it keeps no command of the gate's: a rules refusal is the
       // agent's own command refused, whatever the charter's outcome was.
       if (decision.result?.block) revised = undefined;
-      // The first gated call says once that the OMP_ASKGATE it ignored is not the switch.
       if (ignoredModeNotice !== undefined) {
         const notice = ignoredModeNotice;
         ignoredModeNotice = undefined;
@@ -3846,7 +3732,6 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         return await done;
       } finally {
         handling.delete(event.toolCallId);
-        // The id is kept only while the gate holds the call (`ended`).
         ended.delete(event.toolCallId);
       }
     });

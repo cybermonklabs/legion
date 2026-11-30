@@ -495,7 +495,6 @@ describe("envoy OMP extension", () => {
         .filter((content) => content.includes(word));
     return {
       fixture,
-      /** The outage as told in the log, the UI and the transcript. */
       outage: () => ({
         logged: warnings.filter((m) => m.includes("this session receives nothing")),
         shown: notifications.filter((m) => m.includes("inbound messages are unavailable")),

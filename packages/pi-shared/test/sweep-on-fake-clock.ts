@@ -22,17 +22,11 @@ async function drain(): Promise<void> {
   for (let turns = 0; turns < DRAIN_TURNS; turns += 1) await turn();
 }
 
-/** What {@link sweepOnFakeClock} hands its row while the sweep runs. */
 export interface HeldSweep {
-  /** Whether the sweep has handed back yet. */
   readonly handedBack: () => boolean;
-  /** Moves Bun's fake clock on by `ms`, then lets the sweep run on. */
   readonly advance: (ms: number) => Promise<void>;
 }
 
-/** Runs one sweep with Bun's fake clock holding the host timer of the abort's bounded wait
- *  (`abortEnd`), and runs `look` once the sweep has done all it does before that timer. The real
- *  clock comes back however `look` ends. */
 export async function sweepOnFakeClock(
   watchdog: StallWatchdog,
   look: (sweep: HeldSweep) => Promise<void> | void

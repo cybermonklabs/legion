@@ -27,18 +27,14 @@ import {
   renderTemplate,
 } from "./text";
 
-/** The whole asks list in one request. */
 const ASKS_MAX_BYTES = 32 * 1024;
-/** One ask in that list. */
 const ASK_MAX_BYTES = 8 * 1024;
 /**
  * The least of its text an ask is given, however much the tags take: a head and a tail of about
  * 48 bytes each around the clip's marker, enough for a request or a one-line recommendation.
  */
 const ASK_MIN_BYTES = 128;
-/** An ask's `#id` in its tag, escaped and with its cut's `…`. */
 const ID_MAX_BYTES = 128;
-/** How many matching asks a refusal names before it only counts the rest. */
 const REFUSAL_MATCHES = 5;
 
 /**
@@ -48,7 +44,6 @@ const REFUSAL_MATCHES = 5;
  */
 export const RULE_NAMES = ["no_change", "untried_access"] as const;
 export type RuleName = (typeof RULE_NAMES)[number];
-/** The two rules, by the name the answer gives each: how the agent reads it, and what to do instead. */
 const RULES: Record<RuleName, { label: string; fix: string }> = {
   no_change: {
     label: "no change",
@@ -60,7 +55,6 @@ const RULES: Record<RuleName, { label: string; fix: string }> = {
   },
 };
 
-/** One new ask the rules call names: its number in the request, the rule it matches, and the words that match. */
 export type RuleMatch = { ask: number; rule: RuleName; quote: string };
 
 /**
@@ -88,7 +82,6 @@ export type RuleOutcome = (typeof RULE_OUTCOMES)[number];
  */
 export const RULE_FAILURE_OUTCOMES: ReadonlyArray<RuleOutcome> = ["error", "timeout", "no-verdict"];
 
-/** Every attempt's spend, as the gate passes it around; the core's entries record the same shape. */
 export type Usage = {
   input: number;
   output: number;
@@ -105,7 +98,6 @@ export type Answer =
   | { kind: "answer"; text: string; usage?: Usage }
   | { kind: "error"; reason: string; usage?: Usage }
   | { kind: "timeout" | "abandoned" | "shutdown"; usage?: Usage };
-/** What one walk of a role's chain answered, what every attempt of it cost, and its own time. */
 export type Walked = {
   answer: Answer;
   called: {
@@ -118,7 +110,6 @@ export type Walked = {
   elapsedMs: number;
 };
 
-/** What the core lends the rules check: its model walk, its stop's signal, and the session's Dispatch. */
 export interface RulesCheckDeps {
   now: () => number;
   env: Record<string, string | undefined>;
@@ -138,7 +129,6 @@ export interface RulesCheckDeps {
   walk: (prompt: { system: string; user: () => string; label: string }) => Promise<Walked>;
 }
 
-/** The gated call the rules check judges. */
 export interface RulesCheckCall {
   /** The recorded tool name, `dispatch_ask` and the rest. */
   toolName: string;
@@ -151,7 +141,6 @@ export interface RulesCheckCall {
    * only when a document is read, and undefined when bash could not say.
    */
   directory: () => Promise<string | undefined>;
-  /** The rules call's system role: its frame and the two rules. */
   system: string;
   /**
    * The agent under review as the request carries it: its own system prompt and the newest part of
@@ -159,35 +148,27 @@ export interface RulesCheckCall {
    * rendering of the same text is the one that pays for it.
    */
   context: () => { primarySystemPrompt: string; transcript: string };
-  /** The gated call's one stop, which ends a document read as it ends a model call. */
   signal: AbortSignal;
   /** When the gate's deadline ends, on `RulesCheckDeps.now`'s clock, where it is armed: a read
    *  hands its Dispatch client the time left, so the credential takes its reserve from it. */
   deadlineAt?: number;
 }
 
-/** What one rules check leaves on the record, and what it tells `decide` to do. */
 export interface RulesCheck {
   outcome: RuleOutcome;
-  /** How a refusal names each ask, in the order the request lists them. */
   names: readonly string[];
   /**
    * The asks the request numbers, in its order, so a match's `ask` names one of them; empty when no
    * model judged the call. An upload's list leaves out the asks the version it replaces holds.
    */
   judged: readonly NewAsk[];
-  /** The asks a rule matched, by ask number; empty for every other outcome. */
   matches: RuleMatch[];
-  /** The model's own one-line reason, empty when it gave none. */
   reason: string;
-  /** The provider's error text, `timeout` or `no-verdict`; unset when the call answered. */
   error?: string;
   model?: string;
   promptBytes: number;
   latencyMs: number;
-  /** An ask's text could not be read, so the call judged that ask without it. */
   textMissing: boolean;
-  /** Asks whose text the request does not carry whole: each clipped ask, counted once. */
   asksCut: number;
   /**
    * An upload whose stored version could not be read: the call was judged on part of its asks,
@@ -223,7 +204,6 @@ export function parseRuleVerdict(
   return { matches, reason: parsed.reason.trim() };
 }
 
-/** How the agent overrides a refusal, as `askgate-core.ts` words it for the surface the call came in on. */
 export interface RuleOverride {
   /** What to add to the call: a flag on a command, a field in a device's JSON. */
   again: string;
@@ -243,11 +223,6 @@ export interface RuleOverride {
 export const RULE_REFUSAL_OPENING =
   "AskGate did not send this call: a rule refuses a new ask in it.";
 
-/**
- * The refusal for a call whose new ask a rule matched, in every mode: each matching ask, its rule and
- * the quoted words (already agent-facing), what to do for each rule that matched, and the override.
- * A long list is cut to the first few matches and counted.
- */
 export function renderRuleRefusal(
   delivered: string,
   rules: readonly RuleName[],
@@ -265,7 +240,6 @@ export function renderRuleRefusal(
   ].join("\n");
 }
 
-/** The lines a refusal gives the matching asks: at most five, then how many more there are. */
 export function matchLines(matches: readonly RuleMatch[], names: readonly string[]): string[] {
   const named = matches
     .slice(0, REFUSAL_MATCHES)
@@ -280,7 +254,6 @@ export function matchLines(matches: readonly RuleMatch[], names: readonly string
 /** An XML attribute value: escaped as the text is, with the quote that would close it escaped too. */
 const attribute = (value: string) => escapeXml(value).replaceAll('"', "&quot;");
 
-/** What an ask whose text could not be read is listed as, in place of that text. */
 const MISSING_TEXT =
   "The text of this block is not available, so judge it on what the call and the transcript show.";
 
@@ -335,7 +308,6 @@ export function describeAsks(asks: readonly JudgedAsk[]): {
   names: string[];
   asksCut: number;
 } {
-  // The bound clips the escaped text, so an ask is cut by what that text measures, not the raw one.
   const entries = asks.map((ask, index) => {
     let id = "";
     if (ask.id !== undefined) {
@@ -349,8 +321,6 @@ export function describeAsks(asks: readonly JudgedAsk[]): {
     const text = ask.textMissing ? MISSING_TEXT : escapeXml(ask.text.trim());
     return { ask, open: `<ask n="${index + 1}" kind="${ask.kind}"${id}>`, text };
   });
-  // What the list spends before any ask's text: each ask's tags and their two newlines, and the
-  // newline joining each ask to the one before it.
   const tags =
     entries.reduce((sum, entry) => sum + byteLength(`${entry.open}\n\n</ask>`), 0) +
     Math.max(0, entries.length - 1);
@@ -368,7 +338,6 @@ export function describeAsks(asks: readonly JudgedAsk[]): {
   return { list: listed.join("\n"), names: entries.map(({ ask }) => askName(ask)), asksCut: cut };
 }
 
-/** How a refusal names one ask to the agent. */
 function askName(ask: NewAsk): string {
   if (ask.kind === "ask") return "The ask";
   const id = ask.id === undefined ? "" : ` #${ask.id}`;
@@ -473,7 +442,6 @@ async function readAsks(
   };
 }
 
-/** The blocks of the document the call names, or why there are none. */
 async function readDocument(
   deps: RulesCheckDeps,
   call: RulesCheckCall

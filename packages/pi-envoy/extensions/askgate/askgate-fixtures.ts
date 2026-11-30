@@ -121,7 +121,6 @@ export const unknownMessage = (): FixtureMessage => ({
   timestamp: ++seq,
 });
 
-/** About 1 MiB of context: turns of an assistant read call and a 6 KiB result, then the newest turns the window test reads. */
 export function bigContext(): FixtureMessage[] {
   const turns: FixtureMessage[] = [
     compactionSummary("Earlier work, summarized."),

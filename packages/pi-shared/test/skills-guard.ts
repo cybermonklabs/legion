@@ -19,17 +19,11 @@ const PREPACK_SCRIPT = path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh");
 // A link's path stops at whitespace, a closing bracket or quote, a code span, or Markdown emphasis
 // (`**skill://…/pr-body.md**`); `#anchor` is kept so it can be checked against the target's headings.
 const SKILL_LINK = /skill:\/\/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)\/([^\s)`'"\]>*]+)/g;
-// A relative Markdown link, `](../…)` or `](./…)`, up to its closing parenthesis.
 const RELATIVE_LINK = /\]\((\.\.?\/[^\s)]+)\)/g;
 // A task dispatch as the daemon's boot gate reads it (packages/daemon/internal/promptrefs/
 // promptrefs.go): the name inside `agent="…"`, as `task(agent="<name>")` writes it.
 const AGENT_DISPATCH = /agent="([a-z0-9][a-z0-9._-]*)"/g;
 
-/**
- * Stages `packageName`'s skill partition into a fresh temporary directory through the prepack
- * script's `--stage-skills` mode, exactly as its `prepack` stages dist/skills, and returns it. The
- * caller removes the directory.
- */
 export function stageSkills(packageName: string): string {
   const dest = path.join(mkdtempSync(path.join(os.tmpdir(), "staged-skills-")), "skills");
   const staged = Bun.spawnSync(["bash", PREPACK_SCRIPT, "--stage-skills", packageName, dest]);
@@ -42,14 +36,12 @@ export function stageSkills(packageName: string): string {
   return dest;
 }
 
-/** Every file under `directory`, recursively. */
 export function files(directory: string): string[] {
   return readdirSync(directory, { recursive: true, encoding: "utf8" })
     .map((entry) => path.join(directory, entry))
     .filter((file) => statSync(file).isFile());
 }
 
-/** Every `<skillsRoot>/<name>/SKILL.md`. */
 export function skillFiles(skillsRoot: string): string[] {
   return readdirSync(skillsRoot)
     .map((name) => path.join(skillsRoot, name, "SKILL.md"))
@@ -80,7 +72,6 @@ export function outsideFences(markdown: string): string[] {
   return kept;
 }
 
-/** `#`, which the parse below counts from the end of a line one code unit at a time. */
 const HASH = "#".charCodeAt(0);
 /** The characters `.` never matches, so no heading's text can hold one or run past one. */
 const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
@@ -154,7 +145,6 @@ export interface SkillLink {
   readonly anchor: string | undefined;
 }
 
-/** Every `skill://<name>/<path>[#anchor]` link in the Markdown files under `linkingRoots`. */
 export function skillLinks(linkingRoots: readonly string[]): SkillLink[] {
   return linkingRoots
     .flatMap(files)
@@ -204,10 +194,6 @@ export function misnamedSkills(
     .filter(({ directory, name }) => name !== directory);
 }
 
-/**
- * The links of `links` that name no file under `<skillsRoot>/<name>/`, or an anchor no heading of
- * that file renders, each as one sentence naming the source.
- */
 export function brokenSkillLinks(links: readonly SkillLink[], skillsRoot: string): string[] {
   return links.flatMap(({ source, name, target, anchor }) => {
     const link = `skill://${name}/${target}`;
@@ -249,7 +235,6 @@ export function brokenRelativeLinks(partitionRoot: string): string[] {
 }
 
 export interface AgentDispatch {
-  /** The Markdown file holding the dispatch. */
   readonly source: string;
   readonly name: string;
 }
@@ -298,7 +283,6 @@ export async function bundledAgents(omp: string): Promise<string[]> {
   }
 }
 
-/** The task agents the plugin at `packageRoot` ships: the `*.md` under its `agents/`, if any. */
 export function shippedAgents(packageRoot: string): string[] {
   const agents = path.join(packageRoot, "agents");
   if (!existsSync(agents)) return [];
@@ -307,10 +291,6 @@ export function shippedAgents(packageRoot: string): string[] {
     .map((file) => path.basename(file, ".md"));
 }
 
-/**
- * The dispatches in the Markdown files under `roots` naming an agent not in `available`, each as
- * one sentence naming the source.
- */
 export function unresolvedAgentDispatches(
   roots: readonly string[],
   available: ReadonlySet<string>

@@ -94,8 +94,6 @@ export interface LatestHandoffRecord {
  * phase has none. */
 export type LatestHandoff = (issue: string, word: string) => Promise<LatestHandoffRecord>;
 
-/** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
- * when the completion carries it. */
 export interface HandoffReport {
   readonly commit?: string;
   readonly handoffId?: string;
@@ -227,17 +225,12 @@ function pushedBranch(bookmark: string): string {
   return `remote_bookmarks(exact:${JSON.stringify(bookmark)}, exact:"origin")`;
 }
 
-/** The jj command that answers the commit the workspace stands on, `@-`. */
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 /** A commit as a handoff record names it: 40 lower-case hexadecimal characters, the shape every
  * role's prompt asks for and the one the daemon compares a completion's head against. */
 export const RECORD_HEAD = /^[0-9a-f]{40}$/;
 
-/** The head a handoff record's `body` names, the commit the work that record reports was done
- * against, or `undefined` when the body is no JSON object, carries no `head`, or carries one of
- * another shape. A body this cannot read throws nothing: what a completion whose record names no
- * readable head sends is the module doc's to say, for the role's own phase and for one it left. */
 function recordHead(body: string): string | undefined {
   let parsed: unknown;
   try {

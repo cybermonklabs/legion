@@ -453,7 +453,6 @@ describe("the session's settings", () => {
     advance(AGENT_STREAM_WATCH_TTL_MS);
     publisher.setSettings(SUBJECT, { reported: false });
     expect(published).toHaveLength(2);
-    // What changed unwatched is what the next viewer is answered with.
     publisher.noteViewer();
     expect(publisher.replay("s1").frames).toEqual([
       { kind: "settings", reported: false, seq: SEQ_START + 4, v: 1 },
@@ -535,7 +534,6 @@ describe("the session's settings", () => {
         : [];
     expect(listed.length).toBeGreaterThan(0);
     expect(listed).toEqual(commands.slice(0, listed.length).map((command) => command.name));
-    // Whole: the replay carries each frame exactly as the viewer was last sent it.
     expect(replayedSettings).toEqual(published.findLast((frame) => frame.kind === "settings"));
     expect(replayedCommands).toEqual(published.findLast((frame) => frame.kind === "commands"));
   });
@@ -719,7 +717,6 @@ describe("the session's context usage", () => {
         },
         { ...timed(2), kind: "context-cleared", seq: SEQ_START + 2, v: 1 },
       ]);
-      // The replay holds the clearing frame in the reading's place, and the reading no more.
       expect(publisher.replay("s1").frames).toEqual([published.at(-1) as AgentStreamFrame]);
     });
   }
@@ -916,7 +913,6 @@ describe("the session's context usage", () => {
     expect(new TextEncoder().encode(JSON.stringify(frames)).length).toBeLessThanOrEqual(
       AGENT_STREAM_LIMITS.historyBytes
     );
-    // The list was already cut by the catalog, and the context frame cuts it further.
     expect(listed(withoutContext)).toBeGreaterThan(0);
     expect(listed(withoutContext)).toBeLessThan(commands.length);
     expect(listed(publisher)).toBeLessThan(listed(withoutContext));
@@ -1029,9 +1025,6 @@ describe("the session this publisher serves", () => {
       reported: true,
       thinking: { level: "medium", levels: ["minimal", "medium"] },
     };
-    /** One process's life, its clock at `startAt`: a session, then the one `/new`, `/resume`, a
-     *  fork or a tree navigation replaces it with; each the seq of every frame it published or
-     *  replayed. */
     const run = (startAt: number) => {
       const { published, publisher } = harness(startAt);
       publisher.noteViewer();
@@ -1056,7 +1049,6 @@ describe("the session this publisher serves", () => {
     };
 
     const earlier = run(1_000);
-    // A reset never moves the counter back.
     expect(Math.min(...earlier.after)).toBeGreaterThan(Math.max(...earlier.before));
 
     // The relaunch: a new process, its clock one millisecond on.
@@ -1112,7 +1104,6 @@ describe("the replay budget", () => {
   });
 });
 
-/** A user message as the host records one: a prompt's text part, stamped once. */
 function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
 }
@@ -1297,7 +1288,6 @@ const BRIEF = [
   "Work on the Dispatch issue ACME-1: https://dispatch.example/issues/ACME-1.",
 ].join("\n");
 
-/** The card pi-envoy shows an Envoy envelope in (`renderInbound`), read as session `s1`. */
 function rendered(fields: Record<string, unknown>): string {
   return renderInbound(
     JSON.stringify({
@@ -1320,15 +1310,11 @@ function card(timestamp: number, content: unknown, details: object = {}, display
   return { content, customType: "envoy-message", details, display, role: "custom", timestamp };
 }
 
-/** The text of a message frame's parts, joined. */
 function textOf(frame: AgentStreamFrame | undefined): string | undefined {
   if (frame?.kind !== "message") return undefined;
   return frame.message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
 
-// pi-envoy shows every Envoy message the session receives as an `envoy-message` card, and the
-// terminal draws it; the live view drew none of them, so a session's first message, the brief a
-// session launcher sends, was in the terminal and not on the page (dispatch://INFRA-5271, R1).
 describe("an Envoy card the session displays", () => {
   test("streams in its place as a user message saying who sent it and the whole of what they wrote", () => {
     const { published, publisher } = harness();
@@ -1351,7 +1337,6 @@ describe("an Envoy card the session displays", () => {
       role: "user",
       streaming: false,
     });
-    // Both records of the card are one message, before the reply it started.
     const replayed = publisher.replay("s1").frames;
     expect(replayed.map((each) => (each.kind === "message" ? each.message.id : each.kind))).toEqual(
       ["c20:card-1", "a30"]
@@ -1453,8 +1438,6 @@ describe("an Envoy card the session displays", () => {
     ]);
   });
 
-  // A notice the plugin writes names neither a wake id nor an event, and two of them can be
-  // stamped in one millisecond: each keeps a slot of its own, and each record of one keeps its own.
   test("keeps two cards that name no id, stamped in one millisecond, apart", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
@@ -1532,16 +1515,7 @@ describe("an Envoy card the session displays", () => {
   });
 });
 
-/**
- * A process that takes up a session whose transcript already holds turns (a pod's restart, `omp
- * --continue`, a `/resume`) recorded none of them, and a viewer who opened the session was
- * replayed none of the turns its terminal still showed (dispatch://INFRA-5990). The caller fills
- * the ring from that transcript, each message as the host handed it to `message_end` when it ran.
- */
 describe("a session this process takes up with turns already in its transcript", () => {
-  /** One turn of a session, each message as its host hands it over once it has settled: a
-   *  person's typed Send (its tag the Dispatch message), a reply with a tool call, the call's
-   *  result, an Envoy card and the last reply. */
   const transcript = (): Record<string, unknown>[] => [
     { ...user(10, "What changed?"), tag: "m-1" },
     assistant(20, [
@@ -1698,9 +1672,6 @@ describe("a session this process takes up with turns already in its transcript",
     expect(resumed.publisher.replay("s1").frames.map(textOf)).toEqual(live);
   });
 
-  // A turn recorded twice inside the bound keeps its first place and its newest text, and the
-  // ring a fill leaves drops the same slot as the running session's ring once later turns push it
-  // past the bound: the fill takes each slot in the order the ring first took it.
   test("leaves a ring that holds a twice-recorded turn where the running session's ring does", () => {
     const { historyMessages } = AGENT_STREAM_LIMITS;
     const filled = [
@@ -1718,13 +1689,11 @@ describe("a session this process takes up with turns already in its transcript",
     resumed.publisher.restore(filled);
     for (const { publisher } of [ran, resumed]) publisher.noteViewer();
 
-    // Inside the bound: the row is the first turn's, in its place, with what it says last.
     const inside = resumed.publisher.replay("s1").frames.map(textOf);
     expect(inside).toHaveLength(historyMessages - 1);
     expect(inside.slice(0, 2)).toEqual(["turn 1 again", "turn 2"]);
     expect(inside).toEqual(ran.publisher.replay("s1").frames.map(textOf));
 
-    // Past it: both rings drop the slot first taken, the first turn's.
     for (const message of later) {
       for (const { publisher } of [ran, resumed]) publisher.record(SUBJECT, message, false);
     }
@@ -1748,8 +1717,6 @@ describe("a session this process takes up with turns already in its transcript",
     ];
     const ran = harness();
     for (const message of transcript) ran.publisher.record(SUBJECT, message, false);
-    // The process that takes the session up records the turn that ends under it, and the pass
-    // fills the turns before it in.
     const resumed = harness();
     resumed.publisher.record(SUBJECT, newest, false);
     resumed.publisher.restore(transcript);
@@ -1802,7 +1769,6 @@ describe("a session this process takes up with turns already in its transcript",
       assistant(index + 1, [{ text: `turn ${index + 1}`, type: "text" }])
     );
     const { publisher } = harness();
-    // The first turn's slot, recorded again under this process before the pass fills the ring.
     publisher.record(SUBJECT, assistant(1, [{ text: "turn 1 again", type: "text" }]), false);
     publisher.restore(transcript);
     publisher.record(
@@ -1814,7 +1780,6 @@ describe("a session this process takes up with turns already in its transcript",
 
     const kept = publisher.replay("s1").frames.map(textOf);
     expect(kept).toHaveLength(historyMessages);
-    // The bound dropped the oldest filled turn, the second, and kept both of this process's own.
     expect(kept.slice(0, 3)).toEqual(["turn 1 again", "turn 3", "turn 4"]);
     expect(kept.at(-1)).toBe("the next turn");
   });

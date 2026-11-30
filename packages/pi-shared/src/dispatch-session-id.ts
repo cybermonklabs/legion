@@ -1,7 +1,3 @@
-// packages/pi-shared/src/dispatch-session-id.ts
-//
-// The session an Oh My Pi process is acting as now, for every plugin of that process.
-
 /**
  * The session this process is acting as now: the id pi-envoy's plugin last bound
  * (`bindDispatchSession` in packages/pi-envoy/extensions/envoy.ts, which writes

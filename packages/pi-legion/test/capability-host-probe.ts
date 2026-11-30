@@ -48,7 +48,6 @@ export const CYBER_POLICY_PROBE_MESSAGES = {
   },
 } as const;
 
-/** A measurement that threw, with the error's stack. */
 export interface ProbeFailure {
   readonly error: string;
 }

@@ -40,8 +40,6 @@ import {
   watchedWorkflowsKept,
 } from "./watched-workflows";
 
-/** The daemon API contract this build speaks, which the controller's registration states as
- * `pluginContract` (`daemonContract`, read once as the module loads). */
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
 type PersistedTranscript = (
@@ -76,11 +74,8 @@ export interface ControllerSession {
   readonly stop: () => void;
 }
 
-/** The host widget a session change's re-claim shows its outcome in (`reclaimAfterSessionChange`). */
 const CLAIM_WIDGET = "legion-controller-claim";
 
-/** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 /**
@@ -119,8 +114,6 @@ export function createControllerSession(
   // The controller's own transcript as of the last registration, which a session navigation
   // compares to decide whether to claim again; a hand-started takeover records none.
   let controllerTranscript: string | undefined;
-  // Every claim, and every `/legion-controller-start` decision, runs after the one before it:
-  // `serialised` chains each onto this, and counts the ones queued or running.
   let claimChain: Promise<void> = Promise.resolve();
   let claimsQueued = 0;
   // Set when a claim stops at its registration because the session changed while it ran (a `/new`
@@ -144,12 +137,7 @@ export function createControllerSession(
   // failure of a typed claim the daemon-launched controller stays up for (`claimOnce`). Any other
   // 503, such as one to the controller-topic subscription after the role landed, is not in it.
   const roleClaimGaveUp = new WeakSet<object>();
-  // Aborts as the session's stop begins (`stop`): the role claim's signal, and what tells a claim
-  // the stop overtook to end quietly (`claimOnce`).
   const stopped = new AbortController();
-  // The watched workflows this process follows: the list its first registration named. The process
-  // keeps it for its whole life, as it keeps its Slack channels (`watchedWorkflowsKept`). It is
-  // undefined until that registration.
   let watchedWorkflows: readonly WatchedTopic[] | undefined;
   // The watched topics whose landed notice this process owes: each one it told a session waits
   // after a 503 and has not yet told landed (`subscribeWatchedTopic`), with the session it told the
@@ -431,8 +419,6 @@ export function createControllerSession(
         pluginContract: PLUGIN_CONTRACT,
       })
       .catch((error: unknown) => {
-        // A refusal that arrives after the session's stop began writes no line: the stop overtook
-        // this claim, and such a claim says nothing (`claimOnce`).
         if (error instanceof LegionDaemonApiError && !stopped.signal.aborted) {
           // The daemon's detail is its own text, and it can echo the boot token it was sent.
           logger.error(
@@ -481,7 +467,6 @@ export function createControllerSession(
       // that the claim moved on where the session change's reset of the screen leaves it; one shown
       // from here would land while the `/new` is still under way and be wiped with its transcript.
       if (context.sessionManager.getSessionId() !== sessionID) {
-        // The replaced session's start will never be sent: its unsent mark goes too.
         clearStartupTurn(sessionID);
         startHandedOver = true;
         return;
@@ -833,10 +818,7 @@ export function createControllerSession(
         },
       },
     });
-    // Whether this claim reached its registration: one refused after it left this session
-    // registered, so its grants mint; one refused before it registered nothing for it.
     const progress: ClaimProgress = { registered: false };
-    // Whether the re-claim's claim landed: its wait notices are then dropped from those it shows.
     let landed = false;
     try {
       noteWait(context);

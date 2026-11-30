@@ -25,8 +25,6 @@ export interface StallLimits {
   readonly resumeMs: number;
   /** How many delivered reminders in a row change nothing before the architect is told. */
   readonly architectAfter: number;
-  /** The grace over a call's own declared deadline: a call judged by a deadline is overdue only
-   * once it has been open past that deadline plus this. */
   readonly callGraceMs: number;
   /** The bound for a call no deadline judges — an `eval` call, whose deadline the host may pause;
    * a call that declares 0, for which the host arms none; a tool that takes no deadline, a

@@ -7,7 +7,6 @@
 import path from "node:path";
 import { z } from "zod";
 
-/** The five fault rows of the spec's Problem table, which the faults judge counts. */
 export const FAULT_ROWS = [
   "The reader cannot follow a sentence",
   "A term that nobody explained",
@@ -16,7 +15,6 @@ export const FAULT_ROWS = [
   "History in place of design",
 ] as const;
 
-/** faults.md: the five fault rows, each with what a fault of that row is. */
 export const FAULTS_MD = `# The five faults
 
 Count each fault of these five rows. Write each row's name exactly as this table writes it.
@@ -30,7 +28,6 @@ Count each fault of these five rows. Write each row's name exactly as this table
 | ${FAULT_ROWS[4]} | History in place of design. A passage that tells how people reached the design, such as who said what and when, in place of what the design is. |
 `;
 
-/** rule.md: the rule the shared-runs judge applies to one shared run. */
 export const SHARED_RUNS_RULE = `# The rule
 
 The verdict is \`names\` when the shared words only name what the design must name too. Such words are items that the person's input also lists, or the name of a product, a file, a command or a field.
@@ -49,14 +46,12 @@ export interface JudgePrompt<T> {
   file: string;
   profile: JudgeProfile;
   schema: z.ZodType<T>;
-  /** The prompt, for a judge whose directory is `dir`. */
   text: (dir: string) => string;
 }
 
 const count = z.number().int().min(0);
 const words = z.string().min(1);
 
-/** The last lines of every prompt: the one file to write, and the answer's shape. */
 function ending(dir: string, file: string, shape: string): string {
   return [
     "Write your answer as one JSON object to this file:",
@@ -172,8 +167,6 @@ export const decisionsPrompt: JudgePrompt<z.infer<typeof DecisionsOutput>> = {
     ].join("\n"),
 };
 
-/** `clean`: each check whose report finds nothing, so it gives no row. Every check is in `rows` or
- * in `clean`, never both (score.ts coverage). A file written before `clean` existed reads as `[]`. */
 export const FindingsOutput = z.object({
   rows: z.array(
     z.object({

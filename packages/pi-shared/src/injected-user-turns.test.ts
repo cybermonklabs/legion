@@ -9,7 +9,6 @@ import {
 } from "./injected-user-turns";
 import { envoyPluginInterface, resetEnvoyPluginInterfaceForTests } from "./interface";
 
-/** A user message as the host records one: a prompt's text part, stamped once. */
 function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
 }

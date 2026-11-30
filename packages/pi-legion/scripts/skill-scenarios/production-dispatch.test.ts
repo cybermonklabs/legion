@@ -29,7 +29,6 @@ interface Sent {
   readonly init: RequestInit;
 }
 
-/** A fake Dispatch: `answer` gives the response for each request, and every request is kept. */
 function fakeFetch(answer: (url: URL) => Response): { fetch: Fetch; sent: Sent[] } {
   const sent: Sent[] = [];
   return {
@@ -56,7 +55,6 @@ const credentials: DispatchCredentials = {
   url: "http://dispatch.test",
   credential: bearerCredential(DISPATCH_TOKEN),
 };
-/** The credentials as these tests compare them: the bearer the credential presents. */
 const presented = (found: DispatchCredentials) => ({
   url: found.url,
   token: found.credential.secret(),
@@ -173,7 +171,6 @@ test.each([408, 429, 500, 501, 503])("a read answered %i is read again", async (
   expect(waits).toEqual([1000]);
 });
 
-/** A 200 whose body fails while it arrives: the connection closes after the headers. */
 function brokenBody(): Response {
   return new Response(
     new ReadableStream({
@@ -236,7 +233,6 @@ test("a window holds created_at from --since up to, and not at, --until, to the 
 });
 
 test("mapLimit keeps the order and runs at most the limit at once", async () => {
-  // The first three calls wait on gates that the test opens. The other calls do not wait.
   const gates = [1, 2, 3].map(() => Promise.withResolvers<void>());
   const started: number[] = [];
   let running = 0;

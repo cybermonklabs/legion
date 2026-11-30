@@ -12,10 +12,8 @@ export {
   workspaceRecreatedNotice,
 } from "@legion/pi-shared/workspace-recreated";
 
-/** The custom message type the notice is saved in the session under. */
 export const WORKSPACE_RECREATED_MESSAGE = "legion-workspace-recreated";
 
-/** The custom message that carries `notice`, as the session saves it. */
 export function workspaceRecreatedMessage(notice: WorkspaceRecreatedNotice): {
   readonly customType: string;
   readonly content: string;
@@ -30,7 +28,6 @@ export function workspaceRecreatedMessage(notice: WorkspaceRecreatedNotice): {
   };
 }
 
-/** Whether `value`, a branch entry or a request's message, is a copy of the notice `id` names. */
 function isNoticeCopy(value: unknown, kind: "entry" | "message", id: string): boolean {
   if (typeof value !== "object" || value === null) return false;
   const typed =

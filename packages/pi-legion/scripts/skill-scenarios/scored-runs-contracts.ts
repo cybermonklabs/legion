@@ -73,7 +73,6 @@ export const ScoreClause = z.strictObject({
 });
 export type ScoreClause = z.infer<typeof ScoreClause>;
 
-/** A run's clauses: at least one, no two of one id. */
 const ScoreClauses = z
   .array(ScoreClause)
   .min(1)
@@ -113,7 +112,6 @@ export const Reach = z.strictObject({
 });
 export type Reach = z.infer<typeof Reach>;
 
-/** `score.json`: the run's clauses, what is reported beside them, and its reach. */
 export const Score = z.strictObject({
   run: nonEmpty,
   clauses: ScoreClauses,
@@ -130,7 +128,6 @@ export function runPass(clauses: readonly ScoreClause[]): ClausePass {
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -154,7 +151,6 @@ export const ScoredRow = z
   });
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
-/** `row.json` of a run that the rig could not score, with the reason. */
 export const RigErrorRow = z.strictObject({
   outcome: z.literal("rig-error"),
   run: nonEmpty,
@@ -623,18 +619,13 @@ export const RecordedPlans = z.looseObject({
 });
 export type RecordedPlans = z.infer<typeof RecordedPlans>;
 
-/** A recorded plans answer held to its source (readPlansAnswer): the answer, and each of its
- * issues with its run key, in the order of those keys' numbers. */
 export interface HeldPlansAnswer {
   answer: RecordedPlans;
   plans: RecordedPlan[];
 }
 
-/** The source of a recorded plans answer: `plans-answer.source`, beside the answer. */
 export const PLANS_SOURCE = "plans-answer.source";
 
-/** A recorded plans answer as readRecordedPlans reads it: its raw bytes, its source, and the
- * answer held to that source. */
 export interface RecordedPlansFiles {
   raw: Buffer;
   source: PlansAnswerSource;

@@ -121,7 +121,6 @@ function isRoleTurn(request: Request): boolean {
   return conversation(request).includes("ACT-ROLE-ASSIGNMENT");
 }
 
-/** One Messages request the stand-in holds until the case answers it. */
 interface Held {
   readonly request: Request;
   /** Answers it, which lets the host go on with the turn. */
@@ -325,7 +324,6 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await startRolePane();
     const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
-    /** How many ticks the service has written, which is how the case knows it is running. */
     const ticks = async (): Promise<number> => {
       try {
         return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
@@ -386,7 +384,6 @@ test.skipIf(skip)(
     const jobReport = await pane.until("a report naming the backgrounded job", () =>
       pane.reports.find((report) => report.backgroundWork.kinds.includes(ASYNC_JOB_KIND))
     );
-    // Exactly the one kind: the service is still running and still adds nothing.
     expect(jobReport.backgroundWork).toEqual({ running: true, kinds: [ASYNC_JOB_KIND] });
 
     // 3. The subagent, which the same manager runs as a job of type `task`. Its own Messages
@@ -409,15 +406,12 @@ test.skipIf(skip)(
     const bothReport = await pane.until("a report naming the subagent", () =>
       pane.reports.find((report) => report.backgroundWork.kinds.includes(SUBAGENT_KIND))
     );
-    // Both the host's own kinds, and still nothing of the service, which is running throughout.
     expect(bothReport.backgroundWork).toEqual({
       running: true,
       kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND],
     });
     expect(await ticks()).toBeGreaterThan(serviceTicks);
 
-    // Nothing the pane sent named a kind the host did not run: the service never appears under a
-    // name of its own either.
     const kinds = new Set(pane.reports.flatMap((report) => report.backgroundWork.kinds));
     expect([...kinds].sort()).toEqual([ASYNC_JOB_KIND, SUBAGENT_KIND]);
     expect(pane.malformed).toEqual([]);

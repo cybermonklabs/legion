@@ -378,7 +378,6 @@ function cyberRefused(errorStatus?: number): AgentEndEvent {
   };
 }
 
-/** A host classifier that marks exactly the messages `cyberRefused` builds. */
 const marksCyberRefusals = async (message: unknown) =>
   typeof message === "object" &&
   message !== null &&

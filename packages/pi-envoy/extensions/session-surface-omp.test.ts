@@ -97,17 +97,13 @@ function messagesOf(request: Request): string[] {
   return messages.map((message) => JSON.stringify(message));
 }
 
-/** A Messages request's conversation, as one string to find texts in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/** One Messages request the stand-in holds until the test answers it. */
 interface Turn {
   readonly request: Request;
-  /** Its position among every Messages request the session sent, from 0. */
   readonly index: number;
-  /** Answers it with `blocks`, reporting `inputTokens` of input usage. */
   reply(blocks: readonly Block[], inputTokens?: number): void;
 }
 
@@ -130,8 +126,6 @@ interface Sent {
   readonly eventID: string;
 }
 
-/** A running session with pi-envoy, a real NATS connection to its subjects, and what it sent the
- *  stand-in. */
 interface SurfaceSession {
   /** The directory the session runs in, which its `!command` runs in too. */
   readonly workspace: string;
@@ -160,17 +154,13 @@ interface SurfaceSession {
       readonly accepted?: boolean;
     }
   ): Promise<Sent>;
-  /** The reply the session posted on Dispatch for `message`, once it is there. */
   reply(message: Sent, what: string): Promise<string>;
-  /** Whether the session has posted a reply for `message` yet. */
   replied(message: Sent): boolean;
   /** Arms this session's publisher as the Dispatch relay does, and keeps it armed. */
   arm(): Promise<void>;
   /** What the session answers a replay request with, as the relay asks for it. */
   replay(): Promise<{ readonly frames: readonly Record<string, unknown>[] }>;
-  /** Resolves once every frame the session published before this call is in `frames`. */
   flushed(): Promise<void>;
-  /** Sends one RPC command and resolves with its response frame. */
   command(command: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Ends this omp and starts another on the same session with `--continue`, as a pod's restart
    *  does, and resolves once the new one has registered the session with the listener. */
@@ -259,7 +249,6 @@ async function startSession(
     // An unavailable open-asks read arms no run-end self-check, so every Messages request is a
     // turn of the conversation, a side turn or a compaction's summary call.
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    // The answers route, as a Dispatch answers it with nothing for the session.
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
       return Response.json({
@@ -365,8 +354,6 @@ async function startSession(
 
   const framesSubject = `agentstream.${sid}.frames`;
   const frames: SeenFrame[] = [];
-  /** The markers `flushed` put on the frames subject, which are this test's and no frame of the
-   *  session's. */
   const markers = new Set<string>();
   const stream = connection.subscribe(framesSubject);
   void (async () => {
@@ -396,8 +383,6 @@ async function startSession(
   // One stream for the whole case: every frame of it carries the sequence after the last.
   let streamSeq = 0;
   let taken = 0;
-  /** How many times this session has registered itself with the listener: once for each process
-   *  or pass that has taken it up. */
   const registrations = () =>
     requests.filter(
       (request) => request.path === "/v1/interests/subscribe" && request.body.session_id === sid
@@ -881,7 +866,6 @@ test.skipIf(skip)(
     const from = session.frames.length;
     await session.command({ type: "prompt", message: "What is the second case?" });
     const turn = await session.nextTurn("the second model request");
-    // The turn has started and its user message is written: that is the interval this case opens.
     const atStart = await session.until("the turn's own context frame", () => {
       const published = contextFrames(session.frames.slice(from));
       return published.length > 0 ? published[0] : undefined;
@@ -917,7 +901,6 @@ test.skipIf(skip)(
       .sort((one, other) => one.seq - other.seq)
       .at(-1);
     if (message === undefined) throw new Error("no message frame came before the context frame");
-    // Nothing the session published came between the message's own frame and the figures.
     expect(frame.seq).toBe(message.seq + 1);
     // And it went out at once, not on the trailing timer: a frame published as it is read carries
     // the moment it was read as its own, where one the timer held carries the end of the interval
@@ -992,8 +975,6 @@ test.skipIf(skip)(
     });
     await session.settled();
 
-    // Nothing of the conversation drove it: no message was written after the compaction's summary
-    // call, no turn of the conversation ran, and the frame carries figures of its own.
     expect(messageFrames(session.frames.slice(from))).toEqual([]);
     expect(
       session.turns.slice(summary.index + 1).filter((call) => !isSummarization(call.request))
@@ -1088,11 +1069,6 @@ async function shellSession(): Promise<SurfaceSession> {
 /** What the agent is told above a command and its output (`src/typed-shell.ts`). */
 const SHELL_HEADING = "A person ran this shell command in this session from Dispatch.";
 
-/**
- * Ends a `!command` case: the session has settled with no model request of its own since the
- * command, and a probe prompt is the next request, which carries what the model was told. Answers
- * the probe and waits for the session to settle again.
- */
 async function probe(session: SurfaceSession): Promise<Request> {
   const expected = session.turns.length;
   await session.until("the session to settle with no turn of the command's own", async () => {
@@ -1149,24 +1125,19 @@ test.skipIf(skip)(
     const reply = await session.reply(sent, "the reply to the person's command");
     expect(reply).toBe("!printf hi\n\n```\nhi\n```");
 
-    // The live view: one user message, keyed on the Dispatch message it answers.
     const published = await framesFor(session, sent, "the frame of `!printf hi`");
     expect(published).toHaveLength(1);
     const message = published[0]?.message ?? {};
     expect(message.role).toBe("user");
     expect(frameText(message)).toBe("!printf hi\n\n```\nhi\n```");
 
-    // No turn ran for it, and the model reads the command with the next turn.
     expect(session.turns.length).toBe(turnsBefore);
     const request = await probe(session);
     const messages = messagesOf(request);
     expect(messages.filter((each) => each.includes(SHELL_HEADING))).toHaveLength(1);
     expect(conversation(request)).toContain("!printf hi\\n\\n```\\nhi\\n```");
-    // No prompt carries the person's line: the host was handed nothing for it, so the only copy
-    // of the line in the conversation is the one inside the command's own report.
     expect(conversation(request).split("!printf hi").length - 1).toBe(1);
 
-    // The ledger holds the message as taken, though the host wrote nothing for the line.
     const entries = await session.entries();
     expect(
       entries.filter(
@@ -1200,7 +1171,6 @@ test.skipIf(skip)(
   }
 );
 
-// The command runs where the session runs: `SessionContext.cwd`, not the test's directory.
 test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async () => {
   const session = await shellSession();
   const sent = await session.send("!pwd -P");
@@ -1276,7 +1246,6 @@ test.skipIf(skip)(
   }
 );
 
-// An Aside is the person's turn too, so it takes the same path and is answered the same way.
 test.skipIf(skip)("an Aside of `!printf hi` behaves as the Send does", async () => {
   const session = await shellSession();
   const turnsBefore = session.turns.length;

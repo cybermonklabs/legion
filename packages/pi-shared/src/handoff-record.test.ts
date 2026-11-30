@@ -34,8 +34,6 @@ const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
  * answered. */
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
-/** A handoff body as a file-backed role writes it: its stamps and the head its work was done
- * against, which `head` may be left out of or given any shape. */
 const body = (head?: unknown) =>
   JSON.stringify({ schemaVersion: 1, issue: ISSUE, ...(head === undefined ? {} : { head }) });
 const RECORD = { id: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13", version: 3, body: body(HEAD) };
@@ -58,11 +56,8 @@ function fakeJj(pushed = true): { jj: JjRunner; calls: string[][] } {
   return { jj, calls };
 }
 
-/** A Dispatch whose every phase answers `record`, recording each read. */
 const recordingDispatch = (record: typeof RECORD = RECORD) => fakeLatestHandoff(async () => record);
 
-/** The implementer's record as a round that pushed its work writes it: its head is the commit the
- * workspace stands on. */
 const PUSHED_RECORD = { ...RECORD, body: body(STANDING) };
 
 test("the implementer's round reports the newest implement record and the pushed @- it names", async () => {
@@ -187,7 +182,6 @@ const SIBLING = "c0de".repeat(10);
 
 type HandoffWord = "plan" | "implement" | "test" | "review";
 
-/** The newest record of every file-backed phase's word, each naming a head that is not `SIBLING`. */
 const RECORDS: Readonly<Record<HandoffWord, { id: string; version: number; head: string }>> = {
   plan: { id: "plan-record", version: 1, head: "a1".repeat(20) },
   implement: { id: "implement-record", version: 4, head: "b2".repeat(20) },
@@ -204,7 +198,6 @@ type Sends = { readonly record: HandoffWord } | "@-" | { readonly thrown: string
  * whether `legion/<issue>@origin` carries it, the implementer's workspace check. */
 type WorkspaceReads = "nothing" | "@-" | "@- and origin";
 
-/** What the daemon answers the completion sent, from a finished role (the table's doc comment). */
 type DaemonAnswer =
   | "200"
   | "409 HANDOFF_NOT_CURRENT_PHASE"
@@ -364,8 +357,6 @@ const WORKER: Readonly<Partial<Record<LegionPhase, LegionRole>>> = {
   merging: "merger",
 };
 
-/** The shared workspace once the issue has moved on: it stands on `SIBLING`, which
- * `legion/LEGION-208@origin` does not carry. `asked` names each read, `@-` or `origin`. */
 function siblingWorkspace(): { jj: JjRunner; asked: string[] } {
   const asked: string[] = [];
   const jj: JjRunner = async (args, cwd) => {
@@ -383,7 +374,6 @@ function siblingWorkspace(): { jj: JjRunner; asked: string[] } {
   return { jj, asked };
 }
 
-/** A Dispatch holding `RECORDS`, recording each read. */
 function everyRecord(): { latestHandoff: LatestHandoff; reads: string[] } {
   const reads: string[] = [];
   const latestHandoff: LatestHandoff = async (issue, word) => {
@@ -394,15 +384,12 @@ function everyRecord(): { latestHandoff: LatestHandoff; reads: string[] } {
   return { latestHandoff, reads };
 }
 
-/** A report as one line: the record it names and its commit, or the commit alone. */
 function sentLine(report: HandoffReport): string {
   return report.handoffId === undefined
     ? `commit ${report.commit}`
     : `record ${report.handoffId} version ${report.handoffVersion}, commit ${report.commit}`;
 }
 
-/** Whether `report` sends the workspace's `@-`, `SIBLING`, beside a record: what the module doc's
- * left-phase rule says no completion of a phase its role left does. */
 function standingBesideRecord(report: HandoffReport | Error): boolean {
   return !(report instanceof Error) && report.handoffId !== undefined && report.commit === SIBLING;
 }
@@ -438,8 +425,6 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
         latestHandoff: dispatch.latestHandoff,
       }).catch((error: Error) => error);
       const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
-      // The rule read off what was sent: no row sends the workspace's `@-` beside a left phase's
-      // record.
       if (WORKER[phase] !== role && standingBesideRecord(report)) {
         wrong.push(`${at} sends the workspace's @- beside its record: ${sent}`);
       }
@@ -468,18 +453,11 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
   expect(wrong).toEqual([]);
 });
 
-/** What Dispatch holds of the implement phase the implementer left, in the two shapes the
- * left-phase rule sends `@-` alone for (the module doc): no record at all, or a newest record
- * whose body names no readable head. */
 type LeftImplementRecord = "no record" | { readonly body: string };
 
 interface LeftWithoutHeadRow {
   readonly record: LeftImplementRecord;
-  /** Where the issue stands when the implementer completes. */
   readonly phase: LegionPhase;
-  /** Whether the implementer's completion of implementing was taken: true for one whose
-   * completion moved the issue on to testing, false for one that left implementing before it
-   * completed (it asked to move the issue back to planning). */
   readonly completed: boolean;
   readonly daemon: DaemonAnswer;
 }
@@ -811,7 +789,6 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
       body: JSON.stringify({ schemaVersion: 1, phase: "review", decision: "approved", head: HEAD }),
     })
   );
-  // The head travels in the record's body, from Dispatch's own answer to the completion.
   await expect(report()).resolves.toEqual({
     commit: HEAD,
     handoffId: RECORD.id,
@@ -846,9 +823,6 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   expect(requests).toHaveLength(2);
 });
 
-// The route the reviewer's `handoff_complete` failure came from: a pane whose Dispatch has no
-// bearer at all and trades its own identity at the secrets broker. There is one credential field,
-// so this pane presents the DPoP token the trade minted rather than an empty bearer.
 test("a pane whose Dispatch is the broker's reads the record under its own session's token", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-broker-"));
   scratch.push(root);
@@ -1029,14 +1003,10 @@ test.skipIf(withoutJj)(
         latestHandoff,
       });
 
-    // Committed but not pushed: the branch does not exist at origin yet, so it does not carry the
-    // commit the workspace stands on.
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
 
-    // Pushed: the head the record names, the commit the workspace stands on, is reported with the
-    // record.
     await jj(workspace, childEnv, "bookmark", "set", `legion/${ISSUE}`, "-r", "@-");
     await jj(workspace, childEnv, "git", "push", "--bookmark", `legion/${ISSUE}`);
     await expect(report()).resolves.toEqual({
@@ -1157,7 +1127,6 @@ test.skipIf(withoutJj)(
       );
     }
 
-    /** The commit the workspace stands on, read without a snapshot. */
     const standing = () =>
       jj(
         root,

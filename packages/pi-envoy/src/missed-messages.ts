@@ -91,7 +91,6 @@ function stringField(value: object, field: string): string | undefined {
   return typeof found === "string" && found !== "" ? found : undefined;
 }
 
-/** A card's text: its text, or its text blocks joined, when it carries pictures. */
 function cardText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";

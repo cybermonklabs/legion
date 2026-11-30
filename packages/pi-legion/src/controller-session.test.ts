@@ -84,20 +84,6 @@ interface DaemonAnswers {
   readonly tell?: (message: Told["message"]) => void;
 }
 
-/**
- * The controller the daemon launched (`LEGION_CONTROLLER=1` and a boot token, and
- * `answers.slackChannels` as its LEGION_SLACK_CHANNELS, none by default), against a daemon that
- * answers its health, its registration and its ready, the last with `answers.ready` (a 204 by
- * default). Envoy's one bound instance answers each role claim with the next of `claims` and each
- * subscription with `subscribe` of its topic and the session it names (both default to landing),
- * recording each. The host's stop is `answers.hostStop`; by default none has begun. Every exit is
- * recorded, in `exits` and as `exit <code>` on `answers.steps`, and `exited` settles at the first.
- * The session takes each message the process hands it unless `answers.tell` throws for it, which
- * refuses it as `pi.sendMessage` throws. Every line the Oh My Pi log takes, every message the
- * session took (`told`), every daemon route, role claim and subscription in the order they were
- * asked (`order`), and the session each subscription was asked for with its topic
- * (`subscribedFor`) is recorded too.
- */
 function daemonLaunchedController(answers: DaemonAnswers) {
   process.env.LEGION_CONTROLLER = "1";
   delete process.env.LEGION_TREE;
@@ -192,7 +178,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   };
 }
 
-/** Lets every callback already queued run. */
 function settled(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setImmediate(resolve);
@@ -348,9 +333,6 @@ test("a daemon-launched controller whose registration the daemon refuses with no
 const readyRefused = (): Response =>
   Response.json({ error: "this claim's process was retired" }, { status: 409 });
 
-/** The host's stop, begun before the daemon's refusal comes: pi-envoy's role release, and then,
- * when the row calls `end`, its DELETE, which ends the stop. Each step is recorded on `steps`.
- * `asked` settles when the controller's exit asks for the stop, which is when its wait begins. */
 function hostStopRunning(steps: string[]) {
   steps.push("release");
   const ended = Promise.withResolvers<void>();
@@ -446,7 +428,6 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
 // channels: the list its first registration names. Each later claim subscribes that list for its
 // own session, and a later registration that names another list changes nothing but one log line.
 
-/** One entry of the registration's `watchedWorkflows`. */
 type WatchedWorkflow = NonNullable<LegionControllerRegistration["watchedWorkflows"]>[number];
 
 /** The entry register-controller.json names: one workflow, two events. */
@@ -476,17 +457,13 @@ const RELEASE_PUSH = watchedTopic(RELEASE, "push");
 const DEPLOY_PUSH = watchedTopic(DEPLOY, "push");
 /** The project's notice topic, which the controller follows right after its role claim. */
 const NOTICE_TOPIC = "notifications.legion.legion.controller";
-/** A Slack channel the daemon names the controller it launches, and the topic it follows for it. */
 const SLACK_CHANNEL = "C00000000";
 const SLACK_TOPIC = slackMentionTopic(SLACK_CHANNEL);
-/** The `customType` of what the controller's process tells its session of its watched workflows. */
 const WATCHED_NOTICE = "legion-watched-workflows";
 /** The delivery Envoy's own notices take (`handNotice` in packages/pi-envoy/extensions/envoy.ts):
  * shown in the transcript, and no turn of its own. */
 const NO_TURN = { deliverAs: "steer", triggerTurn: false };
 
-/** The daemon's registration of the controller (register-controller.json) naming `watched` as the
- * project's watched workflows. */
 function registeredWith(watched: readonly WatchedWorkflow[]): () => Response {
   const registration: unknown = JSON.parse(daemonFixture("register-controller.json"));
   return () => Response.json({ ...(registration as object), watchedWorkflows: watched });
@@ -501,7 +478,6 @@ const withheld = (): Error => new ListenerAskedToClaimAgain(WITHHELD);
  * `bun test` row's 5000 ms guard, so the wait fails by what it waited for, not at the guard. */
 const ROW_TURNS = { boundMs: 3_000 } as const;
 
-/** What the watched rows read of a controller `daemonLaunchedController` started. */
 interface WatchedRun {
   readonly subscriptions: readonly string[];
   readonly order: readonly string[];
@@ -510,32 +486,26 @@ interface WatchedRun {
   readonly exits: readonly number[];
 }
 
-/** How many times a row's controller subscribed `topic` through Envoy. */
 function asked(run: WatchedRun, topic: string): number {
   return run.subscriptions.filter((subscribed) => subscribed === topic).length;
 }
 
-/** What the session was told of its watched workflows (`told` of `WATCHED_NOTICE`), as text. */
 function toldWatched(run: WatchedRun): string[] {
   return run.told
     .filter(({ message }) => message.customType === WATCHED_NOTICE)
     .map(({ message }) => String(message.content));
 }
 
-/** The watched topics' subscriptions a row's controller asked Envoy for, in order, each with the
- * session it named (`subscribedFor`). */
 function watchedFor(run: WatchedRun): string[] {
   return run.subscribedFor.filter((each) =>
     [NIGHTLY_SCHEDULE, NIGHTLY_DISPATCH].some((topic) => each.endsWith(` ${topic}`))
   );
 }
 
-/** The lines a row's controller wrote to the Oh My Pi log at error level. */
 function errorLines(run: { readonly lines: readonly { readonly level: string }[] }) {
   return run.lines.filter(({ level }) => level === "error");
 }
 
-/** A row's controller launched with a Slack channel, so its claim follows a Slack topic too. */
 function watchingController(answers: Omit<DaemonAnswers, "slackChannels"> = {}) {
   return daemonLaunchedController({ slackChannels: SLACK_CHANNEL, ...answers });
 }
@@ -607,14 +577,8 @@ test("watched workflows: launched again with one entry, it subscribes only that 
   }
 });
 
-/** The one line a later registration that names another list logs (`watchedWorkflowsKept`). */
 const NEXT_LAUNCH = "the changed list takes effect at the controller's next launch";
 
-// A later claim in the same process and the same session (a typed `/legion-claim-controller`, a
-// re-claim that registers the same session) whose registration names another list subscribes the
-// list the first registration named, once the claim is done, as the first claim did. No topic of
-// the new list is asked for. The log says the changed list takes effect at the next launch, and
-// the session is told nothing.
 test("watched workflows: a later claim of the same session whose registration names another list subscribes the first list again, asks for no topic of the new list, and logs one line naming the next launch", async () => {
   const lists = [
     [NIGHTLY, RELEASE],
@@ -730,10 +694,6 @@ test("watched workflows: a later registration whose list names the same topics i
     run.stopSink();
   }
 });
-
-// State table "one watched topic", one row per state and event. Each row's controller follows the
-// fixture's one entry, two topics, asked one after the other; the first is the topic the row is
-// about. Rows that wait out a 503 run on Bun's fake clock, which the row moves itself.
 
 test("watched workflows: once the claim is done its watched topics are asked for, and the claim has returned already", async () => {
   const held = Promise.withResolvers<void>();
@@ -1058,13 +1018,6 @@ function servingOnly(session: () => string, answer: (topic: string) => Promise<v
     sessionID === session() ? answer(topic) : Promise.reject(noActiveSession(sessionID));
 }
 
-// A session change's re-claim ends the watched task that exists as it starts, before it queues
-// behind the claim chain and registers. An attempt of that task in flight as the re-claim starts,
-// answered after that and before the re-claim registers, by pi-envoy's refusal or by a 503, tells
-// the pane nothing and logs nothing, and the old task asks for no topic left; the re-claim's own
-// subscriptions, once it has registered, are told as any claim's are. The old claim's context
-// here still reads the old session, so what ends the old task is that abort alone: the rows after
-// these move the context's session before any re-claim runs.
 for (const { answer, oldAnswer } of [
   {
     answer: "a refusal",
@@ -1200,9 +1153,6 @@ test("watched workflows: an old-session retry after a 503, due once the host mov
   }
 });
 
-// The landed notice the old session's wait promised is owed to whichever session the pane is on
-// once a subscription of the topic lands for it: an old-session subscription that lands after the
-// move tells nothing and leaves the notice owed, and the new session's re-claim tells it.
 test("watched workflows: an old-session subscription that lands after the host moved the session tells the new session nothing, and the new session's re-claim whose subscription lands tells it the topic landed", async () => {
   jest.useFakeTimers();
   let session = CONTROLLER_SESSION;
@@ -1266,8 +1216,6 @@ test("watched workflows: an old-session subscription that lands after the host m
   }
 });
 
-// A claim in flight at the change, past its role claim, finds the session moved once its notice
-// topic lands: the re-claim's abort found no watched task of it, and it starts none.
 test("watched workflows: a claim whose notice-topic subscription lands after the host moved the session asks for no watched topic for the old session", async () => {
   let session = CONTROLLER_SESSION;
   const notice = Promise.withResolvers<void>();
@@ -1296,10 +1244,6 @@ test("watched workflows: a claim whose notice-topic subscription lands after the
   }
 });
 
-// The old session's task is held on its first watched topic as the host moves the session, and
-// then that attempt answers. Whatever it answers, the task asks for no further topic, tells
-// nothing, and leaves nothing owed: the new session's re-claim, whose subscriptions all land at
-// their first try, tells nothing either.
 for (const { answer, oldAnswer } of [
   { answer: "lands", oldAnswer: undefined },
   { answer: "is answered 503", oldAnswer: withheld },
@@ -1363,10 +1307,6 @@ for (const { answer, oldAnswer } of [
   });
 }
 
-// A refusal other than a 503 gives the topic up for that claim and leaves its landed notice owed.
-// The session was told the subscription failed after it was told the topic waits, so the next
-// claim whose subscription of the topic Envoy answers 503 tells it again that the topic waits, and
-// once the topic lands, that it landed.
 test("watched workflows: after a refusal that follows a 503, the next claim's 503 of that topic tells the session again that it waits", async () => {
   jest.useFakeTimers();
   const refusal = "POST /v1/interests/subscribe failed with 400: the topic is not a subject";
@@ -1414,9 +1354,6 @@ test("watched workflows: after a refusal that follows a 503, the next claim's 50
   }
 });
 
-// A refusal other than a 503 that follows a 503 leaves the landed notice owed with no session
-// told, so the next 503 tells the wait again. A later claim whose subscription of the topic lands
-// at its first try, with no 503 between, still tells the session that it landed.
 test("watched workflows: after a refusal that follows a 503, a later claim whose subscription of that topic lands at its first try tells the session it landed", async () => {
   jest.useFakeTimers();
   const refusal = "POST /v1/interests/subscribe failed with 400: the topic is not a subject";
@@ -1462,9 +1399,6 @@ test("watched workflows: after a refusal that follows a 503, a later claim whose
   }
 });
 
-// What the session refuses to take is no failure of the claim: a notice `pi.sendMessage` throws on
-// is logged with its text, and the claim, its ready and the watched topics go on. A refused notice
-// is not told again, and the topic it was about is still asked for.
 test("watched workflows: a notice the session refuses after a 503 is logged, and the topic is still asked again", async () => {
   jest.useFakeTimers();
   const refused = "the session takes no message now";
@@ -1613,13 +1547,6 @@ test("watched workflows: any other refusal of a watched topic gives that topic u
   }
 });
 
-/**
- * The controller `legion controller start` launched for the operator (`LEGION_CONTROLLER=1` and a
- * controller capability, no boot token), against a daemon that answers its health and answers its
- * registration with `answers.register`. Every notice, every widget line and every line the Oh My
- * Pi log takes is recorded. Its process exit is a stand-in that does nothing: a claim of this
- * controller never exits the process, whatever refuses it (`claimOnce`).
- */
 function operatorLaunchedController(answers: {
   readonly register: () => Response | Promise<Response>;
 }) {
@@ -1672,11 +1599,6 @@ function operatorLaunchedController(answers: {
   return { controller, context, shown, lines, stopSink };
 }
 
-// The operator-launched controller claims from its start command (`/legion-controller-start`) and
-// from a session change's re-claim, and each shows its failure to the operator. A claim the
-// session's stop overtook says nothing there either (R24 of dispatch://INFRA-3589): the stop
-// begins while `claims/register` is on the wire, and the daemon then refuses the registration. The
-// control rows are the same refusals with no stop begun, which the operator is shown.
 for (const { name, run, failed } of [
   {
     name: "start command",

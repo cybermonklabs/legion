@@ -28,7 +28,6 @@ useExtensionHarness();
 /** The role the rows below hold. */
 const ROLE = "legion-controller";
 
-/** The listener's answer to a read of `ROLE` that finds no live holder. */
 function noHolder(): Response {
   return Response.json({ error: `no holder for role ${ROLE}` }, { status: 404 });
 }
@@ -41,12 +40,10 @@ function handsBackRole(path: string, init: RequestInit | undefined): boolean {
   return Array.isArray(body.topics) && body.topics.includes(`notifications.role.${ROLE}`);
 }
 
-/** Whether a request to `path` with `init` is the stop's deregistration of `session`. */
 function deregisters(session: string, path: string, init: RequestInit | undefined): boolean {
   return init?.method === "DELETE" && path === `/v1/sessions/${session}`;
 }
 
-/** Holds a request's answer on the wire until the row calls what this adds to `held`. */
 async function heldOn(held: (() => void)[]): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   held.push(resolve);
@@ -68,7 +65,6 @@ function stoppingHost(sessionID: string) {
   return { fixture, intervals, notifications, context };
 }
 
-/** The root of the GitHub topics an edge listener refuses for a project in the rows below. */
 const REFUSED_ROOT = "notifications.github.acme.priv";
 
 /**
@@ -117,7 +113,6 @@ async function projectRefusedSession(query: string, session: string) {
     hold: () => {
       holding = true;
     },
-    /** The texts of the session's transcript records that name a refused topic. */
     toldInTranscript: () =>
       fixture.entries
         .map((entry) => ("data" in entry ? entry.data : undefined))
@@ -287,7 +282,6 @@ async function roleSession(query: string, session: string) {
       holdingDeletes = true;
     },
     stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
-    /** Answers every call held on the wire, and runs the stop to its end. */
     end: async () => {
       holdingDeletes = false;
       for (const answer of Object.values(held).flatMap((calls) => calls.splice(0))) answer();

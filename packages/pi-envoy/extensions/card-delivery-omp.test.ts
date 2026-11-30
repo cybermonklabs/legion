@@ -139,13 +139,10 @@ function directDispatchEnvelope(
 /** One Messages request the stand-in holds until the test answers it. */
 interface Turn {
   readonly request: Request;
-  /** Its position among every Messages request the session sent, from 0. */
   readonly index: number;
-  /** Answers it with `blocks`, reporting `inputTokens` of input usage. */
   reply(blocks: readonly Block[], inputTokens?: number): void;
 }
 
-/** The fields of `get_state`'s answer (the pin's `RpcSessionState`) the cases read. */
 const RpcStateSchema = z.object({
   isSettled: z.boolean(),
   sessionFile: z.string().optional(),
@@ -245,7 +242,6 @@ async function startSession(
     endStartup("the row released it");
     startupHold?.resolve();
   };
-  /** The held registration's attempts the client has given up. */
   let abandonedAttempts = 0;
   let setupHold = holdSetup ? Promise.withResolvers<void>() : undefined;
   const releaseSetup = setupHold?.resolve ?? (() => undefined);
@@ -671,7 +667,6 @@ async function interruptKeepsCards(
   const cards = [await session.card("b1"), await session.card("b2"), await session.card("b3")];
   await session.command({ type: abort });
 
-  // No turn after the interrupt: the cards are folded, and no wake follows them.
   const request = await probe(session, requestsBefore);
   const entries = await session.cardEntries();
   for (const card of cards) {
@@ -705,7 +700,6 @@ test.skipIf(skip)(
     await session.command({ type: "prompt", message: "Start case e." });
     await session.setupHeld();
     const card = await session.card("e1");
-    // The host is busy setting the prompt up, and no run has started.
     expect((await session.state()).isSettled).toBe(false);
     const agentStarted = (): boolean =>
       session.frames.some((frame) => "type" in frame && frame.type === "agent_start");
@@ -773,7 +767,6 @@ test.skipIf(skip)(
     expect(conversation(woken.request)).toContain(late);
     const startedBy = newestMessage(woken.request.body);
     expect(WAKE_TEXT.test(startedBy) || startedBy.includes(late)).toBe(true);
-    // The card-started run ended with a continuation still owed: the late aside.
     const agentEndsSince = (from: number): object[] =>
       session.frames.slice(from).filter((frame) => "type" in frame && frame.type === "agent_end");
     const continuing = (frame: object): boolean =>
@@ -831,7 +824,6 @@ test.skipIf(skip)(
     turn.reply([text("Read the card.")]);
     await probe(session, turn.index + 1);
 
-    // Read off the file the host wrote, never the extension's own record of what it handed over.
     const entries = await session.cardEntries();
     const handOver = (label: string): string => {
       const written = entries.filter((entry) => entry.includes(label));
@@ -908,7 +900,6 @@ test.skipIf(skip)(
       expect(messages.indexOf(card)).toBeGreaterThan(previous);
       previous = messages.indexOf(card);
     }
-    // Each card in the request also says when the session got it (src/card-age.ts).
     expect(messages.match(/\\n {2}delivered: /g)?.length ?? 0).toBeGreaterThanOrEqual(
       cards.length + 1
     );
@@ -968,9 +959,6 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
   await settled("get_state written while the turn is held", session.state());
 
   const messages = conversation(woken.request);
-  // Both cards were taken before the row released the startup, and a held startup starts no turn
-  // before that release, so the wake's turn reads both. One that misses a card started before
-  // that card arrived: the host's startup had ended inside the row's hold.
   expect(
     cards.filter((card) => !messages.includes(card)),
     "the startup cards the wake's turn did not read: a turn that misses one started before it " +

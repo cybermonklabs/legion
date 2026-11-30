@@ -51,9 +51,6 @@ function replies(text: string, id: string): Response {
   });
 }
 
-/** One request the stand-in gateway served: its model, whether it was a compaction's summary and
- * whether it carried an image, and its own messages as role and text, cache markers and the date
- * reminder left out. */
 interface Served {
   readonly model: string;
   readonly summary: boolean;
@@ -82,17 +79,13 @@ function conversation(request: Request): string[] {
   });
 }
 
-/** What a ladder pane left: every gateway request, the prompt results omp wrote, and every
- * turn-outcome report the daemon stand-in took. */
 interface LadderPane {
   readonly served: readonly Served[];
-  /** The conversation's own turns, every summary request left out. */
   readonly turns: () => readonly Served[];
   readonly promptResults: readonly Record<string, unknown>[];
   readonly turnOutcomes: readonly Record<string, unknown>[];
 }
 
-/** The task whose turns the gateway refuses. */
 const TASK = "Do the cyber task.";
 
 /**
@@ -106,7 +99,6 @@ async function ladderPane(options: {
   readonly answer: (served: Served, nth: number) => Response;
   readonly chain?: boolean;
   readonly warmUps?: number;
-  /** How many times each warm-up repeats its sentence; 60 by default. */
   readonly warmUpLength?: number;
   /** Refuse the compaction's summary requests too, so the compacted rung fails. */
   readonly refuseSummaries?: boolean;
@@ -204,12 +196,10 @@ async function ladderPane(options: {
   };
 }
 
-/** Whether the turn is one of the task's, not a warm-up's. */
 const onTask = (turn: Served): boolean =>
   turn.conversation.some((line) => line.includes(TASK)) ||
   turn.conversation.some((line) => line.includes("SUMMARY"));
 
-/** The prompt result of the task, the last prompt each pane sends. */
 const taskResult = (pane: LadderPane) => pane.promptResults.at(-1);
 
 test.skipIf(skip)(
@@ -221,7 +211,6 @@ test.skipIf(skip)(
 
     const turns = pane.turns();
     expect(turns).toHaveLength(2);
-    // The plain retry: the request that was refused, sent again as it was, past the host's hold.
     expect(turns[1]?.conversation).toEqual(turns[0]?.conversation);
     expect(taskResult(pane)).toMatchObject({ status: "completed" });
     expect(pane.turnOutcomes.filter((report) => report.code === "cyber_policy")).toEqual([]);
@@ -238,7 +227,6 @@ test.skipIf(skip)(
 
     const turns = pane.turns();
     expect(turns).toHaveLength(3);
-    // The second rung's request is the refused one with the ladder's message after it.
     expect(turns[2]?.conversation.slice(0, -1)).toEqual(turns[0]?.conversation);
     expect(turns[2]?.conversation.at(-1)).toContain(DEFAULT_CYBER_POLICY_MESSAGE);
     expect(taskResult(pane)).toMatchObject({ status: "completed" });
@@ -261,13 +249,10 @@ test.skipIf(skip)(
     });
 
     const task = pane.served.filter(onTask);
-    // The three refused requests, the compaction's summary requests, and the resumed turn.
     expect(task.slice(0, 3).every((turn) => !turn.summary)).toBe(true);
     expect(task.slice(3).some((turn) => turn.summary)).toBe(true);
     const resumed = task.at(-1);
     expect(resumed?.summary).toBe(false);
-    // The compaction summarized the newest turn group too: the task's own words are gone from
-    // the request, and the summary stands in for them.
     expect(resumed?.conversation.some((line) => line.includes("SUMMARY"))).toBe(true);
     expect(resumed?.conversation.some((line) => line.includes(TASK))).toBe(false);
     expect(taskResult(pane)).toMatchObject({ status: "completed" });
@@ -287,8 +272,6 @@ test.skipIf(skip)(
     });
 
     const task = pane.turns().filter(onTask);
-    // Retry, message and the compacted retry all went to the session's own model; the fourth
-    // rung went to the weaker model the chain names, which answered.
     expect(task.map((turn) => turn.model)).toEqual([
       "gpt-5.5",
       "gpt-5.5",
@@ -311,8 +294,6 @@ test.skipIf(skip)(
       answer: (turn, nth) => (onTask(turn) ? refuses() : replies("Done.", `msg_${nth}`)),
     });
 
-    // The task's request, then one try of each rung: retry, message, compacted retry, weaker
-    // model. No second pass.
     const task = pane.turns().filter(onTask);
     expect(task.map((turn) => turn.model)).toEqual([
       "gpt-5.5",

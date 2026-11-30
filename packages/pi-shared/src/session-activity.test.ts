@@ -46,7 +46,6 @@ test("the report names the background work running, and none once it has ended",
 
   expect(running).toEqual({
     at: "2026-11-01T12:00:00.000Z",
-    // Sorted and de-duplicated: two backgrounded commands are one kind.
     backgroundWork: { running: true, kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND] },
     phase: noWake,
   });
@@ -56,7 +55,6 @@ test("the report names the background work running, and none once it has ended",
     phase: noWake,
   });
   expect(sameSessionActivity(running, ended)).toBeFalse();
-  // A host with no such member at all, and one that answers null, both report no background work.
   expect(asyncJobKinds(undefined)).toEqual([]);
   expect(asyncJobKinds(null)).toEqual([]);
 });

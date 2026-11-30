@@ -6,10 +6,6 @@ import { logger } from "@oh-my-pi/pi-utils";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
 
-/**
- * What these checks read: the live session manager, which a `SessionContext` and the
- * `CommandContext` a slash command is handed both carry (the same object).
- */
 export type SessionIdentityContext = Pick<SessionContext | CommandContext, "sessionManager">;
 
 // The transcript path of the session this process bootstrapped as its Legion identity (root
@@ -20,13 +16,8 @@ export function recordBootstrappedSession(sessionFile: string): void {
   envoyPluginInterface().bootstrappedSession.file = sessionFile;
 }
 
-/** What `isSubagentSession` found. */
 interface SubagentSessionAnswer {
   readonly subagent: boolean;
-  /**
-   * Whether the answer holds for the session's life. False only when the transcript could not be
-   * published first: the answer is read from what is on disk at that moment.
-   */
   readonly settled: boolean;
 }
 

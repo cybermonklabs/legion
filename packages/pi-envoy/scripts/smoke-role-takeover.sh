@@ -256,7 +256,6 @@ readonly work
 mkdir -p "${work}/logs" "${work}/bin" "${work}/proxies"
 readonly run_id="${RANDOM}${RANDOM}"
 
-# Every process this run started, and every stdin this shell holds open for a client.
 service_pids=()
 scenario_pids=()
 scenario_fds=()
@@ -274,8 +273,6 @@ stop_pid() {
   wait "$pid" 2>/dev/null || true
 }
 
-# end_scenario: stops every client and proxy the scenario started, so at most one scenario's
-# processes are alive at a time.
 end_scenario() {
   local fd pid
   for fd in "${scenario_fds[@]:-}"; do
@@ -454,7 +451,6 @@ note "the listener is healthy at ${envoy_url}"
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
 source "${drivers}/clients.sh"
 
-# ---- the rows -----------------------------------------------------------------------------------
 role_for() {
   printf 'smoke-takeover-%s-%s' "$1" "$run_id"
 }
@@ -581,8 +577,6 @@ row2_fork() {
   end_scenario
 }
 
-# R8 row 3: a move in the same process to a session whose records name the held role. The claim
-# names the id the role was held under, whose live entry is this same client instance's.
 row3_move() {
   local role held moved
   role="$(role_for r3)"

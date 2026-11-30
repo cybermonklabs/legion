@@ -72,7 +72,6 @@ export type FallbackCooldownInput =
       readonly cause: FallbackCause;
       readonly now: number;
     }
-  /** The session is back on the arming's `restoreTo`. */
   | { readonly kind: "restored" }
   /** A model change that is not this arming's: the operator's `/model`, the host's own restore,
    * another session, or a launch that started the session on another model and wrote no
@@ -82,14 +81,10 @@ export type FallbackCooldownInput =
    * error which is no content filter is no input: it changes nothing here. */
   | { readonly kind: "clean-turn"; readonly selector: string };
 
-/** How long a refusal of a selector at `level` waits: the base doubled `level - 1` times, at most
- * the cap. */
 function waitMs(limits: FallbackCooldownLimits, level: number): number {
   return Math.min(limits.baseMs * 2 ** (level - 1), limits.maxMs);
 }
 
-/** The doubling level one selector stands at: 1 for a selector no refusal has reached yet, and for
- * a level a record of another build left unusable. */
 function levelOf(state: FallbackCooldownState, selector: string): number {
   const level = state.levels[selector];
   return Number.isInteger(level) && level >= 1 ? level : 1;
@@ -167,7 +162,6 @@ export interface FallbackCooldownLimits {
   readonly maxMs: number;
 }
 
-/** The numbers a deployment that sets neither variable gets. */
 export const DEFAULT_FALLBACK_COOLDOWN: FallbackCooldownLimits = {
   // 1 hour is the window Anthropic documents for its own post-refusal routing, and the window the
   // specification names.
@@ -254,8 +248,6 @@ function armingFrom(value: unknown): FallbackArming | undefined {
   };
 }
 
-/** The levels one record's `levels` field holds, or undefined when it holds anything that is not
- * a whole level of 1 or more. */
 function levelsFrom(value: unknown): Record<string, number> | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const levels: Record<string, number> = {};
@@ -266,9 +258,6 @@ function levelsFrom(value: unknown): Record<string, number> | undefined {
   return levels;
 }
 
-/** The state one entry's data holds, or undefined when it holds none this build understands: an
- * entry an older build wrote, or one with a field of the wrong type, is passed over rather than
- * read in part. */
 function fallbackCooldownFrom(data: object): FallbackCooldownState | undefined {
   const levels = levelsFrom("levels" in data ? data.levels : undefined);
   if (levels === undefined) return undefined;
@@ -278,8 +267,6 @@ function fallbackCooldownFrom(data: object): FallbackCooldownState | undefined {
   return arming === undefined ? undefined : { arming, levels };
 }
 
-/** The state the branch's newest readable fallback entry holds, or undefined when it holds none (a
- * session that has never fallen back). */
 export function restoreFallbackCooldown(
   branch: readonly unknown[]
 ): FallbackCooldownState | undefined {

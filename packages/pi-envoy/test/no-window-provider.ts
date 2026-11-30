@@ -42,7 +42,6 @@ interface ProviderHost {
   ): void;
 }
 
-/** The model this file registers, as `set_model` names it. */
 export const NO_WINDOW_MODEL = { provider: "standin-nowindow", modelId: "nowindow" } as const;
 
 export default function noWindowProvider(pi: ProviderHost): void {

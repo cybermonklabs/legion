@@ -41,8 +41,6 @@ function freshDir(name: string): string {
   mkdirSync(dir, { recursive: true });
   return dir;
 }
-/** The ask blocks of a spec as Dispatch's settlement indexes them: each `:::ask{#<id> …}` block's
- * id, its question (the lines before its option list) and its options (`- Label: description`). */
 function askBlocks(spec: string) {
   return [...spec.matchAll(/^:::ask\{#([^\s}]+)[^}]*\}\n([\s\S]*?)\n:::$/gm)].map(
     ([, id, body]) => {
@@ -90,18 +88,15 @@ interface FakeArtifact {
   primary: boolean;
   markdown: string;
   versions: { number: number; created_at: string; authors: Actor[]; markdown: string }[];
-  /** The ids of the document's ask blocks, which `GET …/blocks` lists. */
   askBlocks?: string[];
 }
 interface Call {
   method: string;
   path: string;
-  /** `alice` (or another login) for a cookie call, `agent` for a bearer call. */
   who: string;
   body: Record<string, unknown> | undefined;
 }
 
-/** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
 class FakeDispatch {
   calls: Call[] = [];
   issues = new Map<
@@ -482,7 +477,6 @@ afterEach(() => {
 });
 
 const runSession = { kind: "session", id: "ses-run", origin: { session_title: "Run" } } as const;
-/** A run directory whose transcript header names the run's session, `ses-run`. */
 function runDir(): string {
   const dir = freshDir("run");
   mkdirSync(path.join(dir, "sessions"));
@@ -492,7 +486,6 @@ function runDir(): string {
   );
   return dir;
 }
-/** A fixture file for issue LWEVAL-2, with `seeded` written beside it as seeded.json. */
 function fixture(dir: string, spec: string, seeded: string[] = []): string {
   const file = path.join(dir, "fixture.json");
   writeFileSync(file, `${JSON.stringify({ issue: "LWEVAL-2", spec_artifact: spec })}\n`);
@@ -596,8 +589,6 @@ const writes = () =>
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
-  // Catches: a seeding that posts the source out of time order, posts a person's words as the
-  // agent, opens a seeded ask as the run's session, or seeds the open and the approval asks.
   test("posts the source's input in time order, the messages and answers as alice", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -637,7 +628,6 @@ describe("spec-writing", () => {
     });
   });
 
-  // Catches: a seeding that leaves seeded.json out, or writes it somewhere a run's readers miss.
   test("writes the fixture and, beside it, seeded.json with each seeded ask's id", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -738,7 +728,6 @@ describe("spec-writing", () => {
 });
 
 describe("spec-rewrite", () => {
-  // Catches: a rewrite that starts from an empty spec instead of the source's old one.
   test("creates the issue with the source's old-spec.md as its spec", async () => {
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
@@ -796,8 +785,6 @@ describe("spec-rewrite", () => {
     expect(JSON.parse(readFileSync(path.join(run, "state-1.json"), "utf8")).open_asks).toEqual([]);
   });
 
-  // Catches: a rewrite that makes up an answer, or leaves the ask open, when the source answers no
-  // question the old spec's ask asks.
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
@@ -835,8 +822,6 @@ describe("state", () => {
     );
   }
 
-  // Catches: a state that lists a seeded ask, an answered ask or an approval request as an open
-  // question, misses the spec's approval request, or takes another document's for it.
   test("writes and prints each open question and the spec's open approval request", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     world(spec);
@@ -862,7 +847,6 @@ describe("state", () => {
     expect(logSpy.mock.calls.map((call) => JSON.parse(String(call[0])))).toEqual([expected]);
   });
 
-  // Catches: a state that reports an approval when the spec has none open.
   test("approval is null when no approval request on the spec is open", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     dispatch.asks.push(ask({ id: "agent-open" }));
@@ -872,8 +856,6 @@ describe("state", () => {
 });
 
 describe("answer", () => {
-  // Catches: an answer posted as the agent, without the ask's current edited_at, or without the
-  // stand-in's text.
   test("answers each line's ask as alice with its selection and text", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     dispatch.asks.push(ask({ id: "agent-open", edited_at: "2026-10-24T10:05:00Z" }));
@@ -913,8 +895,6 @@ describe("answer", () => {
 });
 
 describe("approve", () => {
-  // Catches: an approval sent as the agent, with another label than Dispatch's Approve, or to
-  // another document's request.
   test("answers the spec's open approval request as alice with Approve", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     dispatch.asks.push(
@@ -942,7 +922,6 @@ describe("approve", () => {
     ]);
   });
 
-  // Catches: an approve that succeeds with nothing to approve.
   test("fails when the spec has no open approval request", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     const dir = runDir();
@@ -1020,9 +999,6 @@ describe("capture-spec", () => {
     return spec;
   }
 
-  // Catches: a capture that hands a seeded ask to the readers, misses the run's session's texts,
-  // takes another session's, renders an ask body another way than fetch-spec-sources.ts, or files
-  // plan.md or a picture among documents/.
   test("writes the run's capture files, the seeded asks left out", async () => {
     const spec = world();
     const dir = runDir();
@@ -1110,7 +1086,6 @@ describe("capture-spec", () => {
     expect(texts.map((text: { id: string }) => text.id)).toEqual(["c-earlier", "m-later"]);
   });
 
-  // Catches: a plan.md left from an earlier capture when the issue holds none now.
   test("writes no plan.md when the issue holds none", async () => {
     const spec = dispatch.issue("LWEVAL-2");
     const dir = runDir();
@@ -1144,7 +1119,6 @@ describe("capture-spec", () => {
     const texts: Record<string, unknown>[] = JSON.parse(
       readFileSync(path.join(dir, "agent-texts.json"), "utf8")
     );
-    // The control: the run's standing message is captured as it reads.
     expect(texts.find((text) => text.id === "m-kept")?.body).toBe("Still here.");
     const unmarked = texts.filter(
       (text) =>
@@ -1318,7 +1292,6 @@ describe("owner-walk", () => {
     if (found === undefined) throw new Error(`the fixture holds no ${part} issue`);
     return found.key;
   };
-  /** Whether the person approved the spec of `key` through an approval request. */
   const approved = (key: string) =>
     dispatch.asks.some(
       (ask) =>
@@ -1394,8 +1367,6 @@ describe("owner-walk", () => {
     });
   });
 
-  // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
-  // under the root rather than under the owner's own issue.
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
@@ -1412,7 +1383,6 @@ describe("owner-walk", () => {
     expect(fixture).toMatchObject({ kind: "child", owner: child, planned });
   });
 
-  // Catches: a seed that serves the owner an answer other than the one the capture recorded.
   test("owner-walk refuses a plans answer whose sha256 is not its source's, and writes nothing", async () => {
     const dir = freshDir("owner-walk");
     const answer = plansAnswer(dir, keyMap, "c".repeat(64));
@@ -1422,7 +1392,6 @@ describe("owner-walk", () => {
     expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([]);
   });
 
-  // Catches: a key the owner reads in the answer that the run's Dispatch does not hold.
   test("owner-walk refuses a key map that leaves an issue of the answer unmapped, and writes nothing", async () => {
     const dir = freshDir("owner-walk");
     const answer = plansAnswer(dir, { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-2" });

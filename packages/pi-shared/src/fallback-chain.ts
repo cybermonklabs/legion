@@ -27,14 +27,8 @@ export interface FallbackChainLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
 }
 
-/** The slice of the host's session context the chain walk reads. */
 export interface FallbackChainContext {
-  /** The host's `ctx.modelRegistry`, which the walk hands the chain resolution as its
-   * `modelLookup`, exactly as the AskGate entry hands it the same object
-   * (`packages/pi-envoy/extensions/askgate/askgate.ts:196-200`). */
   readonly modelRegistry: RetryFallbackModelLookup;
-  /** The host's `ctx.models.resolve`: what one chain entry's selector resolves to for this
-   * session, or undefined when this session can use no such model. */
   readonly models: { readonly resolve: (spec: string) => HostModel | undefined };
   readonly log: FallbackChainLog;
 }
@@ -80,8 +74,6 @@ export async function fallbackModels(
   });
 }
 
-/** What one chain entry resolves to for this session, or undefined when it resolves to nothing
- * or the host's resolution throws: warned, with `consequence`, what the caller does without it. */
 function resolved(
   ctx: FallbackChainContext,
   model: HostModel,
@@ -100,8 +92,6 @@ function resolved(
   }
 }
 
-/** The raw selectors of the chain entries below `model`, as the host's own recovery reads them,
- * or undefined when the chain does not apply or does not read (warned once). */
 async function chainCandidates(
   ctx: FallbackChainContext,
   model: HostModel,

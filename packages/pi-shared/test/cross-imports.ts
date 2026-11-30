@@ -21,11 +21,6 @@ export function shippedSources(packageRoot: string): string[] {
   });
 }
 
-/**
- * The relative imports of `packageRoot`'s shipped sources that resolve into `siblingRoot`, each as
- * one sentence naming the importing file and the specifier. An import of `@legion/*` is a package
- * import, not a relative one, and is never reported.
- */
 export function crossImports(packageRoot: string, siblingRoot: string): string[] {
   const sibling = `${path.resolve(siblingRoot)}${path.sep}`;
   return shippedSources(packageRoot).flatMap((file) =>

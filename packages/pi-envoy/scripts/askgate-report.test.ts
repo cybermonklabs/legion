@@ -26,7 +26,6 @@ interface EntryInput {
   cost?: number | null;
   reason?: string;
   delivered?: string;
-  /** Fields of the rules check, the target and the mint, written into the entry as given. */
   fields?: Record<string, unknown>;
   reviewed?: string;
 }
@@ -75,7 +74,6 @@ function call(id: string, name: string, args: Record<string, unknown>): string {
   });
 }
 
-// Session A (top level): five reviews of dispatch_ask, one old entry, one non-review.
 const sessionA = [
   "not json at all",
   call("a1", "bash", { command: "dispatch ask --issue ACME-1 --question 'Ship it?'" }),
@@ -92,7 +90,6 @@ const sessionA = [
   gate({ id: "a7", outcome: "timeout", decision: "allow", latency: 7 }),
 ].join("\n");
 
-// Session B (a subagent in a subdirectory): three dispatch_comment reviews.
 const sessionB = [
   call("b1", "dispatch_comment", { issue: "ACME-3", body: "hello" }),
   gate({ id: "b1", tool: "dispatch_comment", decision: "revise", latency: 600, cost: 0.04 }),
@@ -341,8 +338,6 @@ describe("parseSessionText", () => {
       ["k2", null],
       ["k3", REFUSED],
     ]);
-    // The follow-up entry is no gated call of its own: it is counted as a record the session
-    // could not confirm, and in nothing else.
     const stats = computeStats(parsed);
     expect(stats.gatedCalls).toBe(3);
     expect(stats.recordsUnconfirmed).toBe(2);
@@ -392,18 +387,11 @@ describe("readSessions and computeStats", () => {
     const s = computeStats(records);
     expect(s.gatedCalls).toBe(11);
     expect(s.reviews).toBe(8);
-    // Every call the gate did not pass as sent: four revises, and the two it could not read,
-    // which never reached a review (a6 ran in warn mode, a8 was refused in block mode).
     expect(s.sentBack).toBe(6);
-    // Every write that posted with no review behind it: the warn-mode unreadable call and the
-    // timeout. A revise in warn mode posted, but a review stands behind it.
     expect(s.unreviewed).toBe(2);
-    // Review latencies 100..800: nearest-rank median is the 4th, p90 the 8th.
     expect(s.latencyMedian).toBe(400);
     expect(s.latencyP90).toBe(800);
-    // Costs 0.01, 0.02, 0.03, 0.04: nearest-rank median is the 2nd.
     expect(s.costMedian).toBe(0.02);
-    // a1 (a revise in block mode) and a8 (unreadable in block mode); a6, unreadable in warn, ran.
     expect(s.refusals).toBe(2);
     expect(s.perTool).toEqual([
       { tool: "dispatch_ask", calls: 8, reviews: 5, sentBack: 4 },
@@ -476,14 +464,12 @@ describe("the rules check", () => {
     expect(isRefusal(c1)).toBe(true);
     expect(isRefusal({ ...c1, rule: null })).toBe(false);
     expect(isRefusal({ ...c1, rule: null, outcome: "no-model-role" })).toBe(true);
-    // A call the gate could not read is one call's form: warn mode runs it, so it is no refusal.
     expect(isRefusal({ ...c1, rule: null, outcome: "unreadable" })).toBe(false);
     expect(isRefusal({ ...c1, rule: null, outcome: "unreadable", verdictMode: "block" })).toBe(
       true
     );
     expect(isRefusal({ ...c1, rule: null, verdictMode: "block" })).toBe(true);
     expect(isRefusal({ ...c1, decision: "allow" })).toBe(false);
-    // c1, c3 and c4 (warn, with a rule) and c6 (block); c12, a charter revise in warn, is not.
     expect(computeStats(parsed).refusals).toBe(4);
   });
 
@@ -504,7 +490,6 @@ describe("the rules check", () => {
       { name: "no_change", count: 3 },
       { name: "untried_access", count: 1 },
     ]);
-    // Rules latencies 50, 60, 100 … 700: nearest-rank median is the 5th, p90 the 9th.
     expect(rules.latencyMedian).toBe(300);
     expect(rules.latencyP90).toBe(700);
     expect(rules.models).toEqual([
@@ -518,16 +503,12 @@ describe("the rules check", () => {
       { name: "timeout", count: 1 },
     ]);
     expect(rules.textMissing).toBe(1);
-    // c3 cut 2 and c8 cut 3; c9's 0 cut nothing.
     expect(rules.cutEntries).toBe(2);
     expect(rules.cutAsks).toBe(5);
   });
 
   test("a rules refusal is overridden only by the next entry on its target, in time order, in its session", async () => {
     const rules = computeStats(await rulesRecords()).rules;
-    // c1 → c2 (rebuttal, earlier in the file but later in time); c3 → c4 (a refusal, so c3 stands);
-    // c4 → c5 (breaker); c6 → nothing in its session (d1 is another session's rebuttal).
-    // c12 → c13 is a rebuttal of a charter revise, not of a rules refusal.
     expect(rules.refusals).toBe(4);
     expect(rules.overridden).toEqual({ rebuttal: 1, breaker: 1 });
   });
@@ -624,7 +605,6 @@ describe("the markers the gate did not mint", () => {
     expect(parsed.map((r) => r.mintSkipped)).toEqual(["call-ended", null, "call-ended"]);
     const stats = computeStats(parsed);
     expect(stats.mintsSkipped).toBe(2);
-    // The skipped mint changes no other count: three gated calls, one of them unreviewed.
     expect(stats.gatedCalls).toBe(3);
     expect(stats.refusals).toBe(0);
     expect(stats.unreviewed).toBe(1);
@@ -647,8 +627,6 @@ describe("outcome counts and the sessions whose gate did not review", () => {
   test("a session with an unreviewed write is named with its counts", () => {
     const lines = formatReport(computeStats(records), 1);
     const named = lines.filter((line) => line.startsWith("session "));
-    // Session A holds one timeout and one unreadable call warn mode ran; session B's entries are
-    // all reviews or revises, each of which a review stands behind.
     expect(named).toHaveLength(1);
     expect(named[0]).toContain("sessA.jsonl");
     expect(named[0]).toContain("timeout 1");
@@ -762,9 +740,6 @@ describe("parseArgs", () => {
   });
 
   test("a flag given twice is never read as its last value alone", () => {
-    // Live, tester round 6 at a3fc5c94: `--sessions <run 1> … --sessions <run 22>` printed
-    // `gated calls: 1`, the last directory's, where the 22 directories held 35, with no error.
-    // Every flag is refused by name when it is given twice.
     const valid: Record<string, string> = {
       "--sessions": "d",
       "--since": SINCE,
@@ -813,8 +788,6 @@ describe("isSentBack and isRefusal", () => {
     expect(blocked && isRefusal(blocked)).toBe(true);
   });
 
-  // Final review of #2159, confirm at 0aa47421c, N2: the counts the header and the report's own
-  // lines name, one fixture each.
   test("no-model-role is sent back and refused in warn mode too", () => {
     const [record] = parseSessionText(
       gate({ id: "nm", outcome: "no-model-role", decision: "revise", mode: "warn" }),
@@ -947,7 +920,6 @@ describe("CLI", () => {
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
-    // The reviews sent back: the four rules refusals and c12, a charter revise.
     expect(Object.fromEntries(rows.map((row) => [row.toolCallId, row.rule]))).toEqual({
       c1: "no_change",
       c3: "untried_access",

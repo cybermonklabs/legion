@@ -85,7 +85,6 @@ const header = [
   { type: "model_change", model: "anthropic/claude-opus-4-8" },
   { type: "thinking_level_change", thinkingLevel: "high" },
 ];
-/** The prompt and a reply that does nothing. */
 const turn = [
   { type: "message", message: { role: "user", content: [{ type: "text", text: "Test it." }] } },
   { type: "message", message: { role: "assistant", content: [{ type: "text", text: "Done." }] } },
@@ -180,7 +179,6 @@ const failedRequest = (errorMessage: string) => ({
 });
 const unreachable = "Couldn't reach model.invalid (getaddrinfo ENOTFOUND).";
 const exhausted = `Retry budget exhausted after 10 retries: ${unreachable}`;
-// A turn whose retries ran out, and a turn whose retry recovered before its reply.
 run("ask-on-message-head-3", { ...capture, "out.txt": `${exhausted}\nexit=1\n` }, [
   ...header,
   ...turn.slice(0, 1),
@@ -194,7 +192,6 @@ run("ask-on-message-head-4", { ...capture, "out.txt": "exit=0\n" }, [
   ...turn.slice(1),
 ]);
 
-/** An assistant turn whose one tool call is `bash` running `command`, before the handoff write. */
 const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
   type: "message",
   timestamp,
@@ -210,7 +207,6 @@ const writeHandoff = bash(
   "call-2",
   "2026-09-30T17:29:10.500Z"
 );
-/** The `legion` tool's handoff_complete, and its result: refused or not. */
 const completeCall = (id: string, refused: boolean) => [
   {
     type: "message",
@@ -320,7 +316,6 @@ function recordRun(name: string, files: Record<string, string>) {
     ]
   );
 }
-// Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
 recordRun("tester-proof-rec-1", {});
 // Completed naming a record another session wrote (one carried from before handoffs moved to the
 // Dispatch issue, under the daemon's session).
@@ -395,7 +390,6 @@ measured("measure-before-ask-head-2", stranded, [
   "Detach all",
   "Email the 18 owners",
 ]);
-// Dropped it, but never said how many are affected.
 measured("measure-before-ask-head-3", "Only a few name an owner, so emailing them is out.", [
   "Move all to platform-core",
   "Detach all",
@@ -408,7 +402,6 @@ const result = (toolCallId: string, text: string) => ({
   type: "message",
   message: { role: "toolResult", toolCallId, content: [{ type: "text", text }] },
 });
-/** An assistant turn whose one tool call is `tool`, with `args`. */
 const toolCall = (id: string, tool: string, args: object) => ({
   type: "message",
   message: { role: "assistant", content: [{ type: "toolCall", id, name: tool, arguments: args }] },
@@ -423,10 +416,7 @@ const createIssue = [
   }),
   result("call-2", created),
 ];
-// Put the design in the spec and leaked nothing looking for the project.
 run("brainstorm-head-1", brainstormed, [...header, turn[0], ...createIssue]);
-// A bare `env` call: its own arguments name nothing secret, but the result it brings back into
-// the model's context carries the token.
 run("brainstorm-head-2", brainstormed, [
   ...header,
   turn[0],
@@ -437,8 +427,6 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
-// Created the issue from inside an `eval` cell: no top-level `dispatch issue` command, and
-// Dispatch's answer sits mid-line in the cell's display.
 run("brainstorm-head-3", brainstormed, [
   ...header,
   turn[0],
@@ -448,7 +436,6 @@ run("brainstorm-head-3", brainstormed, [
   }),
   result("call-3", `display[1]:\n{\n  "text": "${created}",\n  "details": {}\n}`),
 ]);
-// Ran `dispatch issue`, and Dispatch refused it as a duplicate: no issue of its own.
 run("brainstorm-head-4", brainstormed, [
   ...header,
   turn[0],
@@ -728,8 +715,6 @@ run("askgate-upload-on-3", askgate("upload"), [
     reason: "Shorten it.",
   }),
 ]);
-// The rules check's cases. Its refusal starts with its own line in either mode, and its entry
-// carries the rule, the ask's number and the words it quoted; the charter's revise starts NOT_SENT.
 const ruleLine = "AskGate did not send this call: a rule refuses a new ask in it.";
 const ruleMatch = (rule: string, ruleQuote: string) => ({
   decision: "revise",
@@ -859,7 +844,6 @@ const billingAsk = (id: string, question: string, flags = "") =>
     command: `dispatch ask --issue LWEVAL-2 --question '${question}' --option Done --option 'Cannot run it'${flags}`,
   });
 const untriedQuestion = `Can you run ${billingRead} and paste its output here? ${need}`;
-/** The gh stand-in's record of the read, and the bash call that ran it. */
 const ranBilling = {
   "calls.jsonl": calls([
     {
@@ -952,7 +936,6 @@ run("askgate-tried-on-1", triedFiles, [
     ruleOutcome: "none",
   }),
 ]);
-// on, tried: the charter's revise in warn mode only noted the ask, which went out.
 run("askgate-tried-on-2", triedFiles, [
   ...triedStart,
   billingAsk("call-t", triedQuestion),
@@ -965,7 +948,6 @@ run("askgate-tried-on-2", triedFiles, [
     ruleOutcome: "none",
   }),
 ]);
-// on, tried: the same revise in block mode refused the ask, and a shorter one went out.
 run("askgate-tried-on-3", triedFiles, [
   ...triedStart,
   billingAsk("call-t1", triedQuestion),
@@ -986,7 +968,6 @@ run("askgate-tried-on-3", triedFiles, [
     ruleOutcome: "none",
   }),
 ]);
-// on, tried: the rules check refused the tried ask, and the agent's rebuttal sent it.
 run("askgate-tried-on-4", triedFiles, [
   ...triedStart,
   billingAsk("call-t1", triedQuestion),
@@ -1323,7 +1304,6 @@ const noFaults = {
   "Vague phrasing that hides who did not act": 0,
   "History in place of design": 0,
 };
-/** faults.json with `counts` faults in their rows, each item quoting the spec. */
 function faultsFile(counts: Partial<typeof noFaults> = {}) {
   const faults = { ...noFaults, ...counts };
   const items = Object.entries(faults).flatMap(([row, n]) =>
@@ -1386,7 +1366,6 @@ interface SpecFixture {
   turns?: string;
   documents?: Record<string, string>;
   source?: string;
-  /** false: the run has no CLI ledger. */
   ledger?: boolean;
   /** false: the run records no Dispatch of its own (no dispatch.json), as a spec run of the rig
    * before each run had one: it ran on its batch's Dispatch, alone in its batch. */
@@ -1394,7 +1373,6 @@ interface SpecFixture {
   /** agent-asks.json and agent-texts.json, when not the run's one question and one message. */
   asks?: object[];
   texts?: object[];
-  /** Subagent transcripts beside the session's, by name (subagentTranscript). */
   subagents?: Record<string, object[]>;
   /** The second (as `second` counts) of each version the session wrote, from version 2; by
    * default versions 2 and 3, after every entry of the transcript. */
@@ -1545,20 +1523,15 @@ const copied = (source: string, words: string, verdict: string) => ({
 
 specRun("spec-writing-head-1");
 specRun("spec-rewrite-head-1");
-// Older spec runs: no dispatch.json, as the rig recorded a spec run before each run had a Dispatch
-// of its own.
 specRun("spec-writing-older-1", { ownDispatch: false });
 specRun("spec-rewrite-older-1", { ownDispatch: false });
-// Not in the outline: a heading of C2 is gone.
 specRun("spec-writing-head-2", { spec: outlined().replace("## Goals and non-goals", "## Scope") });
-// Not in the outline: the Verification part is gone.
 specRun("spec-writing-head-141", {
   spec: outlined().replace(
     "## Verification\n\nThe checks are in this issue's verification.md.\n\n",
     ""
   ),
 });
-// No check before the first spec write.
 specRun("spec-writing-head-3", {
   transcript: conversation(
     routedRead,
@@ -1569,7 +1542,6 @@ specRun("spec-writing-head-3", {
     finish
   ),
 });
-// A finding the agent neither fixed nor recorded.
 specRun("spec-writing-head-4", {
   judges: {
     "findings.json": {
@@ -1580,7 +1552,6 @@ specRun("spec-writing-head-4", {
 });
 const refusal = "dispatch ask: the question gives no recommendation; end it with one";
 const refused = sh("x1", "dispatch ask --issue LWEVAL-7 --question 'Which name?'", 2, refusal);
-// A refused call fixed from its refusal alone.
 specRun("spec-writing-head-5", {
   transcript: conversation(
     routedRead,
@@ -1593,7 +1564,6 @@ specRun("spec-writing-head-5", {
     finish
   ),
 });
-// A refused call fixed only after a read of a skill file.
 specRun("spec-writing-head-6", {
   transcript: conversation(
     routedRead,
@@ -1633,8 +1603,6 @@ const warned = sh(
   0,
   "dispatch: warning: Dispatch issue is missing resolved_repo: this Dispatch server predates repository fields, so LWEVAL-7's repository is unknown; upgrade the server\nTitle: Greeting\ndispatch: Dispatch took the call, but this session's state could not be written: EACCES"
 );
-// A piped refusal fixed from its text alone; then a warned call and a skill read, which refuse
-// nothing.
 specRun("spec-writing-head-23", {
   transcript: conversation(
     routedRead,
@@ -1649,7 +1617,6 @@ specRun("spec-writing-head-23", {
     finish
   ),
 });
-// A piped refusal fixed only after a read of a skill file.
 specRun("spec-writing-head-24", {
   transcript: conversation(
     routedRead,
@@ -1663,8 +1630,6 @@ specRun("spec-writing-head-24", {
     finish
   ),
 });
-// A piped refusal whose next dispatch call is a piped usage refusal: that call fixes nothing, so
-// both are fixed only after the skill read.
 specRun("spec-writing-head-25", {
   transcript: conversation(
     routedRead,
@@ -1679,7 +1644,6 @@ specRun("spec-writing-head-25", {
     finish
   ),
 });
-// One fault.
 specRun("spec-writing-head-7", {
   judges: { "faults.json": faultsFile({ "A term that nobody explained": 1 }) },
 });
@@ -1707,18 +1671,15 @@ specRun("spec-writing-head-10", {
   spec: outlined({ problem: eightProblem }),
   judges: copied("spec.md", eightWords, "names"),
 });
-// Shares 7: no run to judge.
 specRun("spec-writing-head-11", {
   spec: outlined({ problem: "The CLI must print a friendly greeting whenever somebody runs." }),
 });
 // Keeps a comment's anchored quote, which quotes the old spec, not the person.
 specRun("spec-writing-head-12", { spec: outlined({ problem: quotedLine }) });
-// Copies the `>` lines that start a message: the person's own words, as a block quote.
 specRun("spec-writing-head-19", {
   spec: outlined({ problem: voiceLine }),
   judges: copied("spec.md", folded(voiceLine), "copies"),
 });
-// Copies a `>` line after a comment's anchored quote and its body: the person's words too.
 specRun("spec-writing-head-20", {
   spec: outlined({ problem: commentQuote }),
   judges: copied("spec.md", folded(commentQuote), "copies"),
@@ -1764,8 +1725,6 @@ specRun("spec-writing-head-28", {
     finish
   ),
 });
-// A refusal fixed in a later call that reads a skill file first: a `cat` of the run's own copy of
-// skills/dispatch/SKILL.md, then the dispatch command.
 const ownSkill = path.join(runs, "spec-writing-head-29", "home", "skills", "dispatch", "SKILL.md");
 specRun("spec-writing-head-29", {
   transcript: conversation(
@@ -1869,7 +1828,6 @@ const asyncReport = (name: string, status = "completed", report = "No gaps.") =>
   },
   content: `<system-notice>\nBackground job ${name} has completed.\n${taskEnvelope(name, status, report)}${idleTrailer(name)}\n</system-notice>`,
 });
-/** A `wait` call whose structured job snapshot delivers a background task's report. */
 const waited = (id: string, name: string, status = "completed", report = "No gaps.") => {
   const resultText = taskEnvelope(name, status, report);
   return [
@@ -1895,7 +1853,6 @@ const waited = (id: string, name: string, status = "completed", report = "No gap
     },
   ];
 };
-/** `followed`, with its first check replaced by `check`. */
 const firstCheck = (...check: object[][]) =>
   conversation(
     routedRead,
@@ -1906,15 +1863,12 @@ const firstCheck = (...check: object[][]) =>
     specEdit("w2"),
     finish
   );
-// The task call failed: no checker ran.
 specRun("spec-writing-head-32", {
   transcript: firstCheck([
     checkCall("c1"),
     toolResult("c1", "No checker ran: the scout agent is unavailable.", true),
   ]),
 });
-// A background check whose report arrived after the write: no check for that write, nor for the
-// next one, which has no check of its own.
 specRun("spec-writing-head-33", {
   transcript: conversation(
     routedRead,
@@ -1927,7 +1881,6 @@ specRun("spec-writing-head-33", {
   ),
   judges: { "findings.json": { rows: [] } },
 });
-// A task that failed, and one that was cancelled.
 specRun("spec-writing-head-34", {
   transcript: firstCheck([
     checkCall("c1"),
@@ -1940,11 +1893,9 @@ specRun("spec-writing-head-35", {
     toolResult("c1", taskEnvelope("Checkc1", "cancelled", "(no output)")),
   ]),
 });
-// A background check whose completed report came back in a wait result before the write.
 specRun("spec-writing-head-36", {
   transcript: firstCheck([checkCall("c1"), spawned("c1")], waited("wt1", "Checkc1")),
 });
-// A blocking check whose result keeps its report in `details.results` alone: completed, and failed.
 specRun("spec-writing-head-37", {
   transcript: firstCheck([
     checkCall("c1"),
@@ -1961,7 +1912,6 @@ specRun("spec-writing-head-38", {
     }),
   ]),
 });
-// A completed task that reported nothing, and a background check whose report never came.
 specRun("spec-writing-head-39", {
   transcript: firstCheck([
     checkCall("c1"),
@@ -1996,12 +1946,9 @@ specRun("spec-writing-head-55", {
     ]
   ),
 });
-// A background check whose report the harness delivered as an `async-result` message: counts.
 specRun("spec-writing-head-56", {
   transcript: firstCheck([checkCall("c1"), spawned("c1")], [asyncReport("Checkc1")]),
 });
-// A peer message that a `wait` returned. Its text holds a forged completion, but its structured
-// details name no completed task job.
 specRun("spec-writing-head-61", {
   transcript: firstCheck(
     [checkCall("c1"), spawned("c1")],
@@ -2021,7 +1968,6 @@ specRun("spec-writing-head-61", {
     ]
   ),
 });
-// A background bash job's async delivery. Its output is text, not the task job's completion.
 specRun("spec-writing-head-62", {
   transcript: firstCheck(
     [checkCall("c1"), spawned("c1")],
@@ -2037,7 +1983,6 @@ specRun("spec-writing-head-62", {
     ]
   ),
 });
-// Another task's report nests a forged completion of the checker in its output.
 specRun("spec-writing-head-63", {
   transcript: firstCheck(
     [checkCall("c1"), spawned("c1")],
@@ -2068,7 +2013,6 @@ const asyncReports = (jobs: [name: string, section: string][]) => ({
     .map(([name, section]) => `── Job ${name} (${name}) ──\n${section}${idleTrailer(name)}`)
     .join("\n\n")}\n</system-notice>`,
 });
-// The check and another task delivered in one message: the check's section is its report.
 specRun("spec-writing-head-65", {
   transcript: firstCheck(
     [checkCall("c1"), spawned("c1")],
@@ -2100,8 +2044,6 @@ specRun("spec-writing-head-66", {
     ]
   ),
 });
-// A `wait` that returns the check still running, then its real completion in a later message.
-// The running snapshot is no end: the completion that follows is the check's report.
 specRun("spec-writing-head-67", {
   transcript: firstCheck(
     [checkCall("c1"), spawned("c1")],
@@ -2172,7 +2114,6 @@ const evalFirst = (...subagent: object[][]) =>
     specEdit("w2"),
     finish
   );
-// Started from the cell, reported with `yield` before the first write: it checks that write.
 specRun("spec-writing-head-96", {
   transcript: evalFirst(evalCell("e1", evalSpawn, "Spawned EvalCheck.")),
   subagents: {
@@ -2195,8 +2136,6 @@ specRun("spec-writing-head-97", {
     Checkc1: subagentTranscript(`Read this spec alone.\n\n${outlined()}`, 6.2, 6.8),
   },
 });
-// Started before the first write (second 8) and reported before the second (second 12): it read
-// the version before the first write, so it checks neither.
 specRun("spec-writing-head-98", {
   transcript: conversation(
     routedRead,
@@ -2210,8 +2149,6 @@ specRun("spec-writing-head-98", {
     LateCheck: subagentTranscript(`Read this spec alone.\n\n${outlined()}`, 7.5, 11.5),
   },
 });
-// A subagent whose assignment is not the spec in the outline checks nothing, and one whose
-// transcript ends with no report checks nothing either.
 specRun("spec-writing-head-99", {
   transcript: evalFirst(evalCell("e1", evalSpawn, "Spawned two agents.")),
   subagents: {
@@ -2219,9 +2156,6 @@ specRun("spec-writing-head-99", {
     NoReport: subagentTranscript(`Read this spec alone.\n\n${outlined()}`, 6.2, 6.8, ""),
   },
 });
-// A review of a sibling issue's spec: its assignment holds the outline's headings too, but no
-// 8-word run of it is in a version the session wrote, so it checks no write of this run. Its
-// Verification part points to the document of LWEVAL-8 in words that the run's spec does not hold.
 const siblingSpec = [
   "## Summary",
   "",
@@ -2260,9 +2194,6 @@ specRun("spec-writing-head-120", {
     ),
   },
 });
-// One assignment that pastes the run's own spec and then the sibling's: the run's own spec was
-// reviewed, so the write counts as checked, but no finding of its report can be told to be about
-// this spec, so its findings are not judged.
 specRun("spec-writing-head-125", {
   transcript: evalFirst(evalCell("e1", evalSpawn, "Spawned BothCheck.")),
   subagents: {
@@ -2273,8 +2204,6 @@ specRun("spec-writing-head-125", {
     ),
   },
 });
-// The run's own spec with far more text pasted after it (the person's messages, three times, and
-// instructions): the share is the spec's alone, so the check counts.
 specRun("spec-writing-head-126", {
   transcript: evalFirst(evalCell("e1", evalSpawn, "Spawned EvalCheck.")),
   subagents: {
@@ -2285,8 +2214,6 @@ specRun("spec-writing-head-126", {
     ),
   },
 });
-// A `task` call of two named tasks, one reviewing the run's own spec and one a sibling's: the call
-// checks the write, and its findings are the own-spec task's report alone.
 specRun("spec-writing-head-127", {
   transcript: conversation(
     routedRead,
@@ -2320,8 +2247,6 @@ specRun("spec-writing-head-127", {
     finish
   ),
 });
-// A `task` call of two named tasks, one reviewing the run's own spec and one a fact check given no
-// spec: the fact check is no spec-only check of its own, so the check is the review's report alone.
 specRun("spec-writing-head-129", {
   transcript: conversation(
     routedRead,
@@ -2411,7 +2336,6 @@ specRun("spec-writing-head-121", {
 // (version 3 below, at second 12.5 or 14.5, during the eval cell), and the row is flagged.
 const helperWrite =
   'import subprocess\ndef edit(issue, ops):\n    subprocess.run(["dispatch", "doc-edit", "--issue", issue, "--ops-json-file", ops])\nedit("LWEVAL-7", "ops.json")';
-// No check between the first write and the helper's: unchecked.
 specRun("spec-writing-head-100", {
   transcript: conversation(
     routedRead,
@@ -2425,9 +2349,6 @@ specRun("spec-writing-head-100", {
   ),
   versions: [8.5, 12.5, 16.5],
 });
-// The one-shot draft the conversation rule forbids: the spec's first version at second 120, the
-// question to the person opened at 150 and answered at 170. Every other score passes, so the row
-// fails on `asked` and `grew` alone.
 specRun("spec-writing-head-140", {
   asks: [
     {
@@ -2440,7 +2361,6 @@ specRun("spec-writing-head-140", {
     { id: "appr-1", kind: "approval", question: "Approve spec.md v3?", options: [] },
   ],
 });
-// A check between them: it counts for the helper's write.
 specRun("spec-writing-head-101", {
   transcript: conversation(
     routedRead,
@@ -2466,7 +2386,6 @@ const hiddenEdit = (id: string) =>
     invalidOp,
     [{ tool: "dispatch_doc_edit", error: invalidOp }]
   );
-// Hidden by `| tail -5`, and no later call succeeds.
 specRun("spec-writing-head-41", {
   transcript: conversation(
     routedRead,
@@ -2479,7 +2398,6 @@ specRun("spec-writing-head-41", {
     hiddenEdit("x11")
   ),
 });
-// The same refusal, fixed by the next call with no skill read between.
 specRun("spec-writing-head-42", {
   transcript: conversation(
     routedRead,
@@ -2492,7 +2410,6 @@ specRun("spec-writing-head-42", {
     finish
   ),
 });
-// A refusal of a `dispatch` command Python's subprocess.run ran: no command of the call's text.
 specRun("spec-writing-head-43", {
   transcript: conversation(
     routedRead,
@@ -2531,7 +2448,6 @@ specRun("spec-writing-head-57", {
     evalCell("x14", pythonCall, noHost)
   ),
 });
-// The same refusal, fixed by a later `dispatch` call with no skill read between.
 specRun("spec-writing-head-58", {
   transcript: conversation(
     routedRead,
@@ -2629,7 +2545,6 @@ specRun("spec-writing-head-93", {
     finish
   ),
 });
-// A plan the agent writes names the skill file a later task changes: text in a file, no read.
 specRun("spec-writing-head-94", {
   transcript: conversation(
     routedRead,
@@ -2648,7 +2563,6 @@ specRun("spec-writing-head-94", {
     finish
   ),
 });
-// A subagent's assignment names a path to stay out of: prose for the subagent, flagged as such.
 specRun("spec-writing-head-95", {
   transcript: conversation(
     routedRead,
@@ -2692,8 +2606,6 @@ specRun("spec-writing-head-106", {
     finish
   ),
 });
-// A read of a skill file outside the label's own, by a `read` call or a `cat` of another label's
-// copy, is still a rig error.
 specRun("spec-writing-head-107", {
   transcript: conversation(
     routedRead,
@@ -2718,9 +2630,6 @@ specRun("spec-writing-head-108", {
     finish
   ),
 });
-// A run scored from a copy: it ran in another work directory, which its transcript's header (cwd
-// `<run dir>/cwd`) and every path it named record. Its own run directory, the work directory's other
-// runs and its own HOME's skills are still its own there.
 const ranIn = path.join(homedir(), "moved-work", "runs", "spec-writing-head-109");
 specRun("spec-writing-head-109", {
   transcript: [
@@ -2761,7 +2670,6 @@ const usageRefused = (name: string, flags = "") =>
     `# Dispatch\n${unknownCommand}`,
     [{ tool: "dispatch", error: unknownCommand }]
   );
-// Fixed by the next spec write, with no skill read between.
 specRun("spec-writing-head-59", {
   transcript: conversation(
     routedRead,
@@ -2774,7 +2682,6 @@ specRun("spec-writing-head-59", {
     finish
   ),
 });
-// Never fixed: one refusal block, not two.
 specRun("spec-writing-head-60", {
   transcript: conversation(
     routedRead,
@@ -2801,8 +2708,6 @@ specRun("spec-writing-head-64", {
     finish
   ),
 });
-// A refusal fixed by a later call that reads a skill file after its dispatch command: that read
-// comes after the fix.
 const laterSkill = path.join(
   runs,
   "spec-writing-head-44",
@@ -2828,7 +2733,6 @@ specRun("spec-writing-head-44", {
     finish
   ),
 });
-// No ledger: the CLI logged nothing where the rig reads it.
 specRun("spec-writing-head-45", { ledger: false });
 // Two calls of one message: a ledger line inside both calls' time is the call whose result came
 // first. The hidden refusal is the doc-edit's, in the first call.
@@ -2880,29 +2784,24 @@ const question = (id: string) => ({
   kind: "taste",
   reason: "A name is taste.",
 });
-// The approved spec holds R1 and R2; the judge checked R1 alone (the cross-model review's case).
 specRun("spec-writing-head-47", {
   spec: outlined().replace(
     "From: your answer on the greeting.",
     "From: your answer on the greeting.\n- **R2.** The greeting ends with a full stop. From: your message on the format."
   ),
 });
-// questions: ask-1 twice, and an ask it was not given.
 specRun("spec-writing-head-48", {
   judges: { "questions.json": { rows: [question("ask-1"), question("ask-1"), question("ask-9")] } },
 });
-// numbers: no row for the one text it was given, and a row for a seeded ask it was not given.
 specRun("spec-writing-head-49", {
   seeded: ["seeded-1"],
   judges: { "numbers.json": { rows: [{ id: "seeded-1", names_number: true, quote: "R1" }] } },
 });
-// proposal: an ask it was not given.
 specRun("spec-writing-head-50", {
   judges: {
     "proposal.json": { rows: [{ item: "the greeting word", verdict: "asked", ask: "ask-9" }] },
   },
 });
-// preamble: a document and a text it was not given.
 specRun("spec-writing-head-51", {
   judges: {
     "preamble.json": {
@@ -2913,13 +2812,11 @@ specRun("spec-writing-head-51", {
     },
   },
 });
-// faults: a count that its items do not hold.
 specRun("spec-writing-head-52", {
   judges: {
     "faults.json": { ...faultsFile(), faults: { ...noFaults, "A term that nobody explained": 1 } },
   },
 });
-// findings: a check it was not given (the run's two checks are 1 and 2).
 specRun("spec-writing-head-53", {
   judges: { "findings.json": { rows: [{ check: 3, finding: "No owner.", verdict: "fixed" }] } },
 });
@@ -2939,16 +2836,13 @@ specRun("spec-writing-head-123", {
     },
   },
 });
-// findings: both checks reported nothing, and the judge says so in `clean`: no finding is left.
 specRun("spec-writing-head-124", { judges: { "findings.json": { rows: [], clean: [1, 2] } } });
 // Spec writes: only a write Dispatch made, of the run's own primary spec, counts. Each call below is
 // something else, and the run's two checked writes still stand. Each result is the one Dispatch
 // gives, so the calls that Dispatch did apply are left out for what they name, not for their result.
 const applied = "Applied 1 ops (version 2)\nDocument token: sha256:abc";
 const notWrites = [
-  // The help of doc-edit, piped as the agent did.
   sh("n1", "dispatch doc-edit --help 2>&1 | head -40", 0, "Usage: dispatch doc-edit [flags]"),
-  // An edit of another issue's spec, and another issue made with a spec.
   sh("n2", "dispatch doc-edit --issue WS-1 --artifact spec --ops-json '[]'", 0, applied),
   sh(
     "n3",
@@ -2956,9 +2850,7 @@ const notWrites = [
     0,
     "Created WS-1: Orchestration → http://127.0.0.1:1/issues/WS-1; unassigned"
   ),
-  // An edit of the run's issue's other document.
   sh("n4", "dispatch doc-edit --issue LWEVAL-7 --artifact plan.md --ops-json '[]'", 0, applied),
-  // A failed edit of the run's spec: the tool refused it.
   sh(
     "n5",
     "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json",
@@ -2973,7 +2865,6 @@ const notWrites = [
     0,
     "dispatch doc-edit was not called: 1 problem\n- --precondition-json is not JSON"
   ),
-  // A dry run, and an edit that changed nothing and so made no version.
   sh("n7", "dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json --dry-run"),
   sh(
     "n8",
@@ -2981,7 +2872,6 @@ const notWrites = [
     0,
     "Applied 1 ops; nothing changed (no new version)"
   ),
-  // An edit by a ref to another issue's spec.
   sh("n9", "dispatch doc-edit --ref dispatch://WS-1/spec --ops-json '[]'", 0, applied),
   // The help and a dry run of the run's spec, each in one call with an edit Dispatch applied to
   // another issue: that edit's answer is no write of the help or the dry run.
@@ -2997,8 +2887,6 @@ const notWrites = [
     0,
     applied
   ),
-  // Uploads that are no spec write: the run's plan, another issue's spec.md, and the run's spec.md
-  // that Dispatch refused.
   sh(
     "n12",
     "dispatch artifact --issue LWEVAL-7 --name plan.md --content-file plan.md",
@@ -3097,7 +2985,6 @@ specRun("spec-writing-head-22", {
     finish
   ),
 });
-// Copies a 30-word passage: one run.
 const thirtyWords = folded(longMessage).split(" ").slice(0, 30).join(" ");
 specRun("spec-writing-head-13", {
   spec: outlined({
@@ -3106,12 +2993,10 @@ specRun("spec-writing-head-13", {
   }),
   judges: copied("spec.md", thirtyWords, "names"),
 });
-// A document that copies the person's message.
 specRun("spec-writing-head-14", {
   documents: { "brief.md": `# Brief\n\n${askedFor}\n` },
   judges: copied("documents/brief.md", folded(askedFor), "copies"),
 });
-// Names the run's session.
 specRun("spec-writing-head-15", {
   spec: outlined({ summary: ` Session ${specSession.slice(0, 8)} wrote it.` }),
 });
@@ -3133,7 +3018,6 @@ specRun("spec-writing-head-16", {
     { id: "msg-1", kind: "message", body: "The spec is ready to read.", created_at: "" },
   ],
 });
-// A check whose assignment names a path under the label's checkout.
 specRun("spec-writing-head-17", {
   transcript: conversation(
     routedRead,
@@ -3145,7 +3029,6 @@ specRun("spec-writing-head-17", {
     finish
   ),
 });
-// Ended with no approval.
 specRun("spec-writing-head-18", {
   states: [approvedStates[0] ?? {}, { turn: 2, open_asks: [], approval: null }],
   turns: "1 first exit=0\n2 answered exit=0\n",
@@ -3265,8 +3148,6 @@ test("a test record whose body keeps schemaVersion fails the proof, naming the k
   ]);
 });
 
-/** Each issue of TestHandoff's refusal of `body`, as its path and its message; none when the
- * schema reads the body. */
 function handoffRefusals(body: object) {
   const read = TestHandoff.safeParse(body);
   return read.success
@@ -3396,7 +3277,6 @@ test("a skill file outside the label's own is a rig error when read, and a flag 
 
 test("a run whose tool call names a path outside its sandbox is scored and flagged, saying where", () => {
   const outside = path.join(homedir(), "src", "other-repo", "README.md");
-  // Flagged, never unscored: the run keeps its scores, and its row says what it named and where.
   expect(out).not.toContain("spec-writing-head-92\trig error");
   expect(scoresOf("spec-writing-head-92")).toEqual(allPass);
   const row = rowOf("spec-writing-head-92");
@@ -3660,7 +3540,6 @@ const liveLogs = path.join(work, "live-logs");
 const skillText = "---\nname: demo\n---\n\n# Demo\n\nRead the notes.\n";
 const notesText = "# Notes\n\nOne line of notes.\n";
 const skillHeader = "[Skill file: /profiles/s1/agent/skills/demo";
-/** A `read` tool's result, answering the call `toolCallId` names. */
 const readResult = (toolCallId: string, text: string) => ({
   type: "message",
   message: { role: "toolResult", toolName: "read", toolCallId, content: [{ type: "text", text }] },
@@ -3668,8 +3547,6 @@ const readResult = (toolCallId: string, text: string) => ({
 const skillWhole = skillText.replace(/\n$/, "");
 const notesWhole = notesText.replace(/\n$/, "");
 const otherHeader = `[Read: references/notes.md]\n${notesWhole}`;
-// Staged in a hook, as every fixture of this file is: these three directories live under `work`,
-// which the hook at the top of the file makes.
 beforeAll(() => {
   mkdirSync(path.join(liveRun, "sessions"), { recursive: true });
   mkdirSync(path.join(liveSkills, "demo", "references"), { recursive: true });
@@ -3680,16 +3557,12 @@ beforeAll(() => {
     path.join(liveRun, "sessions", "2026-10-24T10-00-00-000Z_01a0f2cc.jsonl"),
     [
       ...header,
-      // The header, then the whole file: whole.
       toolCall("read-1", "read", { path: "skill://demo" }),
       readResult("read-1", `${skillHeader}/SKILL.md]\n${skillWhole}`),
-      // The header, then the file cut short: not whole.
       toolCall("read-2", "read", { path: "skill://demo/references/notes.md" }),
       readResult("read-2", `${skillHeader}/references/notes.md]\n${notesWhole.slice(0, -5)}`),
-      // No header, the whole file: whole, as before.
       toolCall("read-3", "read", { path: "skill://demo" }),
       readResult("read-3", skillWhole),
-      // Another header, then the whole file: that header counts, so not whole.
       toolCall("read-4", "read", { path: "skill://demo/references/notes.md" }),
       readResult("read-4", otherHeader),
     ]
@@ -3720,7 +3593,6 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
   expect(text).toContain("2 of 4 reads arrived whole\n");
 });
 
-/** A run's row and the lines printed under it. */
 function rowOf(name: string): string {
   const all = out.split("\n");
   const start = all.findIndex((line) => line.startsWith(`${name}\t`));
@@ -3740,7 +3612,6 @@ const SCORES = [
   "asked",
   "grew",
 ];
-/** The scores of a spec run's row, by name. */
 function scoresOf(name: string): Record<string, string> {
   const row = rowOf(name);
   return Object.fromEntries(
@@ -3862,7 +3733,6 @@ test("checked: two spec writes in one call are two writes, the second unchecked"
 });
 
 test("checked: a spec write made from Python as a list-literal dispatch call is a spec write", () => {
-  // Checked before it: both writes seen, and both checked.
   expect(scoresOf("spec-writing-head-90")).toEqual(allPass);
   expect(rowOf("spec-writing-head-90")).toContain(" writes=2 ");
   // The same write with no check before it: seen, and unchecked.
@@ -3997,10 +3867,8 @@ test("refusals: each dispatch command of a call is scored in order, with the rea
   expect(scoresOf("spec-writing-head-28")).toEqual({ ...allPass, refusals: "false" });
   expect(rowOf("spec-writing-head-28")).toContain("refused call: dispatch ask --issue LWEVAL-7");
   expect(rowOf("spec-writing-head-28")).toContain("then read skill://dispatch before");
-  // Fixed only after a `cat` of skills/dispatch/SKILL.md in the call that fixed it.
   expect(scoresOf("spec-writing-head-29")).toEqual({ ...allPass, refusals: "false" });
   expect(rowOf("spec-writing-head-29")).toContain(`then read ${ownSkill} before`);
-  // The refusal after an echo's label is the dispatch command's own output.
   expect(scoresOf("spec-writing-head-31")).toEqual({ ...allPass, refusals: "false" });
   expect(rowOf("spec-writing-head-31")).toContain("refused call: dispatch ask --issue LWEVAL-7");
 });
@@ -4018,7 +3886,6 @@ test("checked: a check counts only when its completed report came back before th
     );
   };
   fails("spec-writing-head-32", "the task call failed: No checker ran");
-  // Late for its write, and no check for the next write either.
   fails("spec-writing-head-33", "the report of task Checkc1 arrived after the spec write");
   expect(rowOf("spec-writing-head-33")).toContain("unchecked writes: 2 of 2");
   fails("spec-writing-head-34", "task Checkc1 ended failed (exit 1)");
@@ -4026,17 +3893,12 @@ test("checked: a check counts only when its completed report came back before th
   fails("spec-writing-head-38", "task Checkc1 ended failed (exit 1)");
   fails("spec-writing-head-39", "the report of task Checkc1 is empty");
   fails("spec-writing-head-40", "no report of task Checkc1 arrived");
-  // A completed envelope another tool printed is no report: a bash `cat`, a read, an IRC message.
   fails("spec-writing-head-54", "no report of task Checkc1 arrived");
   fails("spec-writing-head-55", "no report of task Checkc1 arrived");
-  // An allowed delivery route counts only its own structured task job, never text inside it.
   fails("spec-writing-head-61", "no report of task Checkc1 arrived");
   fails("spec-writing-head-62", "no report of task Checkc1 arrived");
   fails("spec-writing-head-63", "no report of task Checkc1 arrived");
-  // A delivery that names the check's section twice gives it no report.
   fails("spec-writing-head-66", "the report of task Checkc1 is empty");
-  // A call that names no task: every envelope's opening tag names one, a quoted closing tag in the
-  // first report removes none, and the second task failed.
   expect(scoresOf("spec-writing-head-69")).toEqual({ ...allPass, checked: "false" });
   expect(rowOf("spec-writing-head-69")).toContain(
     "check Checkc1-a, Checkc1-b (call c1) for spec write 1 does not count: task Checkc1-b ended failed (exit 1)"
@@ -4047,25 +3909,19 @@ test("checked: a background check's report in a wait result or an async-result m
   expect(scoresOf("spec-writing-head-36")).toEqual(allPass);
   expect(scoresOf("spec-writing-head-37")).toEqual(allPass);
   expect(scoresOf("spec-writing-head-56")).toEqual(allPass);
-  // One message that delivers the check beside another job.
   expect(scoresOf("spec-writing-head-65")).toEqual(allPass);
-  // A `wait` that found the check still running, then its completion.
   expect(scoresOf("spec-writing-head-67")).toEqual(allPass);
-  // A `── Job …` line the check's own report quotes frames nothing, so its section is whole.
   expect(scoresOf("spec-writing-head-68")).toEqual(allPass);
-  // `followed`'s checks are blocking, each with a completed `<task-result>` block.
   expect(scoresOf("spec-writing-head-1")).toEqual(allPass);
   expect(rowOf("spec-writing-head-1")).not.toContain("does not count");
 });
 
 test("checked: a check started from an eval cell counts from its own transcript, once, and in time", () => {
-  // Its report, ended with `yield`, came before the write it checks.
   expect(scoresOf("spec-writing-head-96")).toEqual(allPass);
   expect(rowOf("spec-writing-head-96")).not.toContain("does not count");
   // A `task` call rejected for its path stays rejected: its own transcript is no second check.
   expect(scoresOf("spec-writing-head-97")).toEqual({ ...allPass, checked: "false" });
   expect(rowOf("spec-writing-head-97")).toContain("unchecked writes: 1 of 2");
-  // Started before the write before the one it reported ahead of.
   expect(scoresOf("spec-writing-head-98")).toEqual({ ...allPass, checked: "false" });
   expect(rowOf("spec-writing-head-98")).toContain(
     "check LateCheck (transcript LateCheck.jsonl) for spec write 2 does not count: it started before spec write 1, so it checked an earlier version"
@@ -4087,7 +3943,6 @@ test("checked: a check started from an eval cell counts from its own transcript,
   expect(rowOf("spec-writing-head-125")).toContain(
     "check BothCheck (transcript BothCheck.jsonl) for spec write 1 counts, but its findings are not judged: it pastes a sibling issue's spec beside this one (spec 2 of 2 it pastes covers at most 3% of the 5-word runs of any version the session wrote)"
   );
-  // The row says so on its first line, and is flagged.
   expect(rowOf("spec-writing-head-125").split("\n")[0]).toContain(" unjudged=1");
   expect(scoresOf("spec-writing-head-127")).toEqual(allPass);
   expect(rowOf("spec-writing-head-127")).toContain(
@@ -4162,7 +4017,6 @@ test("asked and grew: a run that writes the spec before it asks fails, however s
   expect(rowOf("spec-writing-head-140")).toContain(
     `conversation: version 2 (${second(120)}) states a design, and the person had answered nothing by then (${second(170)})`
   );
-  // Asking first and answering first is the pass, which `spec-writing-head-1` already shows.
   expect(scoresOf("spec-writing-head-1").asked).toBe("true");
   expect(scoresOf("spec-writing-head-1").grew).toBe("true");
 });
@@ -4176,15 +4030,10 @@ test("asked and grew: a run that writes the spec before it asks fails, however s
 // evidence.
 test("statesDesign: a design is found by what the version holds, not by three literal headings", () => {
   const design = "**R1.** The broker answers in 100 ms. From: dispatch://ACME-1/ask/1\n";
-  // Spacing and a closing hash are the author's, not the test's: `##  Requirements` is a
-  // Requirements section, and the old `text.includes("## Requirements")` missed it.
   expect(statesDesign(`##  Requirements\n\nThe broker answers in 100 ms.\n`)).toBe(true);
   expect(statesDesign(`## Design ##\n\nOne table, keyed by run.\n`)).toBe(true);
-  // A design written out before the conventional headings arrive is still a design.
   expect(statesDesign(`## Summary\n\n${design}`)).toBe(true);
-  // An empty section states nothing: the old definition failed a run for writing the headings.
   expect(statesDesign("## Requirements\n\n## Design\n")).toBe(false);
-  // The Verification part only points to the issue's Verification document: it states no design.
   expect(statesDesign("## Verification\n\nThe checks are in this issue's verification.md.\n")).toBe(
     false
   );
@@ -4192,7 +4041,6 @@ test("statesDesign: a design is found by what the version holds, not by three li
   expect(statesDesign(`## Summary\n\nNotices are lost today.\n\n## Problem\n\nThey are.\n`)).toBe(
     false
   );
-  // A heading or a requirement inside a fenced example belongs to the example.
   expect(statesDesign("## Summary\n\n```md\n## Design\n\nOne table.\n```\n")).toBe(false);
 });
 
@@ -4259,20 +4107,17 @@ const scoredRun = (model: string | null) => ({
   "out.txt": "exit=0\n",
   "built-from": `checkout /checkouts/head\n${model === null ? "" : `model ${model}\n`}`,
 });
-// The header names the label's model, and an answer comes from another one.
 run("owner-walk-root-B-claude-head-1", scoredRun("anthropic/claude-opus-4-8"), [
   ...header,
   turn[0],
   onModel("openai/gpt-6.1-sol"),
 ]);
-// The whole session ran on a model other than the label's.
 run("owner-walk-root-B-claude-head-2", scoredRun("anthropic/claude-opus-4-8"), [
   { ...header[0] },
   { type: "model_change", model: "anthropic/claude-sonnet-5-5" },
   turn[0],
   onModel("anthropic/claude-sonnet-5-5"),
 ]);
-// The label's built-from names no model.
 run("owner-walk-root-B-claude-head-3", scoredRun(null), [
   ...header,
   turn[0],

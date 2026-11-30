@@ -72,23 +72,19 @@ const DOCUMENT_REF = /^dispatch:\/\/([A-Z][A-Z0-9]{1,9})\/artifact\/([a-z0-9]+(?
  * spec, the word `anchored`. seed.ts splits the file on it, and score.ts finds the headers by it. */
 export const ENTRY_HEADER = /^<!-- (message|comment) (\S+)( anchored)? -->$/m;
 
-/** How many issues are read at once. */
 const CONCURRENCY = 8;
 
 type Reference =
   | { readonly kind: "issue"; readonly key: string }
   | { readonly kind: "document"; readonly project: string; readonly slug: string };
 
-/** One entry of messages.md. */
 interface Entry {
   readonly kind: "message" | "comment";
   readonly created_at: string;
   readonly text: string;
-  /** A comment anchored to the spec: its text starts with the quote as `>` lines. */
   readonly anchored?: boolean;
 }
 
-/** One ask of asks.json. */
 export interface SourceAsk {
   readonly id: string;
   readonly kind: Ask["kind"];
@@ -105,7 +101,6 @@ export interface SourceAsk {
   } | null;
 }
 
-/** One row of agent-texts.json. */
 export interface AgentText {
   readonly issue: string;
   readonly id: string;
@@ -140,8 +135,6 @@ function postWords(post: Pick<Comment | Message, "body" | "edited_at">): string 
   return trimmed === "" ? editedMark(post.edited_at) : withEditedMark(trimmed, post.edited_at);
 }
 
-/** `, <count> <what> whose words Dispatch left out`, where `count` is above 0: the posts, asks or
- * texts an answer at a cut gave no words of (`postWords`, `askWording`). */
 function leftOutByDispatch(count: number, what: string): string {
   return count === 0 ? "" : `, ${count} ${what} whose words Dispatch left out`;
 }
@@ -152,9 +145,6 @@ function standing(post: Pick<Comment | Message, "deleted_at">): boolean {
   return post.deleted_at == null;
 }
 
-/** A comment's text as messages.md holds it: its quote as `>` lines when it is anchored (see
- * `anchored`), then its words (`postWords`), then the replacement text when the comment is a
- * suggestion. Undefined where Dispatch left its body out. */
 function commentText(comment: Comment): string | undefined {
   const words = postWords(comment)?.trimEnd();
   if (words === undefined) return undefined;
@@ -175,8 +165,6 @@ function commentText(comment: Comment): string | undefined {
   return parts.join("\n\n");
 }
 
-/** Whether messages.md gives a comment its quote, and marks its header `anchored`: an anchor whose
- * quote is not empty. */
 function anchored(comment: Comment): boolean {
   return (comment.anchor?.quote.trimEnd() ?? "") !== "";
 }
@@ -239,7 +227,6 @@ function sourceAsk(ask: Ask): SourceAsk | undefined {
   };
 }
 
-/** Every message of the issue: each root and each reply. */
 async function issueMessages(dispatch: ProductionDispatch, key: string): Promise<Message[]> {
   return (await dispatch.messages(key)).flatMap(({ message, replies }) => [
     message,
@@ -247,7 +234,6 @@ async function issueMessages(dispatch: ProductionDispatch, key: string): Promise
   ]);
 }
 
-/** The directory `name` under `out`, written again from nothing with `files`. */
 function writeSource(out: string, name: string, files: Record<string, string>): string {
   const target = path.join(out, name);
   rmSync(target, { recursive: true, force: true });
@@ -320,8 +306,6 @@ async function fetchDocument(
   return `${target}: title.txt, messages.md (1 entries), asks.json (0 asks)`;
 }
 
-/** An ask as one text: its question, then each option's label and description, one per line.
- * Undefined where Dispatch left its wording out (`askWording`). */
 function askBody(ask: Ask): string | undefined {
   const wording = askWording(ask);
   if (wording === undefined) return undefined;
@@ -414,7 +398,6 @@ interface AgentTextsArguments {
   readonly window: Window;
 }
 
-/** The arguments, or the refusal that names the bad one. */
 function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsArguments | string {
   let out: string | undefined;
   let since: string | undefined;
@@ -459,7 +442,6 @@ function parseArguments(argv: readonly string[]): SourcesArguments | AgentTextsA
   return { mode: "sources", out, references };
 }
 
-/** The whole run. Returns the exit status: 0, 1 (a read failed) or 2 (refused). */
 export async function main(argv: readonly string[], io: CliIo): Promise<number> {
   const refuse = (why: string) => {
     io.err(`fetch-spec-sources: ${why}`);

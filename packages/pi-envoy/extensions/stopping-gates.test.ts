@@ -33,8 +33,6 @@ function refusedRegistration(): Response {
   return Response.json({ error: "the listener refused this registration" }, { status: 400 });
 }
 
-/** A host for `sessionID` with `branch`, whose intervals go to `intervals` and whose pane
- *  notices go to `notifications`. */
 function host(
   sessionID: string,
   branch: readonly unknown[],
@@ -50,7 +48,6 @@ function host(
   };
 }
 
-/** Holds a request's answer on the wire until the row calls what this adds to `held`. */
 async function heldOn(held: (() => void)[]): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   held.push(resolve);
@@ -455,12 +452,6 @@ async function failure(call: Promise<void>): Promise<unknown> {
 const CONTROLLER_ROLE = "legion-acme-controller";
 const CONTROLLER_NOTICE = "notifications.legion.ACME.controller";
 
-/**
- * A session of a fresh instance of the entry (the `query` tag) that holds `role`. Its fetch hands
- * each request's path and init to `onRequest` first, and answers with what that returns. Where
- * that returns nothing, the listener grants the role's claim (`claimGranted`) and answers every
- * other request as it answers a registration.
- */
 async function sessionHoldingRole(
   query: string,
   session: string,

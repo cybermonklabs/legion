@@ -22,8 +22,6 @@ const skillsRoot = path.join(REPO_ROOT, "skills");
 const skillDirectories = readdirSync(skillsRoot)
   .filter((entry) => statSync(path.join(skillsRoot, entry)).isDirectory())
   .sort();
-/** Where each plugin's partition is staged, and the skill directories found there: filled by the
- *  hook below, and read by every row and by the rows the loop at the end of this file writes. */
 let envoy = "";
 let legion = "";
 const envoySkills: string[] = [];
@@ -104,7 +102,6 @@ const releaseEnv = new Map<string, unknown>(
     : []
 );
 
-/** The `--patch-path` and the positional `skills/<name>/` entries of the env argument list `key`. */
 function versionArgsSkills(key: string): { patchPaths: string[]; positional: string[] } {
   const args = releaseEnv.get(key);
   if (typeof args !== "string") throw new Error(`release.yaml's env has no ${key}`);

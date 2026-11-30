@@ -1,8 +1,3 @@
-// The text AskGate's two checks share: how untrusted text is escaped into a prompt, how any text
-// is cut to a byte budget, how a prompt template is filled, how a model's answer gives up its last
-// line of JSON, and the one transform for text handed back to the agent. A leaf module: it imports
-// nothing of the gate, so `askgate-core.ts` and `rules-check.ts` both read from it.
-
 /** Room kept for a clip marker (` … [elided N bytes]`, at most 32 bytes). */
 const CLIP_MARKER_BYTES = 32;
 // A revise reason carries a rewritten ask question, with the failure names and quoted words on
@@ -13,7 +8,6 @@ export const GATE_REASON_MAX_BYTES = 8 * 1024;
 
 export const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 
-/** `text` cut to at most `max` UTF-8 bytes, marker included. */
 export function clipBytes(text: string, max: number): string {
   const size = byteLength(text);
   if (size <= max) return text;
@@ -25,7 +19,6 @@ export function clipBytes(text: string, max: number): string {
   return `${head} … [elided ${size - byteLength(head)} bytes]`;
 }
 
-/** The middle clip's marker; `N` becomes the bytes it stands for. */
 const MIDDLE_MARKER = " … [elided N bytes] … ";
 /** The longest entity escaping writes, `&quot;`: how far back a cut can find the `&` it splits. */
 const ENTITY_MAX_BYTES = 6;
@@ -44,7 +37,6 @@ function splitEntity(bytes: Buffer, at: number): number | undefined {
   return undefined;
 }
 
-/** A cut at or before byte `end` of escaped text that splits no character and no entity. */
 function headEnd(bytes: Buffer, end: number): number {
   let at = end;
   while (at > 0 && (bytes[at] & 0xc0) === 0x80) at--;
@@ -71,13 +63,11 @@ export const escapedHead = (text: string, max: number) => {
 export function clipMiddle(text: string, max: number): string {
   const bytes = Buffer.from(text, "utf8");
   if (bytes.length <= max) return text;
-  // The marker's room, its count written at the most digits it can take.
   const marker = byteLength(MIDDLE_MARKER) - 1 + String(bytes.length).length;
   const keep = Math.max(0, max - marker);
   const end = headEnd(bytes, Math.floor(keep / 2));
   let start = bytes.length - Math.ceil(keep / 2);
   while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
-  // A tail starting inside an entity starts after its `;` instead.
   if (splitEntity(bytes, start) !== undefined) {
     const close = bytes.indexOf(0x3b, start);
     start = close === -1 ? bytes.length : close + 1;
@@ -94,7 +84,6 @@ export const escapeXml = (text: string) =>
 export const escaped = (text: string, max = Number.POSITIVE_INFINITY) =>
   clipBytes(escapeXml(text), max);
 
-/** `{{name}}` placeholders replaced in one pass, values pasted verbatim (never re-scanned, never read as `$` patterns); a placeholder with no value throws. */
 export function renderTemplate(template: string, values: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => {
     if (!Object.hasOwn(values, name))
@@ -103,10 +92,6 @@ export function renderTemplate(template: string, values: Record<string, string>)
   });
 }
 
-/**
- * The JSON object on the answer's last line (a closing code fence after it is ignored), which both
- * checks answer with; undefined when that line is not JSON or is not an object.
- */
 export function lastLineJson(text: string): Record<string, unknown> | undefined {
   const lines = text
     .split("\n")

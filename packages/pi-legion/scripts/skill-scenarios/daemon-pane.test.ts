@@ -34,7 +34,6 @@ beforeAll(() => {
   mkdirSync(scriptBin);
   writeFileSync(path.join(scriptBin, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
 });
-/** The caller's model keys: random, as real ones are. Two reach the worker, one must not. */
 const ANTHROPIC_KEY = fixtureSecret("anthro");
 const GEMINI_KEY = fixtureSecret("gemini");
 const OPENAI_KEY = fixtureSecret("openai");
@@ -104,8 +103,6 @@ test.skipIf(skip)(
       LEGION_ROLE: "tester",
       XDG_CONFIG_HOME: `${rig}/state/home/.config`,
     });
-    // The claim's gh bundle holds the rig's token in gh's own migrated shape, readable by the pane
-    // alone, as the daemon's tmux runtime writes it.
     expect(statSync(ghRoot).mode & 0o777).toBe(0o700);
     expect(statSync(ghConfigDir).mode & 0o777).toBe(0o700);
     expect(statSync(path.join(ghConfigDir, "hosts.yml")).mode & 0o777).toBe(0o600);

@@ -132,9 +132,7 @@ const natsConnections: {
   /** The connection dies: every subscription's iterator ends, as nats.js ends them. */
   readonly drop: () => void;
 }[] = [];
-/** Called with each subject a NATS subscription opens on, when a test sets it; reset afterEach. */
 let natsSubscribeObserver: ((subject: string) => void) | undefined;
-/** A connect for a connection name calls its gate, when a test sets one, and waits on it. */
 const natsConnectGates = new Map<string, () => Promise<void>>();
 /**
  * Every callback a fixture context's `setTimeout` was handed, in order, until a test runs them
@@ -142,13 +140,10 @@ const natsConnectGates = new Map<string, () => Promise<void>>();
  * runs them when it chooses, with no clock involved.
  */
 const scheduledTimeouts: (() => void | Promise<void>)[] = [];
-/** Runs, in order, every callback a fixture context's `setTimeout` was handed so far. */
 async function runScheduledTimeouts(): Promise<void> {
   for (const callback of scheduledTimeouts.splice(0)) await callback();
 }
-/** Every `ui.setWidget` call a fixture context took, in order; cleared afterEach. */
 const widgetCalls: { readonly key: string; readonly lines: string[] | undefined }[] = [];
-/** A fixture context's `ui.setWidget`, which records each call in `widgetCalls`. */
 function recordWidget(key: string, lines: string[] | undefined): void {
   widgetCalls.push({ key, lines });
 }
@@ -291,8 +286,6 @@ if (startingEnvironment === undefined) {
   );
 }
 
-/** Each name this process started with and its value, or undefined where the host keeps no such
- *  record. An entry with no `=`, and the empty entry a trailing separator leaves, are no name. */
 function readStartingEnvironment(): Map<string, string> | undefined {
   let environ: string;
   try {
@@ -322,8 +315,6 @@ function readStartingEnvironment(): Map<string, string> | undefined {
 const envoyConfigDirectory = temporaryDirectory("legion-envoy-config");
 const envoyConfigFile = path.join(envoyConfigDirectory, "envoy.json");
 
-/** The two entries, loaded by the `beforeAll` below once the environment is in place. Every row
- *  reads them from its own body: no pane starts before that hook. */
 let envoyExtension: typeof envoyEntryDefault;
 let legionExtension: typeof legionEntryDefault;
 let resetNatsConnectForTests: typeof ResetNatsConnectForTests | undefined;
@@ -396,7 +387,6 @@ type TestPi = {
 
 type Handler = (event: unknown, context: SessionContext) => Promise<unknown> | unknown;
 
-/** One fixture's handler for a host event, by name: a hook a test drives must be registered. */
 const hook = (handlers: Map<string, Handler>, name: string): Handler => {
   const found = handlers.get(name);
   if (found === undefined) throw new Error(`the ${name} handler was not registered`);
@@ -466,8 +456,6 @@ afterAll(async () => {
   resetNatsConnectForTests?.();
 });
 
-// The environment probe's hook; what it compares is read at the top of this file, where the
-// comment says why it is registered here and not there.
 afterAll(() => {
   if (startingEnvironment === undefined) return;
   const changed = [...startingEnvironment]
@@ -513,7 +501,6 @@ afterEach(async () => {
   // The budgets a capability test shortened; production never sets them, and no later test may
   // inherit a 20 ms check.
   setLegionCapabilityBudgetsForTests(undefined);
-  // The same for the bound on one `claims/ready` the schedule sends: back to the real 10 s.
   setLegionCapabilitySendTimeoutForTests(undefined);
   // And the stall watch's process half: back to the real `/proc` reader and `process.kill`, which
   // no test may be left pointing at.
@@ -555,7 +542,6 @@ type HostModels = {
   readonly changes: unknown[];
 };
 
-/** A selector as the host resolves it. */
 function hostModel(selector: string): HostModel {
   const [provider, id] = selector.split("/");
   return { provider: provider ?? "", id: id ?? "" };
@@ -583,7 +569,6 @@ async function createPi(
   /** Every `sendMessage` call's options, in the order of sentMessages. */
   readonly sentMessageOptions: unknown[];
   readonly sentUserMessages: string[];
-  /** Every `sendUserMessage` call's options, in the order of sentUserMessages. */
   readonly sentUserMessageOptions: unknown[];
   readonly entries: AppendedEntry[];
   readonly activeTools: string[];
@@ -777,7 +762,6 @@ function sessionContext(
   };
 }
 
-/** The session manager's title reads, answered from `title` as OMP's are from its own state. */
 function hostTitleReader(
   title: HostTitle
 ): Pick<SessionContext["sessionManager"], "getSessionName" | "getHeader"> {
@@ -963,9 +947,7 @@ async function claimPane(options: {
   readonly workspace?: string;
   /** The registration's `promptAgents`: the task agents the role's prompts dispatch. */
   readonly promptAgents?: readonly string[];
-  /** The pane's capability host; `fakeCapabilityHost()` unless a test builds another. */
   readonly capabilityHost?: () => CapabilityHost;
-  /** Whether the host exposes `pi.agents`; the subagents row fails first without it. */
   readonly agentsExposed?: boolean;
   /** The host's live idle answer (`ctx.isIdle()`), read afresh at every reading. Absent leaves
    * the context without the member, as a host that answers nothing about its idleness is. */
@@ -1108,8 +1090,6 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
-      // What the session was resumed with, then the `model_change` every accepted `pi.setModel`
-      // appended, in the order the host's branch holds them.
       getBranch: () => [...(options.branch ?? []), ...fixture.models.changes],
     },
     models: {
@@ -1332,7 +1312,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
       return lines;
     };
-    /** The interface an Envoy entry built at `version` would have published from `from`. */
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
@@ -1404,7 +1383,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     test("the launched controller is checked too", async () => {
       const controller = await launchedController({ sessionId: "ses_controller_alone" });
-      // The Envoy entry's publish is gone, as in a process that never loaded it.
       resetEnvoyPluginInterfaceForTests();
 
       const lines = await errorsLogged(() =>
@@ -1710,8 +1688,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const subagentContext = sessionContext("ses_root_sql_task", subagentFile);
     await subagentStart({}, subagentContext);
 
-    // Only Envoy's own direct-subject registration for the new session may follow: no Legion
-    // daemon route and no role claim.
     const afterRoot = root.requests.slice(requestsAfterRoot).map((request) => request.path);
     expect(afterRoot.filter((requestPath) => requestPath !== "/v1/interests/subscribe")).toEqual(
       []
@@ -1728,9 +1704,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     error.name = "SessionLockError";
     return error;
   };
-  /** A hook's outcome: a rejected hook is a failed session start or navigation. */
   type HookOutcome = { readonly value: unknown } | { readonly error: string };
-  /** Each hook's outcome, run one after another in order. */
   const hookOutcomes = async (hooks: readonly (() => unknown)[]): Promise<HookOutcome[]> => {
     const outcomes: HookOutcome[] = [];
     for (const hook of hooks) {
@@ -1747,8 +1721,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   };
   test("a subagent whose first transcript publish loses the session lock is still recognised at the next hook", async () => {
     const { childFile } = await createSubagentTranscriptPaths();
-    // The host's roster does not list this session, so the transcript decides; its first publish
-    // loses the lock to another writer and every later one succeeds.
     const lockError = sessionLockError(childFile);
     let publishes = 0;
     // legion.ts alone, so the publish that loses the lock is this instance's own first check (each
@@ -1776,12 +1748,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       stopSink();
     }
 
-    // Every hook answers as a subagent's: no claim, no daemon route, no exit, no tool.
     expect(outcomes).toEqual([{ value: undefined }, { value: undefined }, { value: undefined }]);
     expect(daemonRequests(pane.requests)).toEqual([]);
     expect(pane.exits).toEqual([]);
     expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
-    // The failed publish was asked again once, at the next hook, and the settled answer is kept.
     expect(publishes).toBe(2);
     expect(warnings.filter((warning) => warning.includes(lockError.message))).toHaveLength(1);
   });
@@ -1817,7 +1787,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
 
-    // The start is the one hook asked; a later navigation would be answered the same way.
     const outcomes = await hookOutcomes([() => pane.start()]);
 
     expect(outcomes).toEqual([{ value: undefined }]);
@@ -2019,7 +1988,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ],
       },
     };
-    /** The session's hooks, driven as OMP drives them. */
     const session = (handlers: Map<string, Handler>, context: SessionContext) => ({
       arrives: (message: unknown) => hook(handlers, "message_start")(message, context),
       settles: (text: string, signal?: AbortSignal) =>
@@ -2036,8 +2004,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     /** jj's root commit: `@-` of a workspace fresh from `jj git init`, which is what a phase that
      * writes no handoff (retro, here) reports as the commit it stands on. */
     const ROOT_COMMIT = "0000000000000000000000000000000000000000";
-    /** What the stand-in daemon calls the work REPO-43's implementer owes, and the reminder that
-     * names it: the reminder renders the daemon's answer and nothing of its own. */
     const STALL_WORK = "the retro phase of REPO-43";
     const STALL_REMINDER = owedReminder(STALL_WORK);
     /** The stand-in daemon's two answers to `POST /legion/v1/claims/owed`. */
@@ -2168,12 +2134,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           ? [{ message, options: pane.sentMessageOptions[i] }]
           : []
       );
-    /** One steered reminder, as `pi.sendMessage` took it: a turn starts on it. */
     const steeredReminder = (reminder: string) => ({
       message: { customType: "legion-phase-reminder", content: reminder, display: true },
       options: { deliverAs: "steer", triggerTurn: true },
     });
-    /** Fires the timer the pane armed last, as the host does once its delay is up. */
     const fires = async (pane: ClaimPane) => {
       const timer = pane.timers.at(-1);
       if (timer === undefined) throw new Error("the pane armed no reminder timer");
@@ -2187,7 +2151,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         .map((entry) => entry.data);
     /** A branch holding one phase-stall record, as a resumed worker's own transcript does. */
     const branchAt = (data: unknown) => [{ type: "custom", customType: PHASE_STALL_ENTRY, data }];
-    /** The body of each `POST /legion/v1/claims/activity` the pane made, in order. */
     const activityReports = (pane: ClaimPane) =>
       pane.requests
         .filter((request) => request.path === "/legion/v1/claims/activity")
@@ -2227,11 +2190,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       ]);
 
-      // Nothing has changed, so the ticks between turns send nothing.
       await ticks(worker);
       expect(activityReports(worker)).toHaveLength(1);
 
-      // The jobs ended: the next tick says so, and the one after it sends nothing again.
       jobs = {
         running: [],
         recent: [],
@@ -2326,8 +2287,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       // another turn at once and the provider would refuse that one the same way.
       expect(steered(worker)).toEqual([]);
       expect(recorded(worker)).toEqual(before);
-      // The first timer is the boot's resume reminder, which every boot arms and the assignment's
-      // turn made stale; the refused turn's own is the one after it.
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
         DEFAULT_STALL_LIMITS.resumeMs,
         DEFAULT_STALL_LIMITS.reminderMs,
@@ -2537,8 +2496,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(reminderText(textCall, STALL_WORK)).toContain("written as text");
     });
 
-    // Everything that is the worker, or the daemon, doing something puts the count back to zero:
-    // the next settle is answered by the run's own continuation again, not by a timer.
     for (const [doing, event, message] of [
       // `message_end` may reach the handler before that message's own `message_start`, so the
       // tool call is driven on its own: the reset does not depend on the order of the two.
@@ -2666,7 +2623,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(resumed.timers.map((timer) => timer.delayMs)).toEqual([
           DEFAULT_STALL_LIMITS.resumeMs,
         ]);
-        // The count came back at zero, so the next settle is answered by the run's continuation.
         expect(await resumed.settles("Picking it up again.")).toEqual(followUp("handoff_complete"));
       });
     }
@@ -2680,7 +2636,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("I think I already completed.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
-      // Nothing was put in front of the worker, so nothing is counted.
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
         count: 0,
@@ -2759,14 +2714,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
         // R7's literal bound, well inside Oh My Pi's 30 s handler limit, so a raised bound fails.
         expect(elapsed).toBeLessThan(7_000);
-        // The read failed, so the turn ends with no reminder.
         expect(result).toBeUndefined();
-        // Each bound aborted the request it cut off, rather than only ending the wait for it.
         expect(owed.signals).toHaveLength(1);
         expect(owed.signals[0]?.aborted).toBe(true);
         expect(activity.signals).toHaveLength(1);
         expect(activity.signals[0]?.aborted).toBe(true);
-        // Each failure is logged with its bound as its cause.
         expect(
           warnings
             .filter(
@@ -2870,10 +2822,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ACTIVITY_REPORT_BOUND_MS + 10_000
     );
 
-    // A failed activity report is sent again at the next reading, so a daemon that refuses every
-    // report fails one every 5 s. The pane writes the warn line of a failed report once per claim
-    // per hour, counted from the line it wrote, through the gate the owed check's failed reads use
-    // too; the clock is moved rather than waited on, and handed back after.
     test("a phase worker's failed activity reports write one warn line per claim per hour", async () => {
       const worker = await bootStalling({ activity: () => new Response("down", { status: 503 }) });
       await worker.arrives(assignment);
@@ -2928,7 +2876,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
 
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-      // The daemon moved the issue, and its record says this role owes nothing now.
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Asked for the move.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
@@ -2979,8 +2926,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         lastMessage: answered,
       });
 
-      // A second turn in the same wait — a question answered while the pod waits to be replaced —
-      // arms none either, and steers nothing.
       expect(await worker.settles("Still waiting for the pod.")).toBeUndefined();
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
       expect(steered(worker)).toEqual([]);
@@ -2992,10 +2937,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       const { result, calls } = await worker.completes();
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-      // The issue's phase is read from the daemon's record of this issue, the commit is found in
-      // the pane's workspace with its jj, and the grant is minted in-process and travels only in
-      // the request; nothing is written to the pane, and nothing of the completion is kept by the
-      // reminder.
       expect(calls).toEqual([
         { path: "/legion/v1/issues/REPO-43/record", body: undefined },
         {
@@ -3017,7 +2958,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           },
         },
       ]);
-      // The daemon took the completion, and its record says this role owes nothing now.
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Reported.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
@@ -3218,8 +3158,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(steered(worker)).toEqual([]);
       expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
 
-      // The same fresh process, with the daemon answering that the work is owed, is reminded at
-      // once: what decides is the daemon's answer, which a restart does not change.
       const owing = await bootStalling({});
       await fires(owing);
       expect(steered(owing)).toEqual([steeredReminder(STALL_REMINDER)]);
@@ -3255,8 +3193,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await resumedClosed.arrives(envoyEvent);
       expect(await resumedClosed.settles("Answered the question.")).toBeUndefined();
 
-      // A worker relaunched after a reminder carries its count: the next settle arms a timer
-      // rather than asking for a second continuation.
       const afterReminder = await bootStalling({});
       await afterReminder.arrives(assignment);
       await afterReminder.settles("Pushed.");
@@ -3694,7 +3630,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await turn();
         expect(readyPosts()).toBe(failed);
         jest.advanceTimersByTime(1);
-        // The next attempt is armed for this millisecond: a pause any longer leaves it unposted.
         await turn();
         expect(readyPosts()).toBe(failed + 1);
       }
@@ -3784,19 +3719,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
    * the host does when the period is up, and read the tick count from the reports themselves.
    */
   describe("the capability report a session measures on its interval", () => {
-    /** The active tools every row needs beside the pane's own `read`, `task` and `wait`. */
     const MEASURED_TOOLS = ["web_search", ...ENVOY_TOOL_NAMES];
-    /** The tick an implementer first measures at: `CAPABILITY_FIRST_DUE_TICK` and its index in
-     * `LEGION_ROLES`. */
     const IMPLEMENTER_DUE_TICK = CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.indexOf("implementer");
-    /** One web search that answers, as the pane's host answers it. */
     const searchAnswer: SearchQueryResult = {
       content: [{ type: "text", text: "[1] Jujutsu" }],
       details: { response: { provider: "stub" } },
     };
 
-    /** The report a `claims/ready` body carries, read through the wire schema the daemon reads it
-     * with; the boot's own ready carries none. */
     const capabilityReport = (body: unknown): LegionCapabilityReportBody | undefined =>
       typeof body === "object" && body !== null && "capabilities" in body
         ? LegionCapabilityReport.parse(body.capabilities)
@@ -3831,19 +3760,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     interface CapabilitySession {
       readonly pane: ClaimPane;
-      /** Every capability host member called, in order, over every measurement. */
       readonly calls: string[];
-      /** Every report the session sent, in order, however the daemon answered it. */
       readonly reports: LegionCapabilityReportBody[];
-      /** The `AbortSignal` each report-carrying `claims/ready` was made with, in the order of
-       * `reports`: `undefined` where the request carried none. */
       readonly readySignals: (AbortSignal | undefined)[];
-      /** Resolves once the session has sent its `nth` report (1 is the first). */
       readonly reported: (nth: number) => Promise<void>;
     }
 
-    /** What a test waits on for one report: `Promise.withResolvers`, as far as the gate map
-     * holds it. */
     interface ReportGate {
       readonly promise: Promise<void>;
       readonly resolve: () => void;
@@ -3922,7 +3844,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     test("a session whose context answers nothing about its idleness measures at its due tick, and at no tick before it", async () => {
       const session = await capabilitySession({ sessionId: "ses_capability_due" });
-      // The absent-answer case: this host tells nothing about its idleness, which counts as idle.
       expect(session.pane.context.isIdle).toBeUndefined();
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK - 1);
@@ -3938,8 +3859,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const report = session.reports[0];
       expect(report?.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
       expect(report?.rows.every((row) => row.ok)).toBe(true);
-      // The report rides the claim's own ready, beside the credentials the daemon issued it: the
-      // boot's ready carries none, and this one carries the measurement.
       expect(
         daemonRequests(session.pane.requests).filter(
           (request) => request.path === "/legion/v1/claims/ready"
@@ -3974,7 +3893,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         idle: () => idle,
       });
 
-      // Two ticks past the due one, every one of them under a running turn.
       await ticks(session.pane, IMPLEMENTER_DUE_TICK + 2);
       await drain();
       expect(measurements(session.calls)).toBe(0);
@@ -4154,7 +4072,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(CAPABILITY_ATTEMPTS);
       expect(session.reports).toHaveLength(CAPABILITY_ATTEMPTS);
 
-      // The attempts are spent: however many ticks follow, nothing is measured or sent again.
       await ticks(session.pane, CAPABILITY_RETRY_TICKS * 4);
       await drain();
 
@@ -4199,15 +4116,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await ticks(session.pane, IMPLEMENTER_DUE_TICK);
       await searching.promise;
-      // The turn starts while the measurement runs, and the measurement then answers: the report
-      // is held rather than sent from under a working session.
       idle = false;
       answer.resolve(searchAnswer);
       await drain();
       expect(measurements(session.calls)).toBe(1);
       expect(session.reports).toEqual([]);
 
-      // Still busy: the held report waits, and no second measurement is started for it.
       await ticks(session.pane, 1);
       await drain();
       expect(session.reports).toEqual([]);
@@ -4219,7 +4133,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(session.reports).toHaveLength(1);
       expect(session.reports[0]?.rows.every((row) => row.ok)).toBe(true);
-      // The report the held measurement made, not a second one.
       expect(measurements(session.calls)).toBe(1);
     });
 
@@ -4246,7 +4159,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await drain();
       });
 
-      // Neither failure ends the session: it measured again at each due tick, and nothing exited.
       expect(session.pane.exits).toEqual([]);
       expect(measurements(session.calls)).toBe(3);
       expect(session.reports).toHaveLength(3);
@@ -4258,7 +4170,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(failures.map((warning) => warning.context?.issue)).toEqual(["REPO-43", "REPO-43"]);
       expect(String(failures[0]?.context?.error)).toContain("409: claim is suspended");
       expect(String(failures[1]?.context?.error)).toContain("connection refused");
-      // The activity route answered 204, so no warning of the activity report's is among these.
       expect(warnings.filter((warning) => warning.message.includes("activity report"))).toEqual([]);
     });
 
@@ -4321,11 +4232,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const { warnings } = await loggedWarnings(async () => {
         await ticks(session.pane, IMPLEMENTER_DUE_TICK);
         await drain();
-        // The measurement rejected: nothing was measured and no report reached the daemon.
         expect(measurements(session.calls)).toBe(0);
         expect(session.reports).toEqual([]);
 
-        // The attempt was spent, so the next attempt is due `CAPABILITY_RETRY_TICKS` later.
         await ticks(session.pane, CAPABILITY_RETRY_TICKS - 1);
         await drain();
         expect(measurements(session.calls)).toBe(0);
@@ -4342,8 +4251,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(failures[0]?.context?.claim).toBe(session.pane.claimToken);
       expect(failures[0]?.context?.issue).toBe("REPO-43");
       expect(String(failures[0]?.context?.error)).toContain("no capability host in this pane");
-      // The failure cost the one attempt and nothing else: the session kept running, and the
-      // next due tick measured afresh and sent its report.
       expect(hosts).toBe(2);
       expect(measurements(session.calls)).toBe(1);
       expect(session.reports).toHaveLength(1);
@@ -4355,8 +4262,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       let hosts = 0;
       const session = await capabilitySession({
         sessionId: "ses_capability_no_host_ever",
-        // Every measurement's host throws, so every attempt rejects outright: the three attempts
-        // are what ends the measuring, since no report is ever made to settle it.
         capabilityHost: () => {
           hosts += 1;
           throw new Error("no capability host in this pane");
@@ -4364,8 +4269,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       const { warnings } = await loggedWarnings(async () => {
-        // Past the last attempt's due tick: the first comes due at `IMPLEMENTER_DUE_TICK`, and
-        // each failure leaves the next due `CAPABILITY_RETRY_TICKS` later.
         await ticks(
           session.pane,
           IMPLEMENTER_DUE_TICK + CAPABILITY_ATTEMPTS * CAPABILITY_RETRY_TICKS
@@ -4373,7 +4276,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await drain();
       });
 
-      // The attempts are spent, and a host that keeps throwing is not measured a fourth time.
       expect(hosts).toBe(CAPABILITY_ATTEMPTS);
       expect(
         warnings.filter(
@@ -4438,7 +4340,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         }
       });
 
-      // The attempt was spent as a refused one is, and the next due tick measured afresh.
       expect(measurements(session.calls)).toBe(2);
       expect(session.reports).toHaveLength(2);
       expect(session.reports[1]?.rows.every((row) => row.ok)).toBe(true);
@@ -4475,18 +4376,14 @@ interface LaunchedController {
   readonly secretsDir: string;
   readonly requests: DaemonRequest[];
   readonly sentUserMessages: string[];
-  /** Every `pi.sendMessage` the controller's process made, with each call's options beside it. */
   readonly sentMessages: SentMessage[];
   readonly sentMessageOptions: unknown[];
-  /** Every `sendUserMessage` call's options, in the order of sentUserMessages. */
   readonly sentUserMessageOptions: unknown[];
-  /** Every `pi.appendEntry` the controller's process made, in order. */
   readonly entries: AppendedEntry[];
   readonly exits: number[];
   readonly tools: RegisteredTool[];
   readonly commands: RegisteredCommand[];
   readonly title: HostTitle;
-  /** The session's model as the host holds it, for the model fallback. */
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
   readonly context: (sessionId: string, sessionFile?: string) => SessionContext;
@@ -4654,8 +4551,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       }
       return Response.json({ role: token, holder, last_seen: 1 });
     }
-    // The listener's interest registry: a registration adds its topics, an unsubscribe removes
-    // them, and a read returns what the session holds.
     if (url.pathname === "/v1/interests/subscribe") {
       const topics = interests.get(body.session_id) ?? new Set<string>();
       for (const topic of body.topics ?? []) topics.add(topic);
@@ -4735,14 +4630,11 @@ async function daemonController(
   return controller;
 }
 
-/** What a command's `context.ui.notify` told the operator. */
 interface CommandNotice {
   readonly message: string;
   readonly level: "info" | "warning";
 }
 
-/** `context` as the host hands it to a command: `isIdle()` answers `idle` (idle unless given),
- * and each notice goes to `notices` when given. */
 function commandContext(
   context: SessionContext,
   options: { readonly idle?: boolean; readonly notices?: CommandNotice[] } = {}
@@ -4757,9 +4649,6 @@ function commandContext(
   };
 }
 
-/** Runs `/legion-controller-start` as Oh My Pi runs a command-line word: with `context` as the
- * session's command context, whose `isIdle()` answers `idle` (idle unless given), and resolves to
- * what it notified. */
 async function runStartCommand(
   fixture: { readonly commands: readonly RegisteredCommand[] },
   context: SessionContext,
@@ -4787,32 +4676,24 @@ async function startOperatorController(
   return runStartCommand(fixture, context, options);
 }
 
-/** The info `/legion-controller-start` gives when it has nothing to do. */
 const NOTHING_TO_DO = {
   message: expect.stringContaining("legion: nothing to do"),
   level: "info",
 } as const;
 
-/** The one warning `/legion-controller-start` gives when its claim fails with `error` before the
- * start message is sent. */
 const claimRefused = (error: string): CommandNotice => ({
   message: `legion: the controller claim failed: ${error}. Run /legion-claim-controller to claim again; it sends the start message once the claim succeeds.`,
   level: "warning",
 });
 
-/** The one warning `/legion-controller-start` gives when its claim fails with `error` after the
- * start message is sent (the role claim, or the controller-topic subscription). */
 const claimRefusedAfterSend = (error: string): CommandNotice => ({
   message: `legion: the controller claim failed after the start message was sent: ${error}. The start turn has the controller's registration; run /legion-claim-controller to claim the controller role and its wakes again.`,
   level: "warning",
 });
 
-/** The warning a session change's re-claim gives when the daemon refuses its registration with
- * `403 capability revoked`: the session has no controller grant. */
 const REGISTRATION_REVOKED_WARNING =
   "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.";
 
-/** `logger.error` lines while `run` runs, kept off the test's output. */
 async function loggedErrors<T>(
   run: () => Promise<T>
 ): Promise<{ readonly value: T; readonly errors: string[] }> {
@@ -4827,13 +4708,11 @@ async function loggedErrors<T>(
   }
 }
 
-/** One `logger.warn` line: its message, and the fields it carried. */
 interface LoggedWarning {
   readonly message: string;
   readonly context: Record<string, unknown> | undefined;
 }
 
-/** `logger.warn` lines while `run` runs, kept off the test's output. */
 async function loggedWarnings<T>(
   run: () => Promise<T>
 ): Promise<{ readonly value: T; readonly warnings: LoggedWarning[] }> {
@@ -4848,8 +4727,6 @@ async function loggedWarnings<T>(
   }
 }
 
-/** `startOperatorController` for a claim that is refused: resolves to what the command notified
- * and what was logged. */
 async function startRefusedController(
   fixture: Parameters<typeof startOperatorController>[0],
   context: SessionContext
@@ -4924,16 +4801,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(daemonRequests(controller.requests)).toEqual([]);
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
     expect(controller.sentUserMessages).toEqual([]);
-    // The controller's `legion` tool (the operations of `OPERATIONS.controller` in
-    // `src/tools.ts`), registered at startup and answering only once the claim has registered
-    // the session.
     expect(controller.tools.map((tool) => tool.name)).toContain("legion");
 
     expect(await runStartCommand(controller, controller.context("ses_controller"))).toEqual([]);
 
-    // The boot check reads the daemon's project from the health answer and asks for no state
-    // (dispatch://INFRA-2694): the whole project body reached the controller's `read_state`
-    // alone from here on.
     expect(controller.requests.map((request) => request.path)).toContain("/healthz");
     expect(controller.requests.map((request) => request.path)).not.toContain("/legion/v1/state");
     expect(daemonRequests(controller.requests)).toEqual([
@@ -5052,8 +4923,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(atTopicRegistration).toEqual([
       { sent: [message], mark: { session: "ses_controller_start", sentAt: expect.any(Number) } },
     ]);
-    // The topic is the session's to be delivered on from that registration: it follows it, and
-    // the listener's record of it — the consumer's filter — names it.
     expect(await followedTopics(controller, context)).toContain(topic);
     expect(registeredTopics(controller.requests, "ses_controller_start")).toContain(topic);
     expect(controller.sentUserMessages).toEqual([message]);
@@ -5197,8 +5066,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([]);
   });
 
-  // The daemon's refusal reaches the operator as one warning naming it and the command that claims
-  // again; that command sends the start message once its claim succeeds.
   test("a refused registration warns naming the daemon's refusal and /legion-claim-controller, sends nothing, and /legion-claim-controller then claims and sends the start message once", async () => {
     let refuse = true;
     const controller = await launchedController({
@@ -5285,8 +5152,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const requestsBeforeRetry = controller.requests.length;
     await claimCommand.handler("", commandContext(context));
 
-    // This time the registration lands, so the topic is in the filter the listener builds the
-    // session's consumer from, and the session follows it.
     expect(await followedTopics(controller, context)).toContain(topic);
     expect(
       registeredTopics(
@@ -5357,7 +5222,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     roleClaimHeld.resolve();
     const { notices } = await started;
     expect(notices).toEqual([claimRefusedAfterSend("role claims are closed")]);
-    // Still registered once the claim has failed.
     await expect(
       legion.execute("after-refusal-state", { op: "read_state" }, undefined, undefined, context)
     ).resolves.toMatchObject({
@@ -5367,8 +5231,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const registrations = () =>
       controller.requests.filter((request) => request.path === "/legion/v1/claims/register");
     expect(registrations()).toHaveLength(1);
-    // The start command run again claims nothing: the start message is out, and the claim that
-    // finishes it is /legion-claim-controller.
     expect(await runStartCommand(controller, context)).toEqual([
       {
         message:
@@ -5420,7 +5282,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
 
     expect(controller.sentUserMessages).toEqual([]);
-    // Nor does the start command run there: this process claims no controller from it.
     expect(
       await runStartCommand(controller, controller.context("ses_controller_takeover_only"))
     ).toEqual([NOTHING_TO_DO]);
@@ -5790,8 +5651,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     const started = loggedErrors(() => runStartCommand(controller, context));
     await firstRegistration.promise;
-    // The `/new`: the session changes in place, and its session_switch re-claims. The start
-    // claim's registration is released only once the re-claim has said it waits behind it.
     current = after;
     const switchNotices: CommandNotice[] = [];
     const waited = Promise.withResolvers<void>();
@@ -5828,9 +5687,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     ]);
     expect(scheduledTimeouts).toEqual([]);
-    // The start claim registered the replaced session and sent nothing, and its unsent mark from
-    // session_start is gone by the re-claim, which registered the new one, then sent the start
-    // message into it.
     expect(sentAtRegister).toEqual([
       { session: before, sent: [], mark: { session: before, sentAt: undefined } },
       { session: after, sent: [], mark: undefined },
@@ -5963,7 +5819,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await loggedErrors(async () => {
       const first = claimCommand.handler("", commandContext(context));
       await firstRegistering.promise;
-      // Queued while the first claim waits on its registration.
       const second = claimCommand.handler("", commandContext(context));
       refuseFirst.resolve();
       await expect(first).rejects.toThrow(
@@ -6220,7 +6075,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         controller.context("ses_controller_pod")
       );
     } catch {
-      // process would exit
     } finally {
       delete process.env.LEGION_BOOT_TOKEN_FILE;
     }
@@ -6492,16 +6346,11 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "4",
     ]);
     expect(controller.exits).toEqual([]);
-    // The waiting line was up while the command claimed again, and came down once it gave up.
     const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
     expect(shown.some((call) => call.lines?.[0]?.includes("at attempt 4") === true)).toBe(true);
     expect(shown.at(-1)?.lines).toBeUndefined();
   });
 
-  // The same typed claim, met by the handover 503 at every try: the claim stands, so the failure
-  // it gives up with after its counted tries says the controller holds its role and only the
-  // handover of the session it replaces is missing, never that it holds nothing; its waiting line
-  // said so while it claimed again.
   test("/legion-claim-controller whose claim stands while its handover is never recorded fails saying it holds the role and only the handover is missing", async () => {
     // Imported here, not at the top: the controller module reaches the host package, which this
     // file mocks in its body, after its static imports ran, and loads `./legion` the same way.
@@ -6649,9 +6498,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.exits).toEqual([1]);
   });
 
-  // A claim that waited on the listener's 503 and then landed takes its waiting line down as soon
-  // as the role is held: a step after it that fails, here the controller-topic subscription, leaves
-  // no line saying the claim is still being made.
   test("a typed controller claim that waited, landed and then failed at its controller topic leaves no waiting line", async () => {
     let typed = false;
     let claims = 0;
@@ -6833,7 +6679,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         }
       );
 
-      // The operator types /new into the pane.
       pane.switchTo("ses_pane_second", "/tmp/second.jsonl");
       await controller.handlers.get("session_switch")?.({ reason: "new" }, pane.context);
       expect(controller.holder()).toBe("ses_pane_second");
@@ -6882,8 +6727,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   test("the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_tool" });
     const context = controller.context("ses_controller_tool");
-    // Nothing is registered before startup; from startup on the tool answers only for a claimed
-    // session, which the start command's claim makes this one.
     expect(controller.tools.map((tool) => tool.name)).not.toContain("legion");
 
     await controller.handlers.get("session_start")?.({}, context);
@@ -6983,7 +6826,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const secondContext = first.context("ses_controller_second");
     await startOperatorController(second, secondContext);
 
-    // The first session's next heartbeat finds the role held by the second and is refused.
     for (const tick of ticks) tick();
     await refused.promise;
 
@@ -6991,7 +6833,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     // the filter its consumer is built on and nothing more is relayed to it on the lane.
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
     expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    // The session that took the role keeps the lane: registered, followed, and never handed back.
     expect(registeredTopics(first.requests, "ses_controller_second")).toContain(topic);
     expect(await followedTopics(second, secondContext)).toContain(topic);
     expect(unregisteredTopics(first.requests, "ses_controller_second")).toEqual([]);
@@ -7000,7 +6841,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   test("a replaced controller that is resumed takes no controller wakes", async () => {
     const topic = "notifications.legion.omp.controller";
     let replaced = false;
-    // The daemon refuses the first session's capability once a later start replaced it.
     const first = await launchedController({
       sessionId: "ses_controller_first",
       register: (body) =>
@@ -7009,7 +6849,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
           : undefined,
     });
     await startOperatorController(first, first.context("ses_controller_first"));
-    // A later `legion controller start` takes the role, in another process.
     envoyPluginInterface().bootstrappedSession.file = undefined;
     const second = await createPi();
     legionExtension(second.pi);
@@ -7019,8 +6858,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     // The first session's process died, and the session is resumed within the listener's reap
     // window: its transcript records the role claim, which the listener now refuses it.
     envoyPluginInterface().bootstrappedSession.file = undefined;
-    // Only the resumed instance registers from here on; the first instance's registrations came
-    // before this point.
     const requestsBeforeResume = first.requests.length;
     const resumed = await createPi();
     legionExtension(resumed.pi);
@@ -7080,7 +6917,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // its own controller alone.
   describe("the project's Slack channels", () => {
     const mention = (channel: string) => `notifications.slack.*.${channel}.mention`;
-    /** The Slack topics among `topics`, in the order they were given in. */
     const slackAmong = (topics: readonly string[]) =>
       topics.filter((topic) => topic.startsWith("notifications.slack."));
     const registeredSlack = (requests: DaemonRequest[]) =>
@@ -7089,8 +6925,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
           request.path === "/v1/interests/subscribe" &&
           JSON.stringify(request.body).includes("notifications.slack.")
       );
-    /** A new Oh My Pi process resuming `sessionId`, whose transcript records the role claim, under
-     * the channels its launch names. */
     const resume = async (first: LaunchedController, sessionId: string, channels: string) => {
       envoyPluginInterface().bootstrappedSession.file = undefined;
       process.env.LEGION_SLACK_CHANNELS = channels;
@@ -7140,7 +6974,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         mention("G00000001"),
       ]);
 
-      // Another session takes the controller role, and this one's next heartbeat is refused.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const second = await createPi();
       legionExtension(second.pi);
@@ -7150,13 +6983,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       // Every continuation of that heartbeat settles before the next macrotask: the role's end
       // closes its topics and hands them back there.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      // One more heartbeat, which registers whatever the session holds now.
       const requestsBeforeEnd = controller.requests.length;
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The role's lane and its channels go back to the listener together, and the registration
-      // that follows carries neither: the session's consumer takes no mention and no wake again.
       expect(unregisteredTopics(controller.requests, "ses_controller_slack")).toEqual([
         [lane, mention("C00000000"), mention("G00000001")],
       ]);
@@ -7179,7 +7009,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ] as const) {
         const before = first.requests.length;
         await resume(first, "ses_controller_slack_resume", channels);
-        // What the resumed process registered, which is what its consumer is filtered on.
         const registered = registeredTopics(
           first.requests.slice(before),
           "ses_controller_slack_resume"
@@ -7304,7 +7133,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The role's end hands back everything it owned: its lane and the listed channel's topic.
       expect(unregisteredTopics(first.requests.slice(requestsBeforeEnd))).toEqual([
         ["notifications.legion.omp.controller", mention("C00000000")],
       ]);
@@ -7404,13 +7232,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "completed",
       "push"
     );
-    /** The watched workflows' topics among `topics`, in the order they were given in. */
     const watchedAmong = (topics: readonly string[]) =>
       topics.filter((topic) => isGithubDefaultBranchWorkflowSubject(topic));
     const topicsOf = (body: Record<string, unknown> | undefined): readonly unknown[] =>
       Array.isArray(body?.topics) ? body.topics : [];
-    /** What the controller's process told its session of its watched workflows, with each
-     * message's delivery. */
     const toldWatched = (controller: LaunchedController) =>
       controller.sentMessages.flatMap((message, at) =>
         "customType" in message && message.customType === "legion-watched-workflows"
@@ -7427,8 +7252,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         typeof data === "object" && data !== null && "content" in data ? [String(data.content)] : []
       ),
     ];
-    /** The edge listener's 503 to a registration while it cannot read the project's
-     * repositories. */
     const repositoriesUnknown = () =>
       Response.json(
         { error: "the project's repositories could not be read", reason: "repositories_unknown" },
@@ -7467,7 +7290,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         dispatched,
       ]);
 
-      // Another session takes the controller role, and this one's next heartbeat is refused.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const second = await createPi();
       legionExtension(second.pi);
@@ -7479,8 +7301,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       for (const tick of ticks) tick();
       await turn();
 
-      // The role's lane and its watched topics go back to the listener together, and the
-      // registration that follows carries none of them.
       expect(unregisteredTopics(controller.requests, "ses_controller_watched")).toEqual([
         [lane, scheduled, dispatched],
       ]);
@@ -7514,7 +7334,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         dispatched,
         pushed,
       ]);
-      // The lane is registered, with the role claim, before any watched topic is.
       const registrations = interestTopics(
         controller.requests,
         "/v1/interests/subscribe",
@@ -7536,7 +7355,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "",
         {
           watchedWorkflows: [nightly],
-          // The project's list has changed by the time the session is resumed.
           register: () =>
             resumed
               ? Response.json({ ...controller.registration, watchedWorkflows: [release] })
@@ -7596,8 +7414,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(unregisteredTopics(resumedRequests, "ses_controller_watched_resume")).toEqual([
         [scheduled, dispatched],
       ]);
-      // No registration of the resumed process carried the first launch's topics, so the edge
-      // refused none of them, and the claim went through.
       expect(withheldAfterResume).toBe(0);
       expect(controller.exits).toEqual([]);
       expect(controller.holder()).toBe("ses_controller_watched_resume");
@@ -7607,11 +7423,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(watchedAmong(await followedTopics(resumedProcess, resumedContext))).toEqual([pushed]);
     });
 
-    // A later claim in the same process and the same session, here `/legion-claim-controller`
-    // typed in the daemon's controller, whose registration names another list: the process keeps
-    // the list its first registration named. Through the real Envoy plugin, the later claim's
-    // watched task registers the first list's topics again, no registration carries a topic only
-    // the new list names, and no watched topic leaves the listener's row.
     test("watched workflows: a later claim of the same session whose registration names another list registers the first list's topics again, never the new list's own, and unregisters nothing watched", async () => {
       const session = "ses_controller_watched_relisted";
       let typed = false;
@@ -7639,7 +7450,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       if (claimCommand === undefined)
         throw new Error("controller claim command was not registered");
       await claimCommand.handler("", commandContext(context));
-      // The registrations after the later claim's ready: its watched task's, one per topic.
       const watchedRegistrations = () => {
         const requests = controller.requests.slice(requestsBefore);
         const ready = requests.findIndex((request) => request.path === "/legion/v1/claims/ready");
@@ -7692,8 +7502,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const refusedNotices = () =>
         shown(controller).filter((text) => text.includes("Envoy topics refused"));
       await until("the session told of the refused topic", () => refusedNotices().length > 0);
-      // One more heartbeat: it registers what the session follows now, and asks for no refused
-      // topic again.
       const registrationsBefore = interestTopics(controller.requests, "/v1/interests/subscribe");
       for (const tick of ticks) tick();
       await until(
@@ -7748,7 +7556,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         expect(waiting?.content).toContain(named);
       }
       expect(waiting?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
-      // The claim stands, and so do its other topics.
       expect(controller.exits).toEqual([]);
       expect(controller.holder()).toBe("ses_controller_watched_withheld");
       const followed = await followedTopics(controller, context);
@@ -7811,8 +7618,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     });
     await reconnecting.promise;
-    // While the subscription waits, a later `legion controller start` takes the role, and the
-    // first session's heartbeat is refused.
     envoyPluginInterface().bootstrappedSession.file = undefined;
     const second = await createPi();
     legionExtension(second.pi);
@@ -7855,8 +7660,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
           },
         },
       });
-      // A later `legion controller start` takes the role, and the first session's heartbeat is
-      // refused: the lane goes back to the listener.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const second = await createPi();
       legionExtension(second.pi);
@@ -7865,11 +7668,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await refused.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-      // Everything the reconnect and the heartbeats register from here on.
       const requestsAfterEnd = first.requests.length;
 
-      // The connection dies; the pump carrying the session's relay subject redials and opens it
-      // again, and the heartbeat that follows registers what the session holds.
       const relaySubject = deliverSubject("ses_controller_first");
       const reopened = Promise.withResolvers<void>();
       natsSubscribeObserver = (subject) => {
@@ -7880,8 +7680,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The session is on a live connection again, taking its relay subject, and the lane is
-      // neither followed nor in the registration the listener builds its consumer from.
       const openSubjects = natsConnections
         .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
         .flatMap((connection) =>
@@ -7924,8 +7722,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
           },
         },
       });
-      // A later `legion controller start` takes the role, and this session's heartbeat is
-      // refused: the lane goes back to the listener.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const second = await createPi();
       legionExtension(second.pi);
@@ -7937,7 +7733,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
       const requestsAfterEnd = first.requests.length;
 
-      // The connection dies, and the redial fails.
       const failingConnect = Promise.withResolvers<void>();
       const reconnecting = Promise.withResolvers<void>();
       natsConnectGates.set("omp-ses_controller_first", () => {
@@ -7947,7 +7742,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
       await reconnecting.promise;
       await refused.promise;
-      // Each retry schedules the next on the long interval, and the next reconnect succeeds.
       const relaySubject = deliverSubject("ses_controller_first");
       const reopened = Promise.withResolvers<void>();
       natsSubscribeObserver = (subject) => {
@@ -7993,8 +7787,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(afterRetries).toContain("notifications.agent.ses_controller_first");
       expect(afterRetries).not.toContain(topic);
 
-      // The replaced session is resumed in a new process: nothing in the registry brings the
-      // lane back into what it registers.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const requestsBeforeResume = first.requests.length;
 
@@ -8377,8 +8169,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     ).toBeUndefined();
   });
 
-  /** The pane's own notice id, its before_agent_start and context handlers, and a context whose
-   * `getBranch()` returns what `branch()` does at each call. */
   const recoveryPane = async (branch: () => readonly unknown[]) => {
     process.env.LEGION_WORKSPACE_RECREATED = "true";
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
@@ -8452,11 +8242,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await requestOf({ messages: [copy(id), task] }, context)).toBeUndefined();
   });
 
-  // A session recreated twice carries the earlier recreation's notice in its history. When the
-  // recovery drops this process's copy, that earlier notice is not it: the notice is sent again,
-  // and the request filter leaves the earlier one where the history put it, keeping this process's
-  // first copy too. The same holds when the earlier notice sits after the last good reply, as one
-  // saved by a process lost before its turn's first reply does.
   test("a notice an earlier recreation saved does not stand in for this process's", async () => {
     let branch: readonly unknown[] = [];
     const { id, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
@@ -8520,7 +8305,6 @@ describe("the model fallback", () => {
       },
     ]);
 
-    // The host still holds the model suppressed, which is what this arming waits on.
     pane.models.suppressed.add(OPUS);
     expect(await pane.handlers.get("context")?.({ messages: [] }, pane.context)).toBeUndefined();
     expect(pane.models.set).toEqual([]);
@@ -8601,8 +8385,6 @@ describe("the model fallback", () => {
     });
     pane.models.current = SONNET;
 
-    // session_start found no record of this plugin's and a newest `model_change` that is a live
-    // fallback, so the return is armed from that entry's own time.
     expect(armings(pane)).toEqual([
       {
         arming: {
@@ -8618,7 +8400,6 @@ describe("the model fallback", () => {
       },
     ]);
 
-    // Two hours have passed since that entry, so the first request of the session takes it back.
     await pane.handlers.get("context")?.({ messages: [] }, pane.context);
     expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
     expect(armings(pane).at(-1)).toEqual({ levels: { [OPUS]: 2 } });
@@ -8729,8 +8510,6 @@ describe("the model fallback", () => {
     expect(pane.models.set).toEqual([]);
   });
 
-  /** The controller's session as the host hands it: a branch two hours into a host fallback,
-   * and the model reads the runner makes of it. */
   const controllerFallbackSession = (
     controller: LaunchedController,
     sessionId: string
@@ -8764,7 +8543,6 @@ describe("the model fallback", () => {
     const session = controllerFallbackSession(controller, "ses_controller_fallback");
     controller.models.current = SONNET;
 
-    // Startup claims nothing, so nothing of this plugin's is written to the transcript there.
     await controller.handlers.get("session_start")?.({}, session);
     expect(armings(controller)).toEqual([]);
 
@@ -8844,11 +8622,8 @@ describe("the model fallback", () => {
     controller.models.current = SONNET;
     await controller.handlers.get("session_start")?.({}, before);
     expect(await runStartCommand(controller, before)).toEqual([]);
-    // The claim armed the branch's fallback, its wait already over, and set its return's timer,
-    // which the host has not run yet.
     expect(armings(controller)).toHaveLength(1);
 
-    // A `/new`: a session of its own, whose branch holds no fallback.
     const fresh = controllerFallbackSession(controller, "ses_controller_timer_after");
     const after: SessionContext = {
       ...fresh,
@@ -8858,7 +8633,6 @@ describe("the model fallback", () => {
     const switched = controller.handlers.get("session_switch")?.({ reason: "new" }, after);
     await roleClaimReached.promise;
 
-    // The timer fires while the re-claim waits on the role claim.
     await runScheduledTimeouts();
     expect(armings(controller)).toHaveLength(1);
     expect(controller.models.set).toEqual([]);
@@ -8943,8 +8717,6 @@ describe("the stall watch the plugin's entry arms", () => {
     process.env.LEGION_STALL_STEP_MS = "0";
   };
 
-  /** The agent's tree as the reader would report it: the agent itself and one child of the stuck
-   * call. */
   const tree: StallProcessTree = {
     read: true,
     processes: [
@@ -8971,7 +8743,6 @@ describe("the stall watch the plugin's entry arms", () => {
     },
   });
 
-  /** The records the watch wrote to the session's transcript, in order. */
   const records = (entries: readonly AppendedEntry[]): StallWatchRecord[] =>
     entries
       .filter((entry) => entry.customType === STALL_WATCH_ENTRY)
@@ -9010,8 +8781,6 @@ describe("the stall watch the plugin's entry arms", () => {
     setSystemTime();
   });
 
-  /** Hands the entry one call that starts and never returns, and then moves the clock past the
-   * bound that judges it. */
   const callStarts = async (pane: ClaimPane, context = pane.context): Promise<void> => {
     await hook(pane.handlers, "tool_call")(stuckCall, context);
     await hook(pane.handlers, "tool_execution_start")(stuckCall, context);
@@ -9040,7 +8809,6 @@ describe("the stall watch the plugin's entry arms", () => {
       { toolName: "eval", toolCallId: stuckCall.toolCallId, input: {} },
       pane.context
     );
-    // Nothing is blocked and no arguments are revised: the handler answers the host nothing.
     expect(await answer).toBeUndefined();
     anHourPasses();
 
@@ -9048,7 +8816,6 @@ describe("the stall watch the plugin's entry arms", () => {
     const evidence = written[0] as StallEvidenceRecord;
     expect(evidence.kind).toBe("evidence");
     expect(evidence.tool).toBe("eval");
-    // The digest the teller takes of those arguments, whitespace collapsed and bounded.
     expect(evidence.arguments).toContain('code="while True:');
   });
 
@@ -9072,8 +8839,6 @@ describe("the stall watch the plugin's entry arms", () => {
       const first = await sweeps(pane.intervals, pane.entries, 2);
       expect(first.map((record) => record.kind)).toEqual(["evidence", "step"]);
       expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
-      // The call is still open at the next sweep, so the second step ends the turn and sends the
-      // session the message that starts the work again.
       await sweeps(pane.intervals, pane.entries, 3);
       expect(aborts).toBe(1);
       // And only then, the third: this process ends, which the daemon reads as a death.
@@ -9131,9 +8896,6 @@ describe("the stall watch the plugin's entry arms", () => {
       },
     };
     await hook(controller.handlers, "session_start")({}, context);
-    // Its `session_start` had no interval of its own before this change — the one the activity
-    // report rides is armed in the non-controller branch — so a sweep here is this entry's, and
-    // the records below are the proof that it runs.
     expect(intervals.length).toBeGreaterThan(0);
 
     await hook(controller.handlers, "tool_call")(stuckCall, context);
@@ -9281,10 +9043,6 @@ describe("the stall watch the plugin's entry arms", () => {
     await callStarts(pane);
     expect(openIds()).toEqual([stuckCall.toolCallId]);
 
-    // The subagent makes a call of the same tool. `tool_call` is the one event that writes a
-    // call down from its arguments alone, before any clock of its own starts
-    // (`callRequested` in `pi-shared/src/stall-watchdog.ts`), so it is the one that would put a
-    // call the worker never made among the worker's own.
     const subagentCall = { toolName: "eval", toolCallId: "toolu_sub", input: { code: "1 + 1" } };
     await hook(pane.handlers, "tool_call")(subagentCall, subagent);
     expect(openIds()).toEqual([stuckCall.toolCallId]);
@@ -9356,8 +9114,6 @@ describe("the stall watch the plugin's entry arms", () => {
     for (const tick of pane.intervals) tick();
     expect(records(pane.entries)).toEqual([]);
 
-    // Running again, with the call now closed by its own execution end: its record went with it,
-    // so there is nothing to judge.
     idle.answer = false;
     await hook(pane.handlers, "tool_execution_end")(
       { toolCallId: stuckCall.toolCallId },
@@ -9382,7 +9138,6 @@ describe("the stall watch the plugin's entry arms", () => {
       { message: { role: "assistant", stopReason: "aborted" } },
       pane.context
     );
-    // As above, a sweep with no open call left decides that before its first await.
     for (const tick of pane.intervals) tick();
 
     expect(records(pane.entries)).toEqual([]);
@@ -9409,10 +9164,6 @@ describe("the stall watch the plugin's entry arms", () => {
     });
     await callStarts(pane);
 
-    // A turn that ended the ordinary way carries `stopReason: "stop"`, which the assistant
-    // message reads as nothing at all (`assistantMessage` in
-    // `pi-shared/src/stall-watchdog.ts`), unlike the `aborted` of the case above: the end of
-    // the turn itself is all that closes this call.
     await hook(pane.handlers, "turn_end")(
       { message: { role: "assistant", stopReason: "stop" } },
       pane.context
@@ -9421,8 +9172,6 @@ describe("the stall watch the plugin's entry arms", () => {
 
     const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
 
-    // The call of the ended turn is judged by nothing, though it is an hour overdue: the sweep
-    // carries the open one alone, and its processes are the only ones the first rung ended.
     expect(written.map((record) => [record.kind, record.toolCallId])).toEqual([
       ["evidence", "toolu_open"],
       ["step", "toolu_open"],
@@ -9440,8 +9189,6 @@ describe("the stall watch the plugin's entry arms", () => {
     });
     await callStarts(pane);
 
-    // No `turn_end` at all, and a last message that says the run settled: `agent_end` is the
-    // only thing here that closes this call.
     await hook(pane.handlers, "agent_end")(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       pane.context
@@ -9592,9 +9339,6 @@ describe("the stall watch the plugin's entry arms", () => {
     });
     await callStarts(pane);
 
-    // Whatever the session had open is not this watch's business once the session is going
-    // down: requirement R2 names a session's end among the things that close a call, and this
-    // is where the entry wires it.
     await hook(pane.handlers, "session_shutdown")({}, pane.context);
     await openCallWaitingToBeSwept(pane);
 

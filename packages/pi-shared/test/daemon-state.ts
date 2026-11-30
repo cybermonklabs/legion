@@ -21,7 +21,6 @@ import { z } from "zod";
  * daemon serves the golden as it was written, so every other member rides through. */
 const StateIssues = z.looseObject({ issues: z.record(z.string(), z.looseObject({})) });
 
-/** `state.json` with LEGION-208 at `phase` and `record`'s fields over its own. */
 export function stateAtPhase(
   phase: string,
   record: Record<string, unknown> = {}
@@ -40,9 +39,6 @@ export function stateAtPhase(
   };
 }
 
-/** A route of the stub daemon that takes each request and never answers it. The request stays
- * open until its caller aborts it, and then fails as `fetch` does. `signals` holds the signal each
- * request carried, so a case reads whether its caller aborted it. */
 export function answersNever(): {
   readonly route: (init: RequestInit | undefined) => Promise<Response>;
   readonly signals: (AbortSignal | undefined)[];

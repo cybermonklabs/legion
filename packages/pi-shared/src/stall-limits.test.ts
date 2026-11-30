@@ -43,9 +43,6 @@ test("an unset environment leaves every number at its default, none of them zero
   }
 });
 
-// The call watch's sweep period follows the step gap. Production's gap must still give the
-// 5 seconds the sweep always had, and the live proof's 4-second gap one second; a gap of 0 or a
-// gap of hours stays inside the two ends.
 test("the call watch sweeps every 5 s on production's step gap, and a quarter of a shorter gap", () => {
   expect(stallSweepMs(stallLimits({}, log(), "implementer"))).toBe(5_000);
   expect(stallSweepMs(DEFAULT_STALL_LIMITS)).toBe(STALL_SWEEP_MAX_MS);
@@ -107,8 +104,6 @@ test("a value that is not a whole number of zero or more leaves one warning and 
       FOUR_HOURS,
       DEFAULT_STALL_LIMITS.stepMs,
     ]);
-    // One warning per variable, each naming the variable and the default it fell back to: the
-    // bound's is the role's, so an implementer is told four hours and a tester an hour.
     expect(warn.warnings, bad).toEqual([
       `legion: LEGION_STALL_CALL_GRACE_MS is not an integer of 0 or more; using ${DEFAULT_STALL_LIMITS.callGraceMs}`,
       `legion: LEGION_STALL_CALL_BOUND_MS is not an integer of 0 or more; using ${FOUR_HOURS}`,
@@ -119,8 +114,6 @@ test("a value that is not a whole number of zero or more leaves one warning and 
   }
 });
 
-// 0 is the call watch off for this worker, for every role alike: it is a value the reader honours,
-// not a refusal and not a warning.
 test("a bound of 0 switches the watch off for that worker", () => {
   for (const role of ROLE_WORDS) {
     const warn = log();
