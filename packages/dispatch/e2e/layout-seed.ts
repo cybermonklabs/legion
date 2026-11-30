@@ -21,8 +21,8 @@
  *    check whose words hold an 80-character path (the header, its state row, the Children tab,
  *    the Verification tab), and an answered ask whose question holds a markdown table wider
  *    than a phone (the Conversation and Decisions tabs);
- *  - four-digit keys on every issue this layer writes in CORE, as production's projects number
- *    theirs (the Key column of the issues tables);
+ *  - four-digit keys on every issue this layer writes in CORE (the Key column of the issues
+ *    tables);
  *  - a priority placed second in the order whose one issue last moved twelve minutes before the
  *    seed, so its Newest event reads two digits of minutes (the priorities table);
  *  - an open approval request over an issue's spec and its Verification document, for the
@@ -39,8 +39,9 @@
  *
  *  Every write goes through `e2e/api.ts`, as `e2e/workspace.ts` writes: a person's as alice, a
  *  session's under the agent bearer with the session's title stamped in `origin`. Two writes take
- *  no input from the API and go through `sql` (`e2e/psql.ts`): CORE's issue counter, and the times
- *  of the aged issue's events. The fakes are
+ *  no input from the API and go through `e2e/seed.ts`'s helpers: CORE's issue counter
+ *  (`setNextIssueNumber`), and the aged issue's times (`dateIssueBack`), which move its events'
+ *  `created_at` and the issue row's `created_at`, `updated_at` and `last_event_at`. The fakes are
  *  seeded as the suite seeds them elsewhere: the fake GitHub's repositories
  *  (`e2e/fake-github-helpers.ts`), the fake Envoy's sessions and interests (`e2e/agents.ts`). */
 
@@ -81,9 +82,8 @@ import {
   type LayoutSeed,
   STRESS_LABELS,
 } from "./layout-routes";
-import { sql } from "./psql";
 import { seedReviewRoutes } from "./review-seed";
-import { sqlLiteral } from "./seed";
+import { dateIssueBack, setNextIssueNumber } from "./seed";
 import { workspaceSessions } from "./workspace";
 
 /** The repository the issue's pull requests and its recorded result stand in. Used by no other
@@ -110,20 +110,16 @@ function plainLinks(owner: string, count: number): { kind: string; url: string }
 /** A pull request's head commit: 40 hex digits, one commit per pull request. */
 const headOf = (pull: number): string => pull.toString(16).padStart(40, "a");
 
-/** The number the first issue this layer writes in CORE takes. Production's projects number past a
- *  thousand - its issues tables cut INFRA-2626 and INFRA-6216 in their Key column at 360 px
- *  (check `c-prod` of dispatch://INFRA-5200) - where the review corpus stops at CORE-36. */
+/** The number the first issue this layer writes in CORE takes: four digits, which an issue
+ *  key's column must hold at every width. */
 const STRESS_ISSUE_NUMBER = 6216;
 /** How long before the seed ends the aged priority's one issue last moved: the rows read a minute
- *  after the seed, so its Newest event reads "13 minutes ago", the time production's priorities
- *  table cut at 1280, 1440 and 1920 px. */
+ *  after the seed, so its Newest event reads "13 minutes ago", two digits of minutes. */
 const AGED_BY = "12 minutes";
 
 /** The question of an ask a lane put to its code owner, whose table lists the pull requests that
- *  wait for the owner's review: the shape of the answered ask on INFRA-3862 whose table made
- *  production's Conversation 448 px wide at 360 and 400 px (check `c-prod` of
- *  dispatch://INFRA-5200), with words, numbers and a commit of its widths made up here. Its
- *  columns' unbroken words - a date, a size, a commit - are wider together than a phone. */
+ *  wait for the owner's review. Its columns' unbroken words - a date, a size, a commit - are
+ *  wider together than a phone. */
 const PULL_TABLE_QUESTION = [
   "Which pull request on acme/layout-stress do you review first as code owner?",
   "",
@@ -337,12 +333,8 @@ export async function seedLayoutStress({
     );
   }
 
-  // Production's keys: every issue this layer writes in CORE from here on takes a four-digit
-  // number. The server numbers an issue from its project's counter and takes no number from a
-  // create, so the counter is moved as `e2e/going-key-forms.e2e.ts` moves it.
-  await sql(
-    `update projects set next_number = ${STRESS_ISSUE_NUMBER} where key = ${sqlLiteral(review.project)}`
-  );
+  // Every issue this layer writes in CORE from here on takes a four-digit number.
+  await setNextIssueNumber(review.project, STRESS_ISSUE_NUMBER);
 
   // The issue's header: every property production's longest headers hold.
   const parent = await createIssue({
@@ -613,12 +605,8 @@ export async function seedLayoutStress({
   );
   const agentArtifactSlug = await uploadAgentPicture(live.session_id, AGENT_PICTURE);
 
-  // The priorities table's Newest event: every time this layer writes is a minute old when the
-  // rows read it, and production's read "13 minutes ago". A priority second in the order, so the
-  // table draws its row at every width, whose one issue last moved `AGED_BY` before the seed
-  // ends. The server stamps every event itself, so the issue's events and its own times - the
-  // `last_event_at` beside its `last_seq`, which the priorities read takes its newest event from
-  // (`priority_queries.go`) - are dated back as `setEventCreatedAt` (`e2e/seed.ts`) dates one.
+  // The priorities table's Newest event: a priority second in the order, so the table draws its
+  // row at every width, whose one issue last moved `AGED_BY` before the seed ends.
   const aged = await createPriority({
     owner: "alice",
     title: prose("Every check of the layout rule reads production's own data", 110),
@@ -634,17 +622,12 @@ export async function seedLayoutStress({
     title: prose("The layout test seeds what production holds and the review corpus lacks", 120),
   });
   await patchIssue(agedIssue.key, { advances: [aged.id], status: "in_progress" });
-  await sql(
-    `update events set created_at = created_at - interval '${AGED_BY}' where issue_key = ${sqlLiteral(agedIssue.key)}`,
-    `update issues set created_at = created_at - interval '${AGED_BY}', updated_at = updated_at - interval '${AGED_BY}', last_event_at = last_event_at - interval '${AGED_BY}' where key = ${sqlLiteral(agedIssue.key)}`
-  );
+  await dateIssueBack(agedIssue.key, AGED_BY);
 
   // The Inbox's reading view of an approval: one request over an issue's spec and its
   // Verification document, whose state names both ("Awaiting approval of spec.md v1 and
-  // verification.md v1"), as production's Inbox held when its phone reading view pushed
-  // Previous, Next and More past the screen (dispatch://INFRA-5200, the sweep of 20:59-21:34Z on
-  // 2026-11-29). On an issue of its own with no priority, so its row lists under the Inbox's last
-  // band and the review corpus's blocking ask stays the row the wide layout opens on.
+  // verification.md v1"). On an issue of its own with no priority, so its row lists under the
+  // Inbox's last band and the review corpus's blocking ask stays the row the wide layout opens on.
   const approvalIssue = await createIssue({
     force: true,
     project: review.project,

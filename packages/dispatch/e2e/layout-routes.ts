@@ -19,7 +19,12 @@ import { userPreferenceStorageKey } from "../web/src/features/shell/userPreferen
 import { openIssueDetails } from "./issue-details";
 import { withIssuePage } from "./issue-page-option";
 import { hasReadingPane } from "./reading-pane";
-import { type ReviewedRoute, type ReviewSeed, reviewRoutes } from "./review-routes";
+import {
+  inboxApprovalDrawn,
+  type ReviewedRoute,
+  type ReviewSeed,
+  reviewRoutes,
+} from "./review-routes";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
@@ -283,8 +288,7 @@ const allAgentsSelected: LayoutState = {
 };
 
 /** The Inbox row `id` opened, the way the pointer opens it: below the wide layout its reading
- *  view stands in place of the list (INFRA-5200), from it up the reading column shows it beside
- *  the list. */
+ *  view stands in place of the list, from it up the reading column shows it beside the list. */
 async function openInboxRow(page: Page, id: string): Promise<void> {
   await page.locator(`[data-inbox-row="${id}"]`).first().locator("time").first().click();
   await (hasReadingPane(page)
@@ -296,34 +300,23 @@ async function openInboxRow(page: Page, id: string): Promise<void> {
 /** The first row of the Inbox opened. */
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
+    // The list has settled before a state acts, and a row carries its id from its first frame.
     const id = await page.locator("[data-inbox-row]").first().getAttribute("data-inbox-row");
-    await openInboxRow(page, id ?? "");
+    if (id === null) throw new Error("the Inbox's first row carries no data-inbox-row id");
+    await openInboxRow(page, id);
   },
   name: "item-opened",
 };
 
 /** The stress layer's open approval over a spec and its Verification document opened by its own
- *  row, which the fresh seed lists under No priority, a band that opens unfolded. Production's
- *  phone reading view cut its strip on such a row only while it was the first item of the Inbox,
- *  so the sweep that read the first item caught it once and missed it an hour later
- *  (dispatch://INFRA-5200); this state opens the approval by its id, so the reading does not
- *  depend on what sits at the top. The page is read once what broke is drawn: the request's
- *  state, which names both documents and lands with the document's own read, and the document's
- *  text under the question. Before that a reading would measure a strip with no state in it. */
+ *  row, which the fresh seed lists under No priority, a band that opens unfolded, so the reading
+ *  does not depend on what the Inbox lists first. The page is read once the approval is drawn
+ *  (`inboxApprovalDrawn`): until its document's read lands, the item holds no line of the
+ *  request's state to measure. */
 const inboxApprovalOpened: LayoutState = {
   act: async (page, seed) => {
     await openInboxRow(page, seed.inboxApproval);
-    await page
-      .getByRole("button", { name: /^Awaiting approval of .+ and .+$/ })
-      .filter({ visible: true })
-      .first()
-      .waitFor();
-    await page
-      .getByTestId("inbox-pane")
-      .getByRole("article", { exact: true, name: "Document" })
-      .filter({ hasText: /\S/ })
-      .first()
-      .waitFor();
+    await inboxApprovalDrawn(page).first().waitFor();
   },
   name: "approval-opened",
 };
