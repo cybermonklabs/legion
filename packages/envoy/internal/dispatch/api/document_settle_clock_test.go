@@ -209,25 +209,27 @@ func TestTheFakeDocumentClock(t *testing.T) {
 // the document service's clock after the wait.
 func TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw(t *testing.T) {
 	t.Parallel()
-	const delay = 20 * time.Millisecond
-	for _, overdue := range []bool{false, true} {
-		name := "a deadline ahead"
-		if overdue {
-			name = "a deadline passed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		delay   time.Duration
+		overdue bool
+	}{
+		{name: "a deadline ahead", delay: time.Second},
+		{name: "a deadline passed", delay: 20 * time.Millisecond, overdue: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.Held()
 			seen := make(chan time.Time, 1)
-			fake.AfterFunc(delay, func() {
-				testwait.Span(t, 50*time.Millisecond, "the timer's function takes wall time as a settlement's render and write do, and no event marks how long that work runs")
+			fake.AfterFunc(row.delay, func() {
+				testwait.Pause(250 * time.Millisecond)
 				seen <- fake.Now()
 			})
-			if overdue {
+			if row.overdue {
 				deadline := fake.Armed()[0]
-				testwait.Until(t, "the held clock to pass the armed deadline", func() (time.Time, bool) {
+				testwait.Until(t, "the held clock to pass the armed deadline by another timer delay", func() (time.Time, bool) {
 					now := fake.Now()
-					return now, now.After(deadline.Add(delay))
+					return now, now.After(deadline.Add(row.delay))
 				})
 			}
 			awaitSettledOn(t, "the timer to fire", func() (bool, bool) { return true, true }, fake)

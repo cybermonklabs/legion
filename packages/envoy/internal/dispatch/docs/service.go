@@ -1472,16 +1472,18 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
+	// With leaveOwedOnStop set, rooms stays empty. Neither a context error (settlementsUnconfirmed)
+	// nor the shutdown report (reportShutdownSettlements) names a document. Filling rooms under
+	// that flag would make the report log a document in a database the test drops as left to resume.
 	var rooms []string
-	// owed is whether each room's document owed a settlement; a room missing from it could
-	// not read that. When leaving settlements owed, rooms stays empty so a context error
-	// names no documents.
 	if !s.leaveOwedOnStop {
 		rooms = make([]string, 0, len(loaded))
 		for _, room := range loaded {
 			rooms = append(rooms, room.name)
 		}
 	}
+	// owed is whether each room's document owed a settlement; a room missing from it could
+	// not read that.
 	owed := make(map[string]bool, len(rooms))
 	var (
 		mu sync.Mutex

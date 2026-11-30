@@ -804,7 +804,7 @@ func createDatabase(t testing.TB, name, template string) (createErr, jitErr erro
 // that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
 // failed docs' leak-check child, whose template, under load, was still being made 5 s past its
 // connect end. So a statement that hangs once it has its connection, on a server that accepted it
-// and never answers, is bounded only by go test's alarm, as at main, and in TestMain, where m.Run
+// and never answers, is bounded only by go test's alarm, and in TestMain, where m.Run
 // has not started that alarm yet, by cmd/go's kill: the connect end is too short a bound for it,
 // and this package names no other. Without bounded (a t that names no deadline, or TestMain under
 // -timeout 0) the wait has none. A failed wait says how long it waited and its bound ("wait for an

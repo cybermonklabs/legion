@@ -196,15 +196,7 @@ func (c *Fake) Set(at time.Time) { c.moveTo(at) }
 // question and the move's start. to runs under that lock, so it must not call the fake, nor wait
 // for anything that does. SetWhen returns the deadlines to was asked of and whether it moved.
 func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
-	c.mu.Lock()
-	armed := c.armedLocked()
-	target, move := to(c.nowLocked(), armed)
-	if !move {
-		c.mu.Unlock()
-		return armed, false
-	}
-	c.moveLocked(target, true, sharedWait)
-	return armed, true
+	return c.moveWhen(to, true)
 }
 
 // AdvanceWhen asks the same question as SetWhen, under the hold of the fake's lock that the
@@ -212,6 +204,12 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 // when the target is no later than the fake's present. If the fake passes the target while a
 // timer's function runs, the move leaves it there.
 func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, false)
+}
+
+// moveWhen asks to and begins the move under one hold of the lock. back is whether the move may
+// end before the fake's present.
+func (c *Fake) moveWhen(to func(now time.Time, armed []time.Time) (time.Time, bool), back bool) ([]time.Time, bool) {
 	c.mu.Lock()
 	armed := c.armedLocked()
 	target, move := to(c.nowLocked(), armed)
@@ -219,7 +217,7 @@ func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time,
 		c.mu.Unlock()
 		return armed, false
 	}
-	c.moveLocked(target, false, sharedWait)
+	c.moveLocked(target, back, sharedWait)
 	return armed, true
 }
 

@@ -377,7 +377,7 @@ func TestAdvanceWhenNeverMovesAHeldClockBack(t *testing.T) {
 			c := clocktest.Held()
 			seen := make(chan time.Time, 1)
 			c.AfterFunc(row.delay, func() {
-				testwait.Span(t, 50*time.Millisecond, "the timer's function takes wall time, and no event marks how long it runs")
+				testwait.Pause(50 * time.Millisecond)
 				seen <- c.Now()
 			})
 			deadline := c.Armed()[0]
