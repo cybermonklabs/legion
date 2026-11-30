@@ -908,8 +908,10 @@ test("a press on a row's code block or table keeps its editing through an act be
   const phone = testInfo.project.name === "iphone";
   await phase(browser, seedPresses, async (page, seeded) => {
     await page.setViewportSize(phone ? PHONE : DESKTOP);
-    // While `held` is set, the document socket the page opens next waits for `release`.
-    let held: PromiseWithResolvers<void> | undefined;
+    // While `held` is set, the document socket the page opens next waits until it is resolved.
+    // The two members the row uses, since ES2022's lib, which the package's type check reads,
+    // names no `PromiseWithResolvers`.
+    let held: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
     let waiting = false;
     await page.routeWebSocket(/\/ws\/doc\//u, async (route) => {
       if (held !== undefined) {
