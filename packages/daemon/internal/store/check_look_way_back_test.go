@@ -1,5 +1,9 @@
 package store
 
+// TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone runs the SQL block of the guide's page
+// of the release whose check report names its check, so a change to that page alone runs it.
+//ci:reads docs/kubernetes/rollback/rolling-back-the-release-whose-check-report-names-its-check.md TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone reads it under ../../../.. and runs its SQL block
+
 import (
 	"context"
 	"os"
