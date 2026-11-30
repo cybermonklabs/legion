@@ -1,6 +1,8 @@
 kind: Changed
 body: |-
     A tester or reviewer may commit and push a fix that changes no behavior after a subagent of their own reviews the commit. They can record an earlier qualifying pass at the new head for a check the fix cannot affect. A pass from a session that made an implementation commit for the change does not count toward a tester's, reviewer's, or architect's decision. The daemon's pod-update request now tells reviewers, like every other role, to push their commits.
+    The architect prompts and the `sign_off` description now give a different route for a parent whose pass names an older base commit or none. If a reviewer step but no tester step comes before acceptance, the architect sends the parent to `reviewing` instead of `implementing`. The reviewer runs those checks on the head merged with the base tip in its own checkout. If no tester step and no reviewer step comes before acceptance, the architect decides each `before_merge` check at every acceptance. On the stale-parent route for such a task, the architect sends the parent to `implementing` only for the merge with the base tip and decides those checks at the merged head.
+    If a testing step ran but never tested the head under review, the reviewer now decides the checks. It carries each check that the change since the testing step's qualifying pass cannot affect. It records the carry with `--role reviewer` and an `--observed` that names that pass. It runs each other check with one negative control.
 time: 2026-11-29T08:00:04Z
 custom:
     Issue: INFRA-6538

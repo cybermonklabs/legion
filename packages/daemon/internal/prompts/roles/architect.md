@@ -205,10 +205,9 @@ acceptance.
 For `reviewing`, tell the reviewer in the reason to run those checks on the head
 merged with the base tip in its own checkout, not push the merge, and record each result at the
 head with that base commit.
-If neither step comes before acceptance (only on an issue that runs at the release), send it
-to `implementing` only for the merge with the base tip and decide each `before_merge` check
-yourself at the merged head, since you made no commit of the change, running each check where
-the deployment sends heavy work and never running heavy work in the pod.
+If no tester step and no reviewer step comes before acceptance, send the parent to
+`implementing` only for the merge with the base tip. On that route, decide those checks at the
+merged head.
 A parent's code fix goes to a child.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
@@ -217,7 +216,11 @@ Then sign the child off, or send it back to the phase of an earlier step of its 
 `reason` that names the version and the change.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
-`dispatch results --issue <issue>` shows. A result one of its children recorded against one of
+`dispatch results --issue <issue>` shows.
+If no tester step and no reviewer step comes before acceptance, decide each `before_merge`
+check yourself at every acceptance. Run those checks where the deployment sends heavy work,
+never as a heavy run in the pod.
+A result one of its children recorded against one of
 its checks proves nothing for it, and a child that carries part of its requirement proves that
 part with a check on the child's own Verification document whose `serves` names the requirement.
 An issue with no Verification document, or with one that holds no `before_merge` check, is a gap

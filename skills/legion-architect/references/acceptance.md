@@ -22,6 +22,9 @@ Read, against the goal, every check and every requirement:
 
 4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
+If no tester step and no reviewer step comes before acceptance, decide each `before_merge` check yourself at every acceptance.
+Run those checks where the deployment sends heavy work, never as a heavy run in the pod.
+
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
 - A `catch-up` whose `reason` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
@@ -47,15 +50,19 @@ Nothing builds on the parent's merge, which comes last.
 Until those children close, leave the issue in `accepting`.
 Then start the last round: `request_backward_move` to `testing` where a tester step precedes your acceptance, else to `reviewing` where a reviewer step does, its reason naming the closed children and the parent's checks that need their code.
 The tester sizes that round like any other; a reviewer's reason has it run those checks on the head merged with the base tip in its own checkout, push that merge nowhere and record each result at the head with that base commit.
-If neither step comes before acceptance, which occurs only on an issue that runs at the release, send it to `implementing` only for the merge with the base tip and decide each `before_merge` check yourself at the merged head, since you made no commit of the change, running each check where the deployment sends heavy work and never running heavy work in the pod.
-The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
+If no tester step and no reviewer step comes before acceptance, send a parent whose pass names an older base commit or none to `implementing` only for the merge with the base tip.
+On that route, decide those checks at the merged head.
+Except on that `implementing` route, the last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+If the pull request merged before its last round, move nothing back.
+Once the children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+
 2. Read each `ci_check` result in `dispatch results`.
+
 3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off
