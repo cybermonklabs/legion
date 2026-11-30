@@ -65,70 +65,16 @@ func (f runFact) apply(pr record.PullRequest) record.PullRequest {
 	}
 }
 
-// stored is pr as the store reads it back (record.PutPullRequest, then PullRequest): its failing
-// and cancelled checks and its pushes as lists, never nil; its commit statuses as a list through
-// JSON, as the store keeps them, so each status's created_at reads back as the store gives it; its
-// check runs as they were, nil apart from empty; its moves and its head run through JSON; and what
-// it remembers of its settled heads, its own and its open head run's, as the store's own table
-// gives them back (storedSettled).
-func stored(t *testing.T, pr record.PullRequest) record.PullRequest {
+// stored is pr as the store reads it back (record.PutPullRequest, then PullRequest), with no
+// database: record.StoredPullRequest, the store's own encoding and decoding of each column, which
+// record's TestStoredPullRequestIsTheStoresReadBack holds to a round trip through Postgres. So a
+// nil list of failing checks or check runs reads back nil, the other lists as lists, and each time
+// at the microsecond timestamptz keeps, in the location pgx reads it in.
+func stored(t testing.TB, pr record.PullRequest) record.PullRequest {
 	t.Helper()
-	pr.Failing, pr.Cancelled = append([]string{}, pr.Failing...), append([]string{}, pr.Cancelled...)
-	statuses, err := json.Marshal(append([]record.CommitStatus{}, pr.Statuses...))
+	read, err := record.StoredPullRequest(pr)
 	if err != nil {
 		t.Fatal(err)
-	}
-	pr.Statuses = []record.CommitStatus{}
-	if err := json.Unmarshal(statuses, &pr.Statuses); err != nil {
-		t.Fatal(err)
-	}
-	pr.Pushes = append([]record.ClassifiedPush{}, pr.Pushes...)
-	moves, err := json.Marshal(append([]record.Move{}, pr.Moves...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pr.Moves = nil
-	if err := json.Unmarshal(moves, &pr.Moves); err != nil {
-		t.Fatal(err)
-	}
-	pr.SettledHeads = storedSettled(t, pr.SettledHeads)
-	if pr.Run != nil {
-		settled := pr.Run.Settled
-		encoded, err := json.Marshal(pr.Run)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pr.Run = nil
-		if err := json.Unmarshal(encoded, &pr.Run); err != nil {
-			t.Fatal(err)
-		}
-		pr.Run.Settled = storedSettled(t, settled)
-	}
-	return pr
-}
-
-// storedSettled is what a pull request remembers of its settled heads as the store's table gives
-// it back (record's pull_request_settled_heads): each entry as it was put, in its order, with
-// lists of its own and its statuses' created_at through JSON, and nothing remembered as nil.
-func storedSettled(t *testing.T, settled []record.Settlement) []record.Settlement {
-	t.Helper()
-	if len(settled) == 0 {
-		return nil
-	}
-	read := make([]record.Settlement, len(settled))
-	for i, entry := range settled {
-		entry.CheckRuns, entry.Failing, entry.Cancelled = clone(entry.CheckRuns), clone(entry.Failing), clone(entry.Cancelled)
-		if entry.Statuses != nil {
-			encoded, err := json.Marshal(entry.Statuses)
-			if err != nil {
-				t.Fatal(err)
-			}
-			entry.Statuses = nil
-			if err := json.Unmarshal(encoded, &entry.Statuses); err != nil {
-				t.Fatal(err)
-			}
-		}
-		read[i] = entry
 	}
 	return read
 }

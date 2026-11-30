@@ -1314,56 +1314,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequest, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps", pr.Issue, pr.readBy)
 	}
-	failing, err := json.Marshal(pr.Failing)
+	cols, err := encodePullRequestJSON(pr)
 	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode failing checks: %w", pr.Issue, err)
-	}
-	cancelled, err := json.Marshal(append([]string{}, pr.Cancelled...))
-	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode cancelled checks: %w", pr.Issue, err)
-	}
-	checkRuns, err := json.Marshal(pr.CheckRuns)
-	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode check runs: %w", pr.Issue, err)
+		return fmt.Errorf("put pull request for %s: %w", pr.Issue, err)
 	}
 	noteIssueWrite(ctx, pr.Issue)
-	statuses, err := json.Marshal(append([]CommitStatus{}, pr.Statuses...))
-	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode commit statuses: %w", pr.Issue, err)
-	}
-	pushes, err := json.Marshal(append([]ClassifiedPush{}, pr.Pushes...))
-	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode pushes: %w", pr.Issue, err)
-	}
-	moves, err := json.Marshal(append([]Move{}, pr.Moves...))
-	if err != nil {
-		return fmt.Errorf("put pull request for %s: encode moves: %w", pr.Issue, err)
-	}
-	// No head run is null.
-	var run []byte
-	if pr.Run != nil {
-		if run, err = json.Marshal(pr.Run); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the head run: %w", pr.Issue, err)
-		}
-	}
-	// No first conflicting read, no ask to merge forward and no conflict notice are null, as no
-	// head run is.
-	var conflictRead, mergeForward, conflictNotice []byte
-	if pr.ConflictRead != nil {
-		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the first conflicting read: %w", pr.Issue, err)
-		}
-	}
-	if pr.MergeForward != nil {
-		if mergeForward, err = json.Marshal(pr.MergeForward); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the ask to merge forward: %w", pr.Issue, err)
-		}
-	}
-	if pr.ConflictNotice != nil {
-		if conflictNotice, err = json.Marshal(pr.ConflictNotice); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the conflict notice: %w", pr.Issue, err)
-		}
-	}
 	// fix_attempts, blocked_attempts and head_counted are stopped columns: nothing counts a fix
 	// attempt since dispatch://INFRA-956 R4, and nothing reads them at all since a CI result
 	// stopped moving an issue (dispatch://INFRA-714/spec R1), so they are kept rather than
@@ -1393,12 +1348,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
-		failing, cancelled, checkRuns,
-		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
+		cols.failing, cols.cancelled, cols.checkRuns,
+		pr.Generation, pr.Snapshot, cols.statuses, cols.pushes, cols.moves, cols.run,
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice,
+		pr.ConflictingHead, pr.MergeSHA, cols.conflictRead, cols.mergeForward, cols.conflictNotice,
 	)
 	if err != nil {
 		return fmt.Errorf("put pull request for %s: %w", pr.Issue, err)
@@ -2279,53 +2234,18 @@ func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, descri
 
 func scanPullRequest(row scanner) (*PullRequest, error) {
 	var pr PullRequest
-	var failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, conflictNotice []byte
+	var cols pullRequestJSON
 	if err := row.Scan(&pr.Issue, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA, &pr.HeadUpdatedAt,
-		&failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
-		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
+		&cols.failing, &cols.cancelled, &cols.checkRuns, &pr.Generation, &pr.Snapshot, &cols.statuses,
+		&cols.pushes, &cols.moves, &cols.run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &conflictNotice); err != nil {
+		&cols.conflictRead, &cols.mergeForward, &cols.conflictNotice); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
-		return nil, fmt.Errorf("decode failing checks: %w", err)
-	}
-	if err := json.Unmarshal(cancelled, &pr.Cancelled); err != nil {
-		return nil, fmt.Errorf("decode cancelled checks: %w", err)
-	}
-	if err := json.Unmarshal(checkRuns, &pr.CheckRuns); err != nil {
-		return nil, fmt.Errorf("decode check runs: %w", err)
-	}
-	if err := json.Unmarshal(statuses, &pr.Statuses); err != nil {
-		return nil, fmt.Errorf("decode commit statuses: %w", err)
-	}
-	if err := json.Unmarshal(pushes, &pr.Pushes); err != nil {
-		return nil, fmt.Errorf("decode pushes: %w", err)
-	}
-	if err := json.Unmarshal(moves, &pr.Moves); err != nil {
-		return nil, fmt.Errorf("decode moves: %w", err)
-	}
-	if run != nil {
-		if err := json.Unmarshal(run, &pr.Run); err != nil {
-			return nil, fmt.Errorf("decode the head run: %w", err)
-		}
-	}
-	if conflictRead != nil {
-		if err := json.Unmarshal(conflictRead, &pr.ConflictRead); err != nil {
-			return nil, fmt.Errorf("decode the first conflicting read: %w", err)
-		}
-	}
-	if mergeForward != nil {
-		if err := json.Unmarshal(mergeForward, &pr.MergeForward); err != nil {
-			return nil, fmt.Errorf("decode the ask to merge forward: %w", err)
-		}
-	}
-	if conflictNotice != nil {
-		if err := json.Unmarshal(conflictNotice, &pr.ConflictNotice); err != nil {
-			return nil, fmt.Errorf("decode the conflict notice: %w", err)
-		}
+	if err := cols.decodeInto(&pr); err != nil {
+		return nil, err
 	}
 	return &pr, nil
 }
