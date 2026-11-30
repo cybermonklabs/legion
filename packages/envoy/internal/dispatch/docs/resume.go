@@ -43,8 +43,9 @@ const settlementResumptionLease = "settlement-resumption"
 // serving the database runs it per period, in that process, and the next pass may run in another.
 // A document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it. Its
-// ticks, and the period each falls in, are the service's clock's (Deps.Clock): the real clock in
-// production, and a test's fake, which brings each tick only when the test moves it there.
+// ticks and the period each falls in use the service's clock (Deps.Clock), the real clock in
+// production. The first tick comes at start, at that clock's current time. With a test's fake,
+// each later tick comes only when the test moves the fake to it.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
 	duty.RunLeasedOn(ctx, s.clock, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {

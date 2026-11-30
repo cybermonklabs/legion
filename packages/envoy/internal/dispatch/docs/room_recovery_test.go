@@ -328,8 +328,8 @@ func TestAFailedRoomsReplacementSettlesWithoutAnotherEdit(t *testing.T) {
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	awaitRecovered(t, service, artifactID)
 	// The fake has not moved, so the first load's timer would still be due at this deadline.
-	due := fake.Now().Add(DefaultSettle)
-	if slices.Contains(fake.Armed(), due) {
+	due := fake.Now().Add(deps.Settle)
+	if slices.ContainsFunc(fake.Armed(), due.Equal) {
 		t.Fatalf("the failed room left a settlement armed for %v", due)
 	}
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {

@@ -19,9 +19,9 @@ import (
 // RunSettlementResumption itself and each on a pool of its own (storetest.SecondProcess), and
 // both tick at once with a settlement owed past settlementResumeAge: one runs the pass and arms
 // it, the other skips, so the owed settlement is resumed once in the period rather than once per
-// process (plan D9, audit finding 9). Both tick on one fake clock that nobody moves: each first
-// tick is due at the fake's moment (duty.TickAtStart), so both fall in one period whatever the
-// machine's pace, and neither runner reaches a second tick.
+// process. Both tick on one fake clock that nobody moves: each first tick is due at the fake's
+// moment (duty.TickAtStart), so both fall in one period whatever the machine's pace, and neither
+// runner reaches a second tick.
 func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
