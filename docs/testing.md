@@ -1273,7 +1273,7 @@ Either way, read what the code says it did (`kvwatch.Watcher.End` logs `<name> w
 A NATS that falls silent for a few seconds loses the client's connection, and the code then meets none of the consumers the test arranged: a drain finds the connection reconnecting, or a reconnect makes every watcher again first. Read which from a record independent of the code under test: the bus's `envoy nats disconnected` and `envoy nats reconnected` lines, in order (`mainConnection` in the same file). Still lost at the drain (a disconnect with its error after the last reconnect), require only what the code says of a lost connection. A disconnect with no error is a close, which leaves a lost connection lost: nats.go reports one whenever the connection has a socket, and a reconnect to a frozen server has one, since the kernel still accepts the dial. Made again before the drain, require what any run requires, the end of each watcher and the buckets empty, and drop only the outcomes of the arrangement the reconnect replaced: a test that reads any earlier disconnect as "lost" lets a real leak after a reconnect pass.
 A count of what is left reads a listing that reports its own failure (jetstream's `ListConsumers` or `ConsumerNames` and their `Err`), never nats.go's older listing, whose channel closes on a failed request as on an empty stream.
 
-## A test that reads `GET /api/v1/references?since=` reads again
+## A test that reads `GET /api/v1/references?since=` waits for the horizon
 
 A since read answers only the edges at or below the event log's safe horizon (`getReferences` and
 `sinceHorizon` in `packages/envoy/internal/dispatch/api/references.go`), and waits at most
@@ -1293,31 +1293,28 @@ wrong answer fails the test at once (`wholeSinceRead`,
 `packages/envoy/internal/dispatch/api/references_test.go`). A test that needs a read cut at that
 wait, such as one that proves the route defers a mention above an open event, moves the fake to
 the wait's end once the read has armed it (`cutSinceRead`). A test whose server runs on the real
-clock reads again until the answer is whole (`awaitHorizonRead`), under the shared wait and the
-horizon's watch in the test's own process (`horizontest.NewWatchInProcess`, the wait of the next
-section); it does not judge which of its reads the horizon held back, because only the wall clock
-could tell that, and no verdict reads the wall clock. `wholeSinceRead` and `awaitHorizonRead` take
-the read as a function, so each call site keeps its own reader. The event log route answers
-through the same horizon (`sinceHorizon`), and `events_log_test.go` reads its page again with
-`awaitHorizonRead`.
+clock reads again until the answer is whole (`awaitHorizonRead`), under the shared wait alone
+(`testwait.Until`), with no bound of its own: it ends at a whole answer or at the shared wait's
+give-up, and that failure names the database's oldest event writer (`horizonReadReading`,
+`oldestEventWriter`). It does not judge which of its reads the horizon held back, because only
+the wall clock could tell that, and no verdict reads the wall clock. `wholeSinceRead` and
+`awaitHorizonRead` take the read as a function, so each call site keeps its own reader. The event
+log route answers through the same horizon (`sinceHorizon`), and `events_log_test.go` reads its
+page again with `awaitHorizonRead`.
 
 A test on the real clock that takes one read as final fails under an event write held past that
-second: `TestAnAnsweredAsksPartEdgesAreListedSince` failed about one run in six on main, 7 of 40
-measured for dispatch://INFRA-592, and in this repository's own pod on 2026-11-02 it failed 15 of
-40 runs with a transaction held 2 s of every 2.5 s; under that same pulse, reading again, it passed
-40 of 40. Those runs were measured while any transaction on the server held the horizon back. It
-runs on a held fake and reads once (`wholeSinceRead`).
+second. `TestAnAnsweredAsksPartEdgesAreListedSince` runs on a held fake and reads once
+(`wholeSinceRead`).
 
 Prove such a test with the horizon held: hold an event write of the test's own database open with
 `holdEventWrite` (`packages/envoy/internal/dispatch/api/event_horizon_helpers_test.go`), and call
-the `release` it returns on a timer longer than `referencesSinceWait` and shorter than
-`horizontest.OwnHoldBound`, 5 s. `holdEventWrite` ends the hold only on that release, at the
-test's first failure or at its end, never on a clock of its own. A transaction in another
-database, such as a `psql` loop that runs `select pg_current_xact_id(), pg_sleep(2)`, no longer
-holds the horizon, so it proves nothing. The re-read's wait (`horizontest.NewWatchInProcess`)
-fails on a hold of the test's own database that has stood `OwnHoldBound`, as an own-database hold,
-and names it; a hold past `referencesSinceWait` that the timer releases inside that bound is one
-the re-read waits out.
+the `release` it returns on a timer longer than `referencesSinceWait`. `holdEventWrite` ends the
+hold only on that release, at the test's first failure or at its end, never on a clock of its
+own. A transaction in another database, such as a `psql` loop that runs
+`select pg_current_xact_id(), pg_sleep(2)`, no longer holds the horizon, so it proves nothing.
+The re-read (`awaitHorizonRead`) waits out a hold past `referencesSinceWait` that the timer
+releases; a hold the release does not end holds the re-read until the shared wait's give-up,
+whose failure names the holder.
 
 ## A test that waits for the event feed's first frame
 
@@ -1341,7 +1338,7 @@ Such a wait still ends in a named failure, rather than holding the run until the
 It fails when no warning at all has arrived within a base bound, when no new warning has arrived within an extension window, when a warning names the test's own database for a holder that has held the horizon back at least `horizontest.OwnHoldBound` — a client of Dispatch's own database holding its readers back that long is the defect, not a stall to wait out — and a drain margin before the run's own deadline, so the failure prints rather than being cut off by the package timeout.
 Silence alone does not fail it: the warnings come from a goroutine of the horizon's that a loaded machine can put off while an event write still holds the horizon, so at the base bound or the end of an extension window the wait reads the database's oldest event writer itself, with the query the diagnosis runs (`events.StallHolderSQL`), through a connection of its own (`horizontest.Dialed`), and fails only when no event write holds the horizon; a holder it finds counts as a warning.
 
-`internal/dispatch/api` and `internal/dispatch/routes`, whose servers run in the test's own process, wait with `horizontest.WaitInProcess`, `PollInProcess`, `AwaitPersisted` and `NewWatchInProcess`, which read no warning.
+`internal/dispatch/api` and `internal/dispatch/routes`, whose servers run in the test's own process, wait with `horizontest.WaitInProcess`, `PollInProcess` and `AwaitPersisted`, which read no warning.
 Such a server's horizon logs to `slog.Default`, which every test of the process shares, and a test that changes the default logger cannot run beside the others (the rule above, "A test in `internal/dispatch/api` runs beside the others").
 Nor does silence end such a wait: when the machine is merely slow to run the server, nothing holds the horizon — a relay the CPU has not run yet has no observation pending on an event write, so the horizon logs nothing and the database shows no event writer — and beside seven other tests that silence outlasted the base bound (dispatch://INFRA-3904): `TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent`'s next event did not arrive in 3.251 s, the horizon having stopped warning 3 s before, and the replaced-log row of `live_events_horizon_test.go` failed at the base bound on a box at load 650-860.
 So the wait reads the database's oldest event writer itself, through the server's own pool, from the base bound on, again an extension window after each holder it found, and no more often than every `horizontest.Poll`.

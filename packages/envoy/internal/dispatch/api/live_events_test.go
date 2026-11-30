@@ -916,8 +916,12 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 	renameIssue(t, rig.handler, issue, "Renamed after the unsubscribe")
 	// Nothing more of the stopped subscription reaches the page: a frame it had queued is on the
 	// socket's stream ahead of the events_start of a subscription the page makes now, which the
-	// page would then read second.
+	// page would then read second. A stopped feed that went on would join the relay again when its
+	// channel closed, which the count of the relay's subscriptions shows.
 	subscribeEvents(t, client, "after", nil)
+	if subscribers := relaySubscribers(relay); subscribers != 1 {
+		t.Fatalf("the relay holds %d subscriptions once after started, want after's alone: a stopped feed joined the relay again", subscribers)
+	}
 	if !client.open() {
 		t.Fatalf("the socket ended: %v", client.err)
 	}

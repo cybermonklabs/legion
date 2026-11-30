@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,8 +123,7 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 // relayClock is the clock a test drives a relay on (eventStreamRelay.clock), set on relay by
 // newRelayClock before its first generation starts: a clocktest.Fake that the relay's own waits and
 // every wait of its listener (pglisten.Listener.Clock) run on, which also records which waits are
-// armed on it, so a test moves it only to the deadline it means, as INFRA-3149's architect decided
-// (dispatch://INFRA-3149/comment/10e334a2-74d1-46f3-abb4-67a434d94ef9):
+// armed on it, so a test moves it only to the deadline it means:
 //
 //   - The relay's own waits are its coalescing window and its read's retry, the two the relay's
 //     run sleeps (Sleep); the helpers move to those alone, never to the first deadline armed.
@@ -148,13 +146,19 @@ type relayClock struct {
 	// statements and idle are the deadlines of the listener's statements in flight and of its wait
 	// for a notification, own those of the relay's waits in progress, each counted by its moment.
 	statements, idle, own map[time.Time]int
+	// generation counts every change of those three maps: hold adds one as it counts a wait in,
+	// and the function it answers adds one more as it counts that wait out. Each wait is counted in
+	// before its deadline is armed and counted out after it is disarmed, so a reading that finds
+	// the generation the same before it reads what is armed and after it copies the counted waits
+	// saw no wait come or go between those reads (awaitOneTimer).
+	generation uint64
 }
 
 // newRelayClock makes relay's clock a relayClock, at the fake's present of now, and returns it.
 func newRelayClock(relay *eventStreamRelay) *relayClock {
 	c := &relayClock{
 		Fake:       clocktest.New(time.Now()),
-		pingWait:   cmp.Or(relay.pingTimeout, pglisten.DefaultPingTimeout),
+		pingWait:   pglisten.DefaultPingTimeout,
 		statements: map[time.Time]int{},
 		idle:       map[time.Time]int{},
 		own:        map[time.Time]int{},
@@ -194,10 +198,12 @@ func (c *relayClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// hold counts at in waits, and answers the function that counts it out again.
+// hold counts at in waits, and answers the function that counts it out again; each count moves
+// the generation.
 func (c *relayClock) hold(waits map[time.Time]int, at time.Time) func() {
 	c.mu.Lock()
 	waits[at]++
+	c.generation++
 	c.mu.Unlock()
 	return func() {
 		c.mu.Lock()
@@ -205,6 +211,7 @@ func (c *relayClock) hold(waits map[time.Time]int, at time.Time) func() {
 		if waits[at]--; waits[at] == 0 {
 			delete(waits, at)
 		}
+		c.generation++
 	}
 }
 
@@ -267,9 +274,19 @@ func (c *relayClock) moveTo(t *testing.T, what string, at time.Time) {
 // armed that none of the listener's contexts and none of the relay's sleeps holds, and answers
 // it: a timer NewTimer armed, the gap's fallback re-read or the listener's redial backoff. The
 // caller says which, and why it stands alone; what names it.
+//
+// Its reading is three reads apart: the count of statements in flight, what is armed, and a copy
+// of the counted waits. A statement can start after the first and end before the last (the close
+// of a terminated connection, just before the backoff it waits), which leaves its deadline in what
+// is armed and in none of the counted waits, as if it were the one timer. So the reading reads the
+// generation before the count and again with the copy, and holds only where the generation did not
+// move between them; otherwise the wait reads again.
 func (c *relayClock) awaitOneTimer(t *testing.T, what string) time.Time {
 	t.Helper()
 	return testwait.Until(t, what+" (the one timer armed beside the listener's contexts and the relay's sleeps, none of the listener's statements in flight; the deadlines armed)", func() ([]time.Time, bool) {
+		c.mu.Lock()
+		generation := c.generation
+		c.mu.Unlock()
 		if c.inFlight() > 0 {
 			return c.Armed(), false
 		}
@@ -281,7 +298,11 @@ func (c *relayClock) awaitOneTimer(t *testing.T, what string) time.Time {
 				held[at] += n
 			}
 		}
+		moved := c.generation != generation
 		c.mu.Unlock()
+		if moved {
+			return armed, false
+		}
 		timers := slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool {
 			if held[at] > 0 {
 				held[at]--
@@ -725,7 +746,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	fake.AwaitArmedAt(t, "the catch-up the relay's redial wakes to wait its coalescing window", fake.Now().Add(relay.window()))
 	// The fake has stood at the backoff's moment since the LISTEN, so the listener's wait for a
 	// notification ends one idle period after that moment.
-	idle := backoff.Add(cmp.Or(relay.listenIdle, pglisten.DefaultListenIdle))
+	idle := backoff.Add(pglisten.DefaultListenIdle)
 	fake.AwaitArmedAt(t, "the redialed listener's wait for a notification, one idle period after its LISTEN", idle)
 	// The relay waits on its window, so it has read nothing since the redial: had it read the log
 	// with no connection, the subscription would hold the event already.

@@ -176,12 +176,10 @@ type eventStreamRelay struct {
 	server   *server
 	lifetime context.Context
 
-	// dial, listenIdle, pingTimeout and backoff are the listener's (pglisten.Listener). Nil dial
-	// is the shared pool's Listener, taken when a generation starts rather than when the relay is
-	// built: Register mounts a relay on every server, a storeless one included (the route table's).
-	dial                    func(ctx context.Context) (*pgx.Conn, error)
-	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
+	// dial is the listener's (pglisten.Listener). Nil dial is the shared pool's Listener, taken
+	// when a generation starts rather than when the relay is built: Register mounts a relay on
+	// every server, a storeless one included (the route table's).
+	dial func(ctx context.Context) (*pgx.Conn, error)
 	// coalesce is the window a notification waits before its read; zero is eventRelayCoalesce.
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
@@ -389,15 +387,12 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	if dial == nil {
 		dial = r.server.deps.Store.Pool.Listener
 	}
-	// The listener's waits run on the relay's clock, as run's timers do (one clock, INFRA-3149's R4),
-	// so a test on a fake moves the relay through a redial as it moves it through a coalescing window.
+	// The listener's waits run on the relay's clock, as run's timers do (one clock, so a test on a
+	// fake moves the relay through a redial as it moves it through a coalescing window).
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
 		Channels:    []string{EventsChannel},
-		ListenIdle:  r.listenIdle,
-		PingTimeout: r.pingTimeout,
-		Backoff:     r.backoff,
 		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,

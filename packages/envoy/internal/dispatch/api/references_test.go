@@ -531,14 +531,7 @@ type readHold struct {
 	taken         bool
 }
 
-// arm starts the trace at the next budget statement the server's pool starts.
-func (s *closureReadTrace) arm() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.armed = true
-}
-
-// holdRead arms the trace, as arm does, to hold the read's first statement after its first budget
+// holdRead arms the trace to hold the read's first statement after its first budget
 // statement before pgx sends it, and answers a channel that closes once that statement is held and
 // the function that lets it go, which a cleanup of t also calls, so a test that ends first leaves
 // no read held.
@@ -550,7 +543,7 @@ func (s *closureReadTrace) holdRead(t *testing.T) (held <-chan struct{}, release
 	return held, release
 }
 
-// holdBegin arms the trace, as arm does, to hold the first begin of a transaction of a request
+// holdBegin arms the trace to hold the first begin of a transaction of a request
 // startRead sent (readOfTheTest) before pgx sends it: for a closure read, after boundedClosure has
 // read the read's start on the server's clock and before closureBudget reads what is left of the
 // bound for its first statement. It answers as holdRead does.
@@ -1679,8 +1672,7 @@ func cutSinceRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, quer
 // referencesSinceWait and then answers at the horizon it was left with, which may be short of what
 // committed before it, so it is read again until the answer is whole, however long that is: the
 // reads run on the shared wait (testwait.Until), and nothing else ends the wait, however long a
-// transaction holds the horizon back (INFRA-3149's reading of its R2,
-// dispatch://INFRA-3149/comment/b1861279-aae0-461e-8d8b-1a9f9d1d5390). A hold that never ends fails
+// transaction holds the horizon back. A hold that never ends fails
 // the test at the shared wait's give-up, and that failure names the holder: beside the last answer
 // it prints the database's oldest event writer, read on the server's pool when the failure prints
 // (horizonReadReading). Which reads the horizon held back is not judged, since only the wall clock
@@ -1713,7 +1705,7 @@ func (r horizonReadReading) String() string {
 // oldestEventWriter names the oldest event writer of database, the transaction that holds the
 // event log's horizon back, as the horizon's own stall diagnosis reads it (events.StallHolderSQL):
 // its client and how long its transaction has stood, on the database's clock. It reads on the
-// server's pool under t's context, with no bound of its own (INFRA-3149's R5): it runs once the
+// server's pool under t's context, with no bound of its own: it runs once the
 // shared wait has given up, so only the test binary's own guard bounds it.
 func oldestEventWriter(t *testing.T, database *store.Store) string {
 	var kind, state, application, name, query string
