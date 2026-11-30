@@ -146,7 +146,7 @@ class ManifestTest(unittest.TestCase):
             'lean': {'exe': 'proof', 'proofs': 'Proofs.lean', 'axioms_script': self.fixture + '/fixture.qnt',
                      'exe_env': 'PROOF'},
             'properties': [{'name': 'verified', 'kind': 'hold', 'theorem': 'Proofs.verified'}],
-            'faults': [], 'inputs': [], 'depths': {'ci': {'limit': '1m', 'fuzz': '1s'}, 'deep': {'fuzz': '350m'}},
+            'faults': [], 'inputs': [], 'depths': {'ci': {'limit': '1m'}, 'deep': {}},
         }
         self.data['models'].append(lean)
         return lean
@@ -164,10 +164,23 @@ class ManifestTest(unittest.TestCase):
                 self.assert_refused('properties[0].kind', 'a Lean theorem must be a hold property',
                                     model='models[1] (lean)')
 
+    def test_lean_without_fuzz_targets_refuses_fuzz(self):
+        lean = self.add_lean_model()
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
+        self.add_go_test(lean, 'compare')
+        lean['properties'].append({'name': 'goAgrees', 'kind': 'hold', 'go_test': 'compare'})
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
+        for name, depth in lean['depths'].items():
+            with self.subTest(depth=name):
+                depth['fuzz'] = '1s'
+                self.assert_refused(f'depths.{name}.fuzz', 'unknown field', model='models[1] (lean)')
+                del depth['fuzz']
+
     def test_lean_deep_budget_counts_fuzz_per_target(self):
         lean = self.add_lean_model()
         self.add_go_test(lean, 'one')['fuzz'] = 'FuzzOne'
         lean['properties'].append({'name': 'compareOne', 'kind': 'hold', 'go_test': 'one'})
+        lean['depths']['ci']['fuzz'] = '1s'
         lean['depths']['deep']['fuzz'] = '200m'
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (2 models)\n', ''))
         self.add_go_test(lean, 'two')['fuzz'] = 'FuzzTwo'
@@ -209,6 +222,19 @@ class ManifestTest(unittest.TestCase):
         self.model['depths']['ci'].pop('exhaustive')
         self.assert_refused('depths.ci.exhaustive', 'faults[0].violates')
         self.model['faults'] = []
+        self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
+
+    def test_fault_on_go_checked_witness_needs_no_exhaustive(self):
+        self.add_go_test()
+        self.model['properties'].append({'name': 'goReached', 'kind': 'witness', 'go_test': 'replay'})
+        self.model['faults'][0]['violates'] = 'goReached'
+        for name, depth in self.model['depths'].items():
+            with self.subTest(depth=name):
+                exhaustive = depth.pop('exhaustive')
+                self.assertEqual(models.tlc_run_count(self.model, depth, ('simulate',))['fault'], 0)
+                # Even when TLC runs, it does not check the fault that Go checks.
+                self.assertEqual(models.tlc_run_count(self.model, dict(depth, exhaustive=exhaustive),
+                                                      models.SEARCH_STAGES)['fault'], 0)
         self.assertEqual(self.command('validate'), (0, 'manifest: valid (1 models)\n', ''))
 
     def test_temporal_flag_must_match_declaration(self):
@@ -310,6 +336,31 @@ class ManifestTest(unittest.TestCase):
         other.mkdir(parents=True)
         self.model['code'] = ['packages/second']
         self.assert_refused('code[0]', 'code must be under packages/first/')
+
+    def test_validation_paths_include_each_external_manifest_dependency(self):
+        model = self.add_lean_model()
+        model.update(dir='packages/example/model', code=['packages/example/code'])
+        model['lean']['axioms_script'] = 'packages/example/check-axioms.sh'
+        model['inputs'] = [{'path': 'packages/example/input', 'depth': 'ci', 'use': 'go-test-data'}]
+        test = self.add_go_test(model)
+        test.update(module='packages/example', package='./go-check')
+        patch = 'packages/example/fault.patch'
+        (self.root / patch).parent.mkdir(parents=True)
+        (self.root / patch).write_text('--- a/packages/example/target\n'
+                                       '+++ b/packages/example/target\n'
+                                       '@@ -1 +1 @@\n-old\n+new\n')
+        model['faults'] = [{'name': 'fault', 'patch': patch, 'violates': 'verified'}]
+        self.assertEqual({path.as_posix(): role for path, role in models.validation_paths(model, self.root)}, {
+            'packages/example/model': 'model directory',
+            'packages/example/code': 'modelled code path',
+            'packages/example/fault.patch': 'fault patch',
+            'packages/example/target': 'fault patch target',
+            'packages/example/input': 'input path',
+            'packages/example/model/Proofs.lean': 'Lean proofs file',
+            'packages/example/check-axioms.sh': 'Lean axioms script path',
+            'packages/example/go.mod': 'Go module file',
+            'packages/example/go-check': 'Go package directory',
+        })
 
 
 class TlcRunCountTest(unittest.TestCase):

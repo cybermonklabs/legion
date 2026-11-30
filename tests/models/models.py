@@ -79,6 +79,12 @@ def quint_entry(config, bounds):
     return Path(bounds.get('main', config['main'])), bounds.get('module', config['module'])
 
 
+def tlc_only_fault_targets(properties):
+    """Name the properties whose faults simulation cannot decide."""
+    return {prop['name'] for prop in properties
+            if 'go_test' not in prop and (prop.get('temporal') or prop['kind'] == 'witness')}
+
+
 def tlc_run_count(model, depth, stages):
     """Count TLC runs by kind when every hold passes and simulation finds every trace."""
     counts = dict.fromkeys(TLC_KINDS, 0)
@@ -87,21 +93,19 @@ def tlc_run_count(model, depth, stages):
     config = model['quint']
     backed = ('simulate' in stages and 'simulate' in depth
               and quint_entry(config, depth['simulate']) == quint_entry(config, depth['exhaustive']))
-    fault_targets = set()
+    fault_targets = tlc_only_fault_targets(model['properties'])
     for prop in model['properties']:
         if 'go_test' in prop:
             continue
         kind = prop['kind']
         if prop.get('temporal'):
             counts['temporal'] += 1
-            fault_targets.add(prop['name'])
-        else:
-            if kind == 'hold':
-                counts['hold'] = 1
-            elif not backed:
-                counts[kind] += 1
-            if kind == 'witness' or (kind == 'hold' and not backed):
+        elif kind == 'hold':
+            counts['hold'] = 1
+            if not backed:
                 fault_targets.add(prop['name'])
+        elif not backed:
+            counts[kind] += 1
     counts['fault'] = sum(fault['violates'] in fault_targets for fault in model['faults'])
     return counts
 
@@ -160,6 +164,29 @@ def patch_paths(path):
     if not paths:
         raise ValueError('expected a unified diff with a/<path> and b/<path> headers')
     return paths
+
+
+def validation_paths(model, root):
+    """List the paths Validator.model checks, for the CI gate that runs validate."""
+    directory = Path(model['dir'])
+    yield directory, 'model directory'
+    for path in model['code']:
+        yield Path(path), 'modelled code path'
+    for fault in model['faults']:
+        patch = Path(fault['patch'])
+        yield patch, 'fault patch'
+        for path in sorted(patch_paths(root / patch)):
+            yield Path(path), 'fault patch target'
+    for item in model['inputs']:
+        yield Path(item['path']), 'input path'
+    if model['kind'] == 'lean':
+        yield directory / model['lean']['proofs'], 'Lean proofs file'
+        yield Path(model['lean']['axioms_script']), 'Lean axioms script path'
+    # The model directory already covers the Quint main, tests and depth overrides.
+    for test in model.get('go_tests', []):
+        module = Path(test['module'])
+        yield module / 'go.mod', 'Go module file'
+        yield module / test['package'], 'Go package directory'
 
 
 def relative_path(value):
@@ -281,7 +308,6 @@ class Validator:
         names = set()
         fault_targets = set()
         quint_props = set()
-        witness_names = set()
         temporal_fields = {}
         for i, prop in self.array(model['properties'], 'properties'):
             field = f'properties[{i}]'
@@ -291,8 +317,6 @@ class Validator:
             self.require(prop['kind'] in ('hold', 'violate', 'witness'), field + '.kind', 'expected hold, violate or witness')
             if prop['kind'] != 'violate':
                 fault_targets.add(name)
-            if prop['kind'] == 'witness':
-                witness_names.add(name)
             if 'go_test' in prop:
                 self.require(isinstance(prop['go_test'], str) and prop['go_test'] in go_names,
                              field + '.go_test', 'must name one of this model’s go_tests')
@@ -322,6 +346,7 @@ class Validator:
         self.require(go_names <= {p.get('go_test') for p in model['properties']},
                      'go_tests', 'each Go test must be named by a property')
 
+        tlc_fault_targets = tlc_only_fault_targets(model['properties'])
         faults = set()
         exhaustive_fault_fields = []
         for i, fault in self.array(model['faults'], 'faults'):
@@ -330,7 +355,7 @@ class Validator:
             self.unique(fault['name'], faults, field + '.name')
             self.require(isinstance(fault['violates'], str) and fault['violates'] in fault_targets,
                          field + '.violates', 'must name a hold or witness property of this model')
-            if fault['violates'] in temporal_fields or fault['violates'] in witness_names:
+            if fault['violates'] in tlc_fault_targets:
                 exhaustive_fault_fields.append(field + '.violates')
             patch = self.path(fault['patch'], field + '.patch', kind='file')
             try:
@@ -347,10 +372,11 @@ class Validator:
             field = 'depths.' + name
             required = 'limit' if name == 'ci' else ''
             optional = 'seeds cases' if name == 'ci' else 'limit seeds cases'
-            if kind == 'lean':
-                self.fields(depth, field, f'{required} fuzz', optional)
-            else:
-                self.fields(depth, field, required, f'{optional} simulate exhaustive')
+            if fuzz_targets:
+                required += ' fuzz'
+            if kind == 'quint':
+                optional += ' simulate exhaustive'
+            self.fields(depth, field, required, optional)
             if 'limit' in depth:
                 limit_ns = duration_nanoseconds(depth['limit'])
                 self.require(limit_ns > 0, field + '.limit', 'expected a positive Go duration')
@@ -364,7 +390,8 @@ class Validator:
             if 'cases' in depth:
                 self.require(positive(depth['cases']), field + '.cases', 'expected a positive integer')
             if kind == 'lean':
-                self.require(duration_nanoseconds(depth['fuzz']) > 0, field + '.fuzz', 'expected a positive Go duration')
+                if fuzz_targets:
+                    self.require(duration_nanoseconds(depth['fuzz']) > 0, field + '.fuzz', 'expected a positive Go duration')
                 continue
             stages = [stage for stage in SEARCH_STAGES if stage in depth]
             self.require(stages, field, 'a Quint depth needs simulate or exhaustive')
@@ -409,8 +436,10 @@ class Validator:
             self.require(item['depth'] in ('ci', 'deep'), field + '.depth', 'expected ci or deep')
 
         deep = model['depths']['deep']
-        deep_ns = (fuzz_targets * duration_nanoseconds(deep['fuzz']) if kind == 'lean'
-                   else tlc_budget_nanoseconds(model, deep, SEARCH_STAGES))
+        if kind == 'lean':
+            deep_ns = fuzz_targets * duration_nanoseconds(deep['fuzz']) if fuzz_targets else 0
+        else:
+            deep_ns = tlc_budget_nanoseconds(model, deep, SEARCH_STAGES)
         limit = DEEP_JOB_TIMEOUT_MINUTES * 60
         deep_seconds = Decimal(deep_ns) / NS_PER_SECOND
         self.require(deep_ns <= limit * NS_PER_SECOND, 'depths.deep',

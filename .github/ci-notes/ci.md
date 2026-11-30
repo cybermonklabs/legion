@@ -2800,7 +2800,7 @@ that job does (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while
 The `tooling-checks` job runs the Python validator tests and validates the checked-in manifest with Python and Git.
 The check does not install model tools or run the models.
 It is a step of this job because no job of its own runs the models yet, and this job already runs on every pull request whose paths select it.
-The tooling gate includes `tests/models/**` and the fixture and airlock paths the validator checks outside that directory.
+The tooling gate includes `tests/models/**` and derives the paths the validator checks outside that directory from `tests/models/manifest.json` and its fault patches.
 
 ## The harness pool
 
