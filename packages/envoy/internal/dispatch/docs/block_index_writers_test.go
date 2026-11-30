@@ -606,6 +606,10 @@ var indexPasses = map[string]string{
 	// The removal of an untouched document states its node gone before its row goes, caused by
 	// the artifact.removed event it appends.
 	"api/artifact_removal.go#removeArtifact": "the document the request removes and the event it appended",
+	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): it
+	// reads that node's own row in the store and writes the node again through graphstore.Write
+	// with only its visibility moved, so it reads the side it writes and mends no projection.
+	"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility": "the node's own row in the store, which it writes again with only its visibility moved",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
