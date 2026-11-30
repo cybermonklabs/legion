@@ -40,7 +40,7 @@ def main():
     parser.add_argument("--token", default="",
                         help="a fixture server's fixed bearer; else DISPATCH_TOKEN_FILE's contents")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--only", default="", help="a JSON list of case ids to run")
+    parser.add_argument("--only", default="", help="path to a file holding a JSON list of case ids")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--mode", choices=("keywords_only", "full"), default="keywords_only",
                         help="measure the keyword path (default) or full search")

@@ -15,7 +15,7 @@ from dispatch_read import DispatchRefused
 from quality_gate import DRY_RECORD, GATE_RECORD, METRIC, mode_numbers, start_check
 from quality_run import MODES, write_saved_run
 from quality_score import Estimate, boot_ci
-from quality_score_test import answer
+from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out
 from score_set import main
@@ -167,6 +167,48 @@ class GateCommandTest(unittest.TestCase):
         self.assertEqual(scores["full"]["verdict"], "pass")
         self.assertEqual(scores["keywords_only"]["verdict"], "fail")
         self.assertEqual(scores["keywords_only"]["lost_first_relevant_hit"], {"tuning": [self.tuning], "held_out": 1})
+
+    def test_the_verdict_holds_only_both_with_failed_queries_as_misses_and_left_out(self):
+        # SC2 and SC7 of INFRA-6680's spec v11 and cs-gate of its Verification v10. main's full search
+        # failed 20 held-out queries on both tries. Scored as misses, the change gains 1.0 on each of
+        # them, loses 0.37 on 10 others and passes. With each query that failed on either side left
+        # out of both sides, only the 10 losses remain and it fails. The verdict passes only when it
+        # holds both ways, so the gate fails and prints both verdicts with each side's count.
+        failed, worse = self.held[:20], self.held[20:30]
+        main_full = self.root / "main-full-failed.jsonl.gz"
+        write_saved_run(main_full, {"mode": "full", "set_version": 2}, [
+            answer(qid, requests=[request(503), request(503)]) if qid in failed else answer(qid, ITEM)
+            for qid in self.ids])
+        change_full = self.write_run("change-full-worse", "full", {qid: (BAD, ITEM) for qid in worse})
+        out, _ = self.gate(status=1, options=self.options | {"--main-full": str(main_full),
+                                                            "--change-full": change_full})
+        self.assertIn("Gate verdict: fail", out)
+        record, = self.client.history(CHANGE, GATE_RECORD)
+        self.assertEqual(record["verdict"], "fail")
+        full = out.split("Whole change: full")[1].split("Whole change: keywords_only")[0]
+        verdicts = [line for line in full.splitlines() if "erdict" in line]
+        self.assertTrue(any("pass" in line for line in verdicts), verdicts)
+        self.assertTrue(any("fail" in line for line in verdicts), verdicts)
+        self.assertRegex(full, r"failed\D{0,40}\b20\b|\b20\b\D{0,40}failed", "main's count of failed queries")
+
+    def test_failed_queries_name_only_tuning_and_record_both_readings(self):
+        held = self.held[0]
+        path = self.root / "main-full-failed.jsonl.gz"
+        write_saved_run(path, {"mode": "full", "set_version": 2}, [
+            answer(qid, requests=[request(503), request(503)]) if qid in (held, self.tuning)
+            else answer(qid, ITEM) for qid in self.ids
+        ])
+        out, _ = self.gate(options=self.options | {"--main-full": str(path)})
+        self.assertNotIn(held, out)
+        self.assertIn(f"main failed queries, tuning: {self.tuning}", out)
+        self.assertIn("main failed queries, held-out: 1", out)
+        self.assertEqual(out.splitlines()[-1], "Gate verdict: pass")
+        record, = self.client.history(CHANGE, GATE_RECORD)
+        self.assertNotIn(held, json.dumps(record))
+        full = record["numbers"]["modes"]["full"]
+        self.assertEqual(full["failed_queries"]["main"], {"tuning": [self.tuning], "held_out": 1})
+        self.assertEqual(full["readings"]["failed_as_misses"]["agents"]["n"], 100)
+        self.assertEqual(full["readings"]["failed_left_out"]["agents"]["n"], 99)
 
     def test_missing_gate_mode_is_named_and_only_paired_modes_count_for_a_dry_run(self):
         for flag, reason in (("--main-full", "main's full-search run"),

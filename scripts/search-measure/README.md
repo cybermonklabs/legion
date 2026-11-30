@@ -115,6 +115,10 @@ A run refuses a case whose text has moved since the descriptors were built, and 
 - `read-set` validates a frozen set and reports its query counts and agreement with the second judge.
 
 - `run` sends the set's queries to one Dispatch server in one search mode and saves the ranked answers.
+It retries a failed request once.
+A final HTTP 5xx response counts as a failed search and the runner continues.
+A final 4xx response, redirect, or transport error stops the run without writing an answer file.
+The error gives the query ID and failure class and, when available, the HTTP status.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
 
@@ -130,6 +134,21 @@ The set's Dispatch issue holds `set-v<N>.jsonl.gz`, `judge-prompt.md`, and `judg
 `run` saves answers to the local path given by `--out`.
 `score` normally uploads those answers as `answers-<label>.jsonl.gz` to the set's issue, where `production` also saves its runs.
 The set's issue also holds `baseline-answers.jsonl.gz`.
+
+A search with no successful request scores as an empty answer.
+Each measure line gives the failed-query count for its group.
+`score` and `gate` list failed tuning query IDs and give only the count for held-out queries.
+`production` and `outcome` list all failed queries and the error or HTTP status of each attempt.
+
+For each compared mode, the gate reads the verdict once with failed queries scored as misses.
+It reads the verdict again without any query that failed on either side.
+The record keeps both readings, and the gate passes only if both pass in every compared mode.
+
+The judge records a `content_filter` response as a refusal and never asks the same model and prompt for that pair again.
+A refusal counts as grade 0 in the ranking and the pool.
+The run counts refusals and lists refused pairs under the same naming rule as failed searches.
+A malformed answer is retried once.
+If it is still malformed, the pair stays unjudged, is omitted from the metrics, and can be retried in a later run.
 
 ## The copy run
 

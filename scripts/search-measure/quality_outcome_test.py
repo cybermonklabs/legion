@@ -16,7 +16,7 @@ from quality_judge_test import OTHER_MODEL, PROMPT, SET_MODEL
 from quality_outcome import REFERENCE_BAR_QUESTION_ID
 from quality_run import MODES, read_saved_run, write_saved_run
 from quality_run_test import SearchHandler, write_rows
-from quality_score_test import FixtureReads, answer
+from quality_score_test import FixtureReads, answer, request
 from quality_set import REFERENCE_SET_ISSUE
 from quality_set_test import ISSUE, agent, context, data, header, json_lines, person
 from score_set import main
@@ -123,6 +123,23 @@ class OutcomeTest(unittest.TestCase):
         self.assertIn(f"{BAR} first later full-search result: 2", keywords)
         self.assertIn(f"Judge {SET_MODEL}@{JudgePrompt.parse(PROMPT).hash}: 0 judge calls", keywords)
 
+    def test_a_later_query_that_failed_on_both_tries_is_named_with_its_error_and_counted(self):
+        # SC2 and SC4 of INFRA-6680's spec v11 and cs-production of its Verification v10: a later
+        # search that answered 503 on both tries is scored as an empty answer, named with the error
+        # production gave, and the number of such queries is printed beside each measure.
+        failed = [answer("A02", requests=[request(503), request(503)]) if line["id"] == "A02" else line
+                  for line in self.clean]
+        full, _ = self.outcome(failed).split("Mode: keywords_only")
+        self.assertRegex(full, r"\bA02\b[^\n]*\b503\b", "the failed query is not named with its error")
+        agents = full.split("Part (a) whole:\n")[1].split("Part (a) held-out:")[0]
+        measures = [line.strip() for line in agents.splitlines() if line.strip()]
+        self.assertTrue(measures)
+        for line in measures:
+            with self.subTest(line=line):
+                self.assertRegex(line, r"\bfailed\b\D{0,20}\b1\b|\b1\b\D{0,20}\bfailed\b")
+        # A02 is a miss: the clean answers' "later 0 of 2" becomes 1 of 2.
+        self.assertIn("later 1 of 2 (50%)", agents)
+
     def test_tree_and_post_cut_items_do_not_change_scores_and_date_is_cached(self):
         clean = self.outcome(self.clean)
         modified = [answer("A02", LATE, GOOD) if line["id"] == "A02" else
@@ -171,7 +188,7 @@ class OutcomeTest(unittest.TestCase):
             called.add((judge.model, prompt))
             irrelevant = "Parcel A02" in prompt or ("Parcel A03" in prompt and "Issue ACME-1 " in prompt)
             score = 1 if irrelevant else 2
-            return score, None, 1
+            return {"grade": score}, 1
 
         with patch("quality_judge._gateway_grade", side_effect=grade), patch("quality_judge.write_artifact"):
             out = self.outcome(self.clean, "--judge-model", OTHER_MODEL, "--judge-workers", "1", judge=True)

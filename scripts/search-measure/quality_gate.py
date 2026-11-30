@@ -8,7 +8,8 @@ from urllib.parse import quote
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
-from quality_score import Estimate, ScoreRefused, paired_differences, score_runs
+from quality_score import (Estimate, ScoreRefused, failure_summary, format_failed_counts, group_failure_counts,
+                           paired_differences, score_runs)
 from quality_set import CLASSES
 
 GATE_RECORD = "search-gate-record.json"
@@ -104,8 +105,22 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
     sides = score_runs(query_set, runs, judge_id, grades, **options)
     main, change = sides["main"], sides["change"]
-    paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),))
-    numbers = mode_numbers(paired, aimed)
+    failures = {side: failure_summary(query_set, scored.failed_queries) for side, scored in sides.items()}
+    counts = {side: group_failure_counts(query_set, scored.failed_queries) for side, scored in sides.items()}
+    failed_queries = main.failed_queries.keys() | change.failed_queries.keys()
+    readings = {}
+    for name, excluded in (("failed_as_misses", ()), ("failed_left_out", failed_queries)):
+        paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
+                                    exclude_queries=excluded)
+        reading = mode_numbers(paired, aimed)
+        for part, query_class, estimate in [
+            ("a", None, reading["agents"]),
+            *(("a", name, value) for name, value in reading["agent_classes"].items()),
+            *((part, None, value) for part, value in reading["people"].items()),
+        ]:
+            estimate["failed"] = {side: groups[part, query_class, "held-out"] for side, groups in counts.items()}
+        readings[name] = reading
+    passed = all(reading["verdict"] == "pass" for reading in readings.values())
     tuning, held_out = [], 0
     for query in query_set.queries:
         before = main.first_relevant_rank[query.id]
@@ -115,32 +130,41 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
                 held_out += 1
             else:
                 tuning.append(query.id)
-    numbers["lost_first_relevant_hit"] = {"tuning": tuning, "held_out": held_out}
-    return numbers
+    return {"verdict": "pass" if passed else "fail", "readings": readings, "failed_queries": failures,
+            "lost_first_relevant_hit": {"tuning": tuning, "held_out": held_out}}
 
 
 def print_comparison(numbers):
     def show(label, value):
         interval = ("n/a" if value["mean"] is None else
                     f"{value['mean']:+.3f} [95% CI {value['lo']:+.3f}, {value['hi']:+.3f}]")
-        print(f"  {label}: {interval} (n={value['n']})")
+        failed = format_failed_counts(value["failed"].items())
+        print(f"  {label}: {interval} (n={value['n']}); {failed}")
 
-    print(f"  Held-out {METRIC} paired difference (change minus main):")
-    show("Agents", numbers["agents"])
-    for name, value in numbers["agent_classes"].items():
-        if value["n"] or name in numbers["aimed_classes"]:
-            note = " (aimed)" if name in numbers["aimed_classes"] else ""
-            if value["n"] < 20:
-                note += " (reported only: fewer than 20 scored queries)"
-            show(f"Agent class {name}{note}", value)
-    for part, value in numbers["people"].items():
-        show(f"People's part ({part})", value)
+    failures = numbers["failed_queries"]
+    totals = format_failed_counts((side, len(value["tuning"]) + value["held_out"])
+                                  for side, value in failures.items())
+    for side, value in failures.items():
+        print(f"  {side} failed queries, tuning: {', '.join(value['tuning']) or 'none'}")
+        print(f"  {side} failed queries, held-out: {value['held_out']}")
+    for key, label in (("failed_as_misses", "failed queries as misses"), ("failed_left_out", "failed queries left out")):
+        reading = numbers["readings"][key]
+        print(f"  Verdict ({label}): {reading['verdict']}; {totals}")
+        print(f"  Held-out {METRIC} paired difference (change minus main):")
+        show("Agents", reading["agents"])
+        for name, value in reading["agent_classes"].items():
+            if value["n"] or name in reading["aimed_classes"]:
+                note = " (aimed)" if name in reading["aimed_classes"] else ""
+                if value["n"] < 20:
+                    note += " (reported only: fewer than 20 scored queries)"
+                show(f"Agent class {name}{note}", value)
+        for part, value in reading["people"].items():
+            show(f"People's part ({part})", value)
+        for reason in reading["reasons"]:
+            print(f"  {reason}")
     losses = numbers["lost_first_relevant_hit"]
     print(f"  Lost first relevant hit, tuning: {', '.join(losses['tuning']) or 'none'}")
     print(f"  Lost first relevant hit, held-out: {losses['held_out']}")
-    print(f"  Verdict: {numbers['verdict']}")
-    for reason in numbers["reasons"]:
-        print(f"  {reason}")
 
 
 def save_record(client, issue, record, *, token=None, omit_env=None):

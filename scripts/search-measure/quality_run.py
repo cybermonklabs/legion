@@ -4,6 +4,7 @@ import gzip
 import http.client
 import json
 import math
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -238,7 +239,17 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             requests.append(request)
             if request["status"] == 200:
                 break
+        status = request["status"]
+        if status != 200 and not (status is not None and 500 <= status < 600):
+            failure = request["error"] or f"HTTP status {status}"
+            raise RunRefused(f"query {qid}: last try {failure}")
         lines.append({"id": qid, "requests": requests, "results": results})
+        if len(lines) % 25 == 0 or len(lines) == len(queries):
+            # A production run lasts hours and writes its file only at the end: say how far it is,
+            # with counts alone, since a query's text must not reach a log.
+            unanswered = sum(line["requests"][-1]["status"] != 200 for line in lines)
+            print(f"{label}: {len(lines)} of {len(queries)} queries, {unanswered} with no 200 answer",
+                  file=sys.stderr, flush=True)
     header["ended_at"] = _now()
     write_saved_run(out_path, header, lines)
     return SavedRun(header, lines)

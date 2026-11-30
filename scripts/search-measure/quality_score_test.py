@@ -297,3 +297,36 @@ class ScoreCommandTest(unittest.TestCase):
             self.assertEqual([call.args for call in upload.call_args_list], [
                 ("ACME-10", "answers-a.jsonl.gz", a_path), ("ACME-10", "answers-b.jsonl.gz", b_path),
             ])
+
+    def test_a_query_that_failed_on_both_tries_is_named_and_counted_beside_each_measure(self):
+        # SC2 of INFRA-6680's spec v12: a search whose request failed on both of its tries is scored as
+        # an empty answer, and the program prints their number beside each measure. Outside a production
+        # run it names only such queries of the tuning half and gives only the count for the held-out
+        # half. Under the fixtures' held-out rule A001 and A002 are held out and A003 is in the tuning
+        # half. (Corrected by the tester for spec v12, dispatch://INFRA-6680/comment/42c20a23-5a97-4273-a6d7-1e2b9de1cb85.)
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        set_path, run_path = directory / "set.gz", directory / "run.gz"
+        set_path.write_bytes(data(*(agent(qid, pool={"issue:ACME-1": 2}, opened=[], unreadable=[])
+                                    for qid in ("A001", "A002", "A003"))))
+        write_saved_run(run_path, {"mode": "full", "set_version": 1}, [
+            answer("A001", "issue:ACME-1"), answer("A002", requests=[request(503), request(503)]),
+            answer("A003", requests=[request(503), request(503)]),
+        ])
+        stdout = io.StringIO()
+        with (patch("score_set.ReadOnlyDispatch", return_value=FixtureReads({})),
+              patch("score_set.reference_tree", return_value=set()),
+              redirect_stdout(stdout), redirect_stderr(io.StringIO())):
+            self.assertEqual(main(["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
+                                   "--run", f"trial={run_path}", "--cache", str(directory),
+                                   "--no-judge", "--no-save"]), 0)
+        out = stdout.getvalue()
+        self.assertRegex(out, r"\bA003\b", "the failed tuning-half query is not named")
+        self.assertNotRegex(out, r"\bA002\b", "the failed held-out query is named")
+        measures = [line for line in out.splitlines() if "success@3" in line]
+        self.assertTrue(measures)
+        for line in measures:
+            with self.subTest(line=line):
+                self.assertRegex(line, r"\bfailed\b\D{0,20}\b\d+\b|\b\d+\b\D{0,20}\bfailed\b")
+        # The failed queries are misses: one of the three queries has a relevant item in its first 3.
+        whole = next(line for line in measures if line.startswith("Part (a) whole:"))
+        self.assertIn("success@3 0.333", whole)
