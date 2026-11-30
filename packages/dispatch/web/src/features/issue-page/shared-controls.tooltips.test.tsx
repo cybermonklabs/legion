@@ -3305,7 +3305,7 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
 // `main`'s link blue; outside, each keeps `main`'s class.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `AgentName.tsx` builds it.
+  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
   const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
