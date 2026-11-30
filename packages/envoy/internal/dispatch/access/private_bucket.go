@@ -76,6 +76,17 @@ type Bucket struct {
 	mu sync.Mutex
 	js nats.JetStreamContext
 	kv bus.KeyValue
+	// seen is whether this process has found the bucket since it started: an open that found it
+	// or created it (handle) sets it, and nothing clears it. A write that only deletes a key, and
+	// the reconcile, create a missing bucket only when it is set (createsEmpty).
+	seen bool
+	// refused is the JetStream context of the connection on which the hub refused an open of the
+	// bucket that creates nothing, and refusal is that open's error: a later such open on the same
+	// connection is answered the same without a request, since a connection's grant stands until
+	// the client replaces it (D15). So the reconcile asks a hub whose grant names no subject of the
+	// bucket once for each connection, not at every privatebucket.ReconcileEvery.
+	refused nats.JetStreamContext
+	refusal error
 	// pending is each key whose settle after an access write failed, which the bucket's one
 	// retrier settles (retrySettles), and retrying is whether that retrier runs.
 	pending  map[string]struct{}
@@ -102,43 +113,99 @@ func (b *Bucket) writes() bool {
 	return b != nil && b.connect != nil
 }
 
-// handle is b's handle on the bucket, opened on the client's current connection and opened again
-// once the client has replaced its connection. With create, a bucket that does not exist is
-// created there with privatebucket.KeyValueConfig (bus.EnsureKeyValue), as before a key write;
-// without it, nothing is created (bus.OpenKeyValue) and a missing bucket is an error matching
-// nats.ErrBucketNotFound. A client that is not connected, and an open the hub refuses or does not
-// answer within privatebucket.WriteTimeout, are ErrBucketUnavailable.
-func (b *Bucket) handle(ctx context.Context, create bool) (bus.KeyValue, error) {
+// handle is b's handle on the bucket, opened on the client's current connection and kept until the
+// client replaces its connection or a call through it finds the bucket gone (onBucket); cached
+// reports a handle kept from an earlier open. With create, a bucket that does not exist is created
+// there with privatebucket.KeyValueConfig (bus.EnsureKeyValue), as before a key write; without it,
+// nothing is created (bus.OpenKeyValue) and a missing bucket is an error matching
+// nats.ErrBucketNotFound, and an open the hub refused is answered again, without a request, on the
+// same connection (refused). An open that finds or creates the bucket records that this process
+// has seen it (createsEmpty). A client that is not connected, and an open the hub refuses or does
+// not answer within privatebucket.WriteTimeout, are ErrBucketUnavailable.
+func (b *Bucket) handle(ctx context.Context, create bool) (kv bus.KeyValue, cached bool, err error) {
 	client, err := b.connect(ctx)
 	if err != nil {
-		return bus.KeyValue{}, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
+		return bus.KeyValue{}, false, fmt.Errorf("%w: %w", ErrBucketUnavailable, err)
 	}
 	if !client.Connected() {
-		return bus.KeyValue{}, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
+		return bus.KeyValue{}, false, fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable)
 	}
 	js := client.JS()
 	b.mu.Lock()
 	if b.js == js && b.kv.Opened() {
-		kv := b.kv
+		kv = b.kv
 		b.mu.Unlock()
-		return kv, nil
+		return kv, true, nil
+	}
+	if !create && b.refusal != nil && b.refused == js {
+		err = b.refusal
+		b.mu.Unlock()
+		return bus.KeyValue{}, false, err
 	}
 	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
 	defer cancel()
-	var kv bus.KeyValue
 	if create {
 		kv, err = bus.EnsureKeyValue(ctx, client.Connection(), js, privatebucket.KeyValueConfig(b.replicas))
 	} else {
 		kv, err = bus.OpenKeyValue(ctx, client.Connection(), js, privatebucket.Bucket)
 	}
 	if err != nil {
-		return bus.KeyValue{}, fmt.Errorf("%w: open it: %w", ErrBucketUnavailable, err)
+		err = fmt.Errorf("%w: open it: %w", ErrBucketUnavailable, err)
+		if !create && errors.Is(err, bus.ErrPublishDenied) {
+			b.mu.Lock()
+			b.refused, b.refusal = js, err
+			b.mu.Unlock()
+		}
+		return bus.KeyValue{}, false, err
 	}
 	b.mu.Lock()
-	b.js, b.kv = js, kv
+	b.js, b.kv, b.seen = js, kv, true
 	b.mu.Unlock()
-	return kv, nil
+	return kv, false, nil
+}
+
+// createsEmpty reports whether a write that only deletes keys, and a reconcile whose tables hold
+// no closing or private project and no limited member, create the bucket when it does not exist:
+// only once this process has seen the bucket since it started, and then empty, so a listener that
+// held a key of a bucket the hub lost finds a bucket again within one reconcile, whatever turned
+// public meanwhile (dispatch://INFRA-6179/comment/476cc48e-c926-4ea9-be32-fa27afd923c3). A Dispatch
+// that has never seen the bucket creates nothing, so an all-public deployment changes nothing (R3),
+// and a bucket that does not exist holds no key to delete.
+func (b *Bucket) createsEmpty() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seen
+}
+
+// onBucket runs do on b's handle (handle, with create). A handle kept from an earlier open still
+// names a bucket the hub has deleted since, and each call through it then fails as gone: when do
+// fails so on a kept handle, b drops that handle and runs do once more on a handle opened again,
+// which finds the bucket missing or, with create, creates it. So the first write that meets a lost
+// bucket reads it as a process that never held a handle on it would.
+func (b *Bucket) onBucket(ctx context.Context, create bool, do func(bus.KeyValue) error) error {
+	kv, cached, err := b.handle(ctx, create)
+	if err != nil {
+		return err
+	}
+	if err = do(kv); err == nil || !cached || !gone(err) {
+		return err
+	}
+	b.mu.Lock()
+	b.kv = bus.KeyValue{}
+	b.mu.Unlock()
+	if kv, _, err = b.handle(ctx, create); err != nil {
+		return err
+	}
+	return do(kv)
+}
+
+// gone reports whether err, a call's failure on the bucket, says the bucket's stream no longer
+// exists: the hub answered so (bus.BucketMissing), or nothing answered the call's subject, as no
+// stream takes a put, a delete or a direct read of a deleted bucket's keys.
+func gone(err error) bool {
+	return bus.BucketMissing(err) || errors.Is(err, nats.ErrNoResponders) ||
+		errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
 }
 
 // call is do, one call on the bucket, waited for within ctx and privatebucket.WriteTimeout
@@ -343,7 +410,9 @@ type bucketChange struct {
 // dispatch_app under its caller's viewer still reads every project and person. A write that
 // reaches the bucket also reads limited-members and replaces a value there that is no record, and
 // puts no limited-members value the bucket already holds (put). A change that reaches no key reads
-// and writes nothing of the bucket and needs no bus.
+// and writes nothing of the bucket and needs no bus. A write that puts a key creates a bucket that
+// does not exist; one that only deletes a key (left) creates it only once this process has seen it
+// (createsEmpty), and otherwise reads a missing bucket as holding no key.
 func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChange) error {
 	if !w.bucket.writes() {
 		return nil
@@ -369,31 +438,34 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 		if len(keys) == 0 && !limited && change.left == "" {
 			return nil
 		}
-		kv, err := w.bucket.handle(ctx, true)
-		if err != nil {
-			return err
-		}
-		held, stands, err := limitedMembersStand(ctx, kv)
-		if err != nil {
-			return err
-		}
 		projects, err := readProjects(ctx, tx, keys)
 		if err != nil {
 			return err
 		}
-		for _, project := range projects {
-			if err := w.put(ctx, kv, project, nil); err != nil {
-				return err
-			}
-		}
-		if limited || !stands {
-			members, err := readLimitedMembers(ctx, tx)
+		puts := len(keys) > 0 || limited
+		err = w.bucket.onBucket(ctx, puts || w.bucket.createsEmpty(), func(kv bus.KeyValue) error {
+			held, stands, err := limitedMembersStand(ctx, kv)
 			if err != nil {
 				return err
 			}
-			if err := w.put(ctx, kv, privatebucket.NewLimitedMembers(members), held); err != nil {
-				return err
+			for _, project := range projects {
+				if err := w.put(ctx, kv, project, nil); err != nil {
+					return err
+				}
 			}
+			if limited || !stands {
+				members, err := readLimitedMembers(ctx, tx)
+				if err != nil {
+					return err
+				}
+				if err := w.put(ctx, kv, privatebucket.NewLimitedMembers(members), held); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil && (puts || !bus.BucketMissing(err)) {
+			return err
 		}
 		if change.left != "" {
 			w.left[change.left] = struct{}{}
@@ -499,17 +571,15 @@ func (b *Bucket) settlePending(ctx context.Context) {
 // lock, it writes each of keys as the committed tables hold it: the value of a closing or private
 // project, a delete for any other project, limited-members as the tables name them. It never
 // deletes a key only because a transaction wrote it, so a writer that committed in between keeps
-// its value.
+// its value. A settle that puts a value creates a bucket that does not exist; one that only
+// deletes keys creates it, empty, only once this process has seen it (createsEmpty), and otherwise
+// has nothing to delete in a bucket that does not exist.
 func (b *Bucket) settle(ctx context.Context, keys []string) error {
 	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		if err := lockBucket(ctx, tx); err != nil {
 			return err
 		}
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			kv, err := b.handle(ctx, true)
-			if err != nil {
-				return err
-			}
 			projects := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == privatebucket.LimitedMembersKey })
 			closed, err := closedProjectKeys(ctx, tx, projects)
 			if err != nil {
@@ -519,28 +589,38 @@ func (b *Bucket) settle(ctx context.Context, keys []string) error {
 			if err != nil {
 				return err
 			}
-			for _, project := range values {
-				if _, err := put(ctx, kv, project); err != nil {
+			limited := slices.Contains(keys, privatebucket.LimitedMembersKey)
+			var members map[string][]string
+			if limited {
+				if members, err = readLimitedMembers(ctx, tx); err != nil {
 					return err
 				}
 			}
-			for _, key := range projects {
-				if !slices.Contains(closed, key) {
-					if err := deleteKey(ctx, kv, key); err != nil {
+			puts := len(values) > 0 || limited
+			err = b.onBucket(ctx, puts || b.createsEmpty(), func(kv bus.KeyValue) error {
+				for _, project := range values {
+					if _, err := put(ctx, kv, project); err != nil {
 						return err
 					}
 				}
-			}
-			if slices.Contains(keys, privatebucket.LimitedMembersKey) {
-				members, err := readLimitedMembers(ctx, tx)
-				if err != nil {
-					return err
+				for _, key := range projects {
+					if !slices.Contains(closed, key) {
+						if err := deleteKey(ctx, kv, key); err != nil {
+							return err
+						}
+					}
 				}
-				if _, err := put(ctx, kv, privatebucket.NewLimitedMembers(members)); err != nil {
-					return err
+				if limited {
+					if _, err := put(ctx, kv, privatebucket.NewLimitedMembers(members)); err != nil {
+						return err
+					}
 				}
+				return nil
+			})
+			if err != nil && !puts && bus.BucketMissing(err) {
+				return nil
 			}
-			return nil
+			return err
 		})
 	})
 }
@@ -590,16 +670,19 @@ func WriteWithBucket(ctx context.Context, begin func(context.Context) (pgx.Tx, e
 	return err
 }
 
-// ReconcilePrivateBucket makes the bucket equal to the tables at Dispatch's start, once its bus is
-// connected, in one transaction of bucket's pool under the bucket's lock: it puts each missing or
-// different key, deletes each key no table holds, and replaces a limited-members value that is no
-// valid record. When the tables hold no closing or private project and no limited member, it
-// creates nothing: it reads the bucket's keys and deletes each one, limited-members among them,
-// so a key a stopped process left after a switch to public goes; a bucket that does not exist or
-// that the hub refuses holds no key (D15), and the reconcile writes nothing and logs nothing of its
-// own for it. When the bucket does not take a write it logs one ERROR naming each project and
-// limited member it did not write and answers nil, so Dispatch starts; an error is a read of the
-// tables that failed, or a bucket the reconcile could not read.
+// ReconcilePrivateBucket makes the bucket equal to the tables, in one transaction of bucket's pool
+// under the bucket's lock: it puts each missing or different key, deletes each key no table holds,
+// and replaces a limited-members value that is no valid record, and it writes nothing to a bucket
+// that already equals the tables. Dispatch runs it at its start, once its bus is connected, and
+// then every privatebucket.ReconcileEvery (ReconcilePrivateBucketEvery), so a bucket the hub lost
+// is created again, with every key the tables hold. When the tables hold no closing or private
+// project and no limited member, it reads the bucket's keys and deletes each one, limited-members
+// among them, so a key a stopped process left after a switch to public goes; it creates a bucket
+// that does not exist, empty, only once this process has seen the bucket (createsEmpty), and
+// otherwise reads a bucket that does not exist, or that the hub refuses, as holding no key (D15)
+// and writes nothing and answers nil. An error is a read of the tables that failed, a bucket the
+// reconcile could not read, or a write the bucket did not take, naming each project and limited
+// member the reconcile did not write.
 func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 	if !bucket.writes() {
 		return nil
@@ -610,6 +693,38 @@ func ReconcilePrivateBucket(ctx context.Context, bucket *Bucket) error {
 		}
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error { return bucket.reconcile(ctx, tx) })
 	})
+}
+
+// ReconcilePrivateBucketEvery runs ReconcilePrivateBucket at once and then every period until ctx
+// ends: privatebucket.ReconcileEvery in Dispatch, a shorter period in a test. A run that fails is
+// logged at ERROR only when the run before it did not fail, so a bucket that takes no write, as on
+// a hub that is down, is logged once for each run of failures and not at every period, and the
+// first run that succeeds after failures is logged at INFO. NoBucket runs nothing.
+func ReconcilePrivateBucketEvery(ctx context.Context, bucket *Bucket, period time.Duration) {
+	if !bucket.writes() {
+		return
+	}
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	failing := false
+	for {
+		err := ReconcilePrivateBucket(ctx, bucket)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			slog.Error("dispatch: reconcile the bucket "+privatebucket.Bucket+" with the tables; the reconcile runs again every "+period.String()+", and logs again once a run succeeds",
+				"error", err)
+		case err == nil && failing:
+			slog.Info("dispatch: the reconcile made the bucket " + privatebucket.Bucket + " equal to the tables again after runs that failed")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // reconcile is ReconcilePrivateBucket's work under the lock, in tx.
@@ -626,8 +741,9 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
-	// With nothing closing, private or limited, the bucket should hold no key: the reconcile creates
-	// nothing, and deletes whatever it finds, limited-members included.
+	// With nothing closing, private or limited, the bucket should hold no key: the reconcile deletes
+	// whatever it finds, limited-members included, and creates a missing bucket, empty, only once
+	// this process has seen it (createsEmpty).
 	nothing := len(projects) == 0 && len(members) == 0
 	limited := slices.Sorted(maps.Keys(members))
 	unwritten := func(keys []string, err error) error {
@@ -635,10 +751,8 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		if slices.Contains(keys, privatebucket.LimitedMembersKey) {
 			people = limited
 		}
-		slog.Error("dispatch: the start's reconcile did not write the bucket "+privatebucket.Bucket+"; a listener reads what it held before for these",
-			"projects", slices.DeleteFunc(keys, func(key string) bool { return key == privatebucket.LimitedMembersKey }),
-			"limited_members", people, "error", err)
-		return nil
+		return fmt.Errorf("the reconcile did not write the bucket %s, so a listener reads what it held before for projects %v and limited members %v: %w",
+			privatebucket.Bucket, slices.DeleteFunc(keys, func(key string) bool { return key == privatebucket.LimitedMembersKey }), people, err)
 	}
 	// absentOrRefused is a bucket that holds no key: one that does not exist, and one the hub
 	// refuses, which no access write can have written either (D15).
@@ -654,7 +768,22 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 	if len(members) > 0 {
 		want, keys = append(want, privatebucket.NewLimitedMembers(members)), append(keys, privatebucket.LimitedMembersKey)
 	}
-	kv, err := b.handle(ctx, !nothing)
+	var kv bus.KeyValue
+	held := map[string][]byte{}
+	err = b.onBucket(ctx, !nothing || b.createsEmpty(), func(handle bus.KeyValue) error {
+		kv = handle
+		clear(held)
+		scanCtx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
+		defer cancel()
+		if _, err := kvwatch.ScanExistingKeys(scanCtx, handle, jetstream.AllKeys, "the bucket "+privatebucket.Bucket, privatebucket.WriteTimeout, slog.Default(),
+			func(entry kvwatch.Entry) error {
+				held[entry.Key] = entry.Value // each watched message owns its payload (kvwatch.Entry)
+				return nil
+			}); err != nil {
+			return fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, err)
+		}
+		return nil
+	})
 	switch {
 	case err != nil && nothing && absentOrRefused(err):
 		return nil
@@ -662,22 +791,6 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		return err
 	case err != nil:
 		return unwritten(keys, err)
-	}
-	held := map[string][]byte{}
-	scanCtx, cancel := context.WithTimeout(ctx, privatebucket.WriteTimeout)
-	_, err = kvwatch.ScanExistingKeys(scanCtx, kv, jetstream.AllKeys, "the bucket "+privatebucket.Bucket, privatebucket.WriteTimeout, slog.Default(),
-		func(entry kvwatch.Entry) error {
-			held[entry.Key] = entry.Value // each watched message owns its payload (kvwatch.Entry)
-			return nil
-		})
-	cancel()
-	switch {
-	case err != nil && nothing && absentOrRefused(err):
-		return nil
-	case err != nil && nothing:
-		return fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, err)
-	case err != nil:
-		return unwritten(keys, fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, err))
 	}
 	if _, found := held[privatebucket.LimitedMembersKey]; found && len(members) == 0 && !nothing {
 		// No person is limited, the bucket holds closing or private projects' keys, and the key is

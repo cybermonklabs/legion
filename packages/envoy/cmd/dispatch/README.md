@@ -4192,13 +4192,17 @@ An access write that reaches a closing or private project, names a limited membe
 It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
 Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
 Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
+A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
 A write that needs the bucket while the hub refuses it, does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.
 A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
 
-At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on.
-A reconcile the bucket does not take is logged at ERROR, naming each project and limited member it did not write, and the next write of a key or the next start repairs it.
+At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
+A run on a bucket that already equals the tables writes nothing.
+A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
+So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
 With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so no write writes the bucket (`access.NoBucket`), and the start logs `dispatch: NATS disabled, so no access write writes the bucket envoy_private_projects` once.
 
 ### Pre-deploy census
@@ -5612,7 +5616,7 @@ The description of each GET row in `GET /api/v1` and in the OpenAPI document say
 For a route of kind answers it also says what the route answers at a cut (`readEntry.AtACut`), and names each member that its answer can leave out.
 A route that is not a GET row says nothing of `as_of`, and refuses it (below).
 
-**Each GET row has one of three kinds** (`readEntry.AsOf`, `internal/dispatch/api/read_classes.go`), which the route's own declaration states in its read class (`routeDecl.Read`, in the route's file), or, for a row of `/api/v2`, its entry of `v2ReadClasses`.
+**Each GET row has one of three kinds** (`readEntry.AsOf`, `internal/dispatch/api/read_classes.go`), which the route's own declaration states in its read class: `routeDecl.Read` in a route file, or `routeRow.Read` in the row file of an `/api/v2` row.
 `register` refuses to mount a GET row whose declaration leaves the kind unset, as it refuses a row with no read class.
 It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/v2/me`, a row of kind answers whose read class has no `AtACut`, and a row of another kind whose read class has one.
 
@@ -6842,7 +6846,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
-  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but two, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description carries both counts, read from what the build holds.
+  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but two, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count.
   The two it leaves out are `dispatch_review` and `dispatch_project_update`, on purpose: a review records an approval or a changes request in a person's name, `dispatch_project_update` turns a check of a project on or off (its proven-sessions setting), and the loop that proposes operations on the graph must never propose either.
   Each action carries `action` (the tool's own name, such as `dispatch_issue`), its `description` (the tool spec's own, whole and unchanged, which is what a model chooses on), the `routes` it writes, each a `method` and a `pattern` of this table, the `relations` its verbs write (each a structural edge kind or a `block[]` attribute of a typed block), its `request` (the tool's own argument schema) and an `example` call that schema accepts.
   The catalogue is under the count where a model's choice falls apart, so it is read whole: it takes no query and serves no page.

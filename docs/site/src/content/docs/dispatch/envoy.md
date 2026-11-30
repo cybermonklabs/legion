@@ -270,6 +270,9 @@ When the listener has not confirmed its copy of the bucket for 30 seconds, a pub
 that names a project, a send that names a project or comes from a credential held to one project,
 and a claim of a closing or private project's role are answered `503` with
 `code: "private_projects_unconfirmed"` and `Retry-After: 2`; send it again later.
+The listener answers the same while the hub has lost the bucket after the listener read a closing
+or private project or a limited member in it: Dispatch creates the bucket again within 15 seconds,
+and the listener serves again once it has read the new bucket whole.
 
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session

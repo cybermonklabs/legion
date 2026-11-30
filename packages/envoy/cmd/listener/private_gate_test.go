@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -18,8 +21,10 @@ import (
 )
 
 // The projects, people, sessions and roles of the delivery gate's rows. PRIV's key is in the bucket,
-// naming gateMember and gateLeaver until person_removed_from_value takes gateLeaver out; PUB has no
-// key until forged_new_key_fails_closed forges one. gateOutsider is a person PRIV's value never names.
+// naming gateMember and gateLeaver until person_removed_from_value takes gateLeaver out, and
+// gateMember and gateOutsider once bucket_lost_fails_closed creates the bucket again; PUB has no
+// key until forged_new_key_fails_closed forges one. gateOutsider is a person PRIV's value never
+// names before bucket_lost_fails_closed.
 const (
 	gatePrivate  = "PRIV"
 	gatePublic   = "PUB"
@@ -134,7 +139,15 @@ func gateEvent(n int) string {
 //     delivery;
 //   - forged_new_key_fails_closed: a value that is no record on PUB's key, which has no valid
 //     value, makes PUB a private project whom nobody sees: its next publish is stored in PUB's
-//     private form, and a message of PUB reaches neither a session of a person nor a service.
+//     private form, and a message of PUB reaches neither a session of a person nor a service;
+//   - bucket_lost_fails_closed: the hub loses the bucket while the view holds PRIV's key, and the
+//     view fails closed rather than read no project as private: a publish of PRIV is 503 and the
+//     stream stores it in neither form, and limited-members reads as forged; once the bucket is
+//     created again with PRIV's key, naming gateMember and gateOutsider, the view takes that value
+//     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
+//   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
+//     as one that does not exist (D6): the view is current, and a publish of PUB is 200 and stored
+//     in the public form.
 //
 // The messages of PRIV the sessions follow are issue events, which Dispatch's outbox, not a
 // listener route, stores (storeEvent); the publish route's answers are read on a Legion notice of
@@ -516,6 +529,76 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		service.requireNoFrame(t, item.EventID, 0)
 		requireNoPrivateFilter(t, rig, gateNewMember)
 		requireNoPrivateFilter(t, rig, gateNewService)
+	})
+
+	t.Run("bucket_lost_fails_closed", func(t *testing.T) {
+		rig.awaitCurrent(t)
+		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
+			t.Fatalf("delete the bucket: %v", err)
+		}
+		testwait.Eventually(t, "the view to end its watch of the deleted bucket", func() bool {
+			rig.view.mu.Lock()
+			defer rig.view.mu.Unlock()
+			return rig.view.watcher == nil
+		})
+		before := rig.lastSeq(t)
+		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, gateNotice, "a publish of PRIV with the bucket lost"))
+		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish of PRIV with the bucket lost")
+		if code := answerCode(refused); code != privateProjectsUnconfirmedCode {
+			t.Fatalf("a publish of PRIV with the bucket lost answered code %q, want %q", code, privateProjectsUnconfirmedCode)
+		}
+		if stored := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return item.Topic == gateNotice }); len(stored) != 0 {
+			t.Fatalf("the refused publish of PRIV with the bucket lost was stored on %v, want nothing in either form", stored)
+		}
+		if !rig.view.limitedMembersForged() {
+			t.Fatal("the view that lost its bucket reads limited-members as valid, want it read as forged")
+		}
+
+		rig.createBucket(t)
+		rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember, gateOutsider}))
+		testwait.Eventually(t, "the view to be current with the recreated bucket's value of PRIV", func() bool {
+			return rig.view.current() && rig.view.passesPerson(gateOutsider, gatePrivate)
+		})
+		if rig.view.limitedMembersForged() {
+			t.Fatal("the view reads limited-members as forged once the bucket answers again, want it read as absent")
+		}
+		before = rig.lastSeq(t)
+		event := publish(t, gateNotice, "a publish of PRIV once the bucket answers again")
+		requireTopicStoredOnce(t, rig, before, "a publish of PRIV once the bucket answers again", event, contracts.PrivateSubject(gatePrivate, gateNotice), gateNotice)
+	})
+
+	t.Run("empty_bucket_lost_reads_missing", func(t *testing.T) {
+		kv, err := rig.adminJS.KeyValue(privatebucket.Bucket)
+		if errors.Is(err, natsgo.ErrBucketNotFound) {
+			kv, err = rig.createBucket(t), nil
+		}
+		if err != nil {
+			t.Fatalf("open the bucket: %v", err)
+		}
+		keys, err := kv.Keys()
+		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+			t.Fatalf("list the bucket's keys: %v", err)
+		}
+		for _, key := range keys {
+			rig.deleteKey(t, key)
+		}
+		testwait.Eventually(t, "the view to watch the bucket, current and holding no key", func() bool {
+			rig.view.mu.Lock()
+			defer rig.view.mu.Unlock()
+			return rig.view.watcher != nil && rig.view.values.Len() == 0 && rig.view.currentLocked()
+		})
+		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
+			t.Fatalf("delete the bucket: %v", err)
+		}
+		testwait.Eventually(t, "the view to read the deleted bucket as missing", func() bool { return rig.viewState() == privateProjectsMissing })
+		if !rig.view.current() || rig.view.limitedMembersForged() {
+			t.Fatalf("the view of a missing bucket it held no key of is current %t, reads limited-members as forged %t; want current and not forged",
+				rig.view.current(), rig.view.limitedMembersForged())
+		}
+		const notice = "notifications.legion.pub.PUB-22"
+		before := rig.lastSeq(t)
+		event := publish(t, notice, "a publish of PUB with no bucket")
+		requireTopicStoredOnce(t, rig, before, "a publish of PUB with no bucket", event, notice, notice)
 	})
 }
 

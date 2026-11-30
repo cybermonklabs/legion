@@ -1030,7 +1030,7 @@ func main() {
 		os.Exit(1)
 	}
 	// The bucket envoy_private_projects is made equal to the tables once the bus connects, while
-	// the start goes on (reconcilePrivateBucket).
+	// the start goes on, and then every privatebucket.ReconcileEvery (reconcilePrivateBucket).
 	if natsClient != nil {
 		go reconcilePrivateBucket(store.WithTransactionTracking(ctx), natsClient, privateBucket)
 	}
@@ -1779,10 +1779,12 @@ func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOpti
 	}
 }
 
-// reconcilePrivateBucket runs the start's reconcile of the bucket envoy_private_projects
-// (access.ReconcilePrivateBucket) once client is connected, waiting for that while the rest of the
-// start goes on, until ctx ends. A reconcile that fails is logged and stops nothing: the bucket's
-// next write of a key, or the next start's reconcile, repairs what it did not write.
+// reconcilePrivateBucket runs the reconcile of the bucket envoy_private_projects
+// (access.ReconcilePrivateBucketEvery) once client is connected, waiting for that while the rest of
+// the start goes on: at once, and then every privatebucket.ReconcileEvery until ctx ends, so a
+// bucket the hub lost comes back within that period. A run that fails stops nothing and is logged
+// once for each run of failures; the next run, or the bucket's next write of a key, repairs what it
+// did not write.
 func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *access.Bucket) {
 	for {
 		changed := client.ConnectionChanged()
@@ -1795,9 +1797,7 @@ func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *acc
 		case <-changed:
 		}
 	}
-	if err := access.ReconcilePrivateBucket(ctx, bucket); err != nil {
-		slog.Error("dispatch: reconcile the bucket "+privatebucket.Bucket+" with the tables at the start", "error", err)
-	}
+	access.ReconcilePrivateBucketEvery(ctx, bucket, privatebucket.ReconcileEvery)
 }
 
 // commandBucket is the bucket envoy_private_projects as command, an envoy-dispatch command that
