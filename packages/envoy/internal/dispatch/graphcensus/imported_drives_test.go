@@ -264,10 +264,11 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
 // send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
+// session wrote as a block, the tick indexing a version a build without the block index wrote,
+// and the import of an approved level with the repair issue of what it held
+// (specRepairIssueDrives). The comment path's drives name the sites the path runs in turn
+// (comment): the path itself, which writes the comment's node before its row (queueCommentRow) and
+// its tuples under its event (queueCommentCreated), and who wrote it.
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
@@ -275,7 +276,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	comment := func(name string, sites ...string) []string {
 		return append([]string{name, "graphstore/people.go#QueueAuthored"}, sites...)
 	}
-	return []graphcensus.StoreDrive{{
+	return append([]graphcensus.StoreDrive{{
 		Name: "api/issue_create.go#createIssueFrom", Database: r.database,
 		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
@@ -566,7 +567,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}
 		},
 		Counts: newBlockCounted,
-	}}
+	}}, specRepairIssueDrives(t, r)...)
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its
