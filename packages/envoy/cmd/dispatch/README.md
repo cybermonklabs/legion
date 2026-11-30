@@ -5956,6 +5956,12 @@ Each item below names a path with its method and identity, then its purpose.
   A socket rotates with 4001 at a random age from 30 to 60 minutes, and under `DISPATCH_IDENTITY=iap` also once the IAP assertion its upgrade carried expires (reason `credential expired`, Identity, above);
   it closes with 1012 on restart, 1008 when its caller stops resolving, and 1013 when the hub queue fills.
 
+  - A page that receives an event whose type or payload it cannot read refreshes only what the ids in its JSON name (`unknownEventTargets` in `web/src/api/event-refresh.ts`): every read whose key names its issue or document, the backlink panels whose node is in either, the asks, ask threads, comments and documents whose cached answer belongs to that issue, and the question maps of the issue's documents, where a read the page holds lists that document.
+    When the event names a document, they are instead the asks, ask threads, comments, documents and question maps in that document, whether or not a cached read lists it.
+    An event naming only a project refreshes the reads keyed by that project alone and the project's own reads (`["project", key, …]`), not its issue lists or document summaries; one naming none refreshes nothing.
+    Anything else such an event changed stays stale until the person reloads (`/api/v1/dashboard/builds`, below).
+    Only a reconnect whose replay is incomplete refreshes the whole cache; a complete replay refreshes each event's targets.
+
 - `/api/v1/inbox?project=&assignee=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List open asks newest-first, including their issue key, title, and assignee.
@@ -6232,8 +6238,12 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/dashboard/builds` (GET; cookie, trusted header, or bearer)
 
   Which dashboard builds are served: `{serving, live}`, `serving` the entry chunk (`/assets/index-*.js`) of the build this process serves (`""` when it serves none), `live` the distinct entry chunks of the builds the live server processes serve (the registry of live server processes joined to `dashboard_builds` on the build id), sorted.
-  The dashboard offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so no tab is told to reload while a rolling update or a rollback still runs two builds.
+  The dashboard's build check offers "A new version is available" only when `live` holds exactly one entry and it is not the tab's own, so the check does not ask a tab to reload while a rolling update or a rollback still runs two builds.
   An older process answers `404`, which the dashboard reads as no new version.
+  An event whose type or payload the tab cannot read offers the same Reload notice immediately, without a build check.
+  Dismissing the notice keeps later unknown events from opening it again in that page.
+  The tab never reloads automatically for an unknown event and keeps unsent work.
+  While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

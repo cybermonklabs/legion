@@ -42,10 +42,9 @@ For a merge of the base, `git show --remerge-diff <merge>` shows its resolution 
 Rerun each check that the merge can affect and any check the merge was needed to run.
 A completion at the replaced head, or one with no head once the merge lands, is refused with `HANDOFF_HEAD_MERGED_FORWARD`.
 Write the handoff again with the new head and complete there.
-If the task's reviewer step already ran, the daemon asks the reviewer to read and judge the merge.
-The reviewer tells the architect and the current worker what it decided.
-The merger waits for the approval on the pull request.
-A task with no reviewer step has no approval to wait for.
+A forward merge after approval requires no new review from Legion.
+A reviewer step that has not run reviews the head when its turn comes.
+The merger follows the repository's required checks and reviews on the new head.
 
 Never wait for, watch or poll CI — no `gh run watch`, no `gh pr checks --watch`, no loop and no `sleep` around a `gh` read of a check, a run or a job. Read a head's checks once, when you need them, and a check still running as running; where your part has you wait for one, end the turn with a `WAITING` line naming it, and the settlement message above, or a wake's task, tells you that CI settled. The merger's merge-queue watch, step 5 of its part, is the one exception, and it stays as that step gives it. Each `gh` call spends the hourly budget of your role's App on that owner, which every session acting as that App shares, so read each list of check runs, commit statuses, runs or jobs 100 a page with `--paginate`, a run's jobs from its jobs endpoint and never with `gh run view --json jobs`, many pull requests in one GraphQL query (`pullRequests(first: 100)`, scalar fields only), their files and diffs from a clone of your own in a `mktemp -d` directory, and your repository's files from your workspace, never one `gh` call for each of many pull requests or files: `skill://legion-worker/references/github-reads.md` gives each read. A subagent reads none of this prompt, so name that reference in the task of every subagent you start that reads GitHub.
 

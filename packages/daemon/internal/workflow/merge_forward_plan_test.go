@@ -1,12 +1,10 @@
 package workflow
 
-// A merge forward that lands asks the reviewer to read the merge only where the issue's task has a
-// reviewer step that already ran (mergeForwardLanded). A task whose plan has none stands on no
-// review of the old head, and no reviewer step runs for it, so nobody would ever approve the new
-// head: the reviewer is asked nothing, and the merger goes on at the new head, told no wait for an
-// approval, both by the landed message that reaches it in merging and by the task it is started
-// with when it enters merging after the landing. The control is the same issue on a plan with a
-// reviewer step, where the review is asked and both tell the merger to wait.
+// A merge forward that lands asks the reviewer for no new review, whatever the issue's task's steps
+// and wherever its reviewer step stands (mergeForwardLanded): the
+// merger is told to merge the new head once the checks the repository requires pass, with no wait
+// for an approval, both by the landed message that reaches it in merging and by the task it is
+// started with when it enters merging after the landing.
 
 import (
 	"reflect"
@@ -24,9 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// approvalWait is the words that hold the merger's merge to the reviewer's approval of the head a
-// merge forward left, in the landed message (record.MergeForwardMessage) and in its task (task).
-const approvalWait = "only once the reviewer's approval of"
+// mergeOnChecks is the words that send the merger to merge the head a merge forward left once the
+// checks the repository requires pass, with no new review, in the landed
+// message (record.MergeForwardMessage) and in its task (task).
+const mergeOnChecks = "once the checks that the repository requires pass"
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
 // are steps, with task a running at the place of at (the step whose role runs as at, its retro or
@@ -133,17 +132,21 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 	return told
 }
 
-func TestAMergeForwardAsksTheReviewerOnlyOfATaskWithAReviewerStep(t *testing.T) {
+// A landed merge forward asks the reviewer for no new review, whatever the task's steps: on a plan
+// with a reviewer step as on one with none, the landing in
+// merging tells the merger alone, and tells it to merge the new head once the checks the repository
+// requires pass, with no wait for an approval; and a merger that enters merging at the head a
+// merge forward left is told the same in its task.
+func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
-		name   string
-		steps  []string
-		last   phase.Phase // the phase of the plan's last step
-		review bool
+		name  string
+		steps []string
+		last  phase.Phase // the phase of the plan's last step
 	}{
-		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing, review: false},
-		{name: "control: a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing, review: true},
+		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing},
+		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("the merger in merging", func(t *testing.T) {
@@ -153,21 +156,15 @@ func TestAMergeForwardAsksTheReviewerOnlyOfATaskWithAReviewerStep(t *testing.T) 
 				landsMergeForward(t, pool)
 
 				got := mergeForwardMessages(t, pool)[asked:]
-				want := []string{"merger landed"}
-				if tc.review {
-					want = append(want, "reviewer review")
-				}
-				if !reflect.DeepEqual(toldWho(got), want) {
+				if want := []string{"merger landed"}; !reflect.DeepEqual(toldWho(got), want) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
-				// The text is composed as the outbox composes it at delivery: from the pull request
-				// as the record holds it (the daemon's mergeForwardMessage).
 				recorded := recordedPR(t, pool, "LEGION-208")
-				if told := got[0].Message("LEGION-208", recorded); strings.Contains(told, approvalWait) != tc.review {
-					t.Fatalf("the merger was told %q; want a wait for the reviewer's approval: %t", told, tc.review)
+				if told := got[0].Message("LEGION-208", recorded.Repo); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
+					t.Fatalf("the merger was told %q, want it to merge the new head %s, with no wait for an approval", told, mergeOnChecks)
 				}
-				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead || mf.ReviewAsked != tc.review {
-					t.Fatalf("the record's merge forward = %+v, want it landed at %s with the review asked: %t", mf, forwardHead, tc.review)
+				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
+					t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
 				}
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after the merge landed the issue is in %s, want merging", got)
@@ -186,12 +183,8 @@ func TestAMergeForwardAsksTheReviewerOnlyOfATaskWithAReviewerStep(t *testing.T) 
 				confirmsConflict(t, pool, requiresCI)
 				asked := len(mergeForwardMessages(t, pool))
 				landsMergeForward(t, pool)
-				want := []string{}
-				if tc.review {
-					want = append(want, "reviewer review")
-				}
-				if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, want) {
-					t.Fatalf("the landing in retro queued %v, want %v", got, want)
+				if got := toldWho(mergeForwardMessages(t, pool)[asked:]); len(got) != 0 {
+					t.Fatalf("the landing in retro queued %v, want nothing", got)
 				}
 
 				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
@@ -199,24 +192,24 @@ func TestAMergeForwardAsksTheReviewerOnlyOfATaskWithAReviewerStep(t *testing.T) 
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 				}
-				if task := startTask(t, pool, claim.RoleMerger); task == "" || strings.Contains(task, approvalWait) != tc.review {
-					t.Fatalf("the merger's task reads %q; want a wait for the reviewer's approval: %t", task, tc.review)
+				if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" "+mergeOnChecks) || strings.Contains(task, "approval") {
+					t.Fatalf("the merger's task reads %q, want it to merge head %s %s, with no wait for an approval", task, forwardHead, mergeOnChecks)
 				}
 			})
 		})
 	}
 }
 
-// A landed merge forward asks the reviewer to approve the new head only where the reviewer step
-// of the issue's task already ran: it stands before the place the issue stands at. Such an issue
-// stands on a review of the old head. A reviewer step still to come reviews the head the issue
-// stands at when it runs, so it is asked nothing. So under `implementer acceptance:owner reviewer`
-// a landing in accepting asks no review, and under `implementer reviewer tester` a landing in
-// testing asks one, and the tester is told the landing as before. The controls are the other
-// order of each pair. Where every step of the task has run - accepting as the last step, or the
-// retro - a conflict waits for the merger, so a merge that lands there is one the implementer was
-// asked for at an earlier step (askedInReviewing).
-func TestAMergeForwardAsksTheReviewerOnlyWhereItsStepAlreadyRan(t *testing.T) {
+// A landed merge forward asks the reviewer for no review wherever the task's reviewer step stands.
+// A reviewer step that already ran stands on its approval, and a forward
+// merge after it needs no new review; a reviewer step still to come reviews the head the issue
+// stands at when it runs. So under `implementer reviewer tester` a landing in testing tells the
+// tester the landing and asks the reviewer nothing, and under `implementer reviewer
+// acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro
+// asks nobody. Where every step of the task has run - accepting as the last step, or the retro - a
+// conflict waits for the merger, so a merge that lands there is one the implementer was asked for
+// at an earlier step (askedInReviewing).
+func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
 	legacyTestingAsk := askedInReviewing()
@@ -230,14 +223,14 @@ func TestAMergeForwardAsksTheReviewerOnlyWhereItsStepAlreadyRan(t *testing.T) {
 	}{
 		{name: "accepting before the reviewer step", at: phase.Accepting,
 			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: settledGreen("lint"), want: []string{}},
-		{name: "control: accepting after the reviewer step", at: phase.Accepting,
-			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{"reviewer review"}},
+		{name: "accepting after the reviewer step", at: phase.Accepting,
+			steps: []string{"implementer", "reviewer", "acceptance:owner"}, pr: askedInReviewing(), want: []string{}},
 		{name: "testing after the reviewer step", at: phase.Testing,
-			steps: []string{"implementer", "reviewer", "tester"}, pr: legacyTestingAsk, want: []string{"tester landed", "reviewer review"}},
-		{name: "control: testing before the reviewer step", at: phase.Testing,
+			steps: []string{"implementer", "reviewer", "tester"}, pr: legacyTestingAsk, want: []string{"tester landed"}},
+		{name: "testing before the reviewer step", at: phase.Testing,
 			steps: []string{"implementer", "tester", "reviewer"}, pr: legacyTestingAsk, want: []string{"tester landed"}},
 		{name: "retro after a reviewer step that follows the acceptance", at: phase.Retro,
-			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: askedInReviewing(), want: []string{"reviewer review"}},
+			steps: []string{"implementer", "acceptance:owner", "reviewer"}, pr: askedInReviewing(), want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannedConflictIssue(t, tc.at, tc.pr, tc.steps...)
@@ -251,9 +244,8 @@ func TestAMergeForwardAsksTheReviewerOnlyWhereItsStepAlreadyRan(t *testing.T) {
 			if got := toldWho(mergeForwardMessages(t, pool)[asked:]); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the landing in %s under %v queued %v, want %v", tc.at, tc.steps, got, tc.want)
 			}
-			review := len(tc.want) > 0 && tc.want[len(tc.want)-1] == "reviewer review"
-			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Landed != forwardHead || mf.ReviewAsked != review {
-				t.Fatalf("the record's merge forward = %+v, want it landed at %s with the review asked: %t", mf, forwardHead, review)
+			if mf := recordedPR(t, pool, "LEGION-208").MergeForward; mf == nil || mf.Landed != forwardHead {
+				t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
 			}
 			if got := issuePhase(t, pool); got != tc.at {
 				t.Fatalf("after the merge landed the issue is in %s, want %s", got, tc.at)

@@ -517,9 +517,9 @@ it moves the issue: it refuses a record another session wrote, one of another is
 version, and the record the role named for its previous phase. No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
-last step passed — the head the reviewer approved, where its plan has a review step — and, outside
-a forward merge of the base, nothing in Legion compares the head that merges with it: a repository
-that wants a later push reviewed says so in its own rulesets, and GitHub holds the merge to them.
+last step passed — the head the reviewer approved, where its plan has a review step — and nothing
+in Legion compares the head that merges with it: a repository that wants a later push reviewed
+says so in its own rulesets, and GitHub holds the merge to them.
 
 ## Review signalling
 
@@ -599,12 +599,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded as before. Where the task's reviewer step already
-  ran, the daemon asks the reviewer to read the merge (`git show --remerge-diff`) and approve the
-  new head by its SHA, or request changes. A reviewer step still to come reviews the new head when
-  it runs. A merger that enters `merging` while that approval is owed, or that made the merge,
-  merges the new head only once the approval is on the pull request. A task with no reviewer step
-  has no review to ask, and its merger goes on at the new head.
+  phase the issue has already left is recorded as before. A merge forward after the reviewer's
+  approval asks no new review: in `accepting` the architect reads the head the merge left and signs
+  it off, and in `merging` the merger merges that head once the checks the repository requires
+  pass. A reviewer step still to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
@@ -690,12 +688,18 @@ the architect: only a person can change that setting, to `PR_BODY` or `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
-reads none of them at the merge, bypasses none, and waits for a review only a person can give. On
+bypasses none of them and waits for a review only a person can give. The one check the merger reads
+before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
+the base's rules require for it, or of any App while the rules name no App for it. Only a success,
+or no run at the head, lets the merge go on. While that run holds the head, its title starting
+`Held by` or `Not judged:`, while it is any other run, or while the merger cannot read it, the
+merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
+settlement. A pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The one exception is the merger's own merge of the base, below, whose new head it merges only once
-the reviewer approved it, where the task has a reviewer step.
+The merger's own merge of the base, below, is no exception: its new head needs no new review, and
+the merger merges it once the checks the repository requires pass.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
@@ -706,13 +710,14 @@ and the issue stays in `merging`: the work passed every step of its task, and wh
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
 uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
-head conflicting, and, where the task has a reviewer step, asks the reviewer to read the merge
-(`git show --remerge-diff`) and approve the new head; the merger merges that head once the
-approval is on the pull request. On a task with no reviewer step, the merger goes on at the new
-head. It may ask the implementer, the tester or the reviewer what they know over Envoy, and it
-sends the issue back with `request_backward_move` when the fix is a change to the change's
-own logic that no merge of the base resolves, saying why. A merge queue that takes the pull
-request out because its checks failed comes to the merger the same way, as a check that failed.
+head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
+once the checks the repository requires pass. It may ask the implementer, the tester or the
+reviewer what they know over Envoy. For the merge itself, it sends the issue back with
+`request_backward_move` only for a conflict it cannot resolve, or for a check the repository
+requires that the change itself fails, where the fix is a change to the change's own logic that
+no merge of the base resolves, saying why. A design change that makes the head stale still sends
+it back under the design gate's rule. A merge queue that takes the pull request out because its
+checks failed comes to the merger the same way, as a check that failed.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head
