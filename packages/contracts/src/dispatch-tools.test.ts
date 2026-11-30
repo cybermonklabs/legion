@@ -682,8 +682,12 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ ...project, issue: "DSP-1" }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME" }).success).toBe(false);
     expect(
-      schema.safeParse({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
-        .success
+      schema.safeParse({
+        ...project,
+        at: project.commit,
+        brief: true,
+        as_of: "2026-11-10T12:00:00Z",
+      }).success
     ).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false

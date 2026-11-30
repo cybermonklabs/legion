@@ -880,7 +880,10 @@ The result read back under this check is the one that was recorded.
   if (!JSON.stringify(historicalWire).includes(recorded.id)) {
     return "the historical API answer does not contain the recorded result";
   }
-  return compareResultsJSON(["results", "--issue", a2Issue, "--as-of", cut, "--json"], historicalWire);
+  return compareResultsJSON(
+    ["results", "--issue", a2Issue, "--as-of", cut, "--json"],
+    historicalWire
+  );
 });
 
 async function compareResultsJSON(
@@ -924,11 +927,18 @@ The full reading remains available when it stands at another commit.
       .join("\n")
   );
   for (const check of ids) {
-    await record(issue, { check, commit: commits.a2, observed, run: "read the result", surface: "cli" });
+    await record(issue, {
+      check,
+      commit: commits.a2,
+      observed,
+      run: "read the result",
+      surface: "cli",
+    });
   }
   const at = commits.mainHead;
   const wire = await asSession("GET", issuePath(issue, `/results?at=${at}`));
-  if (JSON.stringify(wire).length <= 25_000) return "the fixture did not exceed the host's text limit";
+  if (JSON.stringify(wire).length <= 25_000)
+    return "the fixture did not exceed the host's text limit";
   const args = ["results", "--issue", issue, "--at", at];
   const full = await resultsCommand(issue, at);
   const brief = await runDispatch([...args, "--brief"]);
