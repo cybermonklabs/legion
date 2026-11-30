@@ -70,7 +70,7 @@ func TestAMergedTaskStaysMergedWhenAVersionNeedsIt(t *testing.T) {
 		{"left at its merge", PlanTask{Task: "a", State: TaskLeft, Place: merge}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if (StoredPlan{Tasks: []PlanTask{tc.row}}).WorkMerged("a") {
+			if (&StoredPlan{Tasks: []PlanTask{tc.row}}).WorkMerged("a") {
 				t.Fatalf("WorkMerged(a), %s = true, want false", tc.name)
 			}
 		})
