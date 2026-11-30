@@ -17,12 +17,10 @@ function writeLargeModule(directory: string): string {
   return file;
 }
 
-/** Every entry under `home`, as paths relative to it. */
 function entriesUnder(home: string): string[] {
   return readdirSync(home, { recursive: true, encoding: "utf-8" }).sort();
 }
 
-/** Runs the module with the same Bun as this test, under `env` alone, and waits for its exit. */
 function runUnder(env: Record<string, string>, module: string): number {
   return Bun.spawnSync([process.execPath, module], { env, stdout: "ignore", stderr: "inherit" })
     .exitCode;

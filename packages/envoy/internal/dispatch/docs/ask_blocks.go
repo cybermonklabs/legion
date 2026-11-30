@@ -1231,12 +1231,37 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool { return setAskInvalidAttribute(node, reason) }
 }
 
+// documentAskEvent is an event settlement writes for document artifactID of owner. An ask event of
+// a question block of the document names that document as block_artifact, as the ask's own reads
+// name it (api's askRowColumns), where the payload names none and owner was loaded with its slug
+// (lockArtifactOwner): an open page then refreshes the question map of that document alone
+// (questionMapTargets in the web app's api/event-refresh.ts), where an ask event naming a block and
+// no document refreshes every map it shows.
 func documentAskEvent(owner artifactOwner, artifactID, eventType string, actor model.Actor, payload any) model.Event {
+	switch ask := payload.(type) {
+	case model.AskEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	case model.AskEditEventPayload:
+		ask.BlockArtifact = blockArtifactOf(owner, artifactID, ask.Ask)
+		payload = ask
+	}
 	event := model.Event{IssueKey: owner.IssueKey, Type: eventType, Actor: actor, Payload: payload}
 	if owner.IssueKey == nil {
 		event.ArtifactID = &artifactID
 	}
 	return event
+}
+
+// blockArtifactOf is the block_artifact an ask event of document artifactID carries: the one ask
+// names, else, for an ask of a question block of that document, the document as owner was loaded
+// (lockArtifactOwner), else none.
+func blockArtifactOf(owner artifactOwner, artifactID string, ask model.Ask) *model.AskBlockArtifact {
+	if ask.BlockArtifact != nil || ask.BlockID == nil || owner.Slug == "" ||
+		(ask.BlockArtifactID != nil && *ask.BlockArtifactID != artifactID) {
+		return ask.BlockArtifact
+	}
+	return &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
 }
 
 // settlementEventLogins is the thread_logins an event settlement appends names: an ask.opened,

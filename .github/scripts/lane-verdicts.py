@@ -4,9 +4,9 @@
 The paths filter's own log prints `Filter <name> = true` for every filter whose paths matched,
 which for a slow suite on a pull request without its label says the opposite of what the run does:
 the suite's output is false and the suite does not run on this head. This step prints one line for
-each output of `.github/workflows/ci.yaml#changes` that reads the pull request's labels
-(ci_router_outputs.label_readers). Whether the line says the suite runs is the output's own
-expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
+each output of `.github/workflows/ci.yaml#changes` that a pull request holds back without a label
+(ci_router_outputs.held_back). Whether the line says the
+suite runs is the output's own expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
 beside it is a fact the step is handed too: that the run selects every job, that the filter dorny
 read was widened to every path, that the suite's paths matched, the label the pull request
 carries, or the output's own term for this event. That term is one of the expression's `||`
@@ -47,9 +47,9 @@ every_job; FILTERS_FILE, the filters file the paths-filter step read; LABELS,
 `toJSON(github.event.pull_request.labels.*.name)`; FILTER, `toJSON(steps.filter.outputs)`. The job
 each output selects is read from ci.yaml's own CI_OK_SELECTED_BY.
 
-Given `--queue-off`, it prints instead, as one JSON array, the outputs that read the labels whose
-own term turns them off on a merge group with the paths verdicts FILTER gives (queue_off), and
-reads no other input: ci-ok.sh asks it which held-back suites no merge group runs.
+Given `--queue-off`, it prints instead, as one JSON array, the held-back outputs whose own term
+turns them off on a merge group with the paths verdicts FILTER gives (queue_off), and reads no
+other input: ci-ok.sh asks it which held-back suites no merge group runs.
 
 Run from anywhere: .github/scripts/lane-verdicts.py [--queue-off]"""
 import json
@@ -64,7 +64,7 @@ import yaml
 # their .py, in engine_inputs (`.github/scripts/check-ci-filters.sh#PYTHONDONTWRITEBYTECODE`).
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_router_outputs import Evaluator, Refused, expression_of, label_readers, text_of, tokens, truthy  # noqa: E402
+from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of, tokens, truthy  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
 
@@ -199,13 +199,14 @@ def context_of(event, labels, every_job, filter_outputs):
     }
 
 
-def queue_off(outputs, filter_outputs):
-    """The outputs that read the labels whose own term turns them off on a merge group with these
-    paths verdicts (held_by_event), a merge group carrying no pull request and so no label: the
-    suites no merge group runs. The line of each that a pull request held back says so, here and in
-    ci-ok.sh, rather than that the merge queue runs it."""
+def queue_off(document, filter_outputs):
+    """The held-back outputs (ci_router_outputs.held_back) whose own term turns them off on a merge
+    group with these paths verdicts (held_by_event), a merge group carrying no pull request and so
+    no label: the suites no merge group runs. The line of each that a pull request held back says
+    so, here and in ci-ok.sh, rather than that the merge queue runs it."""
+    outputs = document["jobs"]["changes"]["outputs"]
     queued = context_of("merge_group", [], False, filter_outputs)
-    return [name for name in label_readers(outputs) if held_by_event(expression_of(outputs[name]), queued)]
+    return [name for name in held_back(document) if held_by_event(expression_of(outputs[name]), queued)]
 
 
 def main():
@@ -214,7 +215,7 @@ def main():
     filter_outputs = read_json("FILTER", {})
     if sys.argv[1:] == ["--queue-off"]:
         try:
-            print(json.dumps(queue_off(outputs, filter_outputs)))
+            print(json.dumps(queue_off(document, filter_outputs)))
         except Refused as refusal:
             print(f"lane-verdicts.py --queue-off cannot read the outputs: {refusal}", file=sys.stderr)
             return 2
@@ -233,7 +234,7 @@ def main():
         jobs_of.setdefault(output, []).append(job)
     context = context_of(event, labels, every_job, filter_outputs)
     decided, by_event = {}, {}
-    for name in label_readers(outputs):
+    for name in held_back(document):
         try:
             expression = expression_of(outputs[name])
             decided[name] = text_of(Evaluator(context).evaluate(expression)) == "true"
@@ -242,7 +243,7 @@ def main():
             print(f"::error::lane-verdicts.py cannot read the output {name}: {refusal}")
             return 1
     try:
-        no_queue = set(queue_off(outputs, filter_outputs))
+        no_queue = set(queue_off(document, filter_outputs))
     except Refused as refusal:
         print(f"::error::lane-verdicts.py cannot read the outputs over a merge group: {refusal}")
         return 1

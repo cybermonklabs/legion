@@ -143,7 +143,8 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper and the worker image.
+  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
+  # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
   - upstream: docker.io/library/golang:1.27.3-alpine
@@ -155,7 +156,8 @@ images:
     tag: debian-bookworm-slim-99c0b25c
     digest: sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
-  # The worker image's toolchain and runtime-base stages.
+  # The worker image's toolchain and runtime-base stages, and the merge window worker's image,
+  # whose conflict method needs trixie's git 2.47 (packages/envoy/docker/merge-window.Dockerfile).
   - upstream: docker.io/library/debian:trixie-slim
     tag: debian-trixie-slim-f6b08b09
     digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
