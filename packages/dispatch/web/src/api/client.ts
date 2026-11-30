@@ -1480,7 +1480,11 @@ export class DispatchApiClient {
    *  run's stream ends with `ANSWER_SUPERSEDED` where `reason` is `"superseded"`, a newer question
    *  of the person's taking its place, and with `ANSWER_STOPPED` otherwise; the request carries a
    *  body only where a reason is given. */
-  cancelGoingRequest(id: string, bounds: WriteBounds, reason?: "stopped" | "superseded") {
+  cancelGoingRequest(
+    id: string,
+    bounds: WriteBounds,
+    reason?: NonNullable<Body<"/api/v1/going/requests/{id}/cancel", "post">>["reason"]
+  ) {
     return this.post(
       "/api/v1/going/requests/{id}/cancel",
       { id },

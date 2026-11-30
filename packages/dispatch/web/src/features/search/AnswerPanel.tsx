@@ -58,6 +58,15 @@ const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
  *  no full answer. */
 const SUPERSEDED_WORDS = "A newer question replaced this answer.";
 
+/** The failures of the short answer the card says in its own sentence, rather than a run's
+ *  (`endWords`), by the code its `error` frame carries: the model that did not reply, with the
+ *  full answer as its step, and the server that restarted and the newer question, with none. */
+const CARD_FAILURES: Readonly<Record<string, string>> = {
+  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`,
+  [GOING_ERROR_ANSWER_SUPERSEDED]: SUPERSEDED_WORDS,
+  [GOING_ERROR_SERVER_RESTARTED]: RESTARTED_WORDS,
+};
+
 /** The note of an answer the person stopped, with the card's Stop, Esc in the box, or on another
  *  page or tab (`GOING_ERROR_ANSWER_STOPPED`). */
 const STOPPED_WORDS = "You stopped this answer.";
@@ -72,9 +81,8 @@ const STOPPED_WORDS = "You stopped this answer.";
  * says so, each with no step.
  */
 function errorText(code: string): string {
-  if (code === GOING_ERROR_SERVER_RESTARTED) return RESTARTED_WORDS;
-  if (code === GOING_ERROR_ANSWER_SUPERSEDED) return SUPERSEDED_WORDS;
-  if (code === GOING_ERROR_ANSWER_DID_NOT_ARRIVE) return `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`;
+  const own = CARD_FAILURES[code];
+  if (own !== undefined) return own;
   const reason = RUN_FAILURES[code];
   const words = reason === undefined ? undefined : endWords("failed", reason, "", "");
   if (words?.noModel === true) return words.text;

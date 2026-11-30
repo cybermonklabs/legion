@@ -2098,7 +2098,8 @@ function PaletteDialog({
                   the search keeps here rather than in a header of their own. Esc in the hints
                   says what Esc in the box does now: Stop while the card's answer is asked or
                   streams (`answerStoppable`), and otherwise Close, the one Close the search
-                  shows. */}
+                  shows. The space before the word is in the word's own string, so the browser
+                  lays it out as one text node, as the visual baselines were drawn. */}
               <div
                 className={`flex shrink-0 items-center gap-2 border-t px-3 py-1.5 ${borderDefault}`}
                 data-testid="search-foot"
@@ -2112,7 +2113,8 @@ function PaletteDialog({
                       <Key>↵</Key> {enterHint} ·{" "}
                     </>
                   )}
-                  <Key>Esc</Key> {answerStoppable ? "Stop" : "Close"}
+                  <Key>Esc</Key>
+                  {answerStoppable ? " Stop" : " Close"}
                 </p>
                 <span className="flex-1 pointer-fine:hidden" />
                 <button

@@ -85,10 +85,12 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   three the command bar's decision and blocks add - `GoingDecisionEvent` (with `GoingLine` and
   `GoingDecidedContext`), `GoingBlockEvent` (with `GoingBlockKind`, `GoingBlockData`,
   `GoingBlockSource` and each kind's spec, `GoingChartSpec`, `GoingTableSpec`, `GoingMetricSpec`
-  and `GoingProgressSpec`) and `GoingRosterEvent`. Where the server's check refuses a short
-  answer some of whose words had already streamed, the run writes `replace` once, which voids
-  every `text`, `item`, `cut`, `changed` and `none` frame before it, and the answer the model is
-  asked for again follows from its first word. A frame union is not an OpenAPI response, and
+  and `GoingProgressSpec`) and `GoingRosterEvent`. The run writes `replace` where the server's
+  check refuses a short answer some of whose words had already streamed, and where the model
+  begins its answer again after words an earlier model call of the run wrote (`beginAgain` in
+  `going/answerer.go`). Each `replace` voids every `text`, `item`, `cut`, `changed` and `none`
+  frame before it, and the answer asked for again, or begun again, follows from its first word.
+  A frame union is not an OpenAPI response, and
   `packages/contracts/src/going.ts` holds them. `packages/contracts/fixtures/going/` holds them
   against the server as `fixtures/live/` does the socket's: the Go test
   `TestTheGoingFrameFixturesAreWhatTheServerWrites` writes each frame's data from the server's
