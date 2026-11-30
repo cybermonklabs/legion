@@ -28,3 +28,14 @@ export async function frameAndTasks(): Promise<void> {
 export async function afterFrameAndTasks(): Promise<void> {
   await act(frameAndTasks);
 }
+
+/** Past the first measure of a foot element just mounted (`hooks/useFootInset.ts`). happy-dom's
+ *  `ResizeObserver` never reports, so the hook measures the element at the end of the first frame,
+ *  in a task after it. The foot pass that measure asks for runs at the next frame (`nextFrame`).
+ *  Outside `act`; a row inside one awaits `act(afterFirstFootMeasure)`. */
+export async function afterFirstFootMeasure(): Promise<void> {
+  await nextFrame();
+  const turn = Promise.withResolvers<void>();
+  setTimeout(turn.resolve, 0);
+  await turn.promise;
+}

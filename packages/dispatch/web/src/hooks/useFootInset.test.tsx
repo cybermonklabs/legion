@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { type RenderResult, render, screen } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type CSSProperties, type ReactNode, useRef } from "react";
 
-import { nextFrame } from "../__tests__/frames";
+import { afterFirstFootMeasure, frameAndTasks, nextFrame } from "../__tests__/frames";
+import { installResizeObserver } from "../__tests__/scroll-box";
 import {
   DOCUMENT_SCROLL_ATTRIBUTE,
+  FOOT_LAYERS,
   footPassNow,
   MARK_ATTRIBUTE,
   useFootInset,
@@ -104,6 +106,7 @@ async function afterAPass(page: ReactNode, check: () => void): Promise<void> {
     </>
   );
   try {
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(points).toBeGreaterThan(0);
     check();
@@ -276,6 +279,7 @@ async function withTheTable(
   const view = render(<TableUnderFloats {...floats} />);
   const box = screen.getByTestId("table-box");
   try {
+    await afterFirstFootMeasure();
     await nextFrame();
     await read(box, view);
   } finally {
@@ -364,6 +368,7 @@ test("the document's scroller keeps its room while taking it would clamp a box t
   const main = screen.getByTestId("main");
   const box = screen.getByTestId("given-way");
   try {
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(main.style.paddingBottom).toBe("80px");
@@ -395,6 +400,7 @@ test("footPassNow runs a foot pass immediately, releases kept room once a box le
   const box = screen.getByTestId("given-way");
   const cancel = spyOn(window, "cancelAnimationFrame");
   try {
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(main.style.paddingBottom).toBe("80px");
@@ -471,4 +477,142 @@ test("the frame's pass gives a float whose box stands as it was the same end roo
     expect(box).toHaveAttribute(MARK_ATTRIBUTE);
     expect(box.getAttribute("style")).toBe(room);
   });
+});
+
+// The first measure of a foot element (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-
+// 5c30454db472) is made at the first notice of its `ResizeObserver`, which a browser sends after
+// its layout of the element's first frame, never in the commit that mounts it; as it mounts where
+// there is no observer; and at the end of the first frame where the observer has not reported by
+// then. Each case reads the banner layer's property, on which the status float stands: the page
+// element's band, 58 px tall at the foot of the screen, sets it to 58 px once both are measured.
+
+/** The banner layer's property, which the status float reads. */
+function bannerInset(): string {
+  return document.documentElement.style.getPropertyValue(FOOT_LAYERS[1].property);
+}
+
+/** A page element of the foot, `page`, placed by `style` (fixed by default) and given a box 58 px
+ *  tall at the foot of the screen (`boxes`), that publishes its band's top in `topProperty` where
+ *  it names one. */
+function PageElement({
+  style = { position: "fixed" },
+  topProperty,
+}: {
+  style?: CSSProperties;
+  topProperty?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFootInset(ref, true, "page", topProperty);
+  return <div data-testid="page" ref={ref} style={style} />;
+}
+
+/** The page element in its parent, `parent`, while `page`, and the status float over it. */
+function FootOfPage({ page = true, style }: { page?: boolean; style?: CSSProperties }) {
+  return (
+    <>
+      <div data-testid="parent">{page ? <PageElement style={style} /> : null}</div>
+      <Float />
+    </>
+  );
+}
+
+/** Gives the page element its box, and the pass the page element's parent under the float. */
+function layOutPage(): void {
+  boxes = { page: { bottom: window.innerHeight, top: window.innerHeight - 58 } };
+  under = "parent";
+}
+
+test("the first measure waits for the observer's first notice, and the commit that mounts the elements measures nothing", async () => {
+  layOutPage();
+  const sizes = installResizeObserver();
+  const view = render(<FootOfPage />);
+  try {
+    expect(bannerInset()).toBe("");
+    sizes.resize();
+    expect(bannerInset()).toBe("58px");
+  } finally {
+    view.unmount();
+    sizes.restore();
+    await nextFrame();
+  }
+});
+
+test("with no ResizeObserver, the first measure is made as the elements mount", async () => {
+  layOutPage();
+  const original = globalThis.ResizeObserver;
+  Reflect.set(globalThis, "ResizeObserver", undefined);
+  try {
+    const view = render(<FootOfPage />);
+    expect(bannerInset()).toBe("58px");
+    view.unmount();
+  } finally {
+    globalThis.ResizeObserver = original;
+    await nextFrame();
+  }
+});
+
+// happy-dom's own observer never reports, as a browser's does not for an element with no box.
+test("an observer that has not reported by the end of the first frame leaves the first measure to then", async () => {
+  layOutPage();
+  const view = render(<FootOfPage />);
+  try {
+    expect(bannerInset()).toBe("");
+    await frameAndTasks();
+    expect(bannerInset()).toBe("58px");
+  } finally {
+    view.unmount();
+    await nextFrame();
+  }
+});
+
+test("an element that goes before the end of its first frame is never measured", async () => {
+  layOutPage();
+  const view = render(<FootOfPage />);
+  try {
+    view.rerender(<FootOfPage page={false} />);
+    await afterFirstFootMeasure();
+    await nextFrame();
+    expect(bannerInset()).toBe("");
+  } finally {
+    view.unmount();
+    await nextFrame();
+  }
+});
+
+// A target given to an observer inside a notice, and no deeper than the one notified, is left
+// undelivered in that frame, which the browser reports as "ResizeObserver loop completed with
+// undelivered notifications". A page element that is not fixed watches its parent, which is
+// shallower.
+test("the parent a page element's first notice finds is watched from the next frame, not inside that notice", async () => {
+  layOutPage();
+  const sizes = installResizeObserver();
+  const view = render(<FootOfPage style={{ bottom: 0, position: "sticky", top: "auto" }} />);
+  const parent = screen.getByTestId("parent");
+  try {
+    expect(sizes.observed()).not.toContain(parent);
+    sizes.resize();
+    expect(bannerInset()).toBe("58px");
+    expect(sizes.observed()).not.toContain(parent);
+    await nextFrame();
+    expect(sizes.observed()).toContain(parent);
+  } finally {
+    view.unmount();
+    sizes.restore();
+    await nextFrame();
+  }
+});
+
+// Its first measure writes the property, against which the page lays itself out in that task
+// (`FOOT_TOP_EVENT`: the issues table's box fits its height), so it is made as it mounts.
+test("an element that names a topProperty is measured as it mounts, with an observer too", async () => {
+  layOutPage();
+  const sizes = installResizeObserver();
+  const view = render(<PageElement topProperty="--test-foot-top" />);
+  try {
+    expect(document.documentElement.style.getPropertyValue("--test-foot-top")).toBe("58px");
+  } finally {
+    view.unmount();
+    sizes.restore();
+    await nextFrame();
+  }
 });

@@ -1,5 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
+import { afterFirstFrame } from "../lib/after-first-frame";
+
 /**
  * The layers of the foot of the screen, from the bottom up. Everything fixed or stuck at the foot
  * of the screen stacks through them, so no float lies over a foot element and no float leaves the
@@ -1001,6 +1003,33 @@ function publish(): void {
  * `SELECTION_BAR_TOP_PROPERTY`). The bar is fixed, so that room moves no foot element, and it
  * resizes nothing a `ResizeObserver` watches either: each write that changes the property fires
  * `FOOT_TOP_EVENT` on the document element, on which the table's box fits itself to the room.
+ *
+ * The first measure is made at the first notice of the element's `ResizeObserver`, which a
+ * browser sends after its own layout of the frame that first draws the element and before it
+ * paints that frame. So reading the element's box and style there forces no layout and no style
+ * recalculation of the page as it mounts (the shell mounts the status corner with every page,
+ * `app.tsx`), and the floats stand where the measure puts them in the first frame painted.
+ * Nothing is measured in the mount's layout effect, but where there is no `ResizeObserver`,
+ * which measures the element as it mounts, or where the observer has not reported by the end of
+ * the first frame (an element with no box, or a DOM that lays nothing out: happy-dom's observer
+ * never reports), which measures it then (`afterFirstFrame`), as `SectionColumn` reads the Evals
+ * tab's column. An element that names a `topProperty` is measured as it mounts, as before: its
+ * first measure writes the property, and the page lays itself out against it in the same task
+ * (`FOOT_TOP_EVENT`: the issues table's box fits its height to the room), so the box has that
+ * height before the browser first lays it out. Inside a notice, that fit would resize, after the
+ * frame's layout, a box the table's own observer watches, a change the browser can leave
+ * undelivered in that frame and report as "ResizeObserver loop completed with undelivered
+ * notifications". The selection bar, the one such element, shows only with a selection, never
+ * with a page's first screen.
+ *
+ * A parent that a page element's measure starts to watch inside a notice is watched from the next
+ * frame. The browser leaves a target that an observer is given inside a notice undelivered in
+ * that frame where it is no deeper than the one notified, as a parent always is, and reports
+ * so. The parent's first notice then comes with the next frame and measures the element again.
+ * Nothing else a measure does resizes what an observer watches: `publish` writes the layers'
+ * properties, which only the floats' `bottom` reads, and asks for the pass at the next frame. It
+ * runs the pass at once only when the last float loses its box (`followFloats`), which a first
+ * measure, adding one float at most, cannot cause.
  */
 export function useFootInset(
   ref: RefObject<HTMLElement | null>,
@@ -1011,7 +1040,21 @@ export function useFootInset(
   useLayoutEffect(() => {
     const element = ref.current;
     if (!active || element === null) return;
-    const sizes = new ResizeObserver(() => measure());
+    // Whether the observer has reported the element yet, and whether a notice is running.
+    let noticed = false;
+    let inNotice = false;
+    const sizes =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            noticed = true;
+            inNotice = true;
+            try {
+              measure();
+            } finally {
+              inNotice = false;
+            }
+          });
     let frame = 0;
     const measureNextFrame = () => {
       if (frame !== 0) return;
@@ -1028,6 +1071,8 @@ export function useFootInset(
     };
     let following = false;
     let parent: Element | null = null;
+    // The frame at which the watch over a parent found inside a notice starts.
+    let parentFrame = 0;
     const followMoves = (moves: boolean) => {
       if (moves !== following) {
         following = moves;
@@ -1042,9 +1087,20 @@ export function useFootInset(
         boxed = boxed.parentElement;
       }
       if (boxed === parent) return;
-      if (parent !== null) sizes.unobserve(parent);
-      if (boxed !== null) sizes.observe(boxed);
+      if (parent !== null) sizes?.unobserve(parent);
       parent = boxed;
+      cancelAnimationFrame(parentFrame);
+      parentFrame = 0;
+      if (sizes === undefined || boxed === null) return;
+      const watched = boxed;
+      if (!inNotice) {
+        sizes.observe(watched);
+        return;
+      }
+      parentFrame = requestAnimationFrame(() => {
+        parentFrame = 0;
+        sizes.observe(watched);
+      });
     };
     const floats = floatsOf(layer);
     const measurePage = () => {
@@ -1071,12 +1127,19 @@ export function useFootInset(
       publish();
     };
     const measure = layer === "page" ? measurePage : measureLayerFloat;
-    sizes.observe(element);
+    sizes?.observe(element);
     window.addEventListener("resize", measure);
-    measure();
+    let cancelFirst: (() => void) | undefined;
+    if (sizes === undefined || topProperty !== undefined) measure();
+    else {
+      cancelFirst = afterFirstFrame(() => {
+        if (!noticed) measure();
+      });
+    }
     return () => {
+      cancelFirst?.();
       followMoves(false);
-      sizes.disconnect();
+      sizes?.disconnect();
       window.removeEventListener("resize", measure);
       cancelAnimationFrame(frame);
       pageBands.delete(element);

@@ -77,6 +77,11 @@ import {
   tableValues,
 } from "./evals-tab";
 import { listTrigger } from "./filters";
+import {
+  expectFirstFootMeasureMovesNothing,
+  STATUS_CORNER,
+  watchFirstFootMeasure,
+} from "./foot-probe";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "./test";
 
@@ -1317,4 +1322,23 @@ test("an unknown key at the Evals tab's address ends on NotFound and draws no nu
   );
   expect(seen).toEqual({ number: false });
   await expect(page.locator(numbers)).toHaveCount(0);
+});
+
+// The architect's (c) (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472): the
+// foot's first measure, the status corner's, is made at the first notice of the corner's
+// `ResizeObserver`, after the browser's layout of the first frame rather than in the shell's
+// commit (`web/src/hooks/useFootInset.ts`), and it moves nothing on the first screen: each
+// element's box on the screen is read before and after it, and across the foot pass after it
+// (`watchFirstFootMeasure`), at each of `BOX_WIDTHS`. SLOW(>=2s): seeds every source.
+test("the foot's first measure, at the status corner's first notice, moves nothing on the Evals tab's first screen, at 360 px and at 1440 px @evals @foot", async ({
+  page,
+}) => {
+  await page.addInitScript(watchFirstFootMeasure, STATUS_CORNER);
+  await seedEverySource();
+  for (const width of BOX_WIDTHS) {
+    await page.setViewportSize({ width, height: 900 });
+    // A new document, so the init script reads this width's first measure afresh.
+    await openTab(page, EVERY_SOURCE, TAB_QUERY);
+    await expectFirstFootMeasureMovesNothing(page);
+  }
 });

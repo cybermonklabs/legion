@@ -39,12 +39,15 @@ import {
   updateBanner,
 } from "./foot-floats";
 import {
+  expectFirstFootMeasureMovesNothing,
   expectFootClear,
   expectNoEndRoom,
   FOOT_NAMES,
   footCellLine,
   navigationProblems,
   readFootEnds,
+  STATUS_CORNER,
+  watchFirstFootMeasure,
 } from "./foot-probe";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
@@ -1190,6 +1193,32 @@ test("with a refused change pending, an issue page scrolled to its end keeps the
     }
   } finally {
     await context.close();
+  }
+});
+
+// The architect's (c) (dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472): the
+// foot's first measure, the status corner's, is made at the first notice of the corner's
+// `ResizeObserver`, after the browser's layout of the first frame rather than in the shell's
+// commit (`web/src/hooks/useFootInset.ts`), and it moves nothing on the first screen: each
+// element's box on the screen is read before and after it, and across the foot pass after it
+// (`watchFirstFootMeasure`). The project List's box takes the window less the room the page keeps
+// at its foot (`components/table-layout.ts`), so it is the page whose first screen that room
+// would move; it is read on a phone and at 1600x1000.
+test("the foot's first measure, at the status corner's first notice, moves nothing on the project List's first screen @foot", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await seedFillers();
+  await page.addInitScript(watchFirstFootMeasure, STATUS_CORNER);
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 1600, height: 1000 },
+  ]) {
+    await page.setViewportSize(size);
+    // A new document, so the init script reads this size's first measure afresh.
+    await page.goto("/projects/CORE/issues");
+    await expect(page.locator("[data-issue-row]").first()).toBeVisible();
+    await expectFirstFootMeasureMovesNothing(page);
   }
 });
 

@@ -39,7 +39,9 @@
  *  both reads while a float shows, against the foot elements `readFootElements` lists;
  *  `expectNoEndRoom`, the reading after the floats go; `navigationProblems`, the problems of a
  *  reading of the Navigation alone; and `footCellLine`, which writes the `FOOT-CELL` line a run's
- *  output carries for each reading. */
+ *  output carries for each reading. And `watchFirstFootMeasure`, an init script, with
+ *  `expectFirstFootMeasureMovesNothing`, reads the first screen across the foot's first measure
+ *  (`e2e/evals-tab.e2e.ts`, `e2e/issues-table.e2e.ts`). */
 import { expect, type Page } from "@playwright/test";
 
 import {
@@ -152,6 +154,9 @@ declare global {
     /** The room each element that carries the hook's mark held in the last animation frame in
      *  which a float showed (`watchRoomHeld`). */
     __footRoomHeld?: { readonly held: Map<Element, number> };
+    /** What the first screen did across the status corner's first measure
+     *  (`watchFirstFootMeasure`). */
+    __footFirstMeasure?: FirstFootMeasure;
   }
 }
 
@@ -1185,4 +1190,113 @@ export async function expectNoEndRoom(page: Page, cell: string): Promise<void> {
       `${footCellLine(cell, problems)}${kept.length > 0 ? ` (kept: ${kept.join(", ")})` : ""}`
     );
   }
+}
+
+/** The shell's status corner, the float of the foot's status layer (`web/src/app.tsx`), which
+ *  every page mounts with its first screen. It has no role or label of its own, so it is read as
+ *  the element right after the shell's skip link. */
+export const STATUS_CORNER = 'a[href="#main-content"] + div';
+
+/** What `watchFirstFootMeasure` keeps: each element of the first screen whose part on the screen
+ *  changed across the status corner's first measure, in its observer's first notice (`notice`),
+ *  and across the foot pass that measure asks for at the next frame (`pass`), each null until it
+ *  is read; and each "ResizeObserver loop" report of the page (`loop`). */
+export interface FirstFootMeasure {
+  notice: string[] | null;
+  pass: string[] | null;
+  readonly loop: string[];
+}
+
+/**
+ * An init script (`page.addInitScript(watchFirstFootMeasure, STATUS_CORNER)`) that reads the
+ * first screen across the foot's first measure (`web/src/hooks/useFootInset.ts`): the status
+ * corner's, which the hook makes at the first notice of the corner's `ResizeObserver`. It wraps
+ * the page's `ResizeObserver` so that, around the first callback whose entries name the corner
+ * (`corner` selects it), it reads the box on the screen of every element of the page but the
+ * corner's own, before and after that callback, and across the hook's pass at the next frame:
+ * one animation frame callback asked for before the hook's callback runs, so before the pass,
+ * and one after. Each element whose box clipped to the screen differs is kept, with both boxes,
+ * in `window.__footFirstMeasure`, with each "ResizeObserver loop" error the page reports.
+ * `expectFirstFootMeasureMovesNothing` reads it. The corner itself is left out: it stands where
+ * the foot's layers place it.
+ */
+export function watchFirstFootMeasure(corner: string): void {
+  const kept: FirstFootMeasure = { loop: [], notice: null, pass: null };
+  window.__footFirstMeasure = kept;
+  window.addEventListener("error", (event) => {
+    if (event.message.includes("ResizeObserver loop")) kept.loop.push(event.message);
+  });
+  /** `box` clipped to the screen, as `[left, top, right, bottom]`, or null where none of it is
+   *  on the screen. */
+  const onScreen = (box: DOMRect): readonly number[] | null => {
+    const clipped = [
+      Math.max(box.left, 0),
+      Math.max(box.top, 0),
+      Math.min(box.right, window.innerWidth),
+      Math.min(box.bottom, window.innerHeight),
+    ];
+    return clipped[2] > clipped[0] && clipped[3] > clipped[1] ? clipped : null;
+  };
+  /** Every element of the first screen but `skip`'s own, with its box there. */
+  const firstScreen = (skip: Element): [Element, readonly number[]][] =>
+    [...document.body.querySelectorAll("*")].flatMap((element) => {
+      const box = skip.contains(element) ? null : onScreen(element.getBoundingClientRect());
+      return box === null ? [] : [[element, box] as [Element, readonly number[]]];
+    });
+  /** Each element of `before` whose box on the screen is not what it was, with both boxes. */
+  const moved = (before: readonly [Element, readonly number[]][]): string[] =>
+    before.flatMap(([element, was], index) => {
+      const now = onScreen(element.getBoundingClientRect());
+      if (now?.every((edge, side) => edge === was[side])) return [];
+      const id = element.id === "" ? "" : `#${element.id}`;
+      const testid = element.getAttribute("data-testid");
+      const name = `${element.tagName.toLowerCase()}${id}${testid === null ? "" : `[data-testid="${testid}"]`}`;
+      const to = now === null ? "off the screen" : `[${now.join(", ")}]`;
+      return [`${name} (${index}) [${was.join(", ")}] -> ${to}`];
+    });
+  const Native = window.ResizeObserver;
+  window.ResizeObserver = class extends Native {
+    constructor(callback: ResizeObserverCallback) {
+      super((entries, observer) => {
+        const target = document.querySelector(corner);
+        if (
+          kept.notice !== null ||
+          target === null ||
+          !entries.some((entry) => entry.target === target)
+        ) {
+          callback(entries, observer);
+          return;
+        }
+        const before = firstScreen(target);
+        let beforePass: [Element, readonly number[]][] = [];
+        requestAnimationFrame(() => {
+          beforePass = firstScreen(target);
+        });
+        callback(entries, observer);
+        kept.notice = moved(before);
+        requestAnimationFrame(() => {
+          kept.pass = moved(beforePass);
+        });
+      });
+    }
+  };
+}
+
+/**
+ * Fails unless the first screen of `page`, which `watchFirstFootMeasure` watched from its load,
+ * kept every element's box on the screen across the status corner's first measure and across the
+ * foot pass after it, and the page reported no "ResizeObserver loop". It waits for both readings.
+ */
+export async function expectFirstFootMeasureMovesNothing(page: Page): Promise<void> {
+  const read = async () =>
+    await page.evaluate(() => (window.__footFirstMeasure?.pass ?? null) !== null);
+  await expect
+    .poll(read, { message: "the status corner's first notice, and the frame after it, came" })
+    .toBe(true);
+  const kept: FirstFootMeasure | null = await page.evaluate(
+    () => window.__footFirstMeasure ?? null
+  );
+  expect(kept?.notice, "what moved on the first screen in the corner's first measure").toEqual([]);
+  expect(kept?.pass, "what moved on the first screen in the foot pass after it").toEqual([]);
+  expect(kept?.loop, "the page's ResizeObserver loop reports").toEqual([]);
 }

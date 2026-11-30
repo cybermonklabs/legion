@@ -8,6 +8,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { afterFirstFrame } from "../../lib/after-first-frame";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { BoxLayout, Controls } from "./sectionSizes";
 import {
@@ -151,24 +152,6 @@ interface ColumnStyle {
 /** The root's font size, in CSS pixels. */
 function rootRem(): number {
   return Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-}
-
-/** Runs `run` once the frame after this one has been drawn: in an animation frame's callback,
- *  which a browser runs before that frame's layout and its observers' notices, a task that runs
- *  after them. The function it returns cancels it. */
-function afterFirstFrame(run: () => void): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  if (typeof requestAnimationFrame !== "function") {
-    timer = setTimeout(run, 0);
-    return () => clearTimeout(timer);
-  }
-  const frame = requestAnimationFrame(() => {
-    timer = setTimeout(run, 0);
-  });
-  return () => {
-    cancelAnimationFrame(frame);
-    clearTimeout(timer);
-  };
 }
 
 /**
