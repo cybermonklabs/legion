@@ -48,8 +48,8 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 }
 
 // generate has the engine answer q as its agent, on the agent's own session (Config.Answer),
-// unless an earlier pass recorded q's reply already (it is posted or passed on, never answered
-// again: settle), its claim runs the conversation (forwarded), the conversation is none the engine
+// unless an earlier pass recorded q's reply already (it is settled, not answered again:
+// settle), its claim runs the conversation (forwarded), the conversation is none the engine
 // resumes (sessionStore: recorded under another harness than Oh My Pi, or gone), the conversation
 // holds content OpenAI refused for cyber policy or its claim is held for such a refusal, the
 // day's spend is over the limit, or the daemon's record names no repository of the agent's issue,
@@ -389,7 +389,7 @@ func (l *Loop) passOn(ctx context.Context, q store.AnswerQuestion, origin Origin
 
 // decided is whether q's reply is recorded already: generate records it, in the agent's kind, as
 // the daemon's text for a fault, or as the reason alone for the tool list refused
-// (answer.ToolList), before it marks q appended or passes it on.
+// (answer.ToolList), before it settles q (settle).
 func decided(q store.AnswerQuestion) bool {
 	return q.ReplyKind != "" || q.ReplyText != "" || q.PassReason != ""
 }

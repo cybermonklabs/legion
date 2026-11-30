@@ -19,7 +19,7 @@
 // earlier run made (a gh comment or review call of unknown outcome looked up on GitHub first,
 // ghtool.Lookup; a dispatch call or a web search of unknown outcome told the model as such,
 // dispatchtool.UnknownOutcome and websearch.UnknownOutcome, and neither looked up nor made
-// again). A question whose reply is recorded is posted without answering again.
+// again). A question whose reply is recorded is settled, not answered again (settle).
 //
 // One writer: the questions to one conversation run one after another, at most
 // answers.bounds.concurrent conversations at once, and each answer runs under the gate
