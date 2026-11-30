@@ -715,6 +715,11 @@ func keepPushRuns(stored map[memberKey]memberAt, deploys map[string]delivery.Run
 //     that are new, and those of the days written that the days no longer hold, are staged once
 //     the last chunk is built (stageMovedMembers), and no other member. No reader reads what is
 //     staged: every read answers the old rule's rows, members, figures and rule together;
+//   - at two checkpoints, after the reads and before the publication, the page takes in the
+//     changes committed since it read the log (refresh.takeLegion): it writes at once the Legion
+//     days of the issues' facts and filings changes among them, whose rows, members and figures
+//     are of evals the rewrite neither reads nor writes, and applies the rest after the
+//     publication, with its own changes;
 //   - then one transaction publishes them: it flips the staging, records the rule as the one
 //     the repository's rows stand built under (recordRule), the repositories they stand built for
 //     left as they are (syncKept's), writes the staged rows and members, set-based over the
@@ -917,6 +922,9 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return fmt.Errorf("read the delivery history for a settings change: %w", err)
 	}
 	times.reads = times.lap()
+	if err := r.checkpoint(ctx, &times); err != nil {
+		return err
+	}
 	if parts > 0 {
 		times.membersRead = slices.Max(partTimes)
 	}
@@ -1263,6 +1271,9 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 // has committed it logs times, with the days and day rows the rewrite built and staged.
 func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev, next delivery.DeliverySettings, moved map[string]map[evalRepo]bool,
 	times *rewriteTimes, builtDays, builtRows, sent int) error {
+	if err := r.checkpoint(ctx, times); err != nil {
+		return err
+	}
 	pool := r.store.database.Pool
 	began := time.Now()
 	tx, err := pool.Begin(ctx)
@@ -1392,7 +1403,9 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 // them with the stored rows (diffDay), stages what moved and publishes it as rewriteSettings does
 // (publishRewrite). A day it does not build holds the rows it would build, as rewriteSettings'
 // days the change can move alone do: the stored members, first days and rows of a day stand as
-// the walk built them from the same inputs.
+// the walk built them from the same inputs. It takes the page's Legion changes at the same
+// checkpoints rewriteSettings does (refresh.takeLegion): after its reads and before its
+// publication.
 //
 // It answers false, having written nothing, where the change is not of that kind, where the
 // stored rows do not stand whole at the walk (no delivery rows are served, or the delivery walk
@@ -1474,6 +1487,9 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 		return false, fmt.Errorf("read the push runs for a change of the deploy cards: %w", err)
 	}
 	times.reads = times.lap()
+	if err := r.checkpoint(ctx, &times); err != nil {
+		return false, err
+	}
 	if walk, found := walks[walkKey{family: walkDelivery}]; served == nil || !found || walk.next == nil || !walk.next.After(r.today) {
 		return false, nil
 	}
@@ -1752,6 +1768,25 @@ type rewriteTimes struct {
 	paints                                     markedPaints
 	figures                                    figureTimes
 	commit, drain, publication                 time.Duration
+	// taken is the time of the rewrite's checkpoints (checkpoint), each off the parts it sits
+	// between, and takenChanges the changes they took into the page.
+	taken        time.Duration
+	takenChanges int
+}
+
+// checkpoint is a checkpoint of a rewrite between two of its parts (refresh.takeLegion), its time
+// off both and in times' taken.
+func (r *refresh) checkpoint(ctx context.Context, times *rewriteTimes) error {
+	before := 0
+	if r.intake != nil {
+		before = r.intake.read
+	}
+	err := r.takeLegion(ctx)
+	if r.intake != nil {
+		times.takenChanges += r.intake.read - before
+	}
+	times.taken += times.lap()
+	return err
 }
 
 // log logs the rewrite's parts in the order it ran them, each followed by the reads of its own
@@ -1774,7 +1809,7 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int) {
 		"first_paint_reads", t.figures.reads, "first_paint_rows", t.figures.rows,
 		"bookkeeping_ms", t.bookkeeping.Milliseconds(),
 		"commit_ms", t.commit.Milliseconds(), "drain_ms", t.drain.Milliseconds(), "total_ms", t.total().Milliseconds(),
-		"publication_ms", t.publication.Milliseconds(),
+		"publication_ms", t.publication.Milliseconds(), "taken_ms", t.taken.Milliseconds(), "taken_changes", t.takenChanges,
 		"days_built", days, "day_rows_built", built, "day_rows_staged", sent, "day_rows_written", wrote.dayRows,
 		"day_rows_deleted", wrote.dayRowsGone, "members_written", wrote.members, "evals_moved", wrote.evals,
 		"figures_written", wrote.figures)

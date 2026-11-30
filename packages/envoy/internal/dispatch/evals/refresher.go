@@ -78,6 +78,15 @@ import (
 // every day of a repository whose first runs arrived, is written with it, in the page's one
 // commit, as a whole walk builds it (span.go).
 //
+// A page writes its days in the order the log holds its changes, but for one case: a page whose
+// settings rewrite runs (syncSettings, settings_rewrite.go) takes in, at the rewrite's checkpoints
+// (after its reads and before its publication), the changes committed after it read the log, up
+// to the first settings change (refresh.takeLegion). It writes at once the Legion days the issues'
+// facts and filings changes among them name, and applies every other change after the
+// publication with its own, its cursor moving over all of them: a Legion day's rows are of evals
+// the rewrite neither reads nor writes, one writer still writes every row, and no delivery change
+// is written before the rewrite publishes (dispatch://INFRA-2918, phase D).
+//
 // A pass that fails logs, and the loop runs the next one RefresherGap later. The cursors stand
 // where its last committed page left them (commitPage), so that pass reads again the changes of
 // the page that failed, if a page did, and none of the pages before it; every write is safe to

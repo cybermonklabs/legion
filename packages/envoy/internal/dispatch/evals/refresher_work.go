@@ -226,6 +226,10 @@ type refresh struct {
 	// anew for each page that reads the change log, and writeNamed and the page's commit record on
 	// it when the day rows were written and committed.
 	trace *pageTimes
+	// intake is what a settings rewrite's checkpoints take into the page that runs it
+	// (takeLegion): set by page around its syncSettings where it read the change log after its
+	// cursor, nil otherwise.
+	intake *pageIntake
 }
 
 // pageTimes is when the steps of one page of a pass happened, which its debug line states
@@ -626,6 +630,9 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	work := newPageWork()
 	var moved feedCursors
 	full := false
+	// read is how many changes the page read after its cursor, -1 where it read none (no cursor
+	// stood, or it was lost and moved to the head).
+	read := -1
 	if !committed {
 		head, err := delivery.ChangesHead(ctx, r.store.database.Pool)
 		if err != nil {
@@ -658,6 +665,7 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 			}
 			full = len(changes) == limit
 			parts.changes += len(changes)
+			read = len(changes)
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
 				r.trace = &pageTimes{after: after.Seq, through: moved.changes.Seq, changes: len(changes), read: time.Now()}
 			}
@@ -700,7 +708,15 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 			delete(r.first, walkKey{family: walkDelivery, project: owner})
 		}
 	}
-	if err := r.syncSettings(ctx, work); err != nil {
+	// A settings rewrite takes in, at its checkpoints, the Legion changes committed after the page
+	// read the log (takeLegion), where the page read it after its cursor.
+	if read >= 0 {
+		r.intake = &pageIntake{work: work, cursor: &moved.changes, limit: limit, checked: checked, read: read, full: &full}
+	}
+	err = r.syncSettings(ctx, work)
+	intake := r.intake
+	r.intake = nil
+	if err != nil {
 		return false, err
 	}
 	parts.mark(partSettings)
@@ -713,6 +729,9 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	}
 	parts.mark(partDefaults)
 	rebuilds, err := r.apply(ctx, work)
+	if intake != nil {
+		rebuilds = append(rebuilds, intake.spans...)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -756,6 +775,98 @@ func (r *refresh) beginPage() {
 	r.deployRepos = nil
 	r.serving = nil
 	r.trace = nil
+}
+
+// pageIntake is what the page that runs a settings rewrite lets the rewrite's checkpoints take in
+// (takeLegion): the page's work, its change cursor and its bound (limit), the clock it read before
+// its reads, how many changes it has read so far, whether it is full, and the span writes of the
+// Legion days a checkpoint named that move days they do not name, which the page commits with its
+// cursors. stopped is set once a checkpoint met a settings change, which waits for the next page.
+type pageIntake struct {
+	work    *pageWork
+	cursor  *delivery.ChangeCursor
+	limit   int
+	checked time.Time
+	read    int
+	full    *bool
+	spans   []*spanWrite
+	stopped bool
+}
+
+// takeLegion is a checkpoint of a settings rewrite (dispatch://INFRA-2918, phase D at ten times
+// the rate; the architect's ruling dispatch://INFRA-2918/comment/b0fc2a92-62d9-46ea-846f-5c30454db472):
+// rewriteSettings and rewriteCards call it after their reads and before their publication
+// (publishRewrite). It reads the change log after the page's cursor, up to the page's bound and
+// up to the first settings change, whose page reads the settings again (loadSettings) and which
+// waits with every change after it for the next page. Of what it read it writes at once the
+// Legion days the issues' facts and filings changes name (applyLegion), each day whole, and adds
+// every other change to the page's work, which the page applies after the publication as it
+// applies its own changes; the page's cursor moves over all of them, and the page commits it with
+// the span writes the Legion days left (pageIntake.spans). So a facts write that commits while a
+// rewrite runs reaches its view before the rewrite publishes, and no delivery change is written
+// before it.
+//
+// The order keeps what the rewrite's publication says (settings_rewrite.go): one writer, the
+// refresher's pass, writes every row, one transaction at a time, in this goroutine; a Legion day's
+// rows, members and figures are of the Legion evals alone, which the rewrite neither reads nor
+// stages nor folds; and day rows are a function of their inputs, so the Legion day written before
+// the publication holds what it would after. A day written whole here holds every input the
+// page's own changes named of it, so the page's own write of it is dropped. A pass that stops
+// after this write and before its commit leaves the cursor where it stood: the next pass reads
+// the same changes, rewrites the same days whole, and runs the rewrite again, since syncSettings
+// compares the recorded rules with the settings on every page.
+func (r *refresh) takeLegion(ctx context.Context) error {
+	in := r.intake
+	if in == nil || in.stopped || in.read >= in.limit {
+		return nil
+	}
+	remaining := in.limit - in.read
+	changes, err := delivery.ChangesSince(ctx, r.store.database.Pool, in.cursor.Seq, remaining)
+	if err != nil {
+		return fmt.Errorf("read the delivery changes after %d: %w", in.cursor.Seq, err)
+	}
+	read := len(changes)
+	if at := slices.IndexFunc(changes, func(change delivery.Change) bool { return change.Kind == delivery.ChangeKindSettings }); at >= 0 {
+		changes, in.stopped = changes[:at], true
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	// A read cut at a settings change has not read the log to its end, as a full page has not.
+	bound := remaining
+	if in.stopped {
+		bound = len(changes)
+	}
+	*in.cursor = in.cursor.Through(changes, bound, in.checked)
+	in.read += len(changes)
+	*in.full = *in.full || in.stopped || read == remaining
+	r.report.parts.changes += len(changes)
+	if r.trace != nil {
+		r.trace.through, r.trace.changes = in.cursor.Seq, r.trace.changes+len(changes)
+	}
+	legion := newPageWork()
+	for _, change := range changes {
+		switch change.Kind {
+		case delivery.ChangeKindIssueFacts, delivery.ChangeKindIssueFilings:
+			legion.addChange(change)
+		default:
+			in.work.addChange(change)
+		}
+	}
+	if len(legion.legion) == 0 {
+		return nil
+	}
+	spans, err := r.applyLegion(ctx, legion, nil)
+	if err != nil {
+		return err
+	}
+	in.spans = append(in.spans, spans...)
+	for project, days := range legion.legion {
+		for day := range days {
+			delete(in.work.legion[project], day)
+		}
+	}
+	return nil
 }
 
 // walkOf is the walk that builds project's days of family: the one delivery walk of every
