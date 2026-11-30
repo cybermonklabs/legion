@@ -5079,6 +5079,40 @@ func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *tes
 	}
 }
 
+// The ask.opened that settlement writes for a new question block names the document that holds the
+// block (block_artifact), as the ask's own reads name it, so an open page refreshes the question map
+// of that document alone rather than every map it shows (questionMapTargets in the web app's
+// api/event-refresh.ts).
+func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, "before\n\n:::ask{#named-document urgency=\"med\" multiple=\"false\"}\nWhich transport?\n:::\n", alice); err != nil {
+		t.Fatalf("write the question block: %v", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+
+	var named, slug, wantSlug string
+	var primary, wantPrimary bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(e.payload->'block_artifact'->>'id', ''), coalesce(e.payload->'block_artifact'->>'slug', ''),
+		       coalesce((e.payload->'block_artifact'->>'primary')::boolean, false), d.slug, d.is_primary
+		from events e
+		join asks a on e.payload->>'id' = a.id::text
+		join artifacts d on d.id = a.block_artifact_id
+		where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.block_id = 'named-document'
+	`, artifactID).Scan(&named, &slug, &primary, &wantSlug, &wantPrimary); err != nil {
+		t.Fatalf("read the block ask's ask.opened: %v", err)
+	}
+	if named != artifactID || slug != wantSlug || primary != wantPrimary {
+		t.Fatalf("ask.opened block_artifact = {id %q, slug %q, primary %v}, want {id %q, slug %q, primary %v}",
+			named, slug, primary, artifactID, wantSlug, wantPrimary)
+	}
+}
+
 // A settlement attributes the block ask it indexes to the room's latest editor, whose change its
 // version credits, not to an author still pending from an earlier change: an author whose edits
 // came to nothing - typed and undone - stays pending past the settlement that found nothing to
