@@ -697,6 +697,84 @@ describe("AskGate at the dispatch CLI", () => {
     expect(posts).toHaveLength(0);
   });
 
+  // An answer records a person's answer in their name, so the CLI asks for a marker for it as it
+  // does for a comment, and refuses it before its read of the ask: before any request.
+  test("an answer is gated, refused before any request, where with no record it reaches Dispatch", async () => {
+    const ask = "eeeeeeee-0000-4000-8000-000000000050";
+    const answer = ["answer", "--ask", ask, "--option", "Ship", "--text", "Ship it Friday."];
+    // The control: with no live record the same call is sent, its read of the ask first.
+    await run(answer);
+    expect(posts.map((post) => `${post.method} ${post.path}`)).toContain(`GET /api/v1/asks/${ask}`);
+    posts.length = 0;
+    writeRecord();
+    for (const argv of [answer, ["answer", "--ask", ask, "--text", "Hold for the soak."]]) {
+      const { code, stdout } = await run(argv);
+      expect(code).toBe(1);
+      expect(stdout).toStartWith("dispatch answer was not called: AskGate is on");
+    }
+    expect(posts).toHaveLength(0);
+  });
+
+  test("a review is gated before any read, with its dry-run binding verdict, reason and token-file bytes", async () => {
+    const token = join(stateDir, "owner.token");
+    const reason = join(stateDir, "reason.md");
+    writeFileSync(token, fixtureSecret("owner"), { mode: 0o600 });
+    writeFileSync(reason, "Explain the rollback.\n");
+    const argv = [
+      "review",
+      "--issue",
+      "DSP-1",
+      "--version",
+      "3",
+      "--verdict",
+      "changes_requested",
+      "--reason-file",
+      reason,
+      "--token-file",
+      token,
+    ];
+    writeRecord();
+    const refused = await run(argv);
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toStartWith("dispatch review was not called: AskGate is on");
+    expect(posts).toHaveLength(0);
+    const args = await dryArgs(argv);
+    expect(args).toMatchObject({ verdict: "changes_requested", reason: "Explain the rollback.\n" });
+    const files = [
+      { flag: "--reason-file", operand: reason, sha256: fileSha(reason) },
+      { flag: "--token-file", operand: token, sha256: fileSha(token) },
+    ];
+    const accepted = mint(argv, args, Date.now(), files);
+    await run(argv);
+    expect(posts.length).toBeGreaterThan(0);
+    expect(existsSync(accepted)).toBe(false);
+    posts.length = 0;
+    const marker = mint(argv, args, Date.now(), files);
+    writeFileSync(token, fixtureSecret("other"), { mode: 0o600 });
+    expect((await run(argv)).code).toBe(1);
+    expect(posts).toHaveLength(0);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  test("a pasted token-file operand reaches neither refusal output nor the session ledger", async () => {
+    const pasted = fixtureSecret("pasted");
+    const result = await run([
+      "review",
+      "--issue",
+      "DSP-1",
+      "--version",
+      "3",
+      "--verdict",
+      "approved",
+      "--token-file",
+      pasted,
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toContain("--token-file");
+    expect(result.stdout + result.stderr + JSON.stringify(ledger())).not.toContain(pasted);
+    expect(posts).toHaveLength(0);
+  });
+
   test("a record that cannot be read, or that names a missing store, is a refusal naming the cause", async () => {
     const self = { pid: process.pid, start: startOf(process.pid) };
     const file = ownerFile("ses-1", self);

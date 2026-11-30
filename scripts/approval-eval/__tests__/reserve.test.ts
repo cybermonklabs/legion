@@ -18,7 +18,6 @@ import {
   type SnapshotReserve,
 } from "../corpus-io";
 import type { CommentReply, DispatchEvent } from "../dispatch-read";
-import { FreshError, type FreshReport, refuseReportsOutside } from "../fresh-agent";
 import { PoolError, type RunOutcomes, refuseRunsOutside } from "../pool-runs";
 import {
   CLAIM_RUN_START,
@@ -417,11 +416,11 @@ async function bundleRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "bundle-"));
   made.push(root);
   await mkdir(join(root, "scripts/approval-eval/__tests__"), { recursive: true });
-  await mkdir(join(root, "skills/approval-review/references"), { recursive: true });
+  await mkdir(join(root, "skills/owner-proxy/references"), { recursive: true });
   await writeFile(join(root, "scripts/approval-eval/run-round.ts"), "the arms\n", "utf8");
   await writeFile(join(root, "scripts/approval-eval/claim.ts"), "no read\n", "utf8");
   await writeFile(join(root, "scripts/approval-eval/__tests__/a.test.ts"), "a test\n", "utf8");
-  await writeFile(join(root, "skills/approval-review/references/rule.md"), "a rule\n", "utf8");
+  await writeFile(join(root, "skills/owner-proxy/references/rule.md"), "a rule\n", "utf8");
   return root;
 }
 
@@ -454,7 +453,7 @@ describe("runDigestOf", () => {
     expect(await runDigestOf({ argv: command, env }, root)).toBe(first);
     const draw = ["/usr/local/bin/bun", "/repository/scripts/approval-eval/draw.ts"];
     expect(await runDigestOf({ argv: draw, env }, root)).not.toBe(first);
-    await writeFile(join(root, "skills/approval-review/references/rule.md"), "a rule.\n", "utf8");
+    await writeFile(join(root, "skills/owner-proxy/references/rule.md"), "a rule.\n", "utf8");
     const skillMoved = await runDigestOf({ argv: command, env }, root);
     expect(skillMoved).not.toBe(first);
     await writeFile(join(root, "scripts/approval-eval/run-round.ts"), "other arms\n", "utf8");
@@ -472,7 +471,7 @@ describe("runDigestOf", () => {
   test("refuses a link in the bundle, since a change behind it would not move the digest", async () => {
     const root = await bundleRoot();
     await symlink(
-      join(root, "skills/approval-review/references/rule.md"),
+      join(root, "skills/owner-proxy/references/rule.md"),
       join(root, "scripts/approval-eval/linked.md")
     );
     await expect(runDigestOf({ argv: command, env }, root)).rejects.toThrow(DigestError);
@@ -523,7 +522,7 @@ describe("runDigestOf", () => {
     const root = await bundleRoot();
     const run = (arm: string) => runDigestOf({ argv: [...command, "--only", arm], env }, root);
     expect(await run(join(root, "scripts/approval-eval"))).not.toBe(
-      await run(join(root, "skills/approval-review"))
+      await run(join(root, "skills/owner-proxy"))
     );
   });
 
@@ -1036,18 +1035,6 @@ describe("what a command prints from a file an earlier run wrote", () => {
     const leftOut: SnapshotReserve = { leftOut: true, cases: 1, issues: 1, readUnder: null };
     return (await read(await corpusOnDisk([open], leftOut))).corpus.byCaseId;
   }
-
-  test("fresh-agent refuses a kept report over a reserved case or one the corpus never had", async () => {
-    const corpus = await readable();
-    const report = (caseIds: string[]): FreshReport => ({ caseIds }) as FreshReport;
-    for (const outside of ["reserved", "of-another-corpus"]) {
-      const shapes = { without: report(["open", outside]) };
-      expect(() => refuseReportsOutside(shapes, corpus, "/nowhere")).toThrow(FreshError);
-    }
-    expect(() =>
-      refuseReportsOutside({ without: report(["open"]) }, corpus, "/nowhere")
-    ).not.toThrow();
-  });
 
   test("pool-runs refuses a run over a reserved case or one the corpus never had", async () => {
     const corpus = await readable();

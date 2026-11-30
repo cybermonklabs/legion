@@ -1681,6 +1681,19 @@ socket that the proxy would use, and starts nothing. Every other dry run reads n
 runs with Dispatch off too. A call that a dry
 run passed can still stop on what Dispatch answers or on this session's state.
 
+`--token-file <path>` gives one call its credential, on every spec command, inside an agent session too.
+The file's contents, trimmed, are the call's one bearer (`tokenFileTarget` in `src/dispatch-config.ts`), read before every other source and in place of them all: `DISPATCH_TOKEN` and `DISPATCH_TOKEN_FILE`, the broker token files, `DISPATCH_TOKEN_BROKER` and its read trade, a file's `dispatch.token`, a checkout's own server and token, and a person's sign-in on the machine.
+A bearer has no approve route, so `dispatch review` with `--token-file` sends the review to Dispatch itself, never through Cipher's proxy.
+None of those settings is read, so none of them refuses the call either.
+The bearer goes to `DISPATCH_URL`, else to `dispatch.serverUrl` of the chosen envoy.json, and nowhere else: not to a checkout's server, and not to the default server a bare `dispatch.enabled: true` names; with neither set, the call is refused naming both.
+The chosen file's `dispatch.enabled: false` still turns Dispatch off.
+A relative path is opened from the command's directory, as every `--<field>-file` is, so it is the file AskGate's review read.
+A file that cannot be read or is blank refuses the call with exit 2, naming the file, and nothing falls back.
+The dry run refuses it alike, and otherwise prints `This call's credential: the bearer in --token-file "<path>", sent to <url>` on stderr, never the token, beside the JSON on stdout.
+`dispatch api` where no host runs it takes the flag too, and so does a CI job's `dispatch result --project`, whose write then carries the bearer in the placeholder's place.
+No plugin passes it, so a Legion pane or pod chooses its credential as before.
+`dispatch login` and `dispatch proxy` refuse it with exit 2: the login sends no Dispatch call, and the proxy serves only with the session's broker token.
+
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
 `src/dispatch-login-command.ts`'s). It is no Dispatch call, and takes no `--dry-run`. A person runs
@@ -2200,8 +2213,8 @@ and a key that is not P-256 in one PKCS#8 PEM block each fail the request with a
 the setting and the file and quotes none of its bytes. Under a read-only token, a write prints
 Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
 
-Only the `dispatch` command reads the two settings: it passes `tokenFiles` to
-`sessionDispatchSettings`. Every other caller of `dispatchSettings` that finds either set, each
+Only the `dispatch` command reads the two settings, through
+`sessionCommandDispatchSettings` and `commandDispatchSettings`. Every other caller of `dispatchSettings` that finds either set, each
 plugin and its hooks included (claude-envoy, its Codex server, pi-envoy, pi-legion), turns Dispatch
 off with an error that says so, rather than writing with another credential beside them.
 
@@ -2312,12 +2325,15 @@ It reads them from the issue's own read too, so for a key that names no issue it
 A document that no root holds has no list, and `--terms` goes with no `--root`.
 
 `dispatch review --issue <KEY> [--artifact <document>] --version <N> --verdict <verdict>
-[--reason <text>]` records a person's review of one version of an issue's document: what the
-document header's Approve and Request changes record (`reviewCommand`,
+[--reason <text>]`, or `dispatch review --project <KEY> --artifact <document> ...`, records a
+person's review of one version of a document of an issue or of a project: what the document
+header's Approve and Request changes record (`reviewCommand`,
 `src/dispatch-commands/reviews.ts`). The verdict is `approved` or `changes_requested`. The
-document is the issue's spec unless `--artifact` names another, resolved as `dispatch doc-read`
-resolves it. `changes_requested` needs `--reason`, and the command refuses it without one before
-it sends anything. It posts `{state, reason?}` to
+document is the issue's spec unless `--artifact` names another, and a project's document is the
+one `--artifact` names under `--project`; each resolves as `dispatch doc-read` resolves it. The
+command takes exactly one of `--issue` and `--project`, and `--artifact` beside `--project`, and
+refuses any other call before it sends anything (exit 2). `changes_requested` needs `--reason`,
+and the command refuses it without one before it sends anything. It posts `{state, reason?}` to
 `POST /api/v1/artifacts/{id}/versions/{number}/reviews` (`DispatchClient.reviewArtifact`), the
 review route that names the version in its path, and asks no other review route. A Dispatch route
 ignores a body member it does not declare, so a version sent in the body of the older
@@ -2349,3 +2365,43 @@ answers that request and records the same verdict on every document the request 
 the version the request names. The output names the state, the version and the actor that
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
+
+`dispatch answer --ask <id> [--option <label>]... [--text-file <path>] [--edited-at <time|null>]`
+answers an open ask in the name of the person the credential names: what that person's answer on
+the ask's card records (`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an
+option by its label, as the ask lists it, and is repeated for a multi-select ask; `--text-file`
+reads the answer's own words (`-` reads stdin), and `--text` gives them inline. `--edited-at` names
+the `edited_at` of the ask the caller judged, or the literal `null` for an ask never edited. The
+command refuses a call with neither an option nor a text, an `--ask` that is not a whole ask id or
+a `dispatch://` reference holding one, and an `--edited-at` that is neither an RFC 3339 timestamp
+with seconds nor `null`, before any request (exit 2). It reads the ask first
+(`GET /api/v1/asks/{id}`), then posts `{selected, text, expected_edited_at, actor}` to
+`POST /api/v1/asks/{id}/answer` (`DispatchClient.answerAsk`): the options chosen, or an empty list;
+the text, or null; the `edited_at` that `--edited-at` names, else the one the read gave, null for an
+ask never edited; and the session as the actor, which Dispatch records beside the person on a
+credential that proves no session of its own. An ask whose `edited_at` is no longer that one is
+refused `409 ASK_EDITED`, and nothing is recorded: the command prints the code, says the ask
+changed after you reviewed it (with `--edited-at`) or after its read (without), and names the
+`dispatch read --ref` that reads it again (exit 1). An approval request is refused after the read
+and before any write (exit 2): its answer is a review of a document version, and the refusal names
+`dispatch review --issue <KEY> [--artifact <document>] --version <N>`, or for a project's document
+`dispatch review --project <KEY> --artifact <slug> --version <N>`, at the version the request
+names. The route holds the `person`
+scope, so Dispatch refuses a credential without it `403 OAUTH_SCOPE_REQUIRED`; with
+`--token-file`, the file's token is the bearer of the read and of the write alike. The output
+names the ask, its issue, the person and the session Dispatch recorded, and the options and the
+text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
+(`gatedWrite`, `src/askgate-marker.ts`), as for a comment.
+
+`dispatch review` is also an AskGate-scoped write: the gate reviews its verdict and reason,
+and the marker binds the literal arguments and the bytes of `--reason-file` and `--token-file`.
+Versioned reviews currently record the owner identified by the credential, not the originating
+agent session. A displayed session in a server response is not proof that this route records it.
+
+An unreadable or empty `--token-file` operand is reported by flag name alone. The operand may be
+a credential pasted in place of a path; it is not copied into the error or the session ledger.
+
+The owner proxy requires `XDG_RUNTIME_DIR` for its single-act Dispatch token staging. Legion
+pods do not set it; supply a private runtime directory before a Dispatch act. There is no
+`/tmp` fallback. Recurring reads use the session after its owner identity matches the config,
+not a retained grant token file.

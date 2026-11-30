@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { uploadTypeFrom } from "@legion/contracts";
+import type { DispatchToolName } from "./dispatch-commands/table";
 import { hasErrnoCode, messageFor } from "./errors";
 
 /**
@@ -94,11 +95,14 @@ export interface AskgateOwner {
 /** The Dispatch tools that always post text AskGate reviews. A correction writes or takes down
  *  the text of a post the gate reviewed when it was posted, so the four of them are gated too:
  *  an edit's reviewed text is its new body, and a delete, which carries no body, is reviewed as
- *  the call itself, since what the gate reviews is always the call's arguments. */
-const ALWAYS_GATED: Record<string, true> = {
+ *  the call itself, since what the gate reviews is always the call's arguments. Answers and
+ *  document reviews record a person's words in their name, so their text and reason are gated. */
+const ALWAYS_GATED = {
   dispatch_ask: true,
   dispatch_message: true,
   dispatch_edit_ask: true,
+  dispatch_answer: true,
+  dispatch_review: true,
   dispatch_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
@@ -106,7 +110,7 @@ const ALWAYS_GATED: Record<string, true> = {
   dispatch_delete_message: true,
   dispatch_doc_edit: true,
   dispatch_request_approval: true,
-};
+} satisfies Partial<Record<DispatchToolName, true>>;
 const MARKDOWN_PATH = /\.(md|markdown)$/i;
 
 /**
@@ -139,7 +143,7 @@ export function uploadIsDocument(args: Readonly<Record<string, unknown>>, cwd: s
 
 /**
  * The one predicate of a gated write, the gate's and the CLI's: `ask`, `message`, `edit-ask`,
- * `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
+ * `answer`, `review`, `comment`, the four corrections (`edit-comment`, `delete-comment`, `edit-message`,
  * `delete-message`), `doc-edit` and `request-approval`, an `issue` with a spec, and an `artifact`
  * that uploads a markdown document (uploadIsDocument, its path resolved against `cwd`, the
  * directory the CLI runs in).
@@ -149,8 +153,7 @@ export function gatedWrite(
   args: Readonly<Record<string, unknown>>,
   cwd: string
 ): boolean {
-  // `=== true`, so a name on Object's prototype (`constructor`) is no gated tool.
-  if (ALWAYS_GATED[tool] === true) return true;
+  if (Object.hasOwn(ALWAYS_GATED, tool)) return true;
   const { spec } = args;
   if (tool === "dispatch_issue") return spec !== undefined;
   if (tool === "dispatch_artifact") return uploadIsDocument(args, cwd);

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  AskGate reviews `dispatch answer` and `dispatch review`: the selected options, answer text,
+  review verdict and reason in each call's dry run are text under review. The CLI marker binds
+  the literal arguments and the bytes of each reason/text or token file.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

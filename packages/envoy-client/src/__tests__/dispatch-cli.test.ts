@@ -3312,6 +3312,93 @@ describe("dispatch api", () => {
     ]);
   });
 
+  // Where no host runs it, as in a job's step, `--token-file` is the call's one bearer too: over
+  // DISPATCH_TOKEN_BROKER=1, which would trade at the broker, and the DISPATCH_TOKEN beside it.
+  test("with no host, --token-file is the bearer of the call over DISPATCH_TOKEN_BROKER=1, and nothing is traded", async () => {
+    const projected = join(stateDir, "projected-token");
+    writeFileSync(projected, "projected.service.account.token\n");
+    const owner = fixtureSecret("owner");
+    const tokenFile = join(stateDir, "owner-token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const { code, stdout } = await run(
+      ["api", "--path", "/api/v1/issues/DSP-1", "--token-file", tokenFile],
+      {
+        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+      }
+    );
+    expect(stdout).not.toContain(owner);
+    expect(code, stdout).toBe(0);
+    expect(JSON.parse(stdout).key).toBe("DSP-1");
+    expect(trades).toEqual([]);
+    expect(asked).toEqual([
+      { method: "GET", path: "/api/v1/issues/DSP-1", authorization: `Bearer ${owner}` },
+    ]);
+  });
+
+  for (const fileState of ["valid", "missing", "blank"] as const) {
+    test(`an unhosted API dry run validates its ${fileState} token file without sending`, async () => {
+      const owner = fixtureSecret("owner");
+      const file = join(stateDir, `${fileState}-owner`);
+      if (fileState !== "missing")
+        writeFileSync(file, fileState === "blank" ? " \n" : `${owner}\n`);
+      const extra = {
+        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_TOKEN_FILE: join(stateDir, "unreadable-default"),
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
+      };
+      const argv = ["api", "--path", "/api/v1/issues/DSP-1", `--token-file=${file}`];
+      const dry = await run([...argv, "--dry-run"], extra);
+      expect(dry.code, dry.stdout).toBe(fileState === "valid" ? 0 : 2);
+      expect(`${dry.stdout}${dry.stderr}`).not.toContain(owner);
+      if (fileState === "valid") {
+        expect(JSON.parse(dry.stdout)).toEqual({ path: "/api/v1/issues/DSP-1" });
+        expect(dry.stderr).toContain(`--token-file ${JSON.stringify(file)}`);
+      } else {
+        const real = await run(argv, extra);
+        expect(real.code).toBe(2);
+        expect(dry.stdout).toBe(real.stdout);
+        expect(dry.stdout).toContain(fileState === "missing" ? "ENOENT" : "is empty");
+        expect(dry.stderr).toBe("");
+      }
+      expect(asked).toEqual([]);
+      expect(trades).toEqual([]);
+    });
+  }
+
+  test("without a host an equals-form token file wins over every conflicting shell credential", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = join(stateDir, "owner-token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    for (const competing of [
+      { DISPATCH_TOKEN_BROKER: "1", AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}` },
+      { DISPATCH_TOKEN_FILE: join(stateDir, "unreadable-default") },
+      {
+        DISPATCH_BROKER_TOKEN_FILE: join(stateDir, "unreadable-broker"),
+        DISPATCH_BROKER_DPOP_KEY_FILE: join(stateDir, "unreadable-key"),
+      },
+    ]) {
+      asked.length = 0;
+      const result = await run(
+        ["api", "--path", "/api/v1/issues/DSP-1", `--token-file=${tokenFile}`],
+        {
+          ...competing,
+          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        }
+      );
+      expect(result.code, result.stdout).toBe(0);
+      expect(`${result.stdout}${result.stderr}`).not.toContain(owner);
+      expect(asked).toEqual([
+        { method: "GET", path: "/api/v1/issues/DSP-1", authorization: `Bearer ${owner}` },
+      ]);
+      expect(trades).toEqual([]);
+    }
+  });
+
   // Two paths dispatch-api.test.ts's refusals hold no row of: an encoded dot segment in mixed
   // case, and a backslash after /api/v1.
   test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {
@@ -3323,6 +3410,162 @@ describe("dispatch api", () => {
       expect(stdout, path).toContain(`path ${JSON.stringify(path)} `);
     }
     expect(asked).toEqual([]);
+  });
+});
+
+// `--token-file <path>`: the file's trimmed contents are the one bearer of a call, whatever else
+// the shell holds, inside an agent session too. The stand-in Dispatch records the URL and the
+// Authorization of every request, and answers each as the test server does.
+describe("dispatch --token-file", () => {
+  const OWNER = fixtureSecret("owner");
+  const testServer = `http://127.0.0.1:${server.port}`;
+  const sent: { url: string; authorization: string }[] = [];
+  const recording = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    sent.push({ url: request.url, authorization: request.headers.get("Authorization") ?? "" });
+    return await fetch(request);
+  }) as typeof fetch;
+  beforeEach(() => {
+    sent.length = 0;
+  });
+  /** Writes the owner's token to a file, as it is handed to the command, and returns its path. */
+  const ownerFile = (): string => {
+    const file = join(stateDir, "owner-token");
+    writeFileSync(file, `${OWNER}\n`);
+    return file;
+  };
+
+  test("is the call's only credential over DISPATCH_TOKEN_BROKER=1, the broker token files, DISPATCH_TOKEN_FILE and a checkout's own server", async () => {
+    const tokenFile = ownerFile();
+    const projected = join(stateDir, "projected-token");
+    writeFileSync(projected, `${fixtureSecret("proj")}\n`);
+    const pointer = join(stateDir, "pointer-token");
+    writeFileSync(pointer, `${fixtureSecret("pointer")}\n`);
+    const handed = join(stateDir, "handed", "envoy.json");
+    mkdirSync(join(stateDir, "handed"));
+    writeFileSync(handed, JSON.stringify({ dispatch: { serverUrl: testServer } }));
+    const rows: [string, Record<string, string | undefined>][] = [
+      [
+        "DISPATCH_TOKEN_BROKER=1",
+        {
+          DISPATCH_TOKEN_BROKER: "1",
+          AGENT_SECRETS_URL: "http://127.0.0.1:9",
+          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+          AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+        },
+      ],
+      [
+        "the broker token files",
+        {
+          DISPATCH_BROKER_TOKEN_FILE: join(stateDir, "broker-token"),
+          DISPATCH_BROKER_DPOP_KEY_FILE: join(stateDir, "dpop-key.pem"),
+        },
+      ],
+      ["DISPATCH_TOKEN_FILE", { DISPATCH_TOKEN_FILE: pointer }],
+      // The chosen file names the test server; the checkout names its own server and token.
+      [
+        "a checkout's own server",
+        { DISPATCH_URL: undefined, DISPATCH_TOKEN: undefined, ENVOY_CONFIG_FILE: handed },
+      ],
+    ];
+    mkdirSync(join(stateDir, ".envoy"));
+    writeFileSync(
+      join(stateDir, ".envoy", "envoy.json"),
+      JSON.stringify({
+        dispatch: { serverUrl: "http://127.0.0.1:9", token: fixtureSecret("repo") },
+      })
+    );
+    for (const [row, env] of rows) {
+      sent.length = 0;
+      const { code, stdout } = await run(
+        ["projects", "--token-file", tokenFile],
+        { ...omp, ...env },
+        "",
+        { fetchImpl: recording }
+      );
+      expect(stdout, row).toBe("CORE Core\nSMOKE684 Smoke\n");
+      expect(code, row).toBe(0);
+      expect(sent, row).toEqual([
+        { url: `${testServer}/api/v1/projects`, authorization: `Bearer ${OWNER}` },
+      ]);
+    }
+  });
+
+  test("a missing or blank file refuses the call and its dry run, exit 2, naming the file, and sends nothing", async () => {
+    const missing = join(stateDir, "missing");
+    const blank = join(stateDir, "blank");
+    writeFileSync(blank, "  \n");
+    for (const [file, why] of [
+      [missing, "could not be read (ENOENT)"],
+      [blank, "is empty"],
+    ] as const) {
+      for (const dryRun of [[], ["--dry-run"]]) {
+        const argv = [
+          "message",
+          "--issue",
+          "DSP-1",
+          "--body",
+          "hi",
+          "--token-file",
+          file,
+          ...dryRun,
+        ];
+        const { code, stdout } = await run(argv, omp, "", { fetchImpl: recording });
+        expect(stdout, argv.join(" ")).toBe(
+          `dispatch: dispatch config: --token-file ${JSON.stringify(file)} names a file that ${why}\n`
+        );
+        expect(code, argv.join(" ")).toBe(2);
+      }
+    }
+    expect(sent).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
+  test("the dry run names the credential it chose on stderr, never the token, and prints the arguments alone", async () => {
+    const tokenFile = ownerFile();
+    const { code, stdout, stderr } = await run(
+      ["message", "--issue", "DSP-1", "--body", "hi", "--token-file", tokenFile, "--dry-run"],
+      { ...omp, DISPATCH_TOKEN_BROKER: "1" },
+      "",
+      { fetchImpl: recording }
+    );
+    expect(code, stdout).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ issue: "DSP-1", body: "hi" });
+    expect(stderr).toBe(
+      `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${testServer}\n`
+    );
+    expect(`${stdout}${stderr}`).not.toContain(OWNER);
+    expect(sent).toEqual([]);
+  });
+
+  test("dispatch login refuses it, exit 2, before any request", async () => {
+    const tokenFile = ownerFile();
+    for (const flag of [["--token-file", tokenFile], [`--token-file=${tokenFile}`]]) {
+      const { code, stdout } = await run(["login", "--device", ...flag], {}, "", {
+        fetchImpl: recording,
+      });
+      expect(stdout, flag.join(" ")).toBe(
+        "dispatch login was not called: --token-file gives one Dispatch call its credential, and dispatch login makes no Dispatch call: it asks the secrets broker for a login and keeps it in a file. Run dispatch login --help.\n"
+      );
+      expect(code, flag.join(" ")).toBe(2);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  test("dispatch proxy refuses it, exit 2, before it starts", async () => {
+    const tokenFile = ownerFile();
+    for (const flag of [["--token-file", tokenFile], [`--token-file=${tokenFile}`]]) {
+      const argv = ["proxy", "--socket", "proxy.sock", ...flag, "--", "true"];
+      const { code, stdout, stderr } = await run(argv, { ...omp, DISPATCH_TOKEN_BROKER: "1" }, "", {
+        fetchImpl: recording,
+      });
+      expect(stdout, argv.join(" ")).toBe("");
+      expect(stderr, argv.join(" ")).toBe(
+        "dispatch proxy: --token-file is no flag of dispatch proxy: the proxy serves its command with this session's broker token alone, never with a bearer. Run dispatch proxy --help.\n"
+      );
+      expect(code, argv.join(" ")).toBe(2);
+    }
+    expect(sent).toEqual([]);
   });
 });
 

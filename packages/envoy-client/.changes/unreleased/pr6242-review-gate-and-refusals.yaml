@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch review` now requires an AskGate marker when the session's gate is active. The
+  reviewed call binds its verdict, reason and token-file bytes. A moved review version names
+  the reread and rejudgement needed before another review; no review was recorded.
+  A missing or empty `--token-file` is reported by flag name alone, so a credential pasted as
+  the operand is not copied into the refusal or session ledger. There is no credential fallback.
+custom:
+    Issue: pr6242

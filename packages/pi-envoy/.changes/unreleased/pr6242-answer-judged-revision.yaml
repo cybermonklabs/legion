@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  AskGate reviews `dispatch answer --edited-at` with the answer's other arguments. Its marker
+  binds the judged revision, so a command that changes it after review cannot use that marker.
+time: 2026-11-30T04:26:25Z
+custom:
+    Issue: pr6242

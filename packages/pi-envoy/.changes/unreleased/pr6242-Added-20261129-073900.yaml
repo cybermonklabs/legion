@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The plugin ships the `owner-proxy` skill, for an agent session that acts as a project owner's
+  proxy: it finds the owner's Dispatch approval requests and questions, GitHub code-owner review
+  requests and pending deployment approvals, and for each kind decides them, only records what it
+  would decide, or reads nothing, as the owner's `legion/owner-proxy.yaml` sets that kind to
+  `decide`, `shadow` or `off`, including per-project overrides. Pending sampled judgements stay in
+  durable private state, not an owner-visible ledger. The proxy never acts on a matched
+  `always_ask` item or a change to its own config; only the owner's own dated answer can settle
+  an otherwise reserved exact act, not a general policy or delegated reviewer's approval.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

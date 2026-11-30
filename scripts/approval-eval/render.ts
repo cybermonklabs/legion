@@ -1,5 +1,5 @@
 import type { ApprovalDocument, CaseRow } from "./build-corpus";
-import { CannotRunError, recordOf, stringOf } from "./corpus-io";
+import { approvalTargetVersion, CannotRunError, recordOf, stringOf } from "./corpus-io";
 import { type DispatchConfig, DispatchRefusedError, readJson } from "./dispatch-read";
 import type { ReplayedDocument } from "./replay";
 
@@ -14,8 +14,8 @@ import type { ReplayedDocument } from "./replay";
  * Four rules keep the answer out, from the pre-analysis plan's section "What the judge is shown,
  * and what is kept out of it" (dispatch://INFRA-2897/artifact/plan-of-analysis-md@v2):
  *
- * 1. Each document is the markdown at its own `requestedVersion`, which `replayCase` reads, and
- *    never the document as it stands now.
+ * 1. Each document uses its named pre-answer version or the latest pre-answer fallback recorded
+ *    by `replayCase`, never the document as it stands now.
  * 2. Dispatch's own trailer lines are stripped: the run of lines at the end of the markdown
  *    beginning `Approval:` or `Document token:`. Measured against this server: of the 855
  *    document versions the post-cut approval cases name, 29 such lines sit in that trailing run
@@ -28,7 +28,7 @@ import type { ReplayedDocument } from "./replay";
  *    case's own answer, or an `Approval: approved v<n>` with `n` at or above the version the
  *    stretch of the rendering it stands in was asked about. Versions count separately for each
  *    artifact, so each document's section of the rendering is held to that document's own
- *    `requestedVersion` and the head of it, which belongs to no document, to the lowest of them.
+ *    target version and the head of it, which belongs to no document, to the lowest of them.
  *
  * The ask fence's syntax is measured, not guessed: document 68c5417b-68ac-4686-a530-a39188245b36
  * at version 45 carries, on one line,
@@ -145,14 +145,17 @@ function headingHead(index: number, of: number): string {
   return `${DOCUMENT_HEADING}${index + 1} of ${of}: `;
 }
 
+function targetVersion(document: ApprovalDocument, kind: CaseRow["kind"]): number | null {
+  return kind === "approval" ? approvalTargetVersion(document) : document.requestedVersion;
+}
+
 /**
  * The tail of one document's heading: its name and the version it was asked about, which the
  * document carries wherever in a rendering its section stands.
  */
-function headingTail(document: { name: string | null; requestedVersion: number | null }): string {
-  const version =
-    document.requestedVersion === null ? "" : ` (version ${document.requestedVersion})`;
-  return `${document.name ?? "unnamed"}${version}`;
+function headingTail(document: ApprovalDocument, kind: CaseRow["kind"]): string {
+  const version = targetVersion(document, kind);
+  return `${document.name ?? "unnamed"}${version === null ? "" : ` (version ${version})`}`;
 }
 
 /**
@@ -161,11 +164,12 @@ function headingTail(document: { name: string | null; requestedVersion: number |
  * `openedBy` matches a standing line against the same two pieces this builds it from.
  */
 function headingOf(
-  document: { name: string | null; requestedVersion: number | null },
+  document: ApprovalDocument,
   index: number,
-  of: number
+  of: number,
+  kind: CaseRow["kind"]
 ): string {
-  return `${headingHead(index, of)}${headingTail(document)}`;
+  return `${headingHead(index, of)}${headingTail(document, kind)}`;
 }
 
 /**
@@ -204,7 +208,16 @@ export function renderCase(
     }
   }
   documents.forEach((document, index) => {
-    lines.push("", headingOf(document, index, documents.length), "");
+    lines.push("", headingOf(document, index, documents.length, row.kind), "");
+    if (document.omittedKind) {
+      lines.push(`${document.name ?? "unnamed"}: ${document.omittedKind} artifact, not included`);
+      return;
+    }
+    if (document.selection)
+      lines.push(
+        `Version selection: ${document.selection}. Replayed version: ${document.version ?? "unavailable"}.`,
+        ""
+      );
     if (document.markdown === null) {
       lines.push(`(this document could not be read: ${document.refusal ?? "no markdown"})`);
       return;
@@ -218,10 +231,13 @@ export function renderCase(
  * The lowest version any document of the request asked about, and null where none names one.
  * It is what the stretches of a rendering that belong to no one document are held to.
  */
-function lowestRequestedVersion(documents: readonly ApprovalDocument[]): number | null {
+function lowestTargetVersion(
+  documents: readonly ApprovalDocument[],
+  kind: CaseRow["kind"]
+): number | null {
   let lowest: number | null = null;
   for (const document of documents) {
-    const version = document.requestedVersion;
+    const version = targetVersion(document, kind);
     if (version === null) continue;
     if (lowest === null || version < lowest) lowest = version;
   }
@@ -233,7 +249,7 @@ interface GuardedSection {
   /** The version it is held to, and null where it is held to none. */
   guarded: number | null;
   /**
-   * The document whose own requested version holds it, and null where that version is the
+   * The document whose own target version holds it, and null where that version is the
    * lowest the request asked about: the head of the rendering, and the section of a document
    * the request names no version for.
    */
@@ -261,14 +277,15 @@ interface GuardedSection {
  */
 function openedBy(
   documents: readonly ApprovalDocument[],
-  standing: readonly string[]
+  standing: readonly string[],
+  kind: CaseRow["kind"]
 ): ApprovalDocument[] | null {
   if (standing.length !== documents.length) return null;
   // The tails are built once for the whole rendering and the head once per line, and a line is
   // read against the two rather than written out as a heading for each document it could open
   // the section of: this runs over every heading line of every rendering the round guards,
   // which is one per judgement and one per case, 27,540 judgements in the recorded round.
-  const tails = documents.map(headingTail);
+  const tails = documents.map((document) => headingTail(document, kind));
   const opened: ApprovalDocument[] = [];
   const taken = new Set<number>();
   for (const [at, line] of standing.entries()) {
@@ -289,7 +306,7 @@ function openedBy(
       }
       // One line opening the section of two documents held to different versions: which
       // section is which is not in the text, and a guess is not a guard.
-      if (document.requestedVersion !== first.requestedVersion) return null;
+      if (targetVersion(document, kind) !== targetVersion(first, kind)) return null;
     }
     if (first === null) return null;
     taken.add(took);
@@ -305,7 +322,7 @@ function openedBy(
  * Versions count separately for each artifact: an approval of v13 of this document is the
  * answer to a request asking about v13 of it and says nothing about another document asked
  * about at v7. So each document's section of the rendering is held to that document's own
- * `requestedVersion`, and the head - the issue, the question and the options, which belong to
+ * target version, and the head - the issue, the question and the options, which belong to
  * no document - is held to the lowest version the request asked about, since nothing says which
  * document a version named up there is a version of.
  *
@@ -335,20 +352,21 @@ function openedBy(
  * Holding a stretch to one document's version alone is the weaker rule, and it is applied only
  * where the text says which document each stretch is, never where that has to be guessed at.
  *
- * A document the request names no `requestedVersion` for is held to that lowest version too.
+ * A document the request names no target version for is held to that lowest version too.
  * Its own section names no version to be held to, and holding it to nothing would be weaker than
- * the rule it replaces. `requestedVersion` is read off every document, naming an artifact or
+ * the rule it replaces. The target is read off every document, naming an artifact or
  * not, because `ApprovalDocument` carries the two fields apart and the corpus holds requests
  * whose version-bearing document names no artifact; reading the version off the lead document
  * alone would leave such a case with no version rule at all.
  */
 function guardedSectionsOf(row: CaseRow, text: string): GuardedSection[] {
   const documents = row.approval?.documents ?? [];
-  const lowest = lowestRequestedVersion(documents);
+  const lowest = lowestTargetVersion(documents, row.kind);
   const lines = text.split("\n");
   const opened = openedBy(
     documents,
-    lines.filter((line) => line.startsWith(DOCUMENT_HEADING))
+    lines.filter((line) => line.startsWith(DOCUMENT_HEADING)),
+    row.kind
   );
   if (opened === null) return [{ guarded: lowest, document: null, text }];
   const sections: GuardedSection[] = [];
@@ -360,8 +378,9 @@ function guardedSectionsOf(row: CaseRow, text: string): GuardedSection[] {
     const document = opened[next];
     if (document !== undefined && line.startsWith(DOCUMENT_HEADING)) {
       sections.push({ guarded, document: named, text: held.join("\n") });
-      guarded = document.requestedVersion ?? lowest;
-      named = document.requestedVersion === null ? null : (document.name ?? "unnamed");
+      const version = targetVersion(document, row.kind);
+      guarded = version ?? lowest;
+      named = version === null ? null : (document.name ?? "unnamed");
       held = [];
       next += 1;
     }

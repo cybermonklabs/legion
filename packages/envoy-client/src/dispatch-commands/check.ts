@@ -8,6 +8,7 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { LegionInstant } from "@legion/contracts/legion-api";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { z } from "zod";
@@ -32,6 +33,8 @@ import {
 } from "./context";
 import { dispatchRefFromUrl } from "./links";
 import {
+  answerAskIdProblem,
+  askIdOf,
   askIdProblem,
   commentIdProblem,
   innerRefProblem,
@@ -45,15 +48,17 @@ import {
   refOwnerName,
   replyBlockProblem,
 } from "./refs";
+import type { DispatchToolName } from "./table";
 
 const nativeIssueKeyPattern = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
 const externalIssueRefPattern = /^([^/\s]+)\/([^/\s#]+)#([1-9][0-9]*)$/;
 const bareIssueNumberPattern = /^[1-9][0-9]*$/;
 
-const issueFreeTools: Readonly<Record<string, true>> = {
+const issueFreeTools = {
   dispatch_issue: true,
   dispatch_edit_ask: true,
   dispatch_resolve_ask: true,
+  dispatch_answer: true,
   dispatch_resolve_comment: true,
   dispatch_edit_comment: true,
   dispatch_delete_comment: true,
@@ -80,7 +85,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,
-};
+} satisfies Partial<Record<DispatchToolName, true>>;
 
 function canonicalExternalIssueRef(value: string): string {
   const match = goTrimSpace(value).match(externalIssueRefPattern);
@@ -164,11 +169,29 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
   switch (tool) {
     case "dispatch_edit_ask":
     case "dispatch_resolve_ask":
+    case "dispatch_answer":
     case "dispatch_follow":
     case "dispatch_unfollow": {
       const ask = optionalString(args, "ask");
       if (ask?.startsWith("dispatch://") && parseDispatchRef(ask)?.kind !== "ask") {
         problems.push(itemRefProblem(ask) ?? askIdProblem);
+      } else if (
+        tool === "dispatch_answer" &&
+        ask !== undefined &&
+        normalizeUUID(askIdOf(ask)) === undefined
+      ) {
+        problems.push(answerAskIdProblem);
+      }
+      const editedAt = optionalString(args, "edited_at");
+      if (
+        tool === "dispatch_answer" &&
+        editedAt !== undefined &&
+        editedAt !== "null" &&
+        !LegionInstant.safeParse(editedAt).success
+      ) {
+        problems.push(
+          "--edited-at must be an RFC 3339 timestamp with seconds, or the literal null."
+        );
       }
       // dispatch_follow and dispatch_unfollow name a comment thread by any comment of it instead
       // of an ask.
@@ -529,7 +552,7 @@ export async function resolveOwnerArguments(
   context: OwnerContext,
   problems: string[]
 ): Promise<OwnerResolution> {
-  if (issueFreeTools[tool] === true) return { args: input, ref: null, owner: null };
+  if (Object.hasOwn(issueFreeTools, tool)) return { args: input, ref: null, owner: null };
   const refArgument = input.ref;
   let ref: ParsedDispatchRef | null = null;
   let args = input;
@@ -746,10 +769,9 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   const owner = await resolveOwnerArguments(tool, args, input, problems);
   // Judged on the caller's own arguments, before the ref filled any: the ref as resolved, read
   // back from a dashboard URL when it was one.
-  const conflicts =
-    issueFreeTools[tool] === true
-      ? []
-      : ownerConflictProblems(tool, args, owner.ref, optionalString(owner.args, "ref"));
+  const conflicts = Object.hasOwn(issueFreeTools, tool)
+    ? []
+    : ownerConflictProblems(tool, args, owner.ref, optionalString(owner.args, "ref"));
   problems.push(...conflicts);
   // A call left without an owner, or one whose owners conflict, already has its owner said: an
   // owner-missing exit (`OwnerResolution.ownerMissing`) pushed the actionable line, a call that
@@ -759,7 +781,7 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   // restate that, so they are left out; every other part of the rule the call broke stays, so the
   // refusal names all of the call's problems at once.
   const ownerAlreadySaid =
-    issueFreeTools[tool] !== true && (owner.owner === null || conflicts.length > 0);
+    !Object.hasOwn(issueFreeTools, tool) && (owner.owner === null || conflicts.length > 0);
   const schema = toolSchema(tool);
   // An owner-missing call is parsed with `ownerStandInIssue` as its issue; see there for why.
   const standIn = owner.ownerMissing === true;

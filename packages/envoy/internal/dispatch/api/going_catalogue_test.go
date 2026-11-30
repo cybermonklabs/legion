@@ -26,8 +26,8 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. Four are not, the two review routes and the two routes
-// of the proven-sessions setting, and their rows say why.
+// operation the bar cannot yet propose. Five are not, the two review routes, the answer of an
+// ask and the two routes of the proven-sessions setting, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
@@ -59,6 +59,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/artifacts/{id}/versions",
 	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/broadcasts",
@@ -226,9 +229,9 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 
 // TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
 // of the served table no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the two review routes and the two routes of the proven-sessions setting, one it must
-// never propose, and the list is committed here so a write added later is either given a tool or
-// added to it.
+// or, for the two review routes, the answer of an ask and the two routes of the proven-sessions
+// setting, one it must never propose, and the list is committed here so a write added later is
+// either given a tool or added to it.
 func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()

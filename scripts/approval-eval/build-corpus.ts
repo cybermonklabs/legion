@@ -14,7 +14,7 @@ import {
   UsageError,
   verdictOf,
 } from "./corpus-io";
-import { type DispatchEvent, dispatchRepliesOf, pageEventLog } from "./dispatch-read";
+import { type DispatchEvent, dispatchRepliesOf, isOwnerAct, pageEventLog } from "./dispatch-read";
 import {
   CLAIM_RUN_VARIABLE,
   claimRunOf,
@@ -40,8 +40,8 @@ import { TREES_FILE, TREES_VERSION, TreeLog, type TreesFile } from "./trees";
  * The source is Dispatch's own event log, walked once from the start through the pin, so a build
  * pinned to the same id reads the same events however much the log grew since. A person's own
  * answer is the rule Dispatch itself reads answers back with (`answerEventsQuery` in
- * `packages/envoy/internal/dispatch/api/asks.go`): an `ask.answered` event whose actor is a user,
- * whose actor is the user the answer names, and whose actor is this person. A document
+ * `packages/envoy/internal/dispatch/api/asks.go`), excluding token-authored acts: a user actor
+ * without `act`, whose id matches both the named answerer and this person. A document
  * settlement can write the same answer again under its editor, so the repeats of one answer (its
  * ask and its own `at`) collapse to the earliest event; an answer the person changed carries a
  * later `at` and is a second case.
@@ -111,7 +111,9 @@ export interface AskOption {
 export interface ApprovalDocument {
   artifactId: string | null;
   name: string | null;
+  /** The active target recorded at the decision, not today's artifact metadata. */
   version: number | null;
+  /** The version most recently handed to the reviewer, which may trail the active target. */
   requestedVersion: number | null;
 }
 
@@ -147,6 +149,7 @@ export interface CaseRow {
   issueKey: string | null;
   project: string | null;
   kind: CaseKind;
+  questionArtifactId?: string;
   urgency: string | null;
   multiple: boolean;
   question: string | null;
@@ -195,6 +198,7 @@ export interface Snapshot {
   readFinishedAt: string;
   /** Version 3's list as the build took it from the log, or null when it stopped before. */
   reserveList: ReserveList | null;
+  droppedAgentAnswers?: Record<CaseKind, number>;
 }
 
 /** Version 3's list as a build took it: the event it was taken at, its sha256, its size. */
@@ -263,7 +267,7 @@ function documentOf(value: Record<string, unknown>): ApprovalDocument {
  * What the request asked to approve. A request covering more than one document lists them under
  * `documents`; a request of one document carries that one in the lead fields of `approval`.
  */
-function approvalOf(payload: Record<string, unknown>): CaseApproval {
+export function approvalOf(payload: Record<string, unknown>): CaseApproval {
   const approval = recordOf(payload.approval);
   const listed = listOf(approval?.documents)
     .map(recordOf)
@@ -278,21 +282,30 @@ function approvalOf(payload: Record<string, unknown>): CaseApproval {
   };
 }
 
+export function questionArtifactId(payload: Record<string, unknown>): string | null {
+  return (
+    stringOf(recordOf(payload.anchor)?.artifact_id) ??
+    stringOf(payload.artifact_id) ??
+    stringOf(recordOf(payload.anchor_artifact)?.id) ??
+    stringOf(recordOf(payload.block_artifact)?.id)
+  );
+}
+
 /**
- * The person's own answer this event records, or null. The rule is Dispatch's own: a user actor,
- * who is the user the answer names, who is this person.
+ * The person's own answer, excluding an agent acting with the person's token.
  */
-function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
+export function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
   if (event.type !== "ask.answered") return null;
   const actor = event.actor;
-  if (actor === null || actor.kind !== "user" || actor.id !== person) return null;
+  if (!isOwnerAct(actor, person)) return null;
   const payload = event.payload;
   const answer = recordOf(payload.answer);
-  if (answer === null || stringOf(answer.user) !== actor.id) return null;
+  if (answer === null || stringOf(answer.user) !== person) return null;
   const askId = stringOf(payload.id);
   const answeredAt = stringOf(answer.at);
   if (askId === null || answeredAt === null) return null;
   const kind: CaseKind = stringOf(payload.kind) === "approval" ? "approval" : "question";
+  const artifactId = kind === "question" ? questionArtifactId(payload) : null;
   const options = optionsOf(payload.options);
   const selected = listOf(answer.selected)
     .map(stringOf)
@@ -312,12 +325,45 @@ function caseOf(event: DispatchEvent, person: string): CaseSeed | null {
     selected,
     words,
     hasWords: words !== null && words.trim() !== "",
+    ...(artifactId ? { questionArtifactId: artifactId } : {}),
     askCreatedAt: stringOf(payload.created_at),
     answeredAt,
     eventCreatedAt: event.created_at,
     approval: kind === "approval" ? approvalOf(payload) : null,
     verdict: kind === "approval" ? verdictOf(selected, options) : null,
   };
+}
+
+/** Collect unique direct answers and count token-authored answers separately. */
+export class OwnerAnswers {
+  readonly cases = new Map<string, CaseSeed>();
+  readonly droppedByKind = { approval: 0, question: 0 };
+  private readonly delegated = new Set<string>();
+
+  constructor(private readonly person: string) {}
+
+  note(event: DispatchEvent): void {
+    const seed = caseOf(event, this.person);
+    if (seed) {
+      if (!this.cases.has(seed.caseId)) this.cases.set(seed.caseId, seed);
+      return;
+    }
+    if (
+      event.type !== "ask.answered" ||
+      event.actor?.kind !== "user" ||
+      event.actor.id !== this.person ||
+      event.actor.act == null
+    )
+      return;
+    const answer = recordOf(event.payload.answer);
+    const id = stringOf(event.payload.id),
+      at = stringOf(answer?.at);
+    if (!id || !at || answer?.user !== this.person) return;
+    const key = `${id}@${at}`;
+    if (this.delegated.has(key)) return;
+    this.delegated.add(key);
+    this.droppedByKind[event.payload.kind === "approval" ? "approval" : "question"]++;
+  }
 }
 
 function hourPacificOf(at: Date): number {
@@ -473,6 +519,7 @@ function report(
     `corpus for ${snapshot.person} through event ${snapshot.throughEventId}`,
     `  events read            ${snapshot.eventsRead}`,
     `  events kept            ${snapshot.keptEvents}`,
+    `  agent answers dropped  ${snapshot.droppedAgentAnswers?.approval ?? 0} approval, ${snapshot.droppedAgentAnswers?.question ?? 0} question`,
     `  cases                  ${counts.total} (the reserved cases left out of every count)`,
     `    approval             ${counts.byKind.approval}` +
       ` (approve ${verdicts.approve}, request_changes ${verdicts.request_changes},` +
@@ -564,7 +611,8 @@ async function build(flags: Flags): Promise<number> {
     }
     console.log(`no --through given: pinned to the log's newest event, ${through}`);
   }
-  const seeds = new Map<string, CaseSeed>();
+  const answers = new OwnerAnswers(flags.person);
+  const seeds = answers.cases;
   const parents: IssueParents = new Map();
   const askRoots = new Map<string, string | null>();
   const trees = new TreeLog();
@@ -583,9 +631,7 @@ async function build(flags: Flags): Promise<number> {
         trees.note(event);
         if (KEPT_TYPES[event.type] !== true) continue;
         keptEvents += 1;
-        const seed = caseOf(event, flags.person);
-        // The repeats of one answer collapse to the earliest event, and the walk is in id order.
-        if (seed !== null && !seeds.has(seed.caseId)) seeds.set(seed.caseId, seed);
+        answers.note(event);
       }
     },
   });
@@ -605,7 +651,7 @@ async function build(flags: Flags): Promise<number> {
       issueRootListed: listed === null || issueTreeRoot === null ? null : listed.has(issueTreeRoot),
     };
   });
-  const counts = countsOf(seeded);
+  const counts = { ...countsOf(seeded), droppedAgentAnswers: answers.droppedByKind };
   const snapshot: Snapshot = {
     person: flags.person,
     throughEventId: through,
@@ -614,6 +660,7 @@ async function build(flags: Flags): Promise<number> {
     readStartedAt,
     readFinishedAt,
     reserveList: list?.record ?? null,
+    droppedAgentAnswers: answers.droppedByKind,
   };
   const reserve = await writeCorpus(directory, seeded, snapshot, built);
   await writeFile(join(directory, "counts.json"), `${JSON.stringify(counts, null, 2)}\n`);

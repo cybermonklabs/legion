@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `GET /api/v1/going/catalogue` leaves out the new `dispatch_answer` tool spec on purpose, as it
+  leaves out `dispatch_review` and `dispatch_project_update`: an answer records a person's answer in
+  their name, and an approval request's answer is a review. The route's description names the three
+  it leaves out; the actions it serves are unchanged.
+time: 2026-11-29T07:39:00Z
+custom:
+    Issue: pr6242

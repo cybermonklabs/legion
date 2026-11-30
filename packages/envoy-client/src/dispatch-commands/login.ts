@@ -71,6 +71,12 @@ function parseLogin(argv: readonly string[]): ParsedLogin {
     if (word === "--help" || word === "-h") return { kind: "help" };
     if (word === "--device") {
       device = true;
+    } else if (word === "--token-file" || word.startsWith("--token-file=")) {
+      return {
+        kind: "refused",
+        problem:
+          "--token-file gives one Dispatch call its credential, and dispatch login makes no Dispatch call: it asks the secrets broker for a login and keeps it in a file",
+      };
     } else if (word === "--person") {
       const next = argv[at + 1];
       if (next === undefined) return { kind: "refused", problem: "--person needs an address" };
@@ -112,7 +118,8 @@ function parseLogin(argv: readonly string[]): ParsedLogin {
  * decides nothing (naming its status), when the person denied it, its code expired, or it could
  * not be kept (the message then names its credential, live at the broker, and any copy of it
  * kept); 2 for a usage error, before any request: either of the command's token files set
- * (`tokenFilesSet`), no `--device`, no person (`--person`, else `AGENT_SECRETS_PERSON`), no broker
+ * (`tokenFilesSet`), `--token-file`, which gives a Dispatch call its credential where this command
+ * sends none, no `--device`, no person (`--person`, else `AGENT_SECRETS_PERSON`), no broker
  * (`AGENT_SECRETS_URL`) a device login may use (https, or http on this machine's loopback), a
  * login directory others may write to, another user owns, or this user cannot enter and write to,
  * a login file setting that names something other than a regular file (a directory, a named

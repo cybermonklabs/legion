@@ -4,6 +4,7 @@ import type {
   Actor,
   Advised,
   Agent,
+  AnswerAskInput,
   ApprovalRequestResponse,
   ArchitectureSource,
   Artifact,
@@ -2550,6 +2551,14 @@ export class DispatchClient {
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {
     return this.#write("POST", ["api", "v1", "asks", id, "resolve"], WRITE_ROWS.resolveAsk, input);
+  }
+
+  /** `POST /api/v1/asks/{id}/answer`: a person's answer of an open ask, in the name of the person
+   *  the credential names, which the route's `person` scope requires. `expected_edited_at` is the
+   *  `edited_at` of the ask the caller read: Dispatch refuses an answer to any other wording with
+   *  409 ASK_EDITED (`answerAsk` in packages/envoy/internal/dispatch/api/ask_transitions.go). */
+  async answerAsk(id: string, input: AnswerAskInput): Promise<AskWithTrees> {
+    return this.#write("POST", ["api", "v1", "asks", id, "answer"], WRITE_ROWS.answerAsk, input);
   }
 
   /**

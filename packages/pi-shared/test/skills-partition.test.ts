@@ -1,8 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
-import { REPO_ROOT, stageSkills } from "./skills-guard";
+import { files, REPO_ROOT, stageSkills } from "./skills-guard";
 
 // scripts/pi-plugin-prepack.sh holds the two lists that say which of the repository's skills each
 // plugin ships. They must partition skills/ exactly: a directory in neither list ships with no
@@ -44,16 +44,37 @@ test("no skill is in both partitions", () => {
   expect(envoySkills.filter((skill) => legionSkills.includes(skill))).toEqual([]);
 });
 
-test("a staged skill is a copy of the repository's", () => {
+function expectSkillBytes(staged: string, skill: string): void {
+  const stagedRoot = path.join(staged, skill);
+  const sourceRoot = path.join(skillsRoot, skill);
+  const relativeFiles = (root: string): string[] =>
+    files(root)
+      .map((file) => path.relative(root, file))
+      .sort();
+  const stagedFiles = relativeFiles(stagedRoot);
+  const sourceFiles = relativeFiles(sourceRoot);
+  expect(stagedFiles).toEqual(sourceFiles);
+  for (const file of sourceFiles) {
+    expect(readFileSync(path.join(stagedRoot, file))).toEqual(
+      readFileSync(path.join(sourceRoot, file))
+    );
+  }
+}
+
+test("a staged skill contains every source file with unchanged bytes", () => {
+  const reference = path.join(envoy, "owner-proxy", "references", "never-decide.md");
+  const original = readFileSync(reference);
+  try {
+    writeFileSync(reference, "a truncated reference\n");
+    expect(() => expectSkillBytes(envoy, "owner-proxy")).toThrow();
+  } finally {
+    writeFileSync(reference, original);
+  }
   for (const [staged, skills] of [
     [envoy, envoySkills],
     [legion, legionSkills],
   ] as const) {
-    for (const skill of skills) {
-      expect(readdirSync(path.join(staged, skill), { recursive: true }).sort()).toEqual(
-        readdirSync(path.join(skillsRoot, skill), { recursive: true }).sort()
-      );
-    }
+    for (const skill of skills) expectSkillBytes(staged, skill);
   }
 });
 

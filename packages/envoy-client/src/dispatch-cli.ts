@@ -25,6 +25,7 @@ import { parentStatusConflictLines } from "./dispatch-commands/failures";
 import {
   hostedDispatch,
   hostSessionDirectory,
+  tokenFileLine,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { printsJson } from "./dispatch-commands/issues";
@@ -37,6 +38,7 @@ import {
   uploadedFile,
 } from "./dispatch-commands/stored-text";
 import { type DispatchToolName, dispatchCommands } from "./dispatch-commands/table";
+import type { CommandCredential } from "./dispatch-config";
 import {
   checkDispatchCall,
   dispatchServerUrls,
@@ -69,7 +71,7 @@ import type { SectionOff } from "./envoy-config";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable } from "./runner-log";
-import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
+import { sessionCommandDispatchSettings, sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
 
@@ -365,7 +367,10 @@ async function runProxyCommand(
       "dispatch proxy: DISPATCH_TOKEN_BROKER is not 1, so this session holds no broker token for the proxy to serve with. The proxy runs only where the deployment trades this session's Dispatch credential at the secrets broker, and never with a bearer."
     );
   }
-  const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
+  const resolved = await hostedDispatch(file, env, {
+    cwd: io.cwd,
+    credential: { kind: "session", session: sessionId },
+  });
   for (const line of resolved.warnings) say(line);
   if ("problem" in resolved) return cannotStart(resolved.problem);
   const { config } = resolved;
@@ -576,7 +581,25 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  // `--token-file`'s path as the command opens it: a relative path from the command's directory,
+  // as every `--<field>-file` is opened (`operandPath`), so it is the file AskGate's review read.
+  // Every call below resolves Dispatch with it, and it outranks every other credential.
+  const tokenCredential =
+    parsed.tokenFile === undefined
+      ? undefined
+      : {
+          kind: "token-file" as const,
+          path: operandPath(io.cwd, { flag: "--token-file", operand: parsed.tokenFile }),
+        };
+  const unhostedCredential: CommandCredential = tokenCredential ?? {
+    kind: "session",
+    session: env.DISPATCH_SESSION_ID,
+  };
+  const noteTokenFile = (url: string): void => {
+    if (tokenCredential !== undefined) io.stderr(`${tokenFileLine(tokenCredential.path, url)}\n`);
+  };
+
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, unhostedCredential);
 
   // `dispatch api` also runs where no host is found (`commandHost`), as in a GitHub Actions job,
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
@@ -597,12 +620,17 @@ export async function runDispatchCli(
     if (problems.length > 0) {
       return refuse(new ToolInputError(parsed.tool, problems).message, USAGE, parsed.tool);
     }
-    if (parsed.dryRun) {
+    if (parsed.dryRun && tokenCredential === undefined) {
       print(JSON.stringify(parsed.args, null, 2));
       return OK;
     }
-    const resolved = await unhostedDispatch(env);
+    const resolved = await unhostedDispatch(env, { credential: unhostedCredential });
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+    if (parsed.dryRun) {
+      noteTokenFile(resolved.config.url);
+      print(JSON.stringify(parsed.args, null, 2));
+      return OK;
+    }
     const { url, credential } = resolved.config;
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
@@ -626,18 +654,28 @@ export async function runDispatchCli(
   const hosted = hostSessionDirectory(ledgerHost(), env);
   if ("problem" in hosted) return refuse(hosted.problem, USAGE, parsed.tool);
   const { host, sessionId, file, dir } = hosted;
+  const credential: CommandCredential = tokenCredential ?? { kind: "session", session: sessionId };
 
   if (parsed.dryRun && !dryRunAsksDispatch(parsed.tool, parsed.args)) {
     // The call's own argument check, so the call refuses no arguments its dry run passed. It runs
     // with Dispatch off too, reading a dashboard-URL ref only against a server it knows. A call
     // whose dry run Dispatch answers (`dryRunAsksDispatch`: a `dispatch result` record) goes on
     // below, as the call itself does.
-    const resolved = await sessionDispatchSettings(file, env, {
+    const resolved = await sessionCommandDispatchSettings(file, env, {
       cwd: io.cwd,
-      session: sessionId,
-      tokenFiles: true,
+      credential,
     });
     const settings = resolved.dispatch;
+    if (tokenCredential !== undefined) {
+      if (!settings.enabled) {
+        return refuse(
+          file.path === null ? `dispatch: ${file.error}` : `dispatch: ${dispatchOffText(settings)}`,
+          USAGE,
+          parsed.tool
+        );
+      }
+      noteTokenFile(settings.url);
+    }
     const checked = await checkDispatchCall({
       tool: parsed.tool,
       args: parsed.args,
@@ -696,9 +734,10 @@ export async function runDispatchCli(
     print(JSON.stringify(parsed.args, null, 2));
     return OK;
   }
-  // The session this call acts as is the session a broker trade writes under, and the command
-  // takes the token files (hostedDispatch).
-  const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
+  const resolved = await hostedDispatch(file, env, {
+    cwd: io.cwd,
+    credential,
+  });
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).
@@ -738,6 +777,7 @@ export async function runDispatchCli(
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.
   if (parsed.dryRun) {
+    noteTokenFile(config.url);
     try {
       const result = await executeDispatchTool({
         ...callFields(),

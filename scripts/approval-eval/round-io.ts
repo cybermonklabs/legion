@@ -5,6 +5,7 @@ import type { CaseKind } from "./build-corpus";
 import { numberOf, pool, recordOf, stringOf } from "./corpus-io";
 import type { SliceName } from "./draw-io";
 import { type FaultKind, servedModelFault } from "./models";
+import type { OwnerWords } from "./owner-history";
 import type { RecipeName } from "./recipes";
 import type { ReplayedDocument } from "./replay";
 import type { RetrievalRoute } from "./retrieval";
@@ -181,7 +182,9 @@ export interface CachedNearest {
   degraded: string | null;
   allowed: number;
   pages: number;
-  neighbours: { caseId: string; place: number; score: number }[];
+  summary?: string;
+  ownerWordSources?: string[];
+  neighbours: { caseId: string; place: number; score: number; replySources?: string[] }[];
 }
 
 /** What the evidence cache holds for one case. It holds no judgement and no answer. */
@@ -194,6 +197,8 @@ export interface CachedEvidence {
   /** How many examples the retrieval was run for, so a round wanting more rebuilds it. */
   examples: number;
   nearest: CachedNearest | null;
+  ownerWords?: OwnerWords[];
+  citedOmissions?: string[];
 }
 
 /** Why one case's evidence was not read, which each caller answers for itself. */
@@ -218,14 +223,21 @@ function nearestOf(value: unknown): CachedNearest | null | undefined {
   const route = stringOf(record?.route);
   if (record === null || (route !== "search" && route !== "lexical")) return undefined;
   if (!Array.isArray(record.neighbours)) return undefined;
-  const neighbours: { caseId: string; place: number; score: number }[] = [];
+  const neighbours: CachedNearest["neighbours"] = [];
   for (const one of record.neighbours) {
     const neighbour = recordOf(one);
     const caseId = stringOf(neighbour?.caseId);
     const place = numberOf(neighbour?.place);
     const score = numberOf(neighbour?.score);
     if (caseId === null || place === null || score === null) return undefined;
-    neighbours.push({ caseId, place, score });
+    neighbours.push({
+      caseId,
+      place,
+      score,
+      replySources: Array.isArray(neighbour?.replySources)
+        ? neighbour.replySources.filter((value): value is string => typeof value === "string")
+        : undefined,
+    });
   }
   return {
     route,
@@ -233,6 +245,10 @@ function nearestOf(value: unknown): CachedNearest | null | undefined {
     degraded: stringOf(record.degraded),
     allowed: numberOf(record.allowed) ?? 0,
     pages: numberOf(record.pages) ?? 0,
+    summary: stringOf(record.summary) ?? undefined,
+    ownerWordSources: Array.isArray(record.ownerWordSources)
+      ? record.ownerWordSources.filter((value): value is string => typeof value === "string")
+      : undefined,
     neighbours,
   };
 }
@@ -256,6 +272,28 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
   if (numberOf(record.version) !== CACHE_VERSION || !Array.isArray(record.documents)) return null;
   const nearest = nearestOf(record.nearest);
   if (nearest === undefined) return null;
+  const ownerWords = record.ownerWords;
+  if (
+    ownerWords !== undefined &&
+    (!Array.isArray(ownerWords) ||
+      ownerWords.some((value) => {
+        const word = recordOf(value);
+        return (
+          !word ||
+          typeof word.at !== "string" ||
+          !Number.isFinite(Date.parse(word.at)) ||
+          typeof word.source !== "string" ||
+          typeof word.text !== "string"
+        );
+      }))
+  )
+    return null;
+  const citedOmissions = record.citedOmissions;
+  if (
+    citedOmissions !== undefined &&
+    (!Array.isArray(citedOmissions) || citedOmissions.some((value) => typeof value !== "string"))
+  )
+    return null;
   return {
     version: CACHE_VERSION,
     caseId,
@@ -265,6 +303,8 @@ export function cachedEvidenceOf(text: string): CachedEvidence | null {
     documents: record.documents as ReplayedDocument[],
     examples,
     nearest,
+    ownerWords: ownerWords as OwnerWords[] | undefined,
+    citedOmissions: citedOmissions as string[] | undefined,
   };
 }
 

@@ -7,7 +7,11 @@
 
 import { SPEC_CHECK_RESULT_BOUND_MS, sleep } from "@legion/contracts";
 import type { ParsedCommand } from "../dispatch-command";
-import { ownIdentityDispatch } from "../dispatch-config";
+import {
+  type CommandCredential,
+  commandDispatchSettings,
+  ownIdentityDispatch,
+} from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";
 import {
   AirlockRefusedError,
@@ -23,6 +27,7 @@ import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
+import { tokenFileLine } from "./host-session";
 import { specCheckResultCommand } from "./spec-check-results";
 
 /** What `jobResultCommand` reads of the command's `DispatchCliIo` (dispatch-cli.ts). */
@@ -30,6 +35,7 @@ export interface JobResultIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly resultBound?: ResultBound | undefined;
+  stderr(text: string): void;
   /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
   readonly userAgent?: string | undefined;
 }
@@ -103,6 +109,13 @@ function airlockRefused(status: number, code: string | undefined, said: string):
  * 1. No credential reaches what it prints: the proxy's and Dispatch's words name none, and the
  * placeholder is named by its variable.
  *
+ * A token-file credential names the path as the command opens it and is this call's one bearer
+ * where given, as on every command (tokenFileTarget in dispatch-config.ts):
+ * the file's bearer goes to `DISPATCH_URL` in the placeholder's place, and Dispatch judges it.
+ * Its dry run reads the file as the call does: one that gives no credential refuses the dry run
+ * with the call's line and exit 2, and one that does is named on standard error with the server
+ * (`tokenFileLine`), never the token. A dry run without the flag reads no credential.
+ *
  * What it prints goes into a GitHub Actions runner's log, which reads workflow commands from it,
  * so each text it did not write (an argument, a variable, an answer of the airlock proxy or of
  * Dispatch) is printed by runnerlog.Printable's rule (runner-log.ts): a problem of its arguments
@@ -116,9 +129,13 @@ export async function jobResultCommand(
   env: Readonly<Record<string, string>>,
   io: JobResultIo,
   print: (text: string) => void,
-  refuse: (text: string, code: number, tool?: string) => number
+  refuse: (text: string, code: number, tool?: string) => number,
+  credential: CommandCredential
 ): Promise<number> {
-  const resolution = ownIdentityDispatch(env);
+  const resolution =
+    credential.kind === "session"
+      ? ownIdentityDispatch(env)
+      : await commandDispatchSettings(env, null, credential);
   const checked = await checkDispatchCall({
     tool: parsed.tool,
     args: parsed.args,
@@ -133,7 +150,7 @@ export async function jobResultCommand(
       parsed.tool
     );
   }
-  if (parsed.dryRun) {
+  if (parsed.dryRun && credential.kind === "session") {
     print(printableJson(JSON.stringify(parsed.args, null, 2)));
     return OK;
   }
@@ -143,6 +160,13 @@ export async function jobResultCommand(
       USAGE,
       parsed.tool
     );
+  }
+  if (parsed.dryRun) {
+    if (credential.kind === "token-file") {
+      io.stderr(`${printable(tokenFileLine(credential.path, resolution.url))}\n`);
+    }
+    print(printableJson(JSON.stringify(parsed.args, null, 2)));
+    return OK;
   }
   // One bound, one signal (`ResultBound`): the timeout made here is the write client's deadline,
   // and every wait below ends at it too. The client's asks again under the key stop `reserveMs`

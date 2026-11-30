@@ -138,7 +138,9 @@ export type ParsedProxyArgv =
  * Parses the words after `proxy`: `--socket <path>` or `--socket=<path>` once, `--dry-run`,
  * `--help`, then `--` and at least one word, which is the command. Any other word before `--`, a
  * second `--socket`, a path over {@link SOCKET_PATH_MAX_BYTES} bytes once resolved against `cwd`,
- * and no command are refused. `--help` before `--` prints the help whatever else is given.
+ * and no command are refused, and so is `--token-file`, which every spec command takes, by name:
+ * the proxy serves with the session's broker token alone, never with a bearer. `--help` before
+ * `--` prints the help whatever else is given.
  */
 export function parseProxyArgv(rest: readonly string[], cwd: string): ParsedProxyArgv {
   const separator = rest.indexOf("--");
@@ -151,6 +153,13 @@ export function parseProxyArgv(rest: readonly string[], cwd: string): ParsedProx
     if (word === "--dry-run") {
       dryRun = true;
       continue;
+    }
+    if (word === "--token-file" || word.startsWith("--token-file=")) {
+      return {
+        kind: "refused",
+        problem:
+          "--token-file is no flag of dispatch proxy: the proxy serves its command with this session's broker token alone, never with a bearer.",
+      };
     }
     if (word !== "--socket" && !word.startsWith("--socket=")) {
       return {

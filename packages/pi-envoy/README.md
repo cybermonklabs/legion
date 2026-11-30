@@ -482,8 +482,8 @@ The tarball is self-contained: it ships `dist/envoy.js` — bundling every depen
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
 `dist/THIRD_PARTY_NOTICES`, and the eleven skills it ships: the eight every session with Dispatch
 reads, `agent-secrets`, `asd-ste100`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`,
-`envoy`, `outside-message` and `plain-words`; `approval-review`, which only a session judging an
-approval request reads; and the reviewer's pair, `thermonuclear-code-quality` and
+`envoy`, `outside-message` and `plain-words`; `owner-proxy`, which only a session acting as a
+human owner's proxy reads; and the reviewer's pair, `thermonuclear-code-quality` and
 `thermonuclear-deep-review`, which ships here so one copy of each rubric reaches both harnesses.
 All eleven are staged from the repository's `skills/` at `dist/skills`. The manifest declares
 `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
@@ -697,6 +697,8 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
+- `dispatch answer`, which records a person's answer to an ask in their name: its options and its
+  text are under review
 - the four corrections of a post the gate already reviewed: `dispatch edit-comment`,
   `dispatch delete-comment`, `dispatch edit-message` and `dispatch delete-message`. An edit's new
   body is the text under review, as the `comment` or `message` that posted it was; a delete

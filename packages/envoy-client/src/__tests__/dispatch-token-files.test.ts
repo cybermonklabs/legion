@@ -30,7 +30,11 @@ import { runDispatchCli } from "../dispatch-cli";
 import { activeDispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
-import { sessionDispatchSettings, sessionSettings } from "../session-settings";
+import {
+  sessionCommandDispatchSettings,
+  sessionDispatchSettings,
+  sessionSettings,
+} from "../session-settings";
 import { brokerStandIns } from "./broker-stand-ins";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -519,10 +523,14 @@ describe("the dispatch command's token files", () => {
     // The token goes to DISPATCH_URL's origin alone, whatever URL a caller names.
     const config = activeDispatchSettings(
       (
-        await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
-          cwd: copy.dir,
-          tokenFiles: true,
-        })
+        await sessionCommandDispatchSettings(
+          { path: env.ENVOY_CONFIG_FILE ?? "", error: null },
+          env,
+          {
+            cwd: copy.dir,
+            credential: { kind: "session", session: undefined },
+          }
+        )
       ).dispatch
     );
     if (config === null) throw new Error("Dispatch is off");
@@ -705,10 +713,14 @@ describe("the dispatch command's token files", () => {
     const env = commandEnvironment(copy, dispatch.url);
     const config = activeDispatchSettings(
       (
-        await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
-          cwd: copy.dir,
-          tokenFiles: true,
-        })
+        await sessionCommandDispatchSettings(
+          { path: env.ENVOY_CONFIG_FILE ?? "", error: null },
+          env,
+          {
+            cwd: copy.dir,
+            credential: { kind: "session", session: undefined },
+          }
+        )
       ).dispatch
     );
     if (config === null) throw new Error("Dispatch is off");
@@ -881,7 +893,10 @@ describe("the dispatch command's token files", () => {
       }
     }
 
-    const command = await sessionDispatchSettings(chosen, env, { cwd: copy.dir, tokenFiles: true });
+    const command = await sessionCommandDispatchSettings(chosen, env, {
+      cwd: copy.dir,
+      credential: { kind: "session", session: undefined },
+    });
     if (!command.dispatch.enabled) throw new Error(`Dispatch is off: ${command.dispatch.error}`);
     expect(command.dispatch.url).toBe(url);
     expect(command.dispatch.credential.scheme).toBe("DPoP");

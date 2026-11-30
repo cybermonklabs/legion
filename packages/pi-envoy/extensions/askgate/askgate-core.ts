@@ -46,7 +46,8 @@
 //     alone (`# --advisor-rebuttal '<line>'`, the form a rebutted command is handed back in),
 //     read as those overrides and no part of what runs (`overrideComment`). Nothing else: no
 //     assignment, other statement, other pipe, `;`, `||`, `&`, other redirect or other comment.
-//     The subcommand is `ask`, `message`, `edit-ask`, `comment`, one of the four corrections
+//     The subcommand is `ask`, `message`, `edit-ask`, `answer` (a person's answer in their name,
+//     its options and text), `review` (the document verdict and reason), `comment`, a correction
 //     (`edit-comment`, `delete-comment`, `edit-message`, `delete-message`, which write and take
 //     down the text the gate reviewed under `comment` and `message`), `doc-edit`,
 //     `request-approval` (its `summary` is what the person approves), `issue` with `--spec` or
@@ -315,12 +316,15 @@ const SPEC_ONLY_DEVICE = "dispatch_issue";
  * carries no body of its own: what the gate reviews for it is the call itself, because the
  * reviewed text of every gated call is the arguments its dry run printed (`renderArgs`), which
  * for a delete name the post it takes down - as they already do for a `doc-edit` whose operations
- * only `delete` or `move`.
+ * only `delete` or `move`. Answers and document reviews record a person's words in their name:
+ * their reviewed text is the answer or reason their dry run printed.
  */
-const SCOPED_COMMANDS = [
+export const SCOPED_COMMANDS = [
   "ask",
   "message",
   "edit-ask",
+  "answer",
+  "review",
   "comment",
   "edit-comment",
   "delete-comment",

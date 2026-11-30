@@ -16,27 +16,8 @@ import { CannotRunError, pool } from "./corpus-io";
  * another try would not help.
  */
 
-/** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
- * after the first try. */
-const RETRY_WAITS: readonly number[] = [1, 2, 4, 8];
-/** The production length of one unit of those waits: a second. */
-const RETRY_WAIT_UNIT_MS = 1_000;
-/** The length of one unit now: a second, unless a test has shortened it. */
-let retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-
-/**
- * Runs the retry ladder with `unitMs` milliseconds in place of each second of its waits, so a test
- * reads the same tries, the same growth and the same refusal without waiting 15 seconds for them.
- * `resetRetryWaitUnitForTests` puts the second back.
- */
-export function setRetryWaitUnitForTests(unitMs: number): void {
-  retryWaitUnitMs = unitMs;
-}
-
-/** Puts back the second `setRetryWaitUnitForTests` replaced. */
-export function resetRetryWaitUnitForTests(): void {
-  retryWaitUnitMs = RETRY_WAIT_UNIT_MS;
-}
+/** The growing waits between read attempts, in milliseconds: four retries after the first try. */
+const RETRY_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000];
 
 /** How many reads `readMany` runs at once when its caller names no other bound. */
 const DEFAULT_CONCURRENCY = 8;
@@ -83,6 +64,11 @@ export interface DispatchActor {
   kind: string;
   id: string;
   owner?: string | null;
+  act?: Record<string, unknown> | null;
+}
+
+export function isOwnerAct(actor: DispatchActor | null, person: string): boolean {
+  return actor?.kind === "user" && actor.id === person && actor.act == null;
 }
 
 /** One row of `/api/v1/events/log`, whose payload differs by `type` and is read by the caller. */
@@ -182,14 +168,6 @@ export async function readText(path: string, config?: DispatchConfig): Promise<s
   return read(path, config, (answer) => answer.text());
 }
 
-/**
- * GET one path of the Dispatch API and take its body as the bytes the server sent, for a reader
- * that names an answer by the sha256 of those bytes (`s10-inputs.ts`, each search page).
- */
-export async function readBytes(path: string, config?: DispatchConfig): Promise<Uint8Array> {
-  return read(path, config, async (answer) => new Uint8Array(await answer.arrayBuffer()));
-}
-
 /** One GET under the retry policy, its successful answer's body taken by `body`. */
 async function read<T>(
   path: string,
@@ -215,11 +193,11 @@ async function read<T>(
       if (error instanceof DispatchRefusedError) throw error;
       lastFailure = error instanceof Error ? error.message : String(error);
     }
-    const wait = RETRY_WAITS[attempt];
+    const wait = RETRY_WAITS_MS[attempt];
     if (wait === undefined) {
-      throw new DispatchUnreachableError(path, RETRY_WAITS.length + 1, lastFailure);
+      throw new DispatchUnreachableError(path, RETRY_WAITS_MS.length + 1, lastFailure);
     }
-    await sleep(wait * retryWaitUnitMs);
+    await sleep(wait);
   }
 }
 

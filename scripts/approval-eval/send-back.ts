@@ -11,11 +11,10 @@ import {
  * The send-back figures the catalog (version 14) has the claim's registration hold beside item 8
  * ("Beside item 8" in the registered claim text): recall, precision, specificity and balanced
  * accuracy of a send-back, each with its exact 95 percent interval over the requests and its
- * interval over trees, and the always-approve baseline on the same requests. Two readers score
- * with them: `analyze.ts`, for each arm of a round over a draw that recorded the final test's
- * trees, and `s10-analysis.ts`, for the claim's one bundle, S10, over the claim's inventory. Each
- * hands in its requests with the verdict it decided or null, and prints the tables here under
- * words of its own that say what a request it did not decide was.
+ * interval over trees, and the always-approve baseline on the same requests. `analyze.ts` scores
+ * with them, for each arm of a round over a draw that recorded the final test's trees: it hands
+ * in its requests with the verdict it decided or null, and prints the tables here under words of
+ * its own that say what a request it did not decide was.
  */
 
 /** The confidence of each interval the send-back figures carry, as the catalog asks: 95 percent. */
@@ -58,7 +57,7 @@ export interface SendBackCase {
   person: CaseVerdict;
   /**
    * The verdict the scored reviewer decided the request with (a round's arm at the claim's
-   * threshold, or S10), and null where it decided none.
+   * threshold), and null where it decided none.
    */
   arm: CaseVerdict | null;
 }

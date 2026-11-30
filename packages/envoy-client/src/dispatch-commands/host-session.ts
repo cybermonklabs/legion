@@ -9,19 +9,19 @@
 import { brokerRouteConfigured } from "../broker-credential";
 import {
   type ActiveDispatchConfig,
+  type CommandCredential,
+  commandDispatchSettings,
   type DispatchEnvironment,
-  dispatchSettings,
   tokenFilesSet,
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
 import { sessionDirectory } from "../dispatch-session-directory";
-import type { EnvoyConfig } from "../envoy-config";
 import { messageFor } from "../errors";
 import {
   handedConfigFile,
   type SessionConfigFile,
+  sessionCommandDispatchSettings,
   sessionConfigFile,
-  sessionDispatchSettings,
 } from "../session-settings";
 
 const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
@@ -31,17 +31,9 @@ const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHos
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
-/** The configuration a command with no host reads: no envoy.json at all, so no file under HOME
- *  speaks for a job that no session runs, and Dispatch is read from the environment alone. */
-const NO_FILE: EnvoyConfig = {
-  kind: "read",
-  path: "",
-  dispatch: {},
-  envoy: {},
-  checkout: null,
-  missing: null,
-  warnings: [],
-};
+export function tokenFileLine(tokenFile: string, url: string): string {
+  return `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${url}`;
+}
 
 /** The host a command runs under and the session it acts as there, with the envoy.json that
  *  host's plugin chose, or the usage error a command refuses the absence of either with. */
@@ -128,23 +120,25 @@ export type HostedDispatch = { readonly warnings: readonly string[] } & (
 );
 
 /**
- * Dispatch from `file`, the envoy.json `hostSession` found, read now under `options.session`, the
- * session the command acts as: a broker trade writes under it, so the token the command presents
- * names it rather than naming none or another of this machine's. The command is the one caller
- * that takes the token files (`tokenFilesTarget`, dispatch-config.ts). A file whose location could
- * not be worked out, and a Dispatch that is off, are the usage error the command refuses with.
+ * Dispatch from the host's envoy.json with the command's chosen credential source. A session
+ * credential preserves broker routing; a token-file credential names this call's one bearer.
+ * An unreadable file or a Dispatch that is off is the usage error the command refuses with.
  * Each caller prints the lines to its own stream.
  */
 export async function hostedDispatch(
   file: SessionConfigFile,
   env: DispatchEnvironment,
-  options: { readonly cwd: string; readonly session: string }
+  options: {
+    readonly cwd: string;
+    readonly credential: CommandCredential;
+  }
 ): Promise<HostedDispatch> {
   if (file.path === null) return { problem: `dispatch: ${file.error}`, warnings: [] };
-  const { dispatch: resolution, warnings } = await sessionDispatchSettings(file, env, {
-    ...options,
-    tokenFiles: true,
-  });
+  const { dispatch: resolution, warnings } = await sessionCommandDispatchSettings(
+    file,
+    env,
+    options
+  );
   const lines = warnings.map((warning) => `dispatch: ${warning}`);
   if (!resolution.enabled) {
     return {
@@ -173,22 +167,24 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
  * Dispatch as `dispatch api` reads it where no host is found (`commandHost`), as in a GitHub
  * Actions job: from the environment alone, reading no envoy.json, its broker trade naming the
  * session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry
- * fixes; or the usage error the command refuses with, each word of it the command's own.
+ * fixes, or with the command's token-file credential alone; or the usage
+ * error the command refuses with, each word of it the command's own.
  */
 export async function unhostedDispatch(
-  env: DispatchEnvironment
+  env: DispatchEnvironment,
+  options: { readonly credential: CommandCredential }
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
-  const resolution = await dispatchSettings(env, NO_FILE, {
-    session: env.DISPATCH_SESSION_ID,
-    tokenFiles: true,
-  });
+  const resolution = await commandDispatchSettings(env, null, options.credential);
   if (resolution.enabled) return { config: resolution };
   // The off texts of an unset Dispatch or credential name an envoy.json, which a command with no
   // host does not read; any other says what was wrong with what is set, the token files' refusal
-  // among them, which names DISPATCH_URL where it is unset beside them.
+  // among them, which names DISPATCH_URL where it is unset beside them, and `--token-file`'s, which
+  // names no envoy.json here.
   return {
     problem:
-      tokenFilesSet(env) === undefined && (env.DISPATCH_URL === undefined || namesNoCredential(env))
+      options.credential.kind === "session" &&
+      tokenFilesSet(env) === undefined &&
+      (env.DISPATCH_URL === undefined || namesNoCredential(env))
         ? `dispatch api was not called: ${NO_DISPATCH}`
         : `dispatch api was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
   };
