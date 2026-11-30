@@ -23,16 +23,20 @@ func aliveObservation(m *supervise.Machine) supervise.RuntimeObservation {
 	return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Alive, At: time.Now()}}
 }
 
-// A claim a busy answer recorded working holds the issue's working copy for its turn as any working
-// claim does (claimInTurn), so the tester's phase task waits behind it. That turn's end is posted to
-// the issue's other claims whichever way it comes: the agent's own agent_end, or the sweep's ask
-// finding the agent in no prompt (supervise's askTurnOver), which reaches the machine on an
-// observation rather than a turn end and is told by the count of turns the machine has ended
-// (supervise.Machine.TurnsEnded, wakeIssue). The tester's task is sent then, and not a sweep later.
-func TestABusyRecordedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
+// A claim recorded working for a turn of its agent's own that the daemon never saw start — by a
+// busy answer, or, for a phase task, by the agent's answer to the question asked before the
+// adoption (supervise's recordAgentTurn), which makes the same record — holds the issue's working
+// copy for its turn as any working claim does (claimInTurn), so the tester's phase task waits
+// behind it. That turn's end is posted to the issue's other claims whichever way it comes: the
+// agent's own agent_end, or the sweep's ask finding the agent in no prompt (supervise's
+// askTurnOver), which reaches the machine on an observation rather than a turn end and is told by
+// the count of turns the machine has ended (supervise.Machine.TurnsEnded, wakeIssue). The tester's
+// task is sent then, and not a sweep later.
+func TestAnAgentReportedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name      string
+		busyReply bool
 		// end is what ends the implementer's turn once its agent stops streaming, posted through
 		// the supervisor's own feed, which is where the worker stream and the runtime's sweep post
 		// their events.
@@ -43,6 +47,9 @@ func TestABusyRecordedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 		}},
 		{name: "by the sweep's ask", end: func(_ claim.Token, writing *supervise.Machine) supervise.Event {
 			return aliveObservation(writing)
+		}},
+		{name: "busy prompt response, then the agent's end", busyReply: true, end: func(implementer claim.Token, _ *supervise.Machine) supervise.Event {
+			return supervise.StreamTurnEnd{Claim: implementer}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,18 +65,22 @@ func TestABusyRecordedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			// The implementer's agent is in a turn of its own, whose start the daemon never read,
-			// and its phase task is answered busy: the claim is recorded working for that turn.
-			implementerConn.SetStreaming(true)
-			implementerConn.FailPrompt(keptBusy)
+			// Either the state probe sees a running turn, or a turn starts before the prompt
+			// reaches the agent and that prompt receives a busy response.
+			if tc.busyReply {
+				implementerConn.FailPrompt(keptBusy)
+			} else {
+				implementerConn.SetStreaming(true)
+			}
 			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
 				Phase: phase.Implementing, Generation: 1}); err != nil {
 				t.Fatalf("deliver the implementer's task: %v", err)
 			}
 			writing.Wait()
 			if view := writing.View(); view.State != supervise.StateWorking {
-				t.Fatalf("the implementer is %s after its busy answer, want it recorded working", view.State)
+				t.Fatalf("the implementer is %s after the agent reported a turn, want it working", view.State)
 			}
+			implementerConn.SetStreaming(true)
 			// In that turn the implementer finishes its phase, and the issue moves on to testing.
 			implementing.Store(false)
 
@@ -106,8 +117,16 @@ func TestABusyRecordedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 			}
 			// A send the turn's end made would run on the machine's send goroutine: wait for it.
 			writing.Wait()
-			if sent := implementerConn.Prompts(); len(sent) != 1 {
-				t.Fatalf("the implementer was sent %+v, want only the send its busy answer refused: its turn finished the phase that task was for", sent)
+			wantAttempt := 0
+			if tc.busyReply {
+				wantAttempt = 1
+			}
+			if sent := implementerConn.Prompts(); len(sent) != wantAttempt {
+				t.Fatalf("the implementer was sent %+v, want %d attempts and no resend for the finished phase", sent, wantAttempt)
+			}
+			made := rig.rt.CallsOf("AdoptWorkingCopy")
+			if len(made) != 1+wantAttempt || made[wantAttempt].Identity.Name != "legion-tester[bot]" {
+				t.Fatalf("adoptions = %+v, want %d before the tester's adoption", made, wantAttempt)
 			}
 		})
 	}

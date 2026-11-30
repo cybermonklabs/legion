@@ -109,7 +109,8 @@ fixture() {
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
-    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts"
+    "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
+    "$root/tools/quality/internal/tools"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -204,7 +205,8 @@ YAML
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
-    packages/envoy/internal/tests3/seaweedfs.go; do
+    packages/envoy/internal/tests3/seaweedfs.go \
+    tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
 
@@ -245,15 +247,18 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
+  # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
+  # which the same file assigns.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
 kind_busybox=$REGISTRY@$NATS
-YAML
-  # The shape IMAGE_FROM covers in the real shared-clone-kind.sh: its driver container's image,
-  # which scripts/e2e/lib/kind-sandbox.sh sets.
-  cat > "$root/scripts/e2e/shared-clone-kind.sh" <<YAML
-#!/usr/bin/env bash
 docker run --rm --network kind "\$kind_busybox" true
+YAML
+  # The shape IMAGE_FROM covers in the real issue-pod-start-kind.sh: its volume removal's image,
+  # which scripts/e2e/lib/kind-sandbox.sh sets.
+  cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
+#!/usr/bin/env bash
+docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
 YAML
   echo "$root"
 }

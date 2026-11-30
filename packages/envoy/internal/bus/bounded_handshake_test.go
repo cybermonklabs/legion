@@ -328,17 +328,18 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // attempt ends, at the client's connect timeout (connectTimeout, 5 s). A caller whose budget
 // earlier steps spent makes such a request: the listener's /healthz read of its durable, a
 // durable's bind wait, and the stream ensure under a run's context that the drop ended
-// (requestsUnder). The row makes three at once while one handshake is held, each under a ctx that
+// (requestsUnder). The row makes four at once while one handshake is held, each under a ctx that
 // had ended before the call:
 //   - StreamInfo through the client's JetStream context with nats.Context, the shape of those
 //     callers;
 //   - StreamInfo through requestsUnder over that context, which adds the nats.Context itself;
-//   - KeyValue.GetFromLeader, the leader read of a key.
+//   - KeyValue.GetFromLeader, the leader read of a key;
+//   - KeyValue.GetRevisionFromLeader, the leader read of one revision of a key.
 //
 // Each answers `bus: NATS is reconnecting`, which carries ctx's error, within ConnLockWait of the
 // call and so within the 300 ms bound and a margin of 700 ms (answerByName).
 //
-// The controls: the same three calls under the same ended ctx answer ctx's bare error, which names
+// The controls: the same four calls under the same ended ctx answer ctx's bare error, which names
 // no reconnect, before the hold and once it is released and the connection is back; and the leader
 // read under a live ctx answers that the key is not there. The negative control makes the name's
 // read at once on the caller's goroutine, whatever the request's context: then no call answers
@@ -366,6 +367,10 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 		}},
 		{what: "GetFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
 			_, err := kv.GetFromLeader(ended, key)
+			return err
+		}},
+		{what: "GetRevisionFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s at revision 1 from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
+			_, err := kv.GetRevisionFromLeader(ended, key, 1)
 			return err
 		}},
 	}
