@@ -2,10 +2,14 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -44,11 +48,12 @@ func reviewerVerdictOf(sent string, contract int) (verdict, refusal string) {
 
 // ReviewVerdictRequest is `POST /legion/v1/review-verdict`'s body: the verdict of the agent of a
 // review step, approve or changes, on Commit, the head its issue's pull request moved to past
-// review, and Summary, its two sentences. Issue is the issue the verdict is for, which the
-// architect that ran a child's owner acceptance names, since its grant is of its own issue; the
-// reviewer leaves it out, and the grant's issue is the one. The `legion` tool's review_verdict sends
-// it (packages/pi-shared/src/legion-phase-ops.ts), and contracts' LegionReviewVerdictRequest
-// mirrors it.
+// review, and Summary, its two sentences, which the workflow logs with the verdict it records
+// (workflow's reviewVerdict). Issue is the issue the verdict is for, which the architect that ran a
+// child's owner acceptance names, since its grant is of its own issue; the reviewer leaves it out,
+// and the grant's issue is the one. The `legion` tool's review_verdict sends it
+// (packages/pi-shared/src/legion-phase-ops.ts), and contracts' LegionReviewVerdictRequest mirrors
+// it.
 type ReviewVerdictRequest struct {
 	GrantID string `json:"grantId"`
 	Verdict string `json:"verdict"`
@@ -72,7 +77,9 @@ type ReviewVerdictRequest struct {
 //   - REVIEWER_VERDICT_REQUIRED (400): the verdict is neither approve nor changes
 //     (reviewerVerdictOf).
 //   - VERDICT_COMMIT_REQUIRED (400): the call names no commit.
-//   - ISSUE_NOT_FOUND (404): the daemon records no such issue.
+//   - ISSUE_NOT_FOUND (404): the daemon records no such issue, or the grant may not name it: an
+//     issue other than the grant's own that it does not architect (verdictIssue). The two are
+//     answered in the same words, so a grant cannot tell another tree's issue from a missing one.
 //
 // The workflow judges the rest on the record under the fact's lock (workflow's reviewVerdict),
 // each refusal recording nothing: a claim the record names the agent of no review step of the
@@ -116,13 +123,14 @@ func (s *server) reviewVerdict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := cmp.Or(req.Issue, grant.Issue)
-	issue, err := s.recordedIssue(r.Context(), key)
+	issue, mayName, err := s.verdictIssue(r.Context(), grant, key)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
-	if issue == nil {
-		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf("%s is not recorded; nothing was recorded", key))
+	if !mayName {
+		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", fmt.Sprintf(
+			"%s is no issue the daemon records that this claim may send a verdict for: a claim sends one for its own issue, and an architect also for an issue of a tree it is an architect of; nothing was recorded", key))
 		return
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("review-verdict"), intake.ReviewVerdict{Issue: issue.Key, Claim: grant.Claim,
@@ -138,4 +146,20 @@ func (s *server) reviewVerdict(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("api: recorded a review verdict", "issue", issue.Key, "claim", grant.Claim, "phase", issue.Phase,
 		"verdict", verdict, "commit", req.Commit)
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+}
+
+// verdictIssue is the record of key, the issue a verdict past review is for, and whether grant may
+// name it: its own issue, or, for an architect, an issue of a tree it is an architect of now
+// (ownedIssue, record.ArchitectOfTree), where the architect that ran a child's acceptance stands.
+// An issue the daemon does not record may be named by no one, so the route answers it and an issue
+// grant holds no claim on alike, and a grant learns of another issue only that it may not name it.
+func (s *server) verdictIssue(ctx context.Context, grant credential.Grant, key string) (*record.Issue, bool, error) {
+	if key != grant.Issue {
+		if grant.Role != claim.RoleArchitect {
+			return nil, false, nil
+		}
+		return s.ownedIssue(ctx, key, grant.Claim)
+	}
+	issue, err := s.recordedIssue(ctx, key)
+	return issue, issue != nil, err
 }

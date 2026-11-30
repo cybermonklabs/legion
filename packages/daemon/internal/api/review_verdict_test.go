@@ -147,7 +147,7 @@ func stepVerdictAt(t *testing.T, h *harness, head string, place int) (store.Verd
 	return given, found
 }
 
-// R5 and C57: the verdict past review. With LEGION-208, a task of the default steps, in accepting,
+// The verdict past review. With LEGION-208, a task of the default steps, in accepting,
 // retro or merging, no review round is open, and `POST /legion/v1/review-verdict` takes the verdict
 // of the agent of each review step of the task that has passed, as its step record names it: the
 // reviewer's for the reviewer's step, and in retro and merging the owner's, from the architect the
@@ -292,6 +292,46 @@ func TestReviewVerdictPastReviewTakesOnlyAReviewStepsAgent(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The route answers an issue its caller holds no claim on as it answers one the daemon does not
+// record: 404 ISSUE_NOT_FOUND in the same words, before the workflow reads anything of it, so a
+// grant learns of another issue only that it may not name it. A claim names its own issue, and an
+// architect also an issue of a tree it is an architect of (record.ArchitectOfTree). So LEGION-208's
+// reviewer naming LEGION-207, its tree's root, and the architect of another tree naming LEGION-208
+// are answered as a call naming LEGION-404, which the daemon does not record, is answered; each
+// records nothing and asks for no write.
+func TestReviewVerdictAnswersAnIssueItsCallerHoldsNoClaimOnAsMissing(t *testing.T) {
+	var asked []string
+	h := newVerdictWritingHarness(t, &asked)
+	reviewer, _ := pastReviewChild(t, h, phase.Retro)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: "LEGION-300", Project: testProject, Title: "LEGION-300", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	}); err != nil {
+		t.Fatalf("seed LEGION-300: %v", err)
+	}
+	elsewhere := newLiveClaimIn(t, h, "LEGION-300", "LEGION-300", claim.RoleArchitect)
+	send := func(grant, issue string) *httptest.ResponseRecorder {
+		return h.reviewVerdict(ReviewVerdictRequest{GrantID: grant, Verdict: "approve", Commit: headSHA, Issue: issue, Summary: "read the push"})
+	}
+	missing := refused(t, send(reviewer.grant(t), "LEGION-404"), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	for _, tc := range []struct {
+		name, grant, issue string
+	}{
+		{name: "LEGION-208's reviewer naming its tree's root", grant: reviewer.grant(t), issue: "LEGION-207"},
+		{name: "another tree's architect naming LEGION-208", grant: elsewhere.grant(t), issue: "LEGION-208"},
+	} {
+		message := refused(t, send(tc.grant, tc.issue), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		if want := strings.ReplaceAll(missing, "LEGION-404", tc.issue); message != want {
+			t.Fatalf("%s is answered %q, want the answer to an issue the daemon does not record, %q", tc.name, message, want)
+		}
+	}
+	for _, place := range []int{reviewerPlace, acceptancePlace} {
+		if given, found := stepVerdictAt(t, h, headSHA, place); found || len(asked) != 0 {
+			t.Fatalf("after the refusals the store holds %+v of step %d (found %t) and the workflow asked for writes on %v, want nothing", given, place, found, asked)
+		}
+	}
 }
 
 // The bodies of a review step's verdict as Go writes them, and the route's answer: the reviewer's
