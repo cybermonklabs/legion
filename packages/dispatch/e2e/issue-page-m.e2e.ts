@@ -2559,6 +2559,8 @@ test("a link Show more focused that leaves the page as a live update draws its w
     await expect(link).toContainText(CITED_BY_REQUEST);
     await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
     await expect(link, "the focus left the link before the live update").toBeFocused();
+    // The focused link is held by its element, so the row can show that the words drawn again
+    // put a new link in its place.
     const focused = await link.elementHandle();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
