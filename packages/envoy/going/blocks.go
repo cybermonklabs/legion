@@ -14,10 +14,11 @@ import (
 )
 
 // A block is drawn beside the answer when the typed words name its kind (R3): the words decide,
-// and no confidence does. The model writes the block's spec - the
-// read that fills it, that read's arguments, the table and fields it draws, never a number - and
-// the server runs that read again as the run's author and fills the block from its answer alone,
-// so every number a block shows is a value the read returned (R3).
+// and no confidence does. The model writes the block's spec - the read that fills it, that read's
+// arguments, the table and fields it draws, never a number - and the server runs the read the spec
+// names after the answer, as the run's author, whether or not the run made that read, and fills
+// the block from that answer alone, so every number a block shows is a value the read returned
+// (R3).
 
 // The seven kinds of block (R3), a closed list, and BlockNone, the kind a structured reply
 // that draws no block names.

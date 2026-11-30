@@ -13,7 +13,8 @@ import (
 // The read tools an answer may call beside the search (R12): each is a read Dispatch serves, made
 // as the run's author, which the caller supplies by name in Request.Reads. The model asks for the
 // read it needs rather than being handed every read with every question, and a block's spec names
-// one of them as its source, which the server runs again to fill the block (blocks.go).
+// one of them as its source, which the server runs after the answer to fill the block, whether or
+// not the run made that read (blocks.go).
 const (
 	// ReadRoster is GET /api/v1/agents: Dispatch's copy of the listener's session list, each
 	// session with its open asks, its last activity and the claims it holds, and each gone session
@@ -46,6 +47,20 @@ type Read struct {
 	Facts  map[string]any              `json:"facts,omitempty"`
 	Tables map[string][]map[string]any `json:"tables"`
 	Items  []Hit                       `json:"-"`
+}
+
+// readSource is a read the run made, named as a block's spec names its source: the read tool, and
+// its arguments as canonicalArguments writes them, so two spellings of one object name one read.
+type readSource struct {
+	tool, arguments string
+}
+
+// madeRead is what one read the run made answered, which the check of the run's reply reads
+// (answerRun.check): the read, which a block whose source it is fills from, and every whole number
+// it holds, among which the answer's counts are looked for.
+type madeRead struct {
+	answer Read
+	counts map[int64]bool
 }
 
 // ReadFunc makes one read with the arguments the model wrote, as the run's author. An error a
@@ -162,7 +177,7 @@ func (r *answerRun) readTools() []agentloop.Tool {
 			Description: tool.description,
 			Schema:      tool.schema,
 			Run: func(ctx context.Context, call agentloop.ToolCall) (string, bool) {
-				output, isError := r.readCall(ctx, read, call)
+				output, isError := r.readCall(ctx, tool.name, read, call)
 				r.toolChars.Add(int64(len(output)))
 				return output, isError
 			},
@@ -171,10 +186,11 @@ func (r *answerRun) readTools() []agentloop.Tool {
 	return tools
 }
 
-// readCall answers one call of a read tool. Its budget is the run's across every read tool, and
-// agentloop runs a turn's calls one at a time, so it needs no lock of its own; the items a read
-// names join the citations under the lock the filter reads them by.
-func (r *answerRun) readCall(ctx context.Context, read ReadFunc, call agentloop.ToolCall) (string, bool) {
+// readCall answers one call of the read tool named tool. Its budget is the run's across every read
+// tool, and agentloop runs a turn's calls one at a time, so it needs no lock of its own; the items
+// a read names join the citations, and the read joins the reads the run made (answerRun.made),
+// under the lock the filter and the check read them by.
+func (r *answerRun) readCall(ctx context.Context, tool string, read ReadFunc, call agentloop.ToolCall) (string, bool) {
 	if r.readErr != nil || ctx.Err() != nil {
 		return "This run has ended.", true
 	}
@@ -207,6 +223,54 @@ func (r *answerRun) readCall(ctx context.Context, read ReadFunc, call agentloop.
 	for _, item := range answer.Items {
 		r.citations[item.Href] = item
 	}
+	if r.made == nil {
+		r.made = make(map[readSource]madeRead)
+	}
+	r.made[readSource{tool: tool, arguments: canonicalArguments(arguments)}] = madeRead{answer: answer, counts: wholeNumbers(encoded)}
 	r.mu.Unlock()
 	return "That read answered " + storedDataNote + ":\n" + string(encoded), false
+}
+
+// canonicalArguments is a read's arguments as one JSON text for every spelling of the same
+// object: decoded and encoded again, which drops the spacing and sorts the keys. Arguments that
+// are no JSON are kept as they were written, past their surrounding space.
+func canonicalArguments(arguments json.RawMessage) string {
+	var value any
+	if json.Unmarshal(arguments, &value) == nil {
+		if canonical, err := json.Marshal(value); err == nil {
+			return string(canonical)
+		}
+	}
+	return string(bytes.TrimSpace(arguments))
+}
+
+// wholeNumbers is every whole number the JSON text of a read holds, in its facts and in its
+// tables' rows alike.
+func wholeNumbers(encoded []byte) map[int64]bool {
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return nil
+	}
+	numbers := make(map[int64]bool)
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case json.Number:
+			if number, err := value.Int64(); err == nil {
+				numbers[number] = true
+			}
+		case map[string]any:
+			for _, field := range value {
+				walk(field)
+			}
+		case []any:
+			for _, element := range value {
+				walk(element)
+			}
+		}
+	}
+	walk(value)
+	return numbers
 }

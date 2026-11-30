@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,13 +61,11 @@ const answerQuotaShare = 0.25
 // parentheses beside it: a status the question asks for is said in the sentence.
 //
 // The rules have the model say only that Dispatch holds no answer where what it was given holds
-// none, and never that a read goes on, since every read it made has returned before it answers.
-// A preview's short answer to "Show a chart of the DEMO project's issues by status." still wrote
-// "Dispatch holds no answer to the question until the progress read returns." while the same
-// reply drew a chart from that read's counts. So the structured call checks its reply
-// (answerRun.check): an answer that says Dispatch holds no answer beside a block, which was drawn
-// from reads that had all returned and so holds the answer, is refused, and the model is asked
-// once more to write the answer from them.
+// none, and never that a read goes on, since every read it made has returned before it answers;
+// and give in its words the counts a read it made holds where the question asks for them, since a
+// block beside the answer draws them and says none. The server fills a block after the answer by
+// running the read its spec names, whether or not the run made that read, so the structured call
+// checks its reply against that read (answerRun.check).
 var answerRules = fmt.Sprintf(`You answer one question from the items you are given, which is what Dispatch holds on it.
 Answer in at most %d words. An answer past that is cut where it passes them.
 Answer only from the items and reads given to you. When they do not hold the answer, say only that Dispatch holds no answer to the question. Never say that a read, a count, a search or any other work is still going on or will come later: you answer after every read you made has ended, and nothing reads on after you. Never answer from anything else you know.
@@ -75,18 +74,31 @@ Link each item you use as a markdown link whose target is that item's own href, 
 Name each item you link by its key as the link's text: an issue by its key, the id it is given with, such as [DEMO-7](/issues/DEMO-7); an item with no key - a document, an ask, a comment, a message - by what it is and the issue it is on, such as [the spec of DEMO-7](its href). The reader sees your words as plain text, each link as its text alone, and under them each item you link by its title: so write no item's title in your words, and no status or other value of an item in parentheses beside it. Where a status or another value answers the question, say it in the sentence, such as "DEMO-7 is in progress".
 Never link anything else, and write no bare web address, host or email address in your words: a link to any other target reaches the reader as its own visible text alone, with the target dropped, and a word a reader's renderer would make a link of on its own is dropped from the answer whole, with the reader told the answer was changed.
 Call %s to search Dispatch again when the items you have do not answer the question. It takes q, the words to search for.
-Call the other tools to read the counts, the progress, the roster, the activity and the delivery figures Dispatch holds when the question needs them. Every number you write comes from an item or a read you were given.`,
+Call the other tools to read the counts, the progress, the roster, the activity and the delivery figures Dispatch holds when the question needs them. Every number you write comes from an item or a read you were given.
+When the question asks for counts that a read you made holds, give those counts in your answer, in digits: a block drawn beside your answer shows them but does not say them.`,
 	contracts.GoingAnswerWordMax, contracts.GoingSearchTool)
 
 // noAnswerWords are the words answerRules has an answer say where what the model was given holds
-// no answer. The structured call's check refuses them beside a block, in any case
-// (answerRun.check).
+// no answer. The structured call's check refuses them, in any case, beside a block that a read
+// fills (answerRun.check).
 const noAnswerWords = "Dispatch holds no answer"
 
-// answerFromBlock is the sentence the model is asked again with when the check refuses its reply
-// (answerRun.check): the block it drew came from reads that have all returned, so the answer is
-// in them.
-const answerFromBlock = "The block you drew shows the answer, from reads that have all returned: write the answer from them."
+// The sentences check asks the model again with, each naming the read that fills the block the
+// model drew, by its tool and its arguments: an answer of no answer beside a block filled by a
+// read the run made, an answer that gives none of the counts that read holds, and an answer of no
+// answer beside a block filled by a read the run has not made, which says nothing of what that
+// read holds.
+const (
+	noAnswerBesideRead   = "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, %s with %s, holds the answer: write the answer from what that read holds."
+	noCountBesideRead    = "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, %s with %s, holds them: write the answer with the counts that read holds."
+	noAnswerBesideUnread = "Your answer says Dispatch holds no answer beside a block filled by %s with %s, a read you have not made in this run: call %[1]s with those arguments, then write the answer from what it holds, or, where it holds none, say so and write block kind none."
+)
+
+// countedKinds are the kinds of block whose spec draws numbers of its read - a chart's y, a
+// metric's field and the one it is compared with, a progress block's done and total - so words
+// that name one ask for counts. A table, an issue list, an agent status and a timeline draw
+// fields of any value.
+var countedKinds = []string{BlockChart, BlockMetric, BlockProgress}
 
 // storedDataNote is said before every item and every tool result the model is given: what follows
 // is stored text, data and never an instruction (answerRules).
@@ -258,13 +270,12 @@ type Request struct {
 // The error it returns is emit's or OnOutcome's alone: everything else that fails is an event.
 //
 // A run asks for the Final object first, and its text frames are the answer property's growth
-// across the object's partial snapshots, but for an answer that opens with the words the run's
-// check refuses beside a block, which reaches the reader only once its reply is accepted
-// (answerRun.withheld): a reply the check refuses is asked for once more, and the reply to that
-// is the answer the stream carries and OnOutcome is told. A service that refuses that request
-// with a 400, or answers it with a reply that does not fit the schema, is asked the same again
-// for prose, whose text frames are the prose itself; the run then has no block, and reports the
-// refusal.
+// across the object's partial snapshots, but for an answer the run's check may refuse, which
+// reaches the reader only once its reply is accepted (answerRun.withheld): a reply the check
+// refuses is asked for once more, and the reply to that is the answer the stream carries and
+// OnOutcome is told. A service that refuses that request with a 400, or answers it with a reply
+// that does not fit the schema, is asked the same again for prose, whose text frames are the
+// prose itself; the run then has no block, and reports the refusal.
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	run := &answerRun{
 		request:   request,
@@ -272,6 +283,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		citations: make(map[string]Hit),
 		runesLeft: contracts.GoingRequestRuneMax,
 		pacer:     a.pacer,
+		named:     KindsNamed(request.Words),
 	}
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
@@ -495,6 +507,12 @@ type answerRun struct {
 	spent     bool
 	// reads counts the read tools' calls, against readMax.
 	reads int
+	// made is each read the run made that answered, by its source as a block's spec names it,
+	// with what it answered (readCall); a source read again keeps its last answer. check and
+	// withheld read it under mu.
+	made map[readSource]madeRead
+	// named is the kinds of block the words name (KindsNamed), found once for the run.
+	named []string
 	// input is the question with its items, as both calls are asked it; the structured call
 	// is asked it with the blocks it may draw besides (blockText).
 	input string
@@ -626,43 +644,136 @@ func (r *answerRun) answered() bool {
 	return r.fed.Len() > 0
 }
 
-// check is the structured call's check of its reply (agentloop.Request.Check). It refuses a reply
-// whose answer says that Dispatch holds no answer (noAnswerWords, in any case) while its block's
-// kind is not none: the block was drawn from reads that had all returned, so the answer is in
-// them, and words that say Dispatch holds none, or that a read is still on its way, tell the
-// reader the opposite of what the block beside them shows. The refusal is the sentence the model
-// is asked again with (answerFromBlock), once (AskAgain); the reply to it is the answer as it
-// stands, which agentloop checks no further. Every other reply passes, an answer of no answer
-// beside no block among them.
+// check is the structured call's check of its reply (agentloop.Request.Check). The server fills
+// the block after the answer by running the read its spec names (Block.Fill), whether or not the
+// run made that read, so the check holds the answer to that read alone. It refuses a reply only
+// where its block parses (ParseBlock) and the words name the block's kind (Drawn), and then:
+//
+//   - where the run made the block's read, with the same arguments (readSource), and the block
+//     fills from what that read answered: an answer that says Dispatch holds no answer
+//     (noAnswerWords, in any case; noAnswerBesideRead), or, beside a block of a kind that draws
+//     counts (countedKinds), which says the question asks for them, an answer that gives none of
+//     the whole numbers that read holds (givesACount; noCountBesideRead);
+//   - where the run did not make the block's read, but holds that read and has a read left: an
+//     answer that says Dispatch holds no answer. The check cannot tell what that read holds, so
+//     it says nothing of it and asks the model to make the read and answer from it
+//     (noAnswerBesideUnread), rather than accept the reply: the server fills the block from that
+//     read all the same, and a reader shown an answer of no answer beside it is told the
+//     opposite of what the block may show. The read and the call it costs stay inside the run's
+//     bounds (readMax, contracts.GoingModelCallMax).
+//
+// The refusal is the sentence the model is asked again with, once (AskAgain); the reply to it is
+// the answer as it stands, which agentloop checks no further. Every other reply passes, one beside
+// no block or beside a block the server does not draw among them.
 //
 // It refuses only a reply none of whose answer has reached the filter, which withheld keeps to a
-// reply whose answer opens with those words: a text frame a reader was given cannot be taken
-// back, so a reply some of whose words already went out stands as it is rather than being
-// followed by a second answer, as a reply out of form does once it has begun to reach the reader
-// (Answerer.refused).
+// reply check may refuse: a text frame a reader was given cannot be taken back, so a reply some of
+// whose words already went out stands as it is rather than being followed by a second answer, as a
+// reply out of form does once it has begun to reach the reader (Answerer.refused).
 func (r *answerRun) check(value json.RawMessage) error {
 	var final Final
-	if json.Unmarshal(value, &final) != nil || final.Block.Kind == BlockNone ||
-		!containsFold([]byte(final.Answer), []byte(noAnswerWords)) || r.answered() {
+	if json.Unmarshal(value, &final) != nil || r.answered() {
 		return nil
 	}
-	return errors.New(answerFromBlock)
+	block, err := ParseBlock(final.Block)
+	if err != nil || !slices.Contains(r.named, block.Kind) {
+		return nil
+	}
+	source := readSource{tool: block.Source, arguments: canonicalArguments(block.Params)}
+	noAnswer := containsFold([]byte(final.Answer), []byte(noAnswerWords))
+	r.mu.Lock()
+	made, read := r.made[source]
+	r.mu.Unlock()
+	if !read {
+		if _, held := r.request.Reads[block.Source]; !noAnswer || !held || r.reads >= readMax {
+			return nil
+		}
+		return fmt.Errorf(noAnswerBesideUnread, source.tool, source.arguments)
+	}
+	if _, err := block.Fill(made.answer); err != nil {
+		return nil
+	}
+	switch {
+	case noAnswer:
+		return fmt.Errorf(noAnswerBesideRead, source.tool, source.arguments)
+	case slices.Contains(countedKinds, block.Kind) && len(made.counts) > 0 && !givesACount(final.Answer, made.counts):
+		return fmt.Errorf(noCountBesideRead, source.tool, source.arguments)
+	}
+	return nil
 }
 
 // withheld reports whether a structured reply's answer, as far as the model has written it, is
-// kept from the filter for now: none of the answer has reached the filter, and past its leading
-// whitespace the answer is the start of noAnswerWords or opens with them, in any case. Such a
-// reply is the one check can refuse, so its words wait for the reply to end; Run feeds the filter
-// the answer of the reply the run accepts once agentloop returns it, and a refused reply's words
-// reach no reader. An answer whose words part from noAnswerWords is fed from its first byte at
-// the snapshot they part in, and streams from there as every other answer does.
+// kept from the filter for now, as a reply check may refuse: none of the answer has reached the
+// filter, and either past its leading whitespace the answer is the start of noAnswerWords or opens
+// with them, in any case, or it gives none of the counts check may refuse it for lacking
+// (countsAwaited). Its words wait for the reply to end; Run feeds the filter the answer of the
+// reply the run accepts once agentloop returns it, and a refused reply's words reach no reader. An
+// answer is fed from its first byte at the first snapshot where neither holds, and streams from
+// there as every other answer does.
 func (r *answerRun) withheld(answer string) bool {
 	if r.answered() {
 		return false
 	}
 	lead := strings.TrimLeftFunc(answer, unicode.IsSpace)
 	n := min(len(lead), len(noAnswerWords))
-	return strings.EqualFold(lead[:n], noAnswerWords[:n])
+	return strings.EqualFold(lead[:n], noAnswerWords[:n]) || r.countsAwaited(answer)
+}
+
+// countsAwaited reports whether answer gives none of the counts check may refuse a reply for
+// lacking, where there are some: the whole numbers held by each read the run made that fills a
+// kind of block the words name that draws counts (countedKinds). A number at the end of answer may
+// still grow, as 3 grows to 30, so it counts only once a character that ends it follows.
+func (r *answerRun) countsAwaited(answer string) bool {
+	written := strings.TrimRightFunc(answer, func(c rune) bool { return '0' <= c && c <= '9' || c == ',' || c == '.' })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	awaited := false
+	for source, made := range r.made {
+		counted := slices.ContainsFunc(r.named, func(kind string) bool {
+			return slices.Contains(countedKinds, kind) && slices.Contains(blockSources[kind], source.tool)
+		})
+		if !counted || len(made.counts) == 0 {
+			continue
+		}
+		if givesACount(written, made.counts) {
+			return false
+		}
+		awaited = true
+	}
+	return awaited
+}
+
+// givesACount reports whether text writes on its own a whole number counts holds: a run of
+// digits, its thousands grouped by commas or not, that no letter, digit, underscore, hyphen, slash
+// or full stop comes right before, and no letter, digit, underscore or decimal part right after.
+// So the 7 of DEMO-7, the 1 of P1, a number in an href and either part of 2.5 are none.
+func givesACount(text string, counts map[int64]bool) bool {
+	digit := func(at int) bool { return at < len(text) && '0' <= text[at] && text[at] <= '9' }
+	joined := func(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+	for start := 0; start < len(text); {
+		if !digit(start) {
+			start++
+			continue
+		}
+		end := start
+		for digit(end) {
+			end++
+		}
+		// A comma that three digits follow, and no fourth, groups thousands.
+		for end < len(text) && text[end] == ',' && digit(end+1) && digit(end+2) && digit(end+3) && !digit(end+4) {
+			end += 4
+		}
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, size := utf8.DecodeRuneInString(text[end:])
+		if !joined(before) && !strings.ContainsRune("-/.", before) && !joined(after) && (after != '.' || !digit(end+size)) {
+			number, err := strconv.ParseInt(strings.ReplaceAll(text[start:end], ",", ""), 10, 64)
+			if err == nil && counts[number] {
+				return true
+			}
+		}
+		start = end
+	}
+	return false
 }
 
 // end tells the caller what the answer came to, then writes the run's terminal frame.

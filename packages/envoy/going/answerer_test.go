@@ -454,48 +454,130 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 	}
 }
 
-// TestTheShortAnswerIsAskedAgainWhenItSaysNoAnswerBesideABlock: a preview's short answer to "Show a
-// chart of the DEMO project's issues by status." wrote "Dispatch holds no answer to the question
-// until the progress read returns." while the same reply drew a chart from that read's counts. The
-// run refuses such a reply and asks the model once more, in the same conversation, with the
-// sentence that says the block holds the answer. The reader is shown the reply asked again, and
-// no word of the refused one: its text frames could not be taken back once sent, so none was.
-func TestTheShortAnswerIsAskedAgainWhenItSaysNoAnswerBesideABlock(t *testing.T) {
+// TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock: the server fills a block after the
+// answer by running the read its spec names, so the run checks a reply against that read. Beside a
+// chart whose read the run made, a reply that says Dispatch holds no answer, or that gives none of
+// the counts that read holds, is asked for once more, in the same conversation, with a sentence
+// that names the read and says it holds the answer; beside a chart whose read the run has not
+// made, a reply of no answer is asked to make that read first. A reply that gives the counts, one
+// beside a block the server does not draw and one beside no block are accepted at once. The
+// reader is shown the reply the run accepts and no word of a refused one: its text frames could
+// not be taken back once sent, so none was.
+func TestTheShortAnswerIsCheckedAgainstTheReadThatFillsItsBlock(t *testing.T) {
 	const (
-		refused  = "Dispatch holds no answer to the question until the progress read returns."
-		answered = "DEMO has 3 issues in progress and 2 done."
-		again    = "The block you drew shows the answer, from reads that have all returned: write the answer from them."
+		words    = "Show a chart of the DEMO project's issues by status."
+		noAnswer = "Dispatch holds no answer to that question."
+		noCount  = "DEMO issues by status come from the progress counts."
+		counts   = "DEMO has 3 issues in progress and 2 done."
+		source   = `read_progress with {"project":"DEMO"}`
+		rule     = "When the question asks for counts that a read you made holds, give those counts in your answer, in digits"
 	)
-	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status", Spec: `{"series":[{"name":"issues","points":[3,2]}]}`}
-	model := goingtest.NewModel(t,
-		goingtest.Reply{Final: &goingtest.Final{Answer: refused, Block: chart}, Chunk: 5},
-		goingtest.Reply{Final: &goingtest.Final{Answer: answered, Block: chart}, Chunk: 5},
-	)
-	answerer := testAnswerer(t, model, going.AnswererConfig{})
-	stream := &answerStream{}
-	if err := answerer.Run(t.Context(), testReads().request("Show a chart of the DEMO project's issues by status.", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status",
+		Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	// A chart's spec takes no series and names no source, so the server draws no block from it.
+	undrawn := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status", Spec: `{"series":[{"name":"issues","points":[3,2]}]}`}
+	// The read the chart names, written with other spacing: one object is one read.
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{ "project": "DEMO" }`}}}
+	reply := func(answer string, block goingtest.Block) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer, Block: block}, Chunk: 5}
 	}
+	for _, c := range []struct {
+		name    string
+		replies []goingtest.Reply
+		// askedAt is the call that asks again, ending with the user message again, or -1 for none.
+		askedAt int
+		again   string
+		answer  string
+		reads   int
+	}{
+		{
+			name:    "no answer beside a chart whose read the run made",
+			replies: []goingtest.Reply{read, reply(noAnswer, chart), reply(counts, chart)},
+			askedAt: 2,
+			again:   "Your answer says Dispatch holds no answer, but the read you made in this run that fills the block you drew, " + source + ", holds the answer: write the answer from what that read holds.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "no answer beside a chart whose read the run has not made",
+			replies: []goingtest.Reply{reply(noAnswer, chart), read, reply(counts, chart)},
+			askedAt: 1,
+			again:   "Your answer says Dispatch holds no answer beside a block filled by " + source + ", a read you have not made in this run: call read_progress with those arguments, then write the answer from what it holds, or, where it holds none, say so and write block kind none.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "no count beside a chart whose read holds counts",
+			replies: []goingtest.Reply{read, reply(noCount, chart), reply(counts, chart)},
+			askedAt: 2,
+			again:   "Your answer gives none of the counts the question asks for, and the read you made in this run that fills the block you drew, " + source + ", holds them: write the answer with the counts that read holds.",
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "the counts beside a chart whose read holds them",
+			replies: []goingtest.Reply{read, reply(counts, chart)},
+			askedAt: -1,
+			answer:  counts,
+			reads:   1,
+		},
+		{
+			name:    "no answer beside a block the server does not draw",
+			replies: []goingtest.Reply{reply(noAnswer, undrawn)},
+			askedAt: -1,
+			answer:  noAnswer,
+		},
+		{
+			name:    "no count beside no block",
+			replies: []goingtest.Reply{read, reply(noCount, goingtest.Block{})},
+			askedAt: -1,
+			answer:  noCount,
+			reads:   1,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(words, stream)
+			reads := 0
+			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+				reads++
+				return going.Read{Tables: map[string][]map[string]any{"statuses": {
+					{"status": "in_progress", "count": 3},
+					{"status": "done", "count": 2},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
 
-	stream.ended(t)
-	requests := model.Requests()
-	if len(requests) != 2 {
-		t.Fatalf("model served %d calls, want 2: the refused reply's and the one asked again", len(requests))
-	}
-	messages := requests[1].Messages
-	if last := messages[len(messages)-1]; last.Role != "user" || last.Content != again {
-		t.Errorf("the call asked again ends with the %s message %q, want the user message %q", last.Role, last.Content, again)
-	}
-	// The text frames escape every punctuation byte, the full stop among them.
-	if got, want := stream.text(), `DEMO has 3 issues in progress and 2 done\.`; got != want {
-		t.Errorf("the reader was shown %q, want the answer asked again alone, %q", got, want)
-	}
-	outcome := stream.reported(t)
-	if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil {
-		t.Fatalf("outcome = %+v, want the reply asked again accepted", outcome)
-	}
-	if outcome.Final.Answer != answered || outcome.Final.Block.Kind != going.BlockChart {
-		t.Errorf("final = %+v, want the answer %q beside its chart", outcome.Final, answered)
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) {
+				t.Fatalf("model served %d calls, want %d", len(requests), len(c.replies))
+			}
+			if system := requests[0].Messages[0]; system.Role != "system" || !strings.Contains(system.Content, rule) {
+				t.Errorf("the first message is the %s message %q, want the system message saying %q", system.Role, system.Content, rule)
+			}
+			if c.askedAt >= 0 {
+				messages := requests[c.askedAt].Messages
+				if last := messages[len(messages)-1]; last.Role != "user" || last.Content != c.again {
+					t.Errorf("the call asked again ends with the %s message %q, want the user message %q", last.Role, last.Content, c.again)
+				}
+			}
+			if reads != c.reads {
+				t.Errorf("the run read the progress %d times, want %d", reads, c.reads)
+			}
+			// The text frames escape every punctuation byte, the full stop among them.
+			if got, want := stream.text(), strings.ReplaceAll(c.answer, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+			}
+		})
 	}
 }
 
