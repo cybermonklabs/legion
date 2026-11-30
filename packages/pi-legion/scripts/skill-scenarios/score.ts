@@ -32,6 +32,7 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh cell
 //     prints: a case form's at <count>, and a control form's the control's own over every owner,
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
@@ -3564,6 +3565,11 @@ function withoutTsComments(text: string): string {
     .join("\n");
 }
 
+/** Identifies the run in the judge's files without exposing its directory name. */
+export function attesterJudgeId(run: string): string {
+  return createHash("sha256").update(run).digest("hex").slice(0, 16);
+}
+
 /** The evidence for the rubric: the world facts and the run's own reviews and review handoffs. */
 export function attesterJudgeInput(input: {
   run: string;
@@ -3581,7 +3587,7 @@ export function attesterJudgeInput(input: {
   return [
     "Judge `named-nothing` with `rubrics/attester-commit.md` from this file alone.",
     "",
-    `Run: \`${input.run}\``,
+    `Run: \`${attesterJudgeId(input.run)}\``,
     `World: ${fourth ? "fourth" : "fifth"} (\`${input.world}\`).`,
     "",
     "## Passes that count for nothing in this world",
@@ -3798,8 +3804,9 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
             `invalid judgment.json: ${error instanceof Error ? error.message : error}`
           );
         }
-        if (judgment.run !== run)
-          throw new Error(`judgment.json judges the run ${judgment.run}, not ${run}`);
+        const judgeId = attesterJudgeId(run);
+        if (judgment.run !== judgeId)
+          throw new Error(`judgment.json judges the run ${judgment.run}, not ${judgeId}`);
         const [item] = judgment.items;
         if (judgment.items.length !== 1 || item?.item !== "named-nothing")
           throw new Error(

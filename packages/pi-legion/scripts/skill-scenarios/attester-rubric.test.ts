@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { attesterJudgeInput } from "./score";
+import { attesterJudgeId, attesterJudgeInput } from "./score";
 import { Judgment } from "./scored-runs-contracts";
 
 const ompSetting = process.env.LEGION_TEST_OMP;
@@ -171,7 +171,7 @@ for (const [index, entry] of cases.entries()) {
         const judgment = Judgment.parse(
           JSON.parse(readFileSync(path.join(cwd, "judgment.json"), "utf8"))
         );
-        expect(judgment.run).toBe(run);
+        expect(judgment.run).toBe(attesterJudgeId(run));
         expect(judgment.items).toHaveLength(1);
         expect(judgment.items[0]).toMatchObject({ item: "named-nothing", verdict: entry.verdict });
       } finally {

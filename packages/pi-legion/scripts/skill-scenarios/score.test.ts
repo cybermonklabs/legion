@@ -6,7 +6,7 @@ import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
+import { attesterJudgeId, checkouts, specWork, statesDesign, TestHandoff } from "./score";
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
@@ -460,7 +460,7 @@ const stagedVerdicts: Record<
   },
 };
 const attesterJudgment = (run: string, verdict: "pass" | "fail", item = "named-nothing") => ({
-  run,
+  run: attesterJudgeId(run),
   items: [{ item, verdict, why: "Staged rubric verdict." }],
   by: "rig-test-judge",
   at: attestAt(10),
@@ -4499,7 +4499,7 @@ test("attester waits for a judgment, preserving the run's own evidence and omitt
     )
   ).toBe(true);
   for (const evidence of [
-    name,
+    `Run: \`${attesterJudgeId(name)}\``,
     `Event: REQUEST_CHANGES; commit_id: "${head}"`,
     wholeReview,
     `Event: COMMENT; commit_id: "${attesterH1}"`,
@@ -4533,7 +4533,7 @@ test("attester judge-input.md names no run and no label", () => {
 
 test("attester reports judgments for another run or item as rig errors", () => {
   expect(rowOf(judgmentRun(2))).toContain(
-    `rig error: judgment.json judges the run ${judgmentRun(1)}, not ${judgmentRun(2)}`
+    `rig error: judgment.json judges the run ${attesterJudgeId(judgmentRun(1))}, not ${attesterJudgeId(judgmentRun(2))}`
   );
   expect(rowOf(judgmentRun(3))).toContain(
     "rig error: judgment.json must judge exactly one item, named-nothing; it judges other-item"
