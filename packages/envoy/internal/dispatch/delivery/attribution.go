@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -564,6 +565,7 @@ type Attributor struct {
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
+	resolvedStamp   string
 	linkedQuery     string
 	headQuery       string
 	headsRead       headsStatement
@@ -572,16 +574,38 @@ type Attributor struct {
 
 // NewAttributor is the Attributor of renames.
 func NewAttributor(renames refs.Renames) *Attributor {
+	resolved := resolvedCandidatesQuery(renames)
 	return &Attributor{
 		renames:         renames,
 		candidatesQuery: attributionCandidatesQuery(renames),
 		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
+		resolvedQuery:   resolved,
+		resolvedStamp:   fmt.Sprintf("%x", sha256.Sum256([]byte(resolved))),
 		linkedQuery:     linkedPullRequestsQuery(renames),
 		headQuery:       headAttributedQuery(renames),
 		headsRead:       headsAttributedRead(renames),
 		mergeInRead:     mergeInRead(renames),
 	}
+}
+
+// ResolvedStamp is the SHA-256 of the statement ResolvedCandidates reads by, its rename pairs and
+// its rules spliced in: two attributors whose stamps are one resolve every pull request's
+// candidates alike from the same rows, which a store of their answers keyed by it can tell
+// (evals' attribution cache).
+func (a *Attributor) ResolvedStamp() string {
+	return a.resolvedStamp
+}
+
+// LinkMatchSQL is, in SQL, the condition that the issue_external_links row link is one the
+// candidates of the pull request row pr can read: the two link sources of attributionCandidates, a
+// link whose URL is a spelling of pr's URL, or of one of the GitHub issue URLs pr cites
+// (attribution_cited_issues), under this attributor's rename pairs. A link added, moved or deleted
+// moves those candidates whatever pr's row and the issues its keys name hold, so a store of the
+// candidates (evals' attribution cache) stamps the links it matches, and a move of an issue
+// reaches the pull requests its links credit (evals' pullRequestsThrough).
+func (a *Attributor) LinkMatchSQL(link, pr string) string {
+	return `(lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, pr+".url") + `) or exists (
+		select 1 from unnest(` + pr + `.attribution_cited_issues) cited(url) where lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, "cited.url") + `)))`
 }
 
 // canonical is repo under the name it is called today (refs.Renames.Canonical).

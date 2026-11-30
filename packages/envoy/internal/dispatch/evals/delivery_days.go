@@ -1228,7 +1228,7 @@ func readAttributionIn(ctx context.Context, q delivery.Querier, attributor *deli
 		reads = append(reads, func(ctx context.Context) error {
 			size := func(pull *delivery.PullRequestKey) int { return 4 + len(pull.Repo) + 4 + 4 }
 			for chunk := range statementChunks(resolve, paramBytes(2), size) {
-				found, err := attributor.ResolvedCandidates(ctx, q, chunk)
+				found, err := resolvedCandidates(ctx, q, attributor, chunk)
 				if err != nil {
 					return err
 				}

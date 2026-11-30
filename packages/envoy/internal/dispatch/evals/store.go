@@ -29,6 +29,10 @@ type Store struct {
 	documents  docs.API
 	events     *events.Broker
 	attributor *delivery.Attributor
+	// attributionCacheOff turns the refresher's attribution cache off (attribution_cache.go), so
+	// its reads compute every attribution, as a test compares the two answers: false in every
+	// store New makes.
+	attributionCacheOff bool
 }
 
 // New is the registry over database, writing `evals-md` through documents and its events
