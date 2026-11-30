@@ -44,7 +44,9 @@ import { isFilter } from "../web/src/features/issue-page/presets";
 import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { buildDispatchReference } from "../web/src/features/refs/routes";
 import {
+  baseUrl,
   createComment,
   createHandoff,
   createIssue,
@@ -57,8 +59,11 @@ import {
   getArtifactBlocks,
   getArtifactText,
   getIssue,
+  listComments,
   patchIssue,
   requestApproval,
+  uploadIssueFile,
+  userHeaders,
   withOpenedAsk,
 } from "./api";
 import { nextFrames } from "./frames";
@@ -113,7 +118,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { marginSlot, TWENTY_LABELS } from "./issue-page-h";
+import { legionLine, marginSection, marginSlot, TWENTY_LABELS } from "./issue-page-h";
 import {
   activePreset,
   childRows,
@@ -142,6 +147,7 @@ import {
   type AddressSeed,
   assertNoSidewaysScroll,
   chromeTexts,
+  DOCUMENT_OPENINGS,
   dashboardView,
   documentLink,
   documentRow,
@@ -193,6 +199,8 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13, MEASURED_TITLE, viewportAt } from "./issue-page-p";
 import { expectThreadsDrawn, threadsView } from "./issue-page-threads";
 import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
+import { seedLegionState } from "./legion-state-seed";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { settledState } from "./settled";
 import {
@@ -3456,6 +3464,23 @@ test("a reference to a block of a document the outline does not draw opens that 
           tree(page),
           `the outline is drawn beside the document the task's row opened ${where}`
         ).toHaveCount(0);
+        // Spec version 112's R4: a document a reference opened is Documents', as every document
+        // drawn in place of the outline is but one a chip opened, so Documents is the row's
+        // active control and no Filter is drawn beside it: none held on the row or in More's
+        // menu, no words box, and no Outline sheet, which holds the box below 1024 px.
+        await expectActiveControl(page, "documents");
+        await expect(
+          heldFilterControl(page),
+          `a Filter is drawn beside the document the task's row opened ${where}`
+        ).toHaveCount(0);
+        await expect(
+          filterBox(page),
+          `the words box is drawn beside the document the task's row opened ${where}`
+        ).toHaveCount(0);
+        await expect(
+          outlineControl(page),
+          `an Outline sheet, which holds a Filter, is drawn beside the document the task's row opened ${where}`
+        ).toHaveCount(0);
       }
       if (desktopProject) {
         const where = `at ${DESKTOP.width} px`;
@@ -3527,4 +3552,389 @@ test("a reference to a block of a document the outline does not draw opens that 
       }
     }
   );
+});
+
+/** What the row of INV-10's ways reads them on (`seedEveryOpening`). */
+interface OpeningsSeed {
+  /** The words of the comment anchored to words of the spec that later changed. */
+  readonly comment: string;
+  readonly key: string;
+  /** The document made and then renamed in the issue's history: the name it was made under,
+   *  which its history's line names, its name now and its slug. */
+  readonly notes: { readonly made: string; readonly name: string; readonly slug: string };
+  /** The picture uploaded, which the history's run of uploads links. */
+  readonly picture: { readonly name: string; readonly slug: string };
+  /** The spec's own address, which draws it as a document, and its id and slug. */
+  readonly spec: { readonly address: string; readonly id: string; readonly slug: string };
+  /** The node of the spec's one requirement. */
+  readonly statement: string;
+  /** The document of tasks no plan holds (decision 449's): its name, its own address, and the
+   *  words of the task that serves the requirement. */
+  readonly tasks: { readonly address: string; readonly name: string; readonly words: string };
+}
+
+/**
+ * c-reference-block's issue - a requirement of the spec, and a document of tasks uploaded as an
+ * ordinary document, one task of which serves the requirement - with what each of INV-10's ways
+ * opens a document from: the tasks' version named, which the version control picks; notes that
+ * reference the tasks, which their list of what they reference draws, made and then renamed in
+ * the issue's history; a picture uploaded, which the history's run of uploads links; the spec's
+ * version named, which a pinned address names and a gate waits on; a comment anchored to words of
+ * the requirement that then change, so its card offers "View original text"; the requirement
+ * citing the notes, which its row draws as a chip; and the Legion state of a gate wait on the
+ * spec's named version.
+ */
+async function seedEveryOpening(): Promise<OpeningsSeed> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ":::requirement{#r-served}\nA reference to a task opens on the task.\n:::\n",
+    title: "Every way a document opens",
+  });
+  const served = buildDispatchReference({
+    block: { id: "r-served" },
+    key: issue.key,
+    kind: "spec",
+  });
+  const taskWords = "Draw the task that a reference to it opens on.";
+  const lines = [
+    "# Tasks",
+    ...Array.from(
+      { length: TASKS_BEFORE_THE_BLOCK },
+      (_, index) => `Step ${index + 1} of the tasks, in a line of its own.`
+    ),
+    `:::plan_task{#${TASKS_BLOCK} serves="${served}"}\n${taskWords}\n:::`,
+  ];
+  const tasks = await createIssueArtifact(issue.key, {
+    content: `${lines.join("\n\n")}\n`,
+    name: "plan-one-plan.md",
+  });
+  await createNamedVersion(tasks.artifact.id, "The tasks as uploaded");
+  const tasksReference = buildDispatchReference({
+    key: issue.key,
+    kind: "artifact",
+    slug: tasks.artifact.slug,
+  });
+  const notes = await createIssueArtifact(issue.key, {
+    content: `# Notes\n\nThe notes read ${tasksReference}.\n`,
+    name: "notes.md",
+  });
+  const renamed = "renamed-notes.md";
+  const correction = await fetch(new URL(`/api/v1/artifacts/${notes.artifact.id}`, baseUrl), {
+    body: JSON.stringify({ name: renamed }),
+    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+    method: "PATCH",
+  });
+  if (!correction.ok) throw new Error(`the notes were not renamed: ${correction.status}`);
+  const picture = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "shot.png",
+  });
+  const spec = await getArtifact(issue.primary_artifact_id ?? "");
+  await createNamedVersion(spec.id, "The first draft");
+  const comment = "Which task does it open on?";
+  const anchored = await createComment(issue.key, {
+    anchor: { artifact: spec.slug, quote: "opens on the task" },
+    body: comment,
+  });
+  const notesReference = buildDispatchReference({
+    key: issue.key,
+    kind: "artifact",
+    slug: notes.artifact.slug,
+  });
+  await editArtifact(spec.id, {
+    ops: [
+      {
+        find: "A reference to a task opens on the task.",
+        op: "replace",
+        with: `A reference to a task lands on the task the notes name, ${notesReference}.`,
+      },
+    ],
+  });
+  await expect
+    .poll(
+      async () =>
+        (await listComments(issue.key, spec.id)).find((one) => one.id === anchored.id)?.anchor
+          ?.orphaned,
+      { message: "the comment's anchor stayed on words of the spec that changed" }
+    )
+    .toBe(true);
+  await seedLegionState(issue.key, {
+    phase: "awaiting_person",
+    waitingOn: { artifactId: spec.id, gateVersion: 1, kind: "gate" },
+  });
+  return {
+    comment,
+    key: issue.key,
+    notes: { made: "notes.md", name: renamed, slug: notes.artifact.slug },
+    picture: { name: picture.artifact.name, slug: picture.artifact.slug },
+    spec: { address: `/issues/${issue.key}/artifacts/${spec.slug}`, id: spec.id, slug: spec.slug },
+    statement: blockNodeId(spec.slug, "r-served"),
+    tasks: {
+      address: `/issues/${issue.key}/artifacts/${tasks.artifact.slug}`,
+      name: tasks.artifact.name,
+      words: taskWords,
+    },
+  };
+}
+
+// Spec version 112's R4, with R1 and R2, over INV-10 (`DOCUMENT_OPENINGS`): every way a document
+// of the issue opens in place of the outline but a chip's makes Documents the view row's active
+// control, and no Filter is drawn beside the document - none held on the row or in More's menu,
+// no words box, and no Outline sheet, which holds the box below 1024 px. Escape closes the
+// document to Documents' list, and Escape on the list returns to the address the way was taken
+// at: the Spec view for each way taken under it, the version (13) pinned included, Conversation
+// after a cold load (2), and the document the link stood in for a comment card's "View original
+// text" (6) and an opened document's list of what it references (7). A chip's document (14)
+// keeps the control that was on, and Escape returns to the chip's row with the focus on the
+// chip. At 1440 px on chromium and at 390 px on iphone.
+// SLOW(>=2s): fourteen ways at the project's width, each a load of the page or two and up to
+// five Escapes, each waited out for up to 2 s.
+test("every way a document opens but a chip's makes Documents the active control @phone", async ({
+  browser,
+}) => {
+  // Fourteen ways, each about the red row's one reference opened and left by Escape: the bound
+  // is the red row's 120 s for each four of them.
+  test.setTimeout(420_000);
+  await phase(browser, seedEveryOpening, async (page, seeded) => {
+    const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
+    await page.setViewportSize({ height: size.height, width: size.width });
+    const spec = presetPath(seeded.key, "spec");
+    const notes = `/issues/${seeded.key}/artifacts/${seeded.notes.slug}`;
+    const statement = page.locator(`[data-spec-body] ${rowSelector(seeded.statement)}`);
+    const underSpec = async (address = spec) => {
+      await gotoIssue(page, address);
+      await expectIssuePageDrawn(page);
+    };
+    // The task's row of the requirement's "What references this row", in Details, over the
+    // Spec view (3), which (9) and (10) open their document by too.
+    const fromWhatReferences = async () => {
+      await underSpec();
+      await expect(statement, "the Spec view draws no row of the requirement").toBeVisible();
+      await statement.focus();
+      await expect
+        .poll(() => focusedNodeId(page), { message: "the requirement's row took no focus" })
+        .toBe(seeded.statement);
+      await openDetails(page);
+      const references = focusedNodeFacts(page).locator("[data-node-references]");
+      await references
+        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
+        .click();
+      await references.getByRole("link", { exact: true, name: seeded.tasks.words }).click();
+      await expect(page, "the task's row does not open its document").toHaveURL(
+        (url) => url.pathname === seeded.tasks.address
+      );
+    };
+    // Names a version in the editor the version control's own Name version asks, which opens
+    // the document at the version it makes.
+    const nameVersion = async (summary: string) => {
+      await openVersionControl(page);
+      await versionControl(page)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.name_version })
+        .click();
+      const naming = page.getByRole("dialog", { name: "Name this version" });
+      await naming.getByRole("textbox", { name: "What changed?" }).fill(summary);
+      await naming.getByRole("button", { name: /^Save/u }).click();
+    };
+    // Each way of INV-10 taken as the reader takes it, answering the address Escape on
+    // Documents' list returns to.
+    const takes: Readonly<Record<number, () => Promise<string>>> = {
+      1: async () => {
+        await underSpec();
+        await openDocuments(page);
+        await documentLink(page, seeded.notes.name).click();
+        return spec;
+      },
+      2: async () => {
+        await gotoIssue(page, notes);
+        return presetPath(seeded.key, "conversation");
+      },
+      3: async () => {
+        await fromWhatReferences();
+        return spec;
+      },
+      4: async () => {
+        await underSpec();
+        await openDetails(page);
+        await marginSection(page, "references")
+          .getByRole("link")
+          .filter({ hasText: seeded.notes.name })
+          .first()
+          .click();
+        return spec;
+      },
+      5: async () => {
+        await underSpec();
+        await openDetails(page);
+        await historyPanel(page)
+          .locator("[data-history-uploads]")
+          .getByRole("link", { exact: true, name: seeded.picture.name })
+          .click();
+        return spec;
+      },
+      6: async () => {
+        // The spec drawn as a document, whose comments Details holds beside it.
+        await gotoIssue(page, seeded.spec.address);
+        await expect(openedEditor(page), "the spec's address opens no editor").toBeVisible();
+        await openDetails(page);
+        const card = marginShell(page)
+          .locator("[data-margin-item]")
+          .filter({ hasText: seeded.comment });
+        const original = card.getByRole("link", { exact: true, name: "View original text" });
+        const shut = card.locator('button[aria-expanded="false"]').first();
+        if (
+          (await settledState("the comment's card", [
+            ["open", original],
+            ["shut", shut],
+          ])) === "shut"
+        ) {
+          await shut.click();
+        }
+        await original.click();
+        return seeded.spec.address;
+      },
+      7: async () => {
+        await gotoIssue(page, notes);
+        await expect(openedEditor(page), "the notes' address opens no editor").toBeVisible();
+        await openedArtifact(page)
+          .getByRole("region", { name: "References" })
+          .getByRole("link", { exact: true, name: seeded.tasks.name })
+          .click();
+        return notes;
+      },
+      8: async () => {
+        await underSpec();
+        await openDetails(page);
+        await legionLine(page, "place").getByRole("link").click();
+        return spec;
+      },
+      9: async () => {
+        await fromWhatReferences();
+        await closeDetails(page);
+        await openVersionControl(page);
+        await versionPicker(page).click();
+        await page
+          .getByRole("listbox", { name: `${CONTROL_LABELS.version} options` })
+          .getByRole("option", { name: /^Version 1(?: |$)/u })
+          .click();
+        await expect(page, "the version picked does not open").toHaveURL(
+          (url) => url.pathname === seeded.tasks.address && url.search === "?v=1"
+        );
+        return spec;
+      },
+      10: async () => {
+        await fromWhatReferences();
+        await closeDetails(page);
+        await nameVersion("Named in the opened tasks");
+        await expect(page, "the version named does not open").toHaveURL(
+          (url) => url.pathname === seeded.tasks.address && /^\?v=\d+$/u.test(url.search)
+        );
+        return spec;
+      },
+      11: async () => {
+        await underSpec();
+        await expect(statement, "the Spec view draws no row of the requirement").toBeVisible();
+        await statement.focus();
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(
+            () =>
+              page.evaluate(
+                (row) => {
+                  const active = document.activeElement;
+                  return active instanceof HTMLElement && active.isContentEditable
+                    ? active.closest(row) !== null
+                    : false;
+                },
+                `[data-spec-body] ${rowSelector(seeded.statement)}`
+              ),
+            { message: "Enter did not put the caret in the requirement's row" }
+          )
+          .toBe(true);
+        await nameVersion("Named in the requirement's row");
+        await expect(page, "the version named in the row does not open the spec").toHaveURL(
+          (url) => url.pathname === seeded.spec.address && /^\?v=\d+$/u.test(url.search)
+        );
+        return spec;
+      },
+      12: async () => {
+        await underSpec();
+        await openDetails(page);
+        await historyPanel(page)
+          .getByRole("link", { exact: true, name: seeded.notes.made })
+          .first()
+          .click();
+        return spec;
+      },
+      13: async () => {
+        await underSpec(`${spec}?v=1`);
+        await openVersionControl(page);
+        await versionControl(page)
+          .getByRole("button", { exact: true, name: CONTROL_LABELS.diff_vs_current })
+          .click();
+        return `${spec}?v=1`;
+      },
+    };
+    for (const { back, name, way } of DOCUMENT_OPENINGS) {
+      const where = `INV-10's (${way}), ${name}, at ${size.width} px`;
+      if (back === "chip") {
+        await underSpec();
+        const chip = statement.locator(`a[data-row-chip][href="${notes}"]`);
+        await chip.click();
+        await expect(page, `${where} does not open the notes`).toHaveURL(
+          (url) => url.pathname === notes
+        );
+        await expectActiveControl(page, "spec");
+        // Escape until the chip's row is drawn again: one for a caret the document took, one
+        // for the document, each waited out before the next, and one to spare.
+        for (let press = 0; press < 3 && (await statement.count()) === 0; press += 1) {
+          await page.keyboard.press("Escape");
+          await statement.waitFor({ state: "visible", timeout: 2_000 }).catch(() => undefined);
+        }
+        await expect(page, `${where}: Escape does not return to the chip's address`).toHaveURL(
+          (url) => `${url.pathname}${url.search}` === spec
+        );
+        await expect(chip, `${where}: Escape leaves the focus off the chip`).toBeFocused();
+        continue;
+      }
+      const take = takes[way];
+      if (take === undefined) throw new Error(`the row takes no way numbered ${way}`);
+      const taken = await take();
+      await expect(
+        openedArtifact(page),
+        `${where} opens no document in place of the outline`
+      ).toBeVisible();
+      await expect(tree(page), `${where}: the outline is drawn beside the document`).toHaveCount(0);
+      await expectActiveControl(page, "documents");
+      await expect(heldFilterControl(page), `${where}: a Filter is drawn`).toHaveCount(0);
+      await expect(filterBox(page), `${where}: the words box is drawn`).toHaveCount(0);
+      await expect(
+        outlineControl(page),
+        `${where}: an Outline sheet, which holds a Filter, is drawn`
+      ).toHaveCount(0);
+      // Escape until Documents' list is drawn: one for a caret the document took, one for
+      // Details or the version control where either is open, and one for the document, each
+      // waited out before the next, and one to spare. No press is made once the list is drawn.
+      for (let press = 0; press < 4 && !(await documentsList(page).isVisible()); press += 1) {
+        await page.keyboard.press("Escape");
+        await documentsList(page)
+          .waitFor({ state: "visible", timeout: 2_000 })
+          .catch(() => undefined);
+      }
+      await expect(
+        documentsList(page),
+        `${where}: Escape does not draw Documents' list`
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(
+        page,
+        `${where}: Escape on Documents' list does not return where the way was taken`
+      ).toHaveURL((url) => `${url.pathname}${url.search}` === taken);
+      await expectActiveControl(
+        page,
+        back === "conversation" ? "conversation" : back === "document" ? "documents" : "spec"
+      );
+    }
+  });
 });

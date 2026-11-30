@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  isValidElement,
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { Link, MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -17,9 +24,11 @@ import {
 import { api } from "../../api/client";
 import type {
   ArtifactBlock,
+  ArtifactVersionText,
   GraphReferences,
   IssueDetails,
   IssueReferences,
+  Version,
 } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -28,6 +37,8 @@ import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "./decisions-filter/decisions-fixtures";
+import { type IssuePresetPanels, useOutlineEditing } from "./IssuePresetPanels";
+import { WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
 import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { presetPath } from "./issue-address";
 import {
@@ -37,7 +48,7 @@ import {
   MarginSlotProvider,
 } from "./margin-slot";
 import { TWO_THREADS } from "./outline-fixtures";
-import { CONTROL_LABELS } from "./page-words";
+import { CONTROL_LABELS, PRESET_NAMES } from "./page-words";
 import { ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE } from "./row-fit";
 import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";
@@ -56,10 +67,18 @@ import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fix
  */
 
 /** The plan, the Verification document and a document of no role, beside the spec and the
- *  decisions document. */
+ *  decisions document. The document of no role has a version of its own, which its version
+ *  control picks. */
 const PLAN_DOCUMENT = artifact("artifact-plan", "plan-md");
 const VERIFICATION_DOCUMENT = artifact("artifact-verification", VERIFICATION_SLUG);
-const NOTES = artifact("artifact-notes", "notes-md");
+const NOTES_VERSION: Version = {
+  authors: [{ id: "alice", kind: "user" }],
+  created_at: "2026-11-06T00:00:00Z",
+  named: true,
+  number: 1,
+  summary: "First notes",
+};
+const NOTES = { ...artifact("artifact-notes", "notes-md"), versions: [NOTES_VERSION] };
 
 const ISSUE: IssueDetails = (() => {
   const issue = issueDetails();
@@ -170,21 +189,88 @@ function PaintProbe(): null {
   return null;
 }
 
+/** The plan's own address, which a link in Details opens before the plan's "what it
+ *  references" opens the notes. */
+const PLAN_ADDRESS = buildIssuePath({ key: KEY, kind: "artifact", slug: PLAN_DOCUMENT.slug });
+
+/** INV-10's ways of opening a document whose link stands in Details (`DOCUMENT_OPENINGS` in
+ *  `e2e/issue-page-n-documents.ts`), by the number the list gives each and the name the case
+ *  presses its link by: part M's "What references this row" (3), part H's files (4), the
+ *  history's file link (5), a comment card's "View original text" (6), the Legion block's
+ *  "Waits on a person" (8) and the history's line of a document made or renamed (12). Each is a
+ *  link to the document drawn in place, as its own part draws it. */
+const IN_DETAILS = {
+  3: "The notes, in what references this row",
+  4: "The notes, in Details' files",
+  5: "The notes, in the history's file link",
+  6: "The notes' original text, in a comment card",
+  8: "The notes, the gate a Legion wait names",
+  12: "The notes, in the history's line of a document made",
+} as const;
+
+/** The plan, in Details' "What references this row", which (7) opens first. */
+const PLAN_IN_DETAILS = "The plan, in what references this row";
+
+/** The notes, in the plan's "what it references" (7), which the opened plan draws. */
+const IN_THE_PLAN = "The notes, in what the plan references";
+
+/** A version of the notes picked in the document a row of a view is edited in (11). */
+const EDITED_PICK = "Pick version 1 in the edited notes";
+
+/** Details' links to a document, which the shell draws outside the page's root
+ *  (`margin-slot.tsx`): one for each of INV-10's ways whose link stands there, and the plan's. */
+function DetailsLinks(): ReactNode {
+  return (
+    <aside aria-label="Details' links">
+      {Object.values(IN_DETAILS).map((name) => (
+        <Link key={name} to={NOTES_ADDRESS}>
+          {name}
+        </Link>
+      ))}
+      <Link to={PLAN_ADDRESS}>{PLAN_IN_DETAILS}</Link>
+    </aside>
+  );
+}
+
+/** What INV-10's ways inside the page's root stand for beside the stage: an opened document's
+ *  "what it references" (7), a link outside every row, and the pick a row's editor makes of a
+ *  version in the document the row is edited in (11), which the outline's editing hands it
+ *  (`useOutlineEditing`'s `IssuePresetPanels`, its `onVersionChange`). */
+function RootWays(): ReactNode {
+  const { panels } = useOutlineEditing(ISSUE);
+  const pickVersion = isValidElement<ComponentProps<typeof IssuePresetPanels>>(panels)
+    ? panels.props.onVersionChange
+    : undefined;
+  return (
+    <>
+      <Link to={NOTES_ADDRESS}>{IN_THE_PLAN}</Link>
+      <button onClick={() => pickVersion?.(NOTES, 1)} type="button">
+        {EDITED_PICK}
+      </button>
+    </>
+  );
+}
+
 /** The view row over the stage at the address the router holds, under the page's own
- *  providers, inside the page's root, as the page's root draws them. */
-function Page(): ReactNode {
+ *  providers, inside the page's root, as the page's root draws them; with `ways`, the links and
+ *  the pick INV-10's ways stand for, in Details and in the page's root. */
+function Page({ ways = false }: { ways?: boolean }): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
-    <div data-issue-page="">
-      <ProvidersSlot issue={ISSUE} route={route}>
-        <ViewRowSlot issue={ISSUE} route={route} />
-        <StageSlot issue={ISSUE} route={route} />
-        <PaintProbe />
-        <Where />
-      </ProvidersSlot>
-    </div>
+    <>
+      <div data-issue-page="">
+        <ProvidersSlot issue={ISSUE} route={route}>
+          <ViewRowSlot issue={ISSUE} route={route} />
+          <StageSlot issue={ISSUE} route={route} />
+          <PaintProbe />
+          <Where />
+          {ways ? <RootWays /> : null}
+        </ProvidersSlot>
+      </div>
+      {ways ? <DetailsLinks /> : null}
+    </>
   );
 }
 
@@ -277,10 +363,20 @@ beforeEach(() => {
       unsettled: true,
     }),
   ];
-  // What an opened document reads beside its text: its record, its blocks, the issue's
-  // decisions and the reader's read mark, and what references it.
+  // What an opened document reads beside its text: its record, a version it is opened at, its
+  // blocks, the issue's decisions and the reader's read mark, and what references it.
   answerRequests(
     artifactRecordHandler((id) => (ISSUE.artifacts ?? []).find((each) => each.id === id)),
+    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
+      Response.json({
+        authors: [],
+        created_at: "2026-11-06T00:00:00Z",
+        markdown: "The notes",
+        named: false,
+        number: Number(params.version),
+        summary: null,
+      } satisfies ArtifactVersionText)
+    ),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
@@ -314,22 +410,24 @@ afterEach(() => {
 });
 
 /** The page at `address`, with `state` in its location where one is given, at 1440 px, inside
- *  the shell's Details drawer where `details` says so. */
+ *  the shell's Details drawer where `details` says so, with the links and the pick INV-10's ways
+ *  stand for where `ways` says so. */
 function drawPage(
   address: string,
   {
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     details = false,
     state,
-  }: { client?: QueryClient; details?: boolean; state?: unknown } = {}
+    ways = false,
+  }: { client?: QueryClient; details?: boolean; state?: unknown; ways?: boolean } = {}
 ): RenderResult {
   const [pathname, search = ""] = address.split("?");
   const page = details ? (
     <WithDetails>
-      <Page />
+      <Page ways={ways} />
     </WithDetails>
   ) : (
-    <Page />
+    <Page ways={ways} />
   );
   rooms = fakeDocumentRuntime({ text: "The notes" });
   return render(
@@ -448,9 +546,10 @@ async function listLinks(): Promise<HTMLElement[]> {
   });
 }
 
-/** The opened document's own box, which holds the focus as no control of it does. */
-async function focusOpenedDocument(): Promise<void> {
-  const heading = await screen.findByRole("heading", { name: NOTES.name });
+/** The opened document's own box, which holds the focus as no control of it does: the notes',
+ *  or the document's of `name`. */
+async function focusOpenedDocument(name: string = NOTES.name): Promise<void> {
+  const heading = await screen.findByRole("heading", { name });
   await focus(heading.closest<HTMLElement>('[tabindex="-1"]') ?? heading);
 }
 
@@ -613,6 +712,298 @@ test("Documents' list, the first view of the load: one Escape returns to Convers
     await waitFor(() => expect(address()).toBe(CONVERSATION));
     expect(pressed()).toBe("Conversation");
     await rowOf(view, "[data-issue-body]", "head-a");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The Spec view's own address, where most of INV-10's ways are taken. */
+const SPEC_VIEW = presetPath(KEY, "spec");
+
+/** Fails unless the view row's control `name` is the one on, by its toggle, which the row
+ *  draws at 1440 px; `what` names the reading. */
+function expectOn(name: string, what: string): void {
+  expect(screen.getByRole("button", { name }), what).toHaveAttribute("aria-pressed", "true");
+}
+
+/** Presses Escape until the router is at `target`, three presses at most, each waited out before
+ *  the next: the view row's version panel, where it is open, takes the first. */
+async function escapeTo(user: UserEvent, target: string, what: string): Promise<void> {
+  for (let press = 0; press < 3 && address() !== target; press += 1) {
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(address()).toBe(target), { timeout: 1_000 }).catch(() => undefined);
+  }
+  expect(address(), what).toBe(target);
+}
+
+/** Opens the view row's version panel from its small control, as a reader does at 1440 px, and
+ *  hands back the version control it holds. */
+async function openVersionPanel(user: UserEvent): Promise<HTMLElement> {
+  const control = await screen.findByRole("button", { name: CONTROL_LABELS.version });
+  if (control.getAttribute("aria-expanded") !== "true") await user.click(control);
+  return await screen.findByTestId("issue-version-control");
+}
+
+/** Picks the notes' version 1 in the view row's version control. */
+async function pickNotesVersion(user: UserEvent): Promise<void> {
+  const control = await openVersionPanel(user);
+  await user.click(within(control).getByRole("button", { name: /^Version \S/u }));
+  await user.click(await screen.findByRole("option", { name: /^Version 1( |$)/u }));
+}
+
+/** Opens the notes from the link that stands for INV-10's (3) in Details. */
+async function openFromDetails(user: UserEvent): Promise<void> {
+  await user.click(await screen.findByRole("link", { name: IN_DETAILS[3] }));
+  await screen.findByRole("heading", { name: NOTES.name });
+}
+
+/** One of INV-10's ways of opening a document in place of the outline as the case takes it: the
+ *  number `DOCUMENT_OPENINGS` gives it, the address the page is loaded at, how the reader opens
+ *  the document there, the address and the name of what it opens, and the address the way was
+ *  taken at, where Escape on Documents' list returns, with the control that is on there. */
+interface Opening {
+  readonly back: string;
+  readonly from: string;
+  readonly name: string;
+  readonly on: string;
+  readonly open: (user: UserEvent) => Promise<void>;
+  readonly opens: string;
+  readonly way: number;
+}
+
+/** The notes' version 1, which (9) and (11) open. */
+const NOTES_AT_ONE = `${NOTES_ADDRESS}?v=1`;
+
+/** INV-10's ways (1) to (13), every way but a chip's. */
+const OPENINGS: readonly Opening[] = [
+  // A row of Documents' list, the list opened by pressing Documents under the Spec view.
+  {
+    back: SPEC_VIEW,
+    from: SPEC_VIEW,
+    name: NOTES.name,
+    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      await user.click(screen.getByRole("button", { name: PRESET_NAMES.documents }));
+      await waitFor(() => expect(address()).toBe(DOCUMENTS));
+      const notes = (await listLinks()).find((link) => link.textContent === NOTES.name);
+      if (notes === undefined) throw new Error("Documents' list draws no row of the notes");
+      await user.click(notes);
+    },
+    opens: NOTES_ADDRESS,
+    way: 1,
+  },
+  // A cold load of the document's address.
+  {
+    back: CONVERSATION,
+    from: NOTES_ADDRESS,
+    name: NOTES.name,
+    on: PRESET_NAMES.conversation,
+    open: async () => {},
+    opens: NOTES_ADDRESS,
+    way: 2,
+  },
+  // Each link in Details, pressed over the Spec view.
+  ...([3, 4, 5, 6, 8, 12] as const).map(
+    (way): Opening => ({
+      back: SPEC_VIEW,
+      from: SPEC_VIEW,
+      name: NOTES.name,
+      on: PRESET_NAMES.spec,
+      open: async (user) => {
+        await user.click(await screen.findByRole("link", { name: IN_DETAILS[way] }));
+      },
+      opens: NOTES_ADDRESS,
+      way,
+    })
+  ),
+  // The plan's "what it references", the plan opened from Details over the Spec view: the way
+  // was taken at the plan.
+  {
+    back: PLAN_ADDRESS,
+    from: SPEC_VIEW,
+    name: NOTES.name,
+    on: PRESET_NAMES.documents,
+    open: async (user) => {
+      await user.click(await screen.findByRole("link", { name: PLAN_IN_DETAILS }));
+      await screen.findByRole("heading", { name: PLAN_DOCUMENT.name });
+      await user.click(screen.getByRole("link", { name: IN_THE_PLAN }));
+    },
+    opens: NOTES_ADDRESS,
+    way: 7,
+  },
+  // A version picked in the version control of the notes, opened from Details over the Spec
+  // view.
+  {
+    back: SPEC_VIEW,
+    from: SPEC_VIEW,
+    name: NOTES.name,
+    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      await openFromDetails(user);
+      await pickNotesVersion(user);
+    },
+    opens: NOTES_AT_ONE,
+    way: 9,
+  },
+  // A version named in the notes' own editor, which opens it, the notes opened from Details
+  // over the Spec view.
+  {
+    back: SPEC_VIEW,
+    from: SPEC_VIEW,
+    name: NOTES.name,
+    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      restoreReads.push(
+        spyOn(api, "createArtifactVersion").mockResolvedValue({ ...NOTES_VERSION, number: 2 })
+      );
+      await openFromDetails(user);
+      // The document's room admits the page and syncs, so the editor is made and publishes the
+      // controls the version control draws, its own naming among them.
+      await waitFor(() => expect(rooms?.connections.length).toBeGreaterThan(0));
+      await act(async () => rooms?.callbacks.at(-1)?.onAdmission(false));
+      await act(async () => rooms?.callbacks.at(-1)?.onSynced());
+      const control = await openVersionPanel(user);
+      await within(control).findByRole("status");
+      await user.click(within(control).getByRole("button", { name: CONTROL_LABELS.name_version }));
+      const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+      await user.type(within(dialog).getByLabelText("What changed?"), "Named in the notes");
+      await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    },
+    opens: `${NOTES_ADDRESS}?v=2`,
+    way: 10,
+  },
+  // A version picked in the document a row of the Spec view is edited in.
+  {
+    back: SPEC_VIEW,
+    from: SPEC_VIEW,
+    name: NOTES.name,
+    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      await user.click(screen.getByRole("button", { name: EDITED_PICK }));
+    },
+    opens: NOTES_AT_ONE,
+    way: 11,
+  },
+  // The comparison of the Spec view's version control, at a pinned version.
+  {
+    back: `${SPEC_VIEW}?v=1`,
+    from: `${SPEC_VIEW}?v=1`,
+    name: SPEC_SLUG,
+    on: PRESET_NAMES.spec,
+    open: async (user) => {
+      const control = await openVersionPanel(user);
+      await user.click(
+        within(control).getByRole("button", { name: CONTROL_LABELS.diff_vs_current })
+      );
+    },
+    opens: `${buildIssuePath({ key: KEY, kind: "artifact", slug: SPEC_SLUG })}?v=1`,
+    way: 13,
+  },
+];
+
+/** What each of INV-10's ways (1) to (13) is, as the case names its row. */
+const TAKEN: Readonly<Record<number, string>> = {
+  1: "a row of Documents' list",
+  2: "a cold load of the document's address",
+  3: "Details' What references this row",
+  4: "Details' files",
+  5: "the history's file link",
+  6: "a comment card's View original text",
+  7: "an opened document's what it references",
+  8: "the Legion block's Waits on a person",
+  9: "a version picked in an opened document's version control",
+  10: "a version named in an opened document's editor",
+  11: "a version picked in a view's edited document",
+  12: "the history's line of a document made or renamed",
+  13: "the comparison of a view's version control",
+};
+
+// Part N's R1, R2 and R4 (spec version 112) over INV-10, one row per way: a document opened by
+// any way but a chip's is Documents', so Documents is the control on beside it and no Filter is
+// drawn; Escape closes it to Documents' list, and Escape on the list returns to the address the
+// way was taken at - the Spec view for each way taken there, Conversation after a cold load, and
+// the plan for the plan's "what it references".
+for (const { back, from, name, on, open, opens, way } of OPENINGS) {
+  test(`Escape from a document opened by any way but a chip's goes to Documents' list, and Escape on the list returns to the address it was opened from: INV-10's (${way}), ${TAKEN[way]}`, async () => {
+    const user = userEvent.setup();
+    const view = drawPage(from, { ways: true });
+    try {
+      await open(user);
+      await waitFor(() => expect(address(), "the way opens no document").toBe(opens));
+      await screen.findByRole("heading", { name });
+      expectOn(PRESET_NAMES.documents, "Documents is not the control on beside the document");
+      expect(
+        document.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+        "a Filter is drawn beside the document"
+      ).toBeNull();
+      await focusOpenedDocument(name);
+      await escapeTo(user, DOCUMENTS, "Escape does not close the document to Documents' list");
+      await listLinks();
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(address(), "Escape on the list does not return where the way was taken").toBe(back)
+      );
+      expectOn(on, `${on} is not the control on where the way was taken`);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+// Part N's R2: a document Documents' list opened goes back to the list, with the focus on its
+// row, and the list, which the row's document hands the address it was opened from, then goes
+// back there: the Spec view, where Documents was pressed.
+test("Escape from a document the list opened goes to the list on its row, and Escape on the list returns to the address the list was opened from", async () => {
+  const user = userEvent.setup();
+  const view = drawPage(SPEC_VIEW);
+  try {
+    await rowOf(view, "[data-spec-body]", STATEMENT_NODE);
+    await user.click(screen.getByRole("button", { name: PRESET_NAMES.documents }));
+    await waitFor(() => expect(address()).toBe(DOCUMENTS));
+    const notes = (await listLinks()).find((link) => link.textContent === NOTES.name);
+    if (notes === undefined) throw new Error("Documents' list draws no row of the notes");
+    await user.click(notes);
+    await waitFor(() => expect(address()).toBe(NOTES_ADDRESS));
+    await focusOpenedDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(address()).toBe(DOCUMENTS));
+    await waitFor(() =>
+      expect(document.activeElement?.textContent, "the focus is not on the notes' row").toBe(
+        NOTES.name
+      )
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(address(), "Escape on the list does not return to the Spec view").toBe(SPEC_VIEW)
+    );
+    expect(pressed()).toBe(PRESET_NAMES.spec);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Part N's R1: a version picked in a document a chip opened is still the chip's document, so the
+// control that was on stays on and Escape returns to the view and the row that hold the chip.
+test("Escape from a version picked in a document a chip opened returns to the chip's row", async () => {
+  chipInHeadB();
+  const user = userEvent.setup();
+  const pressedAt = `/issues/${KEY}/conversation?comment=head-b`;
+  const view = drawPage(pressedAt);
+  try {
+    await user.click(await chipOf(view));
+    await waitFor(() => expect(address()).toBe(NOTES_ADDRESS));
+    await pickNotesVersion(user);
+    await waitFor(() => expect(address()).toBe(NOTES_AT_ONE));
+    await waitFor(() =>
+      expectOn(PRESET_NAMES.conversation, "a version of the chip's document turned Documents on")
+    );
+    await focusOpenedDocument();
+    await escapeTo(user, pressedAt, "Escape from the version does not return to the chip's row");
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.matches(NOTES_CHIP), "the focus is not on the chip").toBe(true);
+      expect(active?.closest(nodeRowSelectorOf("head-b"))).not.toBeNull();
+    });
   } finally {
     view.unmount();
   }
