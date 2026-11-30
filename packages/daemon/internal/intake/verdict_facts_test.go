@@ -29,8 +29,8 @@ func TestLegionVerdictAPullRequestOnNoIssueBranchDecodesAsOutside(t *testing.T) 
 		t.Helper()
 		payload, err := json.Marshal(map[string]string{
 			"kind": "pr", "action": action, "repo": "sjawhar/legion", "number": "42", "title": "a person's change",
-			"author": "a-writer", "head_sha": head, "head_ref": "feature/faster-builds", "base_ref": "main", "merged": "false",
-			"updated_at": "2026-11-22T18:04:05Z",
+			"author": "a-writer", "head_sha": head, "head_ref": "feature/faster-builds", "head_repo": "sjawhar/legion", "base_ref": "main",
+			"merged": "false", "updated_at": "2026-11-22T18:04:05Z",
 		})
 		if err != nil {
 			t.Fatal(err)

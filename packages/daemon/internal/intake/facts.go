@@ -1065,10 +1065,10 @@ func (ReviewDismissed) namedIssue() (string, bool) { return "", false }
 // other repository. The daemon records the pull request with its head, since pull_requests holds
 // only a Legion issue's, unless it is a Legion head: a task's branch whose head is in the
 // repository itself. Fork is whether the event's head_repo names another repository than the
-// event's. Closed is whether the event closed the pull request, merged or not: a closed pull
-// request decides nothing at its head. UpdatedAt is GitHub's clock of the pull request's last
-// change as the event carries it, zero where it carries none, by which a sighting delivered late
-// is ordered among the others.
+// event's, or none, as GitHub sends once a fork is deleted. Closed is whether the event closed the
+// pull request, merged or not: a closed pull request decides nothing at its head. UpdatedAt is
+// GitHub's clock of the pull request's last change as the event carries it, zero where it carries
+// none, by which a sighting delivered late is ordered among the others.
 type OutsidePullRequest struct {
 	Repo      string
 	Number    int

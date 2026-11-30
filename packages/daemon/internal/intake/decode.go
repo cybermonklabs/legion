@@ -938,25 +938,26 @@ type unnamedGroup struct {
 // another repository. A head_repo that is absent or empty (GitHub sends null once a fork is
 // deleted) names no repository and so not this one either. Such an event on an issue's branch is
 // no fact, and its branch and head_repo are returned (foreignHead) for the consumer to log. The
-// same rule tells a sighting whose head is a fork's (OutsidePullRequest.Fork): its head_repo names
-// another repository.
+// same rule tells a sighting whose head is a fork's (OutsidePullRequest.Fork): one whose head_repo
+// does not name repository, a head_repo that names none among them, as GitHub's REST answer
+// (githubrest.PullRequest.HeadInBase) and GraphQL's isCrossRepository read a deleted fork's.
 func decodePullRequest(repository ghrepo.Repository, raw map[string]json.RawMessage) (Fact, *foreignHead, error) {
 	branch, _ := rawString(raw, "head_ref")
 	headRepo, _ := rawString(raw, "head_repo")
+	inRepository := strings.EqualFold(headRepo, repository.String())
 	if _, isIssueBranch := claim.BranchIssue(branch); isIssueBranch {
-		if !strings.EqualFold(headRepo, repository.String()) {
+		if !inRepository {
 			return nil, &foreignHead{branch: branch, headRepo: headRepo}, nil
 		}
 		fact, err := pullRequestFact(repository, branch, raw)
 		return fact, nil, err
 	}
-	fork := headRepo != "" && !strings.EqualFold(headRepo, repository.String())
-	return outsideSighting(repository, branch, fork, raw), nil, nil
+	return outsideSighting(repository, branch, !inRepository, raw), nil, nil
 }
 
 // outsideSighting is the sighting of an outside pull request on branch of repository at its head
-// (OutsidePullRequest), fork being whether its head_repo names another repository, that an event
-// gives where it opens, reopens, moves or closes the pull request, the last a closed sighting
+// (OutsidePullRequest), fork being whether its head_repo names another repository or none, that an
+// event gives where it opens, reopens, moves or closes the pull request, the last a closed sighting
 // whether it merged or not; every other action, and an event that names no head, is no fact.
 func outsideSighting(repository ghrepo.Repository, branch string, fork bool, raw map[string]json.RawMessage) Fact {
 	number, action, ok := githubIdentity(raw)

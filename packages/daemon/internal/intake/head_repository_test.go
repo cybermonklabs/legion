@@ -80,8 +80,10 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 }
 
 // A pull request on a branch of no issue, a task's branch among them, is an outside pull request's
-// sighting, and the same rule as an issue's branch's tells whether its head is a fork's: its
-// head_repo names another repository. A head_repo that names none says nothing of a fork.
+// sighting, and the same rule as an issue's branch's tells whether its head is a fork's: it is
+// unless its head_repo names the event's repository. A head_repo that names none, as GitHub sends
+// once a fork is deleted, is a fork's, as GitHub's REST answer (HeadInBase) and the sweep's listing
+// (isCrossRepository) read such a pull request.
 func TestAnOutsidePullRequestsSightingSaysWhetherItsHeadIsAForks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,7 +93,9 @@ func TestAnOutsidePullRequestsSightingSaysWhetherItsHeadIsAForks(t *testing.T) {
 	}{
 		{"a fork", "contributor/legion", true},
 		{"the event's own repository", "SJAWHAR/Legion", false},
-		{"none", noHeadRepo{}, false},
+		{"absent", noHeadRepo{}, true},
+		{"empty", "", true},
+		{"deleted repository", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]any{"kind": "pr", "repo": "sjawhar/legion", "number": "42", "action": "opened",
