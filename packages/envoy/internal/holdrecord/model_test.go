@@ -659,12 +659,11 @@ var (
 // without DiskGoneRestore, without RestoreBack, without ReleasedPrepareAbort, without
 // ReleasedNoJournalAbort, and with each stop recording its own run alone.
 //
-// Cost, measured in build Job infra-6810-walks-fhdwk (dispatch://INFRA-6810's plan, at commit
-// 6a3f3142): the test binary alone, running the whole of TestTheHoldJournalModel at its default
-// (every profile at bound 2, and v62 at bound 3) on 4 CPUs (amd64) with GOMAXPROCS=4,
-// -test.parallel=4 and its 4 GiB soft memory limit, peak RSS read from wait4's ru_maxrss, two runs
-// of each. Four large walks at once (failWalks): peak RSS 1,355,500 kB and 1,742,648 kB, wall
-// 5.77 s and 5.62 s. Two at once: peak RSS 903,768 kB and 987,276 kB, wall 8.29 s and 8.63 s.
+// Cost, read in CI: run 46450133949 of ci.yaml, job 141967554959 (envoy-go leg 1, on GitHub's
+// ubuntu-24.04-arm runner, 4 CPUs and 16 GB, beside the leg's other packages), running the whole of
+// TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3) with four
+// large walks at once (failWalks) and its 4 GiB soft memory limit: peak RSS of the test binary
+// 1,345,952 kB, and the package 27.2 s, where two at once took 34.8 s in leg 1 of run 46413965283.
 // Each large walk is 0.67 to 1.46 million states, the counts below.
 var pinnedBound2 = map[string]modelCount{
 	"v63":                        {1450140, 0, nil},
@@ -685,15 +684,13 @@ var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "se
 
 // failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
-// CI runner whatever its CPU count. Four at once took 5.6 to 5.8 s of wall time where two took 8.3
-// to 8.6 s, and peaked at up to 1,742,648 kB RSS where two peaked at up to 987,276 kB
-// (pinnedBound2's cost).
-// TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks end,
-// so each report of CI's envoy-go leg 1, which runs this package (.github/go-legs.yaml), carries
-// that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and leg 1 passes: 2.5 GiB is
-// under the test's own 4 GiB soft memory limit (debug.SetMemoryLimit(4 << 30) in
-// TestTheHoldJournalModel), with room for the 387,148 kB by which the two runs at four differed.
-// Above it, failWalks is three, measured the same way.
+// CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
+// cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
+// end, so each report of CI's envoy-go leg 1, which runs this package (.github/go-legs.yaml),
+// carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and leg 1 passes:
+// 2.5 GiB is under the test's own 4 GiB soft memory limit (debug.SetMemoryLimit(4 << 30) in
+// TestTheHoldJournalModel), with room for the spread between runs, up to 387,148 kB in two runs at
+// four on a 4-CPU build machine. Above it, failWalks is three, measured the same way.
 var failWalks = make(chan struct{}, 4)
 
 func TestTheModelCommandSetCanBeRangedTwice(t *testing.T) {
