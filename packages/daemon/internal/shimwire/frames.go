@@ -70,7 +70,7 @@ const (
 	TypeWorkspaceWorkResult = "workspace-work-result"
 	// The start of a next change's working copy: the daemon asking a role's shim to start its
 	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
-	// line. The daemon sends it through runtime.Runtime.StartAtBranch, which has no caller yet.
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
 	TypeStartAtBranch       = "start-at-branch"
 	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
@@ -986,7 +986,8 @@ type StartAtBranch struct {
 // StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
 // bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
 // working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
-// (BehindBase). A refusal carries its reason and nothing moved.
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark.
 type StartAtBranchResult struct {
 	ID         string `json:"id"`
 	OK         bool   `json:"ok"`

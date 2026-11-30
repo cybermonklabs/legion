@@ -99,7 +99,7 @@ type Runtime interface {
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused. The daemon has no caller of it yet.
+	// refusal of the shim's own is ErrStartAtRefused.
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -603,7 +603,7 @@ type WorkspaceWork struct {
 }
 
 // StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and four more jj commands
+// at its branch (Runtime.StartAtBranch): a fetch of two branches and five more jj commands
 // (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
 // that cannot finish in this long fails, since the shim ends its commands at the budget and the
 // stream waits no longer than the budget and the RPC timeout for the answer

@@ -10,10 +10,10 @@ import (
 
 // startAtBranch answers `start-at-branch`: the start of a next change's working copy at the issue's
 // branch. The shim runs it in the workspace it works in (workspace.StartAtBranch), so one copy of
-// the steps runs on every runtime. The daemon sends the frame through runtime.Runtime.StartAtBranch,
-// which has no caller in the daemon yet. A request the shim cannot act on is answered with the
-// reason when it names an id to answer, and a refusal carries at most shimwire.MaxAnswerErrorBytes
-// of its reason (shimwire.CutAnswerError), so the answer always fits one line.
+// the steps runs on every runtime. The daemon sends the frame through runtime.Runtime.StartAtBranch.
+// A request the shim cannot act on is answered with the reason when it names an id to answer, and a
+// refusal carries at most shimwire.MaxAnswerErrorBytes of its reason (shimwire.CutAnswerError), so
+// the answer always fits one line.
 func (s *shim) startAtBranch(request shimwire.StartAtBranch) {
 	result := shimwire.StartAtBranchResult{ID: request.ID, OK: true}
 	if err := request.Validate(); err != nil {

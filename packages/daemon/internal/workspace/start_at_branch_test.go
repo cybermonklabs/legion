@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ const nextBranch = "legion/ACME-1"
 // branchFixture is a remote and a role's workspace laid out as provisioning lays them out: a
 // colocated clone that tracks the remote's main and the issue's branch and keeps unreachable
 // commits, and the issue's workspace added to it, whose working copy stands on the issue's pushed
-// commit O and holds a change of its own. The seed is the repository that writes the remote, as
+// commit O and holds nothing of its own yet. The seed is the repository that writes the remote, as
 // GitHub's merge and a move of the branch for the next change write it. Every command is the real
 // git or jj under the fixture's own home.
 type branchFixture struct {
@@ -63,7 +64,6 @@ func newBranchFixture(t *testing.T) *branchFixture {
 	f.run.Run(f.clone, f.jj, "bookmark", "track", "-R", f.clone, "main@origin", nextBranch+"@origin")
 	f.run.Run(f.clone, f.jj, "workspace", "add", "-R", f.clone, "--name", filepath.Base(f.ws), f.ws)
 	f.inWorkspace("new", nextBranch)
-	f.writeIn(f.ws, "notes.txt")
 	return f
 }
 
@@ -89,15 +89,36 @@ func (f *branchFixture) advanceMain() string {
 	return f.git("rev-parse", "HEAD")
 }
 
-// start is StartAtBranch in the fixture's workspace, as the shim runs it: RunCommand in the
-// workspace, under the fixture's own environment.
+// start is StartAtBranch of the issue's branch in the fixture's workspace (startAt).
 func (f *branchFixture) start() (runtime.StartedAt, error) {
 	f.t.Helper()
+	return f.startAt(nextBranch)
+}
+
+// startAt is StartAtBranch of bookmark in the fixture's workspace, as the shim runs it (runner).
+func (f *branchFixture) startAt(bookmark string) (runtime.StartedAt, error) {
+	f.t.Helper()
+	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main")
+}
+
+// runner runs one command in the fixture's workspace as the shim does: RunCommand in the workspace,
+// under the fixture's own environment.
+func (f *branchFixture) runner() func(args ...string) (string, error) {
 	env := fixtureenv.Isolated(f.home)
-	run := func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
 		return RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), env, f.ws, nil, args)
 	}
-	return StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
+}
+
+// work is the work ReadWork counts in the fixture's workspace, the read the idle release and the
+// pod update round make.
+func (f *branchFixture) work() []string {
+	f.t.Helper()
+	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws)
+	if err != nil {
+		f.t.Fatalf("ReadWork: %v", err)
+	}
+	return work
 }
 
 // read is the commit ids revset names in the workspace, read without a snapshot, so it is the
@@ -132,8 +153,8 @@ func (f *branchFixture) writeIn(dir, name string) {
 
 // After a squash merge, the working copy stands on the merged head O, and origin's branch moved to
 // main's head M. StartAtBranch fetches the branch, which moves the tracked local bookmark to M, and
-// starts a new working copy on M. The old working copy holds the role's change, so it stays a
-// visible commit, and the answer names it. A working copy that holds nothing moves the same way.
+// starts a new working copy on M. The old working copy holds nothing, so jj abandons it, and the
+// answer names it.
 func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -153,15 +174,62 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	if got := f.read(nextBranch); got != merged {
 		t.Fatalf("the local bookmark %s is at %q, want origin's %s: the fetch moves a tracked bookmark that did not move", nextBranch, got, merged)
 	}
-	if got := f.read("visible_heads() & " + old); got != old {
-		t.Fatalf("the old working copy %s is not a visible head (visible_heads() & it is %q): its change is lost", old, got)
+	if got := f.read("visible_heads() & " + old); got != "" {
+		t.Fatalf("the old working copy %s, which held nothing, is still a visible head: jj did not abandon it", old)
+	}
+}
+
+// A move leaves the old working copy as no working copy, and the idle release and the pod update
+// round count only work a working copy or a bookmark reaches (WorkRevset). So a working copy that
+// reaches work no bookmark and no tag holds is refused with that work and its ways out, and does
+// not move: the working copy's own edit, and a commit under it that no push reached. The same
+// commit held by a local bookmark moves, since the release still counts it through the bookmark.
+func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, f *branchFixture, work string) {
+		t.Helper()
+		before, parents := f.workingCopy(), f.read("parents(@)")
+		f.squashMerge()
+		started, err := f.start()
+		if err == nil {
+			t.Fatalf("StartAtBranch = %+v, want a refusal: the move leaves %s to no working copy and no bookmark", started, work)
+		}
+		for _, want := range []string{"reaches work that no bookmark and no tag holds: 1 commit, " + work + ".", "The working copy did not move.", "bookmark create", "then start again"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal %q does not say %q", err, want)
+			}
+		}
+		if got := f.workingCopy(); got != before {
+			t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+		}
+		if got := f.read("parents(@)"); got != parents {
+			t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
+		}
+		if counted := f.work(); !slices.Contains(counted, work) {
+			t.Fatalf("the work ReadWork counts after the refusal is %v, want %s in it", counted, work)
+		}
 	}
 
-	t.Run("an empty working copy", func(t *testing.T) {
+	t.Run("an edit in the working copy", func(t *testing.T) {
 		t.Parallel()
 		f := newBranchFixture(t)
+		f.writeIn(f.ws, "notes.txt")
+		refused(t, f, f.workingCopy())
+	})
+	t.Run("an unpushed commit no bookmark holds", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.writeIn(f.ws, "notes.txt")
 		f.inWorkspace("commit", "-m", "feat: the role's own commit")
-		old := f.workingCopy()
+		refused(t, f, f.read("@-"))
+	})
+	t.Run("the same commit held by a local bookmark moves", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		f.writeIn(f.ws, "notes.txt")
+		f.inWorkspace("commit", "-m", "feat: the role's own commit")
+		f.inWorkspace("bookmark", "create", "keep", "-r", "@-")
+		kept, old := f.read("@-"), f.workingCopy()
 		merged := f.squashMerge()
 		started, err := f.start()
 		if err != nil {
@@ -170,6 +238,58 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 		if !started.Moved || started.From != old || started.At != merged || f.read("parents(@)") != merged {
 			t.Fatalf("StartAtBranch = %+v with the working copy's parents %q, want a move from %s to %s", started, f.read("parents(@)"), old, merged)
 		}
+		if counted := f.work(); !slices.Contains(counted, kept) {
+			t.Fatalf("the work ReadWork counts after the move is %v, want the bookmarked commit %s in it", counted, kept)
+		}
+	})
+}
+
+// A bookmark whose commit origin does not hold is refused, and the working copy does not move: a
+// start would put the next change on a commit no push reached. That is a branch only the workspace
+// has, for which the fetch finds nothing and exits 0, and a local bookmark one commit ahead of its
+// origin row, a move that was never pushed.
+func TestStartAtBranchRefusesABranchOriginDoesNotHold(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, f *branchFixture, bookmark string, says ...string) {
+		t.Helper()
+		before, parents := f.workingCopy(), f.read("parents(@)")
+		started, err := f.startAt(bookmark)
+		if err == nil {
+			t.Fatalf("StartAtBranch of %s = %+v, want a refusal: origin does not hold its commit", bookmark, started)
+		}
+		for _, want := range append(says, "The working copy of "+f.ws+" did not move.", "then start again") {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal %q does not say %q", err, want)
+			}
+		}
+		if got := f.workingCopy(); got != before {
+			t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+		}
+		if got := f.read("parents(@)"); got != parents {
+			t.Fatalf("the working copy's parents are %q after the refusal, want %q", got, parents)
+		}
+	}
+
+	t.Run("a branch only the workspace has", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		local := "legion/ACME-2"
+		f.writeIn(f.ws, "notes.txt")
+		f.inWorkspace("commit", "-m", "feat: a commit no push reached")
+		f.inWorkspace("bookmark", "create", local, "-r", "@-")
+		f.inWorkspace("new", nextBranch)
+		refused(t, f, local, "Bookmark "+local+" is not on origin", f.read(local))
+	})
+	t.Run("a local bookmark one commit ahead of origin's", func(t *testing.T) {
+		t.Parallel()
+		f := newBranchFixture(t)
+		pushed := f.read(nextBranch)
+		f.writeIn(f.ws, "notes.txt")
+		f.inWorkspace("commit", "-m", "feat: a commit no push reached")
+		f.inWorkspace("bookmark", "set", nextBranch, "-r", "@-")
+		ahead := f.read(nextBranch)
+		f.inWorkspace("new", pushed)
+		refused(t, f, nextBranch, "Bookmark "+nextBranch+" is at "+ahead+", and origin's at "+pushed+".", "--allow-backwards")
 	})
 }
 

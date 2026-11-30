@@ -9,16 +9,15 @@ import (
 )
 
 // The start of a next change's working copy, answered by the real shim with real jj in an issue
-// pod's layout. The pod's working copy holds a change of the role's own on the issue's branch. Then
-// GitHub merges the branch into main, and the branch moves to main's new head for the issue's next
-// change. The daemon's frame arrives, the shim fetches and starts a new working copy on the moved
-// branch in the workspace its environment names, and its answer carries the old working copy's
-// commit and the branch's. The start is the shim's own: Oh My Pi reads nothing of it. A frame with
-// an id that the shim cannot act on is answered with its reason.
+// pod's layout. The pod's working copy stands on the issue's branch and holds nothing of its own.
+// Then GitHub merges the branch into main, and the branch moves to main's new head for the issue's
+// next change. The daemon's frame arrives, the shim fetches and starts a new working copy on the
+// moved branch in the workspace its environment names, and its answer carries the old working
+// copy's commit and the branch's. The start is the shim's own: Oh My Pi reads nothing of it. A frame
+// with an id that the shim cannot act on is answered with its reason.
 func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	f := newWorkFixture(t)
 	branch := "legion/" + workIssue
-	f.write("notes.txt")
 	old := f.jj(f.ws, "log", "-R", f.ws, "-r", "@", "--no-graph", "-T", "commit_id")
 	seed := filepath.Join(f.root, "seed")
 	f.writeIn(seed, "merged.txt")

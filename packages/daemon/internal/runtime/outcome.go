@@ -43,7 +43,8 @@ const (
 	// OutcomeStartAtRefused is the shim refusing to start the working copy at the issue's branch
 	// (ErrStartAtRefused), which internal/stream mints on its refusal of that command. It charges
 	// nothing (supervise.Charges): what it waits for is a person's or the owning architect's act on
-	// the branch, and a charge that failed the claim would not wait for that act.
+	// the branch or on the working copy's work, and a charge that failed the claim would not wait
+	// for that act.
 	OutcomeStartAtRefused Outcome = "start_at_refused"
 	// OutcomeIdentityUnavailable is the daemon failing to mint the role's GitHub App identity
 	// before any frame left (ErrIdentityUnavailable, supervise's Machine.adopt).

@@ -42,6 +42,17 @@ import (
 // going with a pod is the work that keeps a release from taking it.
 const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
 
+// leftBehindRevset is the work a start of the working copy at the issue's branch would leave
+// behind (StartAtBranch): every commit the working copy reaches that no local bookmark, remote
+// bookmark or tag reaches, less a commit with no change and no description, the exclusions
+// WorkRevset makes. It differs from WorkRevset in two ways. It reaches from this workspace's
+// working copy alone, the one a start moves. And it also subtracts every commit a local bookmark
+// reaches: such work stays counted by the release and the round after the move, through the
+// bookmark (WorkRevset), so the start need not refuse it. What the working copy alone reaches they
+// count only while it is the working copy, so a move would let them take the pod with it.
+// StartAtBranch reads it before its fetch, for the reason its step 1 gives.
+const leftBehindRevset = `(::@ ~ ::(bookmarks() | remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
+
 // ReadWork runs the read's two jj commands in the workspace dir with jj, through run, which runs
 // one command and answers its trimmed standard output (RunCommand under the caller's budget and
 // environment, which for the pod's launcher holds no configuration of anyone's). global are jj
