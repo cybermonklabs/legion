@@ -1207,6 +1207,7 @@ func (a *retroAgent) serve() {
 			if alone {
 				a.send(shimwire.AgentEnd{})
 				a.send(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+				a.reportIdleAfter()
 			}
 		}
 	}
@@ -1230,7 +1231,10 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn ends every turn a prompt started: the agent_end, and the result of each prompt.
+// endTurn ends every turn a prompt started, as Oh My Pi ends one: the plugin's report that no
+// background work runs (reportIdle), the agent_end, and the result of each prompt. A phase task of
+// another role of the issue waits for that report after this turn's end before it adopts the
+// working copy they share (#6270), so a turn that ended without one would hold it.
 func (a *retroAgent) endTurn() {
 	a.mu.Lock()
 	open := a.open
@@ -1239,10 +1243,50 @@ func (a *retroAgent) endTurn() {
 	if len(open) == 0 {
 		return
 	}
+	a.reportIdle()
 	a.send(shimwire.AgentEnd{})
 	for _, id := range open {
 		a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
 	}
+}
+
+// reportIdle posts the agent's report that no background work runs through the plugin's
+// claim-activity route, as the plugin does at each turn's end. It runs on a step's goroutine, never
+// on serve's: the route reads the claim from its machine, whose decision in flight can wait for an
+// answer only serve writes.
+func (a *retroAgent) reportIdle() {
+	a.r.t.Helper()
+	if status, body := a.post("/legion/v1/claims/activity", claim.ActivityRequest{ClaimToken: a.token, SessionID: a.session, Secret: a.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()}}); status != http.StatusNoContent {
+		a.r.fail("the turn's report of %s = %d %s, want 204", a.token, status, strings.TrimSpace(body))
+	}
+}
+
+// reportIdleAfter is reportIdle for a turn serve began and ended (an architect's task in a turn of
+// its own), posted on a goroutine of its own once the turn has ended, since serve must not wait on
+// the route: a report the daemon took after the turn's end is still that end's (supervisor's
+// awaitsTurnReport). A post the proof's own stop of its daemon cut short fails nothing.
+func (a *retroAgent) reportIdleAfter() {
+	d := a.r.d
+	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: a.token, SessionID: a.session, Secret: a.secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC()}})
+	if err != nil {
+		a.r.t.Errorf("encode the turn's report of %s: %v", a.token, err)
+		return
+	}
+	go func() {
+		response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", strings.NewReader(string(encoded)))
+		if err != nil {
+			if !d.stopped.Load() {
+				a.r.t.Errorf("post the turn's report of %s: %v", a.token, err)
+			}
+			return
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusNoContent && !d.stopped.Load() {
+			a.r.t.Errorf("the turn's report of %s = %d, want 204", a.token, response.StatusCode)
+		}
+	}()
 }
 
 // end is the agent's process ending: its shim's connection closes with it, which frees the claim's
@@ -1330,6 +1374,7 @@ func (a *retroAgent) ownTurn() {
 	a.send(shimwire.AgentStart{})
 	a.r.waitState(a.token, supervise.StateWorking)
 	a.answer()
+	a.reportIdle()
 	a.send(shimwire.AgentEnd{})
 	a.mu.Lock()
 	a.inTurn = false
@@ -1356,6 +1401,7 @@ func (a *retroAgent) endOwnTurn() {
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()
+	a.reportIdle()
 	a.send(shimwire.AgentEnd{})
 }
 
