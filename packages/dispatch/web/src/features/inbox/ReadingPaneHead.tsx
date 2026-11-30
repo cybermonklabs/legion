@@ -9,7 +9,6 @@ import {
   secondaryButtonCompact,
   textMutedOnCanvas,
 } from "../../theme/classes";
-import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
@@ -277,7 +276,6 @@ export function ReadingPaneHead({
             onReviewed={() => onAnswered(ask.id)}
             variant="header"
           />
-          {approveDrawn ? null : <EarlierApproval approval={approval} />}
         </>
       )}
     </PaneHead>

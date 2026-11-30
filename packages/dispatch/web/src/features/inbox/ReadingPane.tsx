@@ -14,13 +14,16 @@ import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { borderDefault } from "../../theme/classes";
+import { borderDefault, textMutedOnSurface } from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { getAskThread } from "../ask-body/ask-writes";
+import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
+import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard, type AskCardHead } from "./AskCard";
@@ -147,6 +150,25 @@ function CardBody({
         onAnswered={onAnswered}
       />
     </PaneFrame>
+  );
+}
+
+/** Who asked for the approval and when, on one line above the request's words, as the card's
+ *  source line says it of a question (dispatch://INFRA-6758; the design's Part 2, 9.2 row 4 and
+ *  9.6 row 1): the asker as every surface of today's pages names it, then "asked" and its age. */
+function ApprovalSource({ ask }: { ask: InboxRow }): ReactNode {
+  const agentText = useAgentText();
+  return (
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-source=""
+    >
+      <span className="whitespace-nowrap">{agentText.label(ask.author)}</span>
+      <span aria-hidden="true">·</span>
+      <span className="whitespace-nowrap">
+        asked <Timestamp at={ask.created_at} />
+      </span>
+    </p>
   );
 }
 
@@ -340,16 +362,20 @@ function ApprovalBody({
       return <QuestionCard ask={ask} onAnswered={onAnswered} />;
     }
     /** The question the request itself asks, which is the requester's own words about the
-     *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
-     *  reads as it was written, and a rule tells it from the document's first paragraph. */
+     *  document below it, under who asked it and when, and over the approval the request
+     *  follows with its Show diff (dispatch://INFRA-6758; the design's Part 2, 9.6 rows 1 and
+     *  2). `AskCard`'s renderer draws the words, so a message with a list or a link reads as it
+     *  was written, and a rule tells it from the document's first paragraph. */
     const question = (
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
+        <ApprovalSource ask={ask} />
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
           tree={ask.question_tree}
         />
+        <EarlierApproval approval={approval} />
       </div>
     );
     /** Whether the document below the question is still opening: every read `VersionView` needs
