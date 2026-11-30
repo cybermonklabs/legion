@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { InboxRow, IssuePriority } from "../../api/types";
+import type { AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import {
@@ -22,7 +22,7 @@ import { buildIssuePath, type DispatchReferenceRoute } from "../refs/routes";
 import { AssignToMe } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
-import { type AskUrgency, askUrgency } from "./ask-urgency";
+import { askUrgency } from "./ask-urgency";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";

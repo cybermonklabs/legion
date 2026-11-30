@@ -469,6 +469,7 @@ export function IssueHeader({
       </CappedGroup>
     );
   const quietButton = `inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
+  const blockers = issue.blocked_by ?? [];
   // The sidebar (the design's Part 2, 11.2): every property Details held, in named groups that
   // always show. The page places it (`IssuePage`): in the margin's column above Comments and
   // Pinned on a desktop, beside the body while that margin is collapsed, under the header folded
@@ -569,7 +570,7 @@ export function IssueHeader({
           )}
         </SidebarRow>
         <SidebarRow label="Blocked by">
-          {issue.blocked_by.length === 0 ? (
+          {blockers.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
             <CappedGroup
@@ -577,7 +578,7 @@ export function IssueHeader({
               label="blockers"
               name="blocked-by"
             >
-              {issue.blocked_by.map((key) => (
+              {blockers.map((key) => (
                 <Link
                   className={`${linkText} ${linkHoverText}`}
                   key={key}
