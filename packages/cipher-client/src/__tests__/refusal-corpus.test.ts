@@ -94,16 +94,14 @@ describe("the broker's refusals as it writes them", () => {
   });
 
   // A Dispatch sign-in's refusals, each as the broker's corpus holds it: its read trade
-  // (`oauth/exchange.go`), whose token is minted whole with the scopes its person approved, the
-  // trade of a restricted member's sign-in, and its device login's (`machine.Service`,
-  // `api/edge.go`): where the broker serves no sign-in, where it asks for a scope its person may
-  // not approve, where it names a device scope other than one of machine or dispatch, and a
-  // machine login's detail that carries actions. A device login's trade names no person, so no
-  // slot is held to one. A refusal the corpus drops, or one whose wording drifts from these
-  // hints, fails here, and each prints whole.
+  // (`oauth/exchange.go`), whose token is minted whole with the scopes its person approved, and
+  // its device login's (`machine.Service`, `api/edge.go`): where the broker serves no sign-in,
+  // where it asks for a scope its person may not approve, where it names a device scope other
+  // than one of machine or dispatch, and a machine login's detail that carries actions. A device
+  // login's trade names no person, so no slot is held to one. A refusal the corpus drops, or one
+  // whose wording drifts from these hints, fails here, and each prints whole.
   test.each([
     "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'.",
-    "a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
     "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
     "is not consentable; a Dispatch sign-in may approve only person, p0",
     "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list",
@@ -114,5 +112,26 @@ describe("the broker's refusals as it writes them", () => {
     expect(new BrokerRefusedError(400, "invalid_scope", description, "probe").said).toBe(
       description
     );
+  });
+});
+
+// Refusals that a broker before the release of the `person` scope for restricted members sends,
+// and no later broker does, so the corpus no longer holds them: they are written out as that
+// broker sent them. The client keeps their patterns so that it still prints an older broker's
+// reason, and a pattern dropped by mistake fails here.
+describe("an older broker's refusals", () => {
+  test.each([
+    [
+      "invalid_request",
+      "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's Dispatch sign-in is given no token: ada@example.com is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
+    ],
+    [
+      "temporarily_unavailable",
+      "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server. Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.",
+    ],
+  ] as const)("a %s refusal of an older broker prints whole", (code, description) => {
+    expect(corpus).not.toContain(description);
+    expect(isKnownBrokerRefusal(description)).toBe(true);
+    expect(new BrokerRefusedError(400, code, description, "probe", sent).said).toBe(description);
   });
 });

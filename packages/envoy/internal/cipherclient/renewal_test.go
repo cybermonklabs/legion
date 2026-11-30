@@ -474,7 +474,7 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 		// of member the login's approver is, as through a restart of Dispatch: no person acts, and
 		// the loop trades again on its schedule until Dispatch answers.
 		{name: "a broker that cannot ask Dispatch a member kind", status: 503, body: map[string]any{"error": "temporarily_unavailable",
-			"error_description": "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."}},
+			"error_description": "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again."}},
 		{name: "a broker answering nothing", down: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

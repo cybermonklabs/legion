@@ -1284,7 +1284,7 @@ func (p *Provider) heldRefusal(ctx context.Context, person string) error {
 // approverUnreachable is a machine login's trade's refusal when Dispatch could not be asked what
 // kind of member the login's approver is, which a client asks again on.
 func approverUnreachable(err error) error {
-	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.").WithWrap(err).WithDebugError(err)
+	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again.").WithWrap(err).WithDebugError(err)
 }
 
 // approverKind reads the member kind of the person on a machine login or Dispatch sign-in trade.
