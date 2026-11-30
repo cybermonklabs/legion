@@ -107,11 +107,7 @@ func readConfig(root string) ([]variable, error) {
 		return nil, err
 	}
 	stores = append([]*source{shared}, stores...)
-	kinds, err := registryIDs(root, identityRegistryDir, "boot.go")
-	if err != nil {
-		return nil, err
-	}
-	providers, err := packagesOf(root, identityDir, kinds)
+	providers, err := providerPackages(root, func(dir string) (*source, error) { return parseDir(root, dir) })
 	if err != nil {
 		return nil, err
 	}

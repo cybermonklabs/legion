@@ -13,22 +13,29 @@ const (
 	noAccountField = "Reason"
 )
 
-// providerPackages is the package of each caller identity provider this tree registers, in
-// registry file order: every rule that reads what the providers declare walks them through here.
-func (g *graph) providerPackages() ([]*source, error) {
-	kinds, err := registryIDs(g.src.root, identityRegistryDir, "boot.go")
+// providerPackages is the package of each caller identity provider the tree at root registers,
+// in registry file order, each read through parse. Every rule that reads what the providers
+// declare walks them through here: readConfig for their variables, parsing each package itself,
+// and the route rules through graph.providerPackages, which reads each package once.
+func providerPackages(root string, parse func(dir string) (*source, error)) ([]*source, error) {
+	kinds, err := registryIDs(root, identityRegistryDir, "boot.go")
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*source, 0, len(kinds))
 	for _, kind := range kinds {
-		provider, err := g.pkg(identityDir + kind)
+		provider, err := parse(identityDir + kind)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, provider)
 	}
 	return out, nil
+}
+
+// providerPackages is the providers' packages of g's tree, each parsed once (graph.pkg).
+func (g *graph) providerPackages() ([]*source, error) {
+	return providerPackages(g.src.root, g.pkg)
 }
 
 // providerReasons is every sentence the registered providers give a token that verifies and names
@@ -95,34 +102,4 @@ func fieldString(src *source, file *ast.File, lit *ast.CompositeLit, field strin
 		return value, nil
 	}
 	return "", fmt.Errorf("a %s literal that sets no %s", qualifiedType(lit.Type), field)
-}
-
-// stringValue is the string an expression spells: a string literal, a string constant of src, or
-// another of the broker's packages' string constant (pkg.Name). It answers false for anything
-// else.
-func stringValue(src *source, file *ast.File, e ast.Expr) (string, bool) {
-	if s, ok := strLit(e); ok {
-		return s, true
-	}
-	if id, ok := e.(*ast.Ident); ok {
-		return src.stringConst(id.Name)
-	}
-	return constOf(src, file, e)
-}
-
-// qualifiedType is a type expression of another package as pkg.Type, a pointer to one included,
-// and "" for any other type expression.
-func qualifiedType(e ast.Expr) string {
-	if star, ok := e.(*ast.StarExpr); ok {
-		e = star.X
-	}
-	sel, ok := e.(*ast.SelectorExpr)
-	if !ok {
-		return ""
-	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	return pkg.Name + "." + sel.Sel.Name
 }
