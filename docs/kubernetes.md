@@ -3458,6 +3458,7 @@ Rolling forward again also costs the window the other way: an issue the earlier 
 
 This release's migration `20261130081102_merged_new_work.up.sql` adds the kind `request` to the table `defects`, the outbox kind `merge_read`, and the column `issues.never_merged_confirmed`.
 A request is a request for new work on a closed issue whose work merged, and a merge read reads whether such an issue's work merged where the record shows no merge that proves it.
+A `merge-unread` notice tells of a merge read that ended unread or stopped, so a person decides what the read could not.
 The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
@@ -3473,11 +3474,17 @@ So on a database that only this release ran, each list prints `[]`, and the bloc
 
 The block then deletes the `merge_read` rows, the notices and controller notices of the kind `merge-unread`, and the requests, which the earlier release cannot read.
 It puts back the two kind checks as `20261130081101_done_by_checks` wrote them, drops the column, and deletes the migration's version row, so the roll forward's `Migrate` applies the file again.
+The open-request notice, the delete of the requests and the restore of the two kind checks run only while `schema_version` still names `20261130081101`.
+So the way back is correct whether it runs before the done-by-checks blocks or after them: after block B has dropped the `defects` table and taken that version row, those guarded statements are skipped, while the `merge_read` rows, the `merge-unread` notices, the column and this migration's version row go either way.
 
 ```sql
 begin;
 do $$ begin
-  raise notice 'open requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and merged_at is null and withdrawn_at is null order by issue, id) listed);
+  if exists (select 1 from schema_version where version = 20261130081101) then
+    raise notice 'open requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and merged_at is null and withdrawn_at is null order by issue, id) listed);
+  else
+    raise notice 'open requests: []';
+  end if;
   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
   if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'never_merged_confirmed') then
     raise notice 'unconsumed never-merged confirmations: %', (select coalesce(json_agg(key order by key), '[]') from issues where never_merged_confirmed);
@@ -3487,11 +3494,15 @@ do $$ begin
 end $$;
 delete from outbox where kind = 'merge_read';
 delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'merge-unread';
-delete from defects where kind = 'request';
-alter table defects drop constraint if exists defects_kind_check;
-alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect'));
-alter table outbox drop constraint if exists outbox_kind_check;
-alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read', 'close_wait_publish'));
+do $$ begin
+  if exists (select 1 from schema_version where version = 20261130081101) then
+    delete from defects where kind = 'request';
+    alter table defects drop constraint if exists defects_kind_check;
+    alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect'));
+    alter table outbox drop constraint if exists outbox_kind_check;
+    alter table outbox add constraint outbox_kind_check check (kind in ('dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed', 'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake', 'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release', 'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask', 'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record', 'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed', 'state_change', 'state_admission', 'state_boot', 'retro_bound', 'close_read', 'close_wait_publish'));
+  end if;
+end $$;
 alter table issues drop column if exists never_merged_confirmed;
 delete from schema_version where version = 20261130081102;
 commit;
