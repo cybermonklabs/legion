@@ -369,10 +369,13 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 }
 
 // A pod-shape record written before this change, which carries no contract, reads as no record:
-// it gives neither the floor kind nor the kind of a recorded shape that cannot be read.
+// under a floor at the first floor, which a pod with no record counts as made at, it gives neither
+// the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
+// which stands above the first floor, such a pod is below the floor:
+// TestTheShippedFloorIsTheReviewersOwnClone.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := recordedAt(t, "", shippedContracts)
+	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
 	for _, reason := range driftReasonsOf(t, g, r2, loc) {
 		if reason.Kind == runtime.DriftFloor || reason.Kind == runtime.DriftUnreadableShape {
 			t.Errorf("a pod whose record carries no contract gives %+v, want neither the floor's kind nor the unreadable shape's", reason)
