@@ -21,15 +21,16 @@
 # logging read`, read again every 30 s for at most 10 minutes; and each form's p90, the value at
 # rank ceil(0.9 n).
 #
-# FLEET_SINCE is the start of the three hours a look reads: the moment the fleet began to serve
-# its commit. The server writes the line
+# FLEET_SINCE is the start of a look's three hours, which this look waits out before it sends its
+# probe. The server writes the line
 # `msg="dispatch: every live server process serves one build; announced it"` once, when every live
 # server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
 # look reads the newest such line of the deployment's container logs over the 7 days before now.
-# Where that line's `commit` field names the fleet's commit, FLEET_SINCE is the time of its log
-# entry, a fraction of a second counted as a whole one. Where it names another commit, or the log
-# holds no such line, FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's
-# commit, and now otherwise.
+# Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+# moment the fleet began to serve it: FLEET_SINCE is the time of that log entry, a fraction of a
+# second counted as a whole one. Where it names another commit, or the log holds no such line,
+# FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's commit, and now
+# otherwise.
 #
 # Output: `priority <id>: <n> open issues`, a line per form with curl's p90, `PROBE_ID=<id>
 # PROBE_AT=<time> PROBE_STOPPED=<none or form:reads>`, and a line per form from the log: `<form>:

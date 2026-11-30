@@ -245,7 +245,7 @@ export const announcedMsg =
 export const announcedMsgEscaped = announcedMsg.replaceAll('"', '\\"');
 
 /** The term of the Logging filter a look reads the newest such line with. */
-export const announcedTerm = `textPayload:"${announcedMsgEscaped}"`;
+const announcedTerm = `textPayload:"${announcedMsgEscaped}"`;
 
 /** The arguments of the `gcloud logging read` a look runs for the newest such line of the 7 days
  *  before now: the entry's own time, then its line. */

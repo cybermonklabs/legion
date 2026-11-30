@@ -237,8 +237,7 @@ function logRead(start: string, end: string): string[] {
   );
 }
 
-/** The values of a look whose three hours have passed: the fleet began to serve its commit four
- *  hours before `now`. */
+/** The values of a look whose three hours have passed: they start four hours before `now`. */
 const settled = { FLEET_SINCE: "2026-11-25T08:00:00Z", FLEET_COMMIT: fleetSha };
 /** The line a look at a fleet that carries the merge prints before it reads the log. */
 const carriesLine = `production's fleet serves ${fleetSha}, which carries ${mergeSha} (GitHub's compare: ahead): this look reads the three hours from 2026-11-25T08:00:00Z`;

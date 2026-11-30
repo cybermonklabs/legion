@@ -211,7 +211,7 @@ hold_roles() {
 # exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
 # checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
 # LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
-# `fleet_waits` its `fleet` and what `fleet_since` set.
+# `fleet_waits` its `fleet`, `since_s` and `since` as the caller leaves them.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -335,13 +335,12 @@ announcement() {
   [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
 }
 
-# fleet_since NOW: sets `since_s`, the moment the fleet began to serve its commit, in seconds since
-# the epoch; `since`, that time as a look prints it; and `earlier_s`, the moment FLEET_SINCE names
-# where FLEET_COMMIT is the fleet's commit, and 0 otherwise. Where the server's newest
-# announcement names the fleet's commit, the fleet began to serve it at that entry's time
-# (`announcement`). Where it names another commit, or the log holds no such line, the fleet began
-# at FLEET_SINCE where FLEET_COMMIT is the fleet's commit, and at NOW otherwise, so a deploy
-# between two looks starts the three hours over.
+# fleet_since NOW: sets `since_s`, the start of a look's three hours, in seconds since the epoch;
+# `since`, that time as a look prints it; and `earlier_s`, the moment FLEET_SINCE names where
+# FLEET_COMMIT is the fleet's commit, and 0 otherwise. `since_s` is the time of the server's
+# newest announcement (`announcement`) where that names the fleet's commit, the moment the fleet
+# began to serve it; else the FLEET_SINCE an earlier look named where FLEET_COMMIT is the fleet's
+# commit, so a deploy between two looks starts the three hours over; else NOW.
 # shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by
 # its caller
 fleet_since() {
@@ -358,9 +357,10 @@ fleet_since() {
   fi
 }
 
-# fleet_waits NOW WAIT: where WAIT seconds from `since_s`, the start of the three hours this look
-# reads (`fleet_since`), are still to come at NOW, the look ends on the line that names what the
-# next look takes, and waits (exit 3).
+# fleet_waits NOW WAIT: where WAIT seconds from `since_s` are still to come at NOW, the look ends
+# on the line that names what the next look takes, and waits (exit 3). It reads `fleet`, `since_s`
+# and `since` as its caller leaves them: the priorities look raises them to `earlier_s` between
+# `fleet_since` and this call.
 fleet_waits() {
   local at="$1" wait_s="$2"
   ((at < since_s + wait_s)) || return 0

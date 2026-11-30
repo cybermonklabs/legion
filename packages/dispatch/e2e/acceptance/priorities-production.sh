@@ -20,16 +20,16 @@
 # read. Each form's p90 is the value at rank ceil(0.9 n) of its lines' `elapsed_ms` in ascending
 # order.
 #
-# FLEET_SINCE is the start of the three hours a look reads: the moment the fleet began to serve
-# its commit, or the end of three hours that held fewer than 200 reads of a form. The server
-# writes the line `msg="dispatch: every live server process serves one build; announced it"` once,
-# when every live server process serves one build
+# FLEET_SINCE is the start of a look's three hours, which this look reads. The server writes the
+# line `msg="dispatch: every live server process serves one build; announced it"` once, when
+# every live server process serves one build
 # (packages/envoy/internal/dispatch/startup/started.go), and the look reads the newest such line
 # of the deployment's container logs over the 7 days before now (`fleet_since` of lib.sh). Where
-# that line's `commit` field names the fleet's commit, FLEET_SINCE is the time of its log entry, a
-# fraction of a second counted as a whole one. Where it names another commit, or the log holds no
-# such line, FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's commit, and
-# now otherwise. A look that found fewer than 200 reads of a form named the end of the three hours
+# that line's `commit` field names the fleet's commit, a look's three hours start at the moment
+# the fleet began to serve it: FLEET_SINCE is the time of that log entry, a fraction of a second
+# counted as a whole one. Where it names another commit, or the log holds no such line,
+# FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's commit, and now
+# otherwise. A look that found fewer than 200 reads of a form named the end of the three hours
 # it read, where the next three start, so an earlier look's value for the fleet's commit that is
 # past the announcement stands.
 #
@@ -123,7 +123,7 @@ else
     exit 3
   fi
 
-  # Second: the three hours from the moment the fleet began to serve its commit.
+  # Second: the three hours from FLEET_SINCE.
   now_s="$(now)"
   fleet_since "$now_s"
   # A look that found fewer than 200 reads of a form named the end of the three hours it read,

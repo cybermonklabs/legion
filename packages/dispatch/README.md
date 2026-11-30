@@ -814,14 +814,15 @@ the form passes at 200 ms or under.
 Before it sends a read, the fleet must have served a commit carrying `MERGE_SHA` for three hours:
 `/healthz`'s `fleet_commit`, the commit every live server process serves, must carry it by
 GitHub's compare (`identical` or `ahead`).
-`FLEET_SINCE`, the start of the three hours a look reads, is the moment the fleet began to serve
-that commit, and the three hours count from it.
+`FLEET_SINCE` is the start of a look's three hours, which this look waits out before it sends its
+probe.
 The server writes a line once, when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`):
 `msg="dispatch: every live server process serves one build; announced it"`.
 The look reads the newest such line of the deployment's container logs over the 7 days before now.
-Where that line's `commit` field names the fleet's commit, `FLEET_SINCE` is the time of its log
-entry, a fraction of a second counted as a whole one.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
 Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
 value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
 A look that has to wait for the fleet's three hours ends on the line
@@ -878,15 +879,14 @@ the form passes at 200 ms or under.
 Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live server process serves,
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
-`FLEET_SINCE` is the start of the three hours a look reads: the moment the fleet began to serve
-that commit, as it is for the look above, or the end of three hours that held fewer than 200
-reads of a form.
+`FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
 The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
 when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
 the deployment's container logs over the 7 days before now.
-Where that line's `commit` field names the fleet's commit, `FLEET_SINCE` is the time of its log
-entry, a fraction of a second counted as a whole one.
+Where that line's `commit` field names the fleet's commit, a look's three hours start at the
+moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
+second counted as a whole one.
 Where it names another commit, or the log holds no such line, `FLEET_SINCE` is the earlier look's
 value where `FLEET_COMMIT` is the fleet's commit, and now otherwise.
 The three hours the look reads are the three from `FLEET_SINCE`.
@@ -914,9 +914,9 @@ This public repository names no such project, so the driver refuses to start wit
 It takes no bearer: `/healthz` is the one request it sends to Dispatch.
 Each time it takes or prints is UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 A later look also takes the values the line of an earlier one names: `FLEET_SINCE`, the start of
-the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from only
-where the log does not say when the fleet began to serve its commit, so a deploy in between starts
-them over.
+the three hours, and `FLEET_COMMIT`, the commit they count for, which the look counts from where
+the log does not say when the fleet began to serve its commit, so a deploy in between starts them
+over, and where the three hours it names start after that moment.
 A look that found fewer than 200 reads of a form names the end of the three hours it read, where
 the next three start, and that value stands where it is past the announcement.
 `WINDOW_START=<time>` is for the check's negative control alone: the look then reads the three
@@ -1021,8 +1021,8 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
 `gcloud logging read` of the access log's lines; `announcement`, the server's newest announcement
-of a build in those logs; and `fleet_since`, the moment the fleet began to serve its commit, which
-the three hours of either look count from.
+of a build in those logs; `fleet_since`, the start of a look's three hours; and
+`fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3).
 `with-harness.sh` is no driver and sources none of it.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
