@@ -152,10 +152,16 @@ test("sealPacket acquires project-document actual asks and only directly cited d
       question: "Which runbook records should stay?",
       options: [{ label: "Keep runbook records" }, { label: "Remove runbook records" }],
     }),
-    projectEvent(2, "comment.created", before, {
-      id: "owner-note",
-      body: "Keep the dated runbook evidence.",
-    }, { kind: "user", id: owner }),
+    projectEvent(
+      2,
+      "comment.created",
+      before,
+      {
+        id: "owner-note",
+        body: "Keep the dated runbook evidence.",
+      },
+      { kind: "user", id: owner }
+    ),
     ...Array.from({ length: 198 }, (_, index) =>
       projectEvent(index + 3, "artifact.version", "2026-01-01T02:00:00Z", {
         markdown: "UNCITED_ARTIFACT_HISTORY",
@@ -163,14 +169,26 @@ test("sealPacket acquires project-document actual asks and only directly cited d
     ),
   ];
   const second = [
-    projectEvent(201, "comment.edited", after, {
-      id: "owner-note",
-      body: "LATER_OWNER_REVISION",
-    }, { kind: "user", id: owner }),
-    projectEvent(202, "comment.created", before, {
-      id: "uncited",
-      body: "UNCITED_OWNER_NEIGHBOUR",
-    }, { kind: "user", id: owner }),
+    projectEvent(
+      201,
+      "comment.edited",
+      after,
+      {
+        id: "owner-note",
+        body: "LATER_OWNER_REVISION",
+      },
+      { kind: "user", id: owner }
+    ),
+    projectEvent(
+      202,
+      "comment.created",
+      before,
+      {
+        id: "uncited",
+        body: "UNCITED_OWNER_NEIGHBOUR",
+      },
+      { kind: "user", id: owner }
+    ),
     projectEvent(203, "ask.edited", after, {
       id: "ask-2",
       question: "LATER_PROJECT_QUESTION",
@@ -248,9 +266,10 @@ test("sealPacket acquires project-document actual asks and only directly cited d
 test.each([403, 404, 408, 429, 500, null])(
   "sealPacket preserves cited project history refusal/failure semantics for %s",
   async (status) => {
-    const failure = status === null
-      ? new Error("project history network failed")
-      : new DispatchRefusedError(historyPath, status, "project history unavailable");
+    const failure =
+      status === null
+        ? new Error("project history network failed")
+        : new DispatchRefusedError(historyPath, status, "project history unavailable");
     const reads: string[] = [];
     const pending = sealPacket({
       item: { ...item, item: `${issueAsk}. Evidence: ${projectComment}` },
