@@ -241,9 +241,10 @@ func (d ValidDocument) BlockIndexes(target Range) (first, last int, err error) {
 	return first, last, nil
 }
 
-// InsertTableRows inserts a pipe-table row fragment beside the row containing target, its rows
-// padded to the table's width on budget, the caller write's. It reports inserted=false when target
-// is outside a table or markdown is not exclusively table rows.
+// InsertTableRows inserts a pipe-table row fragment beside the row containing target, each of its
+// cells taking its column's alignment and its rows padded to the table's width on budget, the
+// caller write's. It reports inserted=false when target is outside a table or markdown is not
+// exclusively table rows.
 func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool, budget *WriteBudget) (*Node, bool, error) {
 	doc := d.doc
 	if doc == nil {
@@ -280,7 +281,7 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 		return nil, supported, err
 	}
 	*budget = trial
-	rows = normalizeTableRows(rows, table.Children[0], width)
+	alignTableRows(rows, table.Children[0])
 
 	out := cloneNode(doc)
 	outTable := nodeAtPath(out, tablePath)
@@ -302,26 +303,19 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	return out, true, nil
 }
 
-// normalizeTableRows pads each parsed row to width with cells taking the header's attributes. No
-// row holds more: goldmark cuts every body row at its synthetic header's width, and the parse
+// alignTableRows gives every cell of rows, the body rows parseTableRows read, its column's
+// alignment: the header cell's above it (INFRA-4345 R20). The parse read them under a synthetic
+// header that aligns no column, so each cell held none, the empty ones goldmark pads a short row
+// with to the header's width included, while the stored markdown writes each cell under its own
+// column's delimiter, which reads it back with that column's alignment. No row holds more cells
+// than the header: goldmark cuts every body row at its synthetic header's width, and the parse
 // refuses one holding text past it (markWideRows).
-func normalizeTableRows(rows []*Node, header *Node, width int) []*Node {
-	out := make([]*Node, 0, len(rows))
+func alignTableRows(rows []*Node, header *Node) {
 	for _, row := range rows {
-		normalized := cloneNode(row)
-		for len(normalized.Children) < width {
-			template := header.Children[len(normalized.Children)]
-			normalized.Children = append(normalized.Children, &Node{
-				Type:  "table_cell",
-				Attrs: cloneAttrs(template.Attrs),
-				Children: []*Node{{
-					Type: "paragraph",
-				}},
-			})
+		for column, cell := range row.Children {
+			cell.Attrs["alignment"] = header.Children[column].Attrs["alignment"]
 		}
-		out = append(out, normalized)
 	}
-	return out
 }
 
 type insertionBoundary struct {

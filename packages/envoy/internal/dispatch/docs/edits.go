@@ -1758,9 +1758,17 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			return nil, invalidSchemaOp("markdown", err)
 		}
 		// Rows first, judged against the target table's width; the block path below reads the
-		// fragment as a document of its own, whose tables are its own.
+		// fragment as a document of its own, whose tables are its own. What is stored is the
+		// document's rendering, so rows that leave it reading back otherwise than it did are
+		// refused, as the block path's markdown is below (INFRA-4345 R20).
 		if out, inserted, err := valid.InsertTableRows(target, op.Markdown, after, budget); err != nil || inserted {
-			return out, invalidSchemaOp("markdown", err)
+			if err == nil {
+				err = pmdoc.RefuseMisreadWrite(tree.node, out)
+			}
+			if err != nil {
+				return nil, invalidSchemaOp("markdown", err)
+			}
+			return out, nil
 		}
 		position := target.From
 		if after {
