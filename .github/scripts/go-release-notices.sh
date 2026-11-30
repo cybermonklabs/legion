@@ -21,10 +21,10 @@
 # the pull request before a release does. The listener's release build sets none, so its notices
 # here are written with the default of the runner this script runs on, which on
 # ubuntu-24.04-arm is not the release's (the loop below says why that leaves them the same).
-# Writing notices loads packages without type-checking them, so the darwin agent-secrets
-# client and every envoy-infra command are compiled here as well, with their release builds'
-# CGO_ENABLED and -buildvcs: a compile error on one platform fails the pull request rather than
-# the release after the merge.
+# Writing notices loads packages without type-checking them, so `legion`, for each of its release
+# targets, the darwin agent-secrets client and every envoy-infra command are compiled here as
+# well, each with its release build's CGO_ENABLED (0) and -buildvcs: a compile error on one
+# platform fails the pull request rather than the release after the merge.
 #
 # Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
 set -euo pipefail
@@ -54,6 +54,7 @@ mapfile -t legion <<<"$legion"
 for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
+    go -C packages/daemon build -buildvcs=false -o /dev/null ./cmd/legion
     cd packages/daemon
     ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )

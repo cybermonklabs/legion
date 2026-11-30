@@ -654,6 +654,9 @@ def go_notices_runs():
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
+        out.append(script_run(NOTICES_LOOPS, f"go -C {DAEMON} build -buildvcs=false -o /dev/null ./cmd/legion",
+                              started_by, DAEMON, ["./cmd/legion"], mode="build",
+                              env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
         out.append(script_run(NOTICES_LOOPS, '../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion',
                               started_by, DAEMON, ["./cmd/legion"], mode="build",
                               env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
