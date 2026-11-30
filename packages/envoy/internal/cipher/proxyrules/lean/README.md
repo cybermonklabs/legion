@@ -13,7 +13,7 @@ Proofs about the copy state the airlock's promises.
 | `Airlock/GoText.lean`, `Airlock/PrintTable.lean` | Copies of `strconv.Quote` (fmt's `%q`) and `strconv.IsPrint`, which `Validate` and `CheckKind` name a refused value with. `PrintTable.lean` is generated; `../lean_print_table_test.go` holds it to `strconv.IsPrint` and writes it again. |
 | `Airlock/Duration.lean` | A copy of `time.ParseDuration`, which `CheckKind`'s `max_grant` rule reads. |
 | `Airlock/Proofs.lean` | The theorems. `Axioms.lean` prints the axioms of each. |
-| `Airlock/Link.lean` | The copy's side of the comparison: one JSON line of calls in, one line of answers out (`../../../leanwire/LeanWire.lean`). |
+| `Airlock/Link.lean` | The copy's side of the comparison: one JSON line of calls in, one line of answers out (`../../../../leanwire/LeanWire.lean`). |
 | `Main.lean` | `airlock-model`, the same function behind a pipe. |
 | `link.go`, `doc.go` | The Go package that links the copy into a test binary through cgo, built only with the `leanlink` tag. |
 
@@ -102,7 +102,7 @@ What the copy leaves out, and why:
 - **Strings that are not valid UTF-8.** A Lean `String` holds valid UTF-8 alone, and the JSON the comparison sends carries nothing else, so the comparison skips a generated case that is not. A request's header values and decoded path can hold other bytes in production (HTTP admits bytes above 0x7F in a header value, and a percent-escape in the path decodes to any byte); for them the Go is compared with nothing. The one exception is a Basic credential's payload, which both sides decode from base64 and both refuse when it is not UTF-8.
 - **`SwapForScan` with a nil kind.** The Go dereferences the pointer and panics; the copy takes a kind. Its one caller (`internal/cipher/proxy/bound.go`) passes the kind of a name `Rewrite` has just carried, which is never nil.
 - **The request the rules read.** `internal/cipher/proxy` builds the `Request` from the HTTP request, the CONNECT target and the TLS name, outside this package; the copy starts from the Go's own `Request`.
-- **The JSON wire.** `Airlock/Link.lean`, `../../../leanwire/LeanWire.lean` and the test's encoding are trusted, not proved; the comparison is their only check.
+- **The JSON wire.** `Airlock/Link.lean`, `../../../../leanwire/LeanWire.lean` and the test's encoding are trusted, not proved; the comparison is their only check.
 - **The text of `time.ParseDuration`'s errors.** `CheckKind` reads only whether there is one, so `parseDuration` answers none; the comparison holds its durations and its refusals to the Go's.
 - **Package `proxyrulestest`.** It holds the stand-ins of the services the tests reach, no rule of the airlock.
 

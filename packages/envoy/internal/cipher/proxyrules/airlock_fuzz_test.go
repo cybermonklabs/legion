@@ -12,7 +12,7 @@ package proxyrules
 // functions with nothing in between.
 //
 // The copy answers through one function of it (Airlock.Link.serveLine) and one line protocol
-// (internal/leanwire), in one of two ways: linked into this test binary by cgo in the leanlink
+// (packages/envoy/leanwire), in one of two ways: linked into this test binary by cgo in the leanlink
 // build (lean_link_test.go), and otherwise as the airlock-model program AIRLOCK_MODEL names, over
 // a pipe.
 
@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/leanwire"
+	"github.com/sjawhar/envoy/leanwire"
 )
 
 // modelBuildPath is where lake build writes the model program, relative to this package

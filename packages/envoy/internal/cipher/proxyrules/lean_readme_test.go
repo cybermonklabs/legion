@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/leanwire"
+	"github.com/sjawhar/envoy/leanwire"
 )
 
 // TestTheLeanREADMENamesEveryFunction holds lean/README.md to every function and method of this

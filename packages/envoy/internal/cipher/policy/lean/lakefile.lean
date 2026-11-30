@@ -18,7 +18,7 @@ package policy
 
 /-- The JSON wire every copy of `packages/envoy` speaks, built from its own directory. -/
 lean_lib LeanWire where
-  srcDir := "../../../leanwire"
+  srcDir := "../../../../leanwire"
 
 /-- The copy (`Policy.Model` and what it imports), its wire (`Policy.Link`) and its proofs
 (`Policy.Proofs`). Its archive holds the proofs' modules too, and the Go link takes from it only

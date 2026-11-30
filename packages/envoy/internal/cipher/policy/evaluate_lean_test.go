@@ -10,7 +10,7 @@ package policy
 // kind are unexported, and the comparison builds sets with any of them.
 //
 // The copy answers through one function of it (Policy.Link.serveLine) and one line protocol
-// (internal/leanwire), in one of two ways: linked into this test binary by cgo in the leanlink
+// (packages/envoy/leanwire), in one of two ways: linked into this test binary by cgo in the leanlink
 // build (evaluate_lean_link_test.go), and otherwise as the policy-model program POLICY_MODEL
 // names, over a pipe.
 
@@ -23,7 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/leanwire"
+	"github.com/sjawhar/envoy/leanwire"
 )
 
 // policyModelBuildPath is where lake build writes the model program, relative to this package's

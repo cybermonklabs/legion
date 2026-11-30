@@ -1,12 +1,14 @@
 // Package leanwire is the Go side of the comparison between a package's Go functions and their
-// Lean copy (LeanWire.lean in this directory is the Lean side). A comparison test holds each call
-// as a Probe: the call of the line protocol, its function in "fn" and its arguments as
-// encoding/json writes them, and the Go function's own answer in the shape the protocol writes
-// the copy's. Copy.Compare sends a test's probes to the copy in one line and fails the test at
-// the first answer that differs.
+// Lean copy (LeanWire.lean in this directory is the Lean side), for the envoy module's copies and
+// the daemon module's, which imports this module: one wire for every copy. A comparison test
+// holds each call as a Probe: the call of the line protocol, its function in "fn" and its
+// arguments as encoding/json writes them, and the Go function's own answer in the shape the
+// protocol writes the copy's. Copy.Compare sends a test's probes to the copy in one line and fails
+// the test at the first answer that differs; a test that compares more than answers sends its own
+// line through Copy.Serve.
 //
 // A Copy answers in one of two ways: linked into the test binary by cgo, in the leanlink build
-// of a package whose Lean project lays out the link (proxyrules/lean, policy/lean), or as the
+// of a package whose Lean project lays out the link (the daemon's classify/lean), or as the
 // program its environment variable names, over a pipe, in the default build. Only test files
 // import this package, and it imports no cgo itself, so it links no Lean into anything.
 package leanwire

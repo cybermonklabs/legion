@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/leanwire"
+	"github.com/sjawhar/envoy/leanwire"
 )
 
 const (

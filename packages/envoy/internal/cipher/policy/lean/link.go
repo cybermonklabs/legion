@@ -64,7 +64,7 @@ import (
 
 var initOnce sync.Once
 
-// Serve answers one line of the call protocol (LeanWire.serve in packages/envoy/internal/leanwire)
+// Serve answers one line of the call protocol (LeanWire.serve in packages/envoy/leanwire)
 // with the linked Lean copy. It runs the copy's module initializer on its first call and panics
 // when that fails, since no answer of a copy that did not start would mean anything.
 func Serve(line []byte) []byte {

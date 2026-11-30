@@ -13,7 +13,7 @@ Proofs about the copy state the decision's promises.
 | `Policy/Model.lean` | The copy: one definition for each Go function of the call tree (the table below). |
 | `Policy/GoText.lean` | Copies of the standard library string functions the tree reads: `unicode.IsSpace`, `strings.TrimSpace`, `strings.Fields`, `strings.CutPrefix`, and `fold.ASCII`. |
 | `Policy/Proofs.lean` | The theorems. `Axioms.lean` prints the axioms of each. |
-| `Policy/Link.lean` | The copy's side of the comparison: one JSON line of calls in, one line of answers out (`../../../leanwire/LeanWire.lean`). |
+| `Policy/Link.lean` | The copy's side of the comparison: one JSON line of calls in, one line of answers out (`../../../../leanwire/LeanWire.lean`). |
 | `Main.lean` | `policy-model`, the same function behind a pipe. |
 | `link.go`, `doc.go` | The Go package that links the copy into a test binary through cgo, built only with the `leanlink` tag. |
 
@@ -88,7 +88,7 @@ What the copy leaves out, and why:
 - **Strings that are not valid UTF-8.** A Lean `String` holds valid UTF-8 alone, and the JSON the comparison sends carries nothing else, so the comparison skips a generated case that is not. On such a string the Go is compared with nothing.
 - **A group reader that answers two calls differently.** The copy reads the reader as one function. The broker's reader can take a new read between two of `Evaluate`'s calls of `Membership`; the copy says nothing of `Evaluate` across such a read.
 - **What the set holds.** The copy decides on the set it is given. That a profile's `Secret` carries its source's project tag, and that a secret's owner kind matches its owner tag, are the load's to keep (`load.go`, `profileset.go`), outside the copy.
-- **The JSON wire.** `Policy/Link.lean`, `../../../leanwire/LeanWire.lean` and the test's encoding are trusted, not proved; the comparison is their only check.
+- **The JSON wire.** `Policy/Link.lean`, `../../../../leanwire/LeanWire.lean` and the test's encoding are trusted, not proved; the comparison is their only check.
 - **Every other part of the two packages.** Each file below holds no function of the call tree, or holds such functions beside others that are outside it.
 
 | File | What it holds | Why it is outside the copy |

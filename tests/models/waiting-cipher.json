@@ -11,7 +11,7 @@
       "code": [
         "packages/envoy/internal/cipher/proxyrules/airlock.go",
         "packages/envoy/internal/fold",
-        "packages/envoy/internal/leanwire"
+        "packages/envoy/leanwire"
       ],
       "lean": {
         "exe": "airlock-model",
@@ -427,7 +427,7 @@
         "packages/envoy/internal/cipher/policy/requesters.go",
         "packages/envoy/internal/cipher/record",
         "packages/envoy/internal/fold",
-        "packages/envoy/internal/leanwire"
+        "packages/envoy/leanwire"
       ],
       "lean": {
         "exe": "policy-model",

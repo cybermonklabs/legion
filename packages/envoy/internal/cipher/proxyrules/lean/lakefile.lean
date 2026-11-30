@@ -18,7 +18,7 @@ package airlock
 
 /-- The JSON wire every copy of `packages/envoy` speaks, built from its own directory. -/
 lean_lib LeanWire where
-  srcDir := "../../../leanwire"
+  srcDir := "../../../../leanwire"
 
 /-- The copy (`Airlock.Model` and what it imports), its wire (`Airlock.Link`) and its proofs
 (`Airlock.Proofs`). Its archive holds the proofs' modules too, and the Go link takes from it only

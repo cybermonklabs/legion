@@ -17,7 +17,7 @@ import (
 	"testing"
 
 	airlocklean "github.com/sjawhar/envoy/internal/cipher/proxyrules/lean"
-	"github.com/sjawhar/envoy/internal/leanwire"
+	"github.com/sjawhar/envoy/leanwire"
 )
 
 func init() { airlockCopy.Link(airlocklean.Serve) }

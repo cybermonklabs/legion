@@ -9,10 +9,10 @@ import (
 )
 
 // A Lean project's README holds its copy's coverage as table rows. A row whose first cell is a Go
-// function in backquotes is one function: `| `Covers` | airlock.go | `covers` | |`, its file,
+// function in backquotes is one function: `| `MovesBy` | decisions.go | `movesBy` | |`, its file,
 // the Lean definitions that copy it in backquotes (or the word gap) and a note, which a gap must
 // fill with its reason. A row whose first cell is a Go file name is a file outside the copy:
-// `| load.go | what it holds | why it is outside |`. CheckCoverage holds the README to the
+// `| hash_gate.go | what it holds | why it is outside |`. CheckCoverage holds the README to the
 // functions and files a test computed from the Go sources, so a function or a file added to the
 // package, or a row taken out of the README, fails the test that calls it, naming what is missing.
 
