@@ -49,9 +49,10 @@ interface RepoLayout {
  * - `today`: the value of the Repository row of today's issue header's Details. The line is as
  *   wide as its row and wraps, so a refusal - the local one for a name that is no `owner/name`,
  *   or the server's with its Retry - moves whole onto the next line under the box rather than
- *   squeezing it (dispatch://INFRA-5200). The box takes the row's width up to 28 rem, with an
- *   ellipsis for a name longer still, and keeps `pr-8` beside the clear control laid over its
- *   right end.
+ *   squeezing it (dispatch://INFRA-5200). The place takes the row's width up to 28 rem and the
+ *   box fills it, with an ellipsis for a name longer still, keeping `pr-8` beside the clear
+ *   control laid over its right end: the clear control sits at the place's right end, so the cap
+ *   is on the place, or a row wider than 28 rem would leave the control beyond the box.
  * - `page-details`: the value of a row of the new issue page's Details (`NoTooltips`, `inRow`).
  *   The line is as wide as the row's value, which is a flex row, in which a line of no width of
  *   its own is only as wide as what it holds, so the place's `w-full` and the box's would fill no
@@ -67,10 +68,10 @@ interface RepoLayout {
  */
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   today: {
-    box: "w-full min-w-0 max-w-md text-ellipsis",
+    box: "w-full min-w-0 text-ellipsis",
     clear: "absolute inset-y-0 right-0 inline-flex w-8",
     line: "w-full min-w-0 flex-wrap",
-    place: "inline-flex w-full min-w-0",
+    place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
   "page-details": {
