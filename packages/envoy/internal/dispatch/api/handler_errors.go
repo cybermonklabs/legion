@@ -167,10 +167,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	// A request refused for a deleted document names who deleted it and when
-	// (artifactDeletedError, artifact_removal.go).
+	// (artifactDeletedError, artifact_removal.go). A browser keeps a 410 that carries no
+	// Cache-Control as fresh for ever, so without no-store a restored document would keep reading
+	// deleted in that browser.
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
+		w.Header().Set("Cache-Control", "no-store")
 		WriteJSON(w, status, deleted.body(code))
 		return
 	}
