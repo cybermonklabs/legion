@@ -374,13 +374,10 @@ func TestStartAtBranchRefusesALocalBookmarkThatNeverPushed(t *testing.T) {
 // removed, and the switch would otherwise start at that added commit though origin's branch no
 // longer holds it.
 //
-// jj leaves the conflict of two divergent fetches on the local bookmark, never on the
-// remote-tracking row, and StartAtBranch fetches immediately before it reads, so its own fetch
-// settles the remote-tracking row to origin's single current value: no conflicted origin row
-// survives the fetch to the read (confirmed with jj 0.46). conflictedOriginRun answers that read
-// with the origin row such a race would leave, its conflict flag set, adding the merged head and
-// removing the pushed commit, the exact shape bookmarkRowTemplate prints, so the real switch runs
-// on the real parsed row.
+// conflictedOriginRun feeds that read a conflicted origin row, the shape concurrent fetches leave
+// (bookmark_test.go:48-92 makes a real one this way), its conflict flag set, adding the merged head
+// and removing the pushed commit, the exact shape bookmarkRowTemplate prints, so the real switch
+// runs on the real parsed row.
 func TestStartAtBranchRefusesAConflictedOriginRow(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -415,6 +412,54 @@ func conflictedOriginRun(run func(args ...string) (string, error), merged, pushe
 		lines := strings.Split(out, "\n")
 		for i, line := range lines {
 			if strings.HasPrefix(line, "origin|") {
+				lines[i] = "origin|1|1|1|" + merged + "|" + pushed
+			}
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+}
+
+// Concurrent fetches leave both the local row and the origin row conflicted. StartAtBranch answers
+// the origin refusal, which says to start again: the local refusal's first way out, to set the
+// bookmark to its origin row, fails while that row is conflicted.
+func TestStartAtBranchRefusesTheOriginRowFirstWhenBothConflict(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	pushed := f.read(nextBranch)
+	before := f.workingCopy()
+	merged := f.squashMerge()
+
+	run := conflictedBothRun(f.runner(), merged, pushed)
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main")
+	if err == nil {
+		t.Fatalf("StartAtBranch = %+v, want the origin refusal: both rows are conflicted", started)
+	}
+	if want := "Remote bookmark " + nextBranch + "@origin is conflicted."; !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal %q does not say %q", err, want)
+	}
+	if local := "Bookmark " + nextBranch + " is conflicted."; strings.Contains(err.Error(), local) {
+		t.Errorf("the refusal %q is the local one %q, want the origin refusal", err, local)
+	}
+	if got := f.workingCopy(); got != before {
+		t.Fatalf("the working copy is %s after the refusal, want %s", got, before)
+	}
+}
+
+// conflictedBothRun wraps run so the one jj bookmark list StartAtBranch makes answers both rows
+// conflicted, the state concurrent fetches leave before the next command settles it: the local row
+// and origin's each add merged and remove pushed. Every other command runs for real.
+func conflictedBothRun(run func(args ...string) (string, error), merged, pushed string) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		out, err := run(args...)
+		if err != nil || len(args) < 3 || args[1] != "bookmark" || args[2] != "list" {
+			return out, err
+		}
+		lines := strings.Split(out, "\n")
+		for i, line := range lines {
+			switch {
+			case strings.HasPrefix(line, "local|"):
+				lines[i] = "local|1|1|0|" + merged + "|" + pushed
+			case strings.HasPrefix(line, "origin|"):
 				lines[i] = "origin|1|1|1|" + merged + "|" + pushed
 			}
 		}

@@ -73,10 +73,10 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 	}
 	switch local, origin := rows.local, rows.origin; {
-	case local.conflict:
-		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
 	case origin.conflict:
 		return runtime.StartedAt{}, originConflictAtBranch(workspace, bookmark, origin)
+	case local.conflict:
+		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
 	case !local.present && origin.present && !origin.tracked:
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
