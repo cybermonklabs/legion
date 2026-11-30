@@ -12,9 +12,17 @@
 # --pg-data DIR: an empty directory (or a path initdb can create).
 # --pg-bin DIR: PostgreSQL 18 binaries (otherwise use PG_BIN, or find pg_config on PATH).
 # --migrations-dir DIR: internal/dispatch/store/migrations from the run's main tree.
-# --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes.
+# --rewrite-identity ID: rename the active embedder's vectors before rebuilding indexes, and write
+#   ID on the catalog row of the copy's current vector set where that is a set of the new store
+#   (corpus-copy-current-set.sql, which the copy Job runs too).
+# --force-embedding: with --rewrite-identity, a forced whole embedding: delete that set of the new
+#   store with its rows instead of naming it, so the build embeds the whole copy. Give an ID that
+#   no build carries (the copy Job's sentinel), which the embeddings store's vectors then take.
 # --omit-table TABLE: test only; hide TABLE from the chosen night's listing and refuse it.
 # --no-textsearch: test only; skip preload so the final extension probe fails without the library.
+# A night holds all three tables of the vector set catalog (embedding_sets, embedding_set_rows
+# and embedding_set_moves), which are then loaded, or none of them, as every night of the export
+# does until it carries them.
 # The report is replaced on each run. COPY and unknown migration version refusals name the
 # file and the reason. The last stdout line on success is DATABASE_URL=… .
 set -euo pipefail
@@ -37,20 +45,27 @@ table_list="$here/corpus-copy-tables.txt"
 [[ -f $table_list && -r $table_list ]] && mapfile -t tables < "$table_list" &&
   ((${#tables[@]})) || fail 'cannot read a nonempty corpus-copy-tables.txt'
 data_tables=("${tables[@]:1}")
+# The vector set catalog of dispatch://INFRA-5538, which production's export carries once
+# dispatch://INFRA-5542 adds it: loaded when the chosen night holds it, so a copy's current set
+# may be a set of the new store. vector-set-night.sh writes a night with it.
+set_tables=(embedding_sets embedding_set_rows embedding_set_moves)
+current_set_sql="$here/corpus-copy-current-set.sql"
+[[ -f $current_set_sql && -r $current_set_sql ]] || fail 'cannot read corpus-copy-current-set.sql'
 declare -A listed=()
 for table in "${tables[@]}"; do
   [[ $table =~ ^[a-z_]+$ ]] || fail 'invalid table name in corpus-copy-tables.txt'
   listed["$table"]=1
 done
+for table in "${set_tables[@]}"; do listed["$table"]=1; done
 
 source_path= account= night= pg_data= port= migrate= migrations_dir= rewrite= report= omit=
 pg_bin=${PG_BIN:-}
-no_textsearch=false
+no_textsearch=false forced=false
 while (($#)); do
   case $1 in
     --source|--account|--night|--pg-data|--port|--pg-bin|--dispatch-migrate|--migrations-dir|--rewrite-identity|--report|--omit-table)
       [[ -n ${2:-} && $2 != --* ]] || usage_error "missing value for $1" ;;
-    --no-textsearch) ;;
+    --no-textsearch|--force-embedding) ;;
     *) usage_error "unknown argument: $1" ;;
   esac
   case $1 in
@@ -66,6 +81,7 @@ while (($#)); do
     --report) report=$2 ;;
     --omit-table) omit=$2 ;;
     --no-textsearch) no_textsearch=true; shift; continue ;;
+    --force-embedding) forced=true; shift; continue ;;
   esac
   shift 2
 done
@@ -80,6 +96,7 @@ port=$((10#$port))
 night_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
 [[ -z $night || $night =~ $night_pattern ]] || usage_error 'expected --night YYYY-MM-DD'
 [[ -z $omit || ( $omit =~ ^[a-z_]+$ && ${listed[$omit]:-} ) ]] || usage_error 'unknown --omit-table'
+[[ $forced == false || -n $rewrite ]] || usage_error '--force-embedding needs --rewrite-identity'
 [[ -d $migrations_dir ]] || usage_error '--migrations-dir is not a directory'
 command -v "$migrate" >/dev/null || usage_error '--dispatch-migrate is not executable'
 if [[ $source_path == gs://* ]]; then
@@ -211,11 +228,20 @@ list_local() {
   done
 }
 missing_files() {
-  local table
+  local table held=0
   missing=()
   for table in "${tables[@]}"; do
     [[ ${objects[$1/$table]+yes} ]] || missing+=("$table")
   done
+  # Some of the catalog's tables without the others would name sets whose rows are not there.
+  for table in "${set_tables[@]}"; do
+    if [[ ${objects[$1/$table]+yes} ]]; then held=$((held + 1)); fi
+  done
+  if ((held && held < ${#set_tables[@]})); then
+    for table in "${set_tables[@]}"; do
+      [[ ${objects[$1/$table]+yes} ]] || missing+=("$table")
+    done
+  fi
 }
 choose_files() {
   local day chosen= entry table item object generation created
@@ -262,7 +288,11 @@ choose_files() {
       printf 'Ignoring file outside the export inventory: %s\n' "$object" >&2
     fi
   done
-  for table in "${tables[@]}"; do
+  for table in "${set_tables[@]}"; do
+    if [[ ${objects[$chosen/$table]+yes} ]]; then data_tables+=("$table"); fi
+  done
+  # schema_migrations, then every table the restore loads.
+  for table in "${tables[@]:0:1}" "${data_tables[@]}"; do
     item=${objects[$chosen/$table]}
     if [[ $source_path == gs://* ]]; then
       object=$prefix$chosen/$table.sql.gz
@@ -543,7 +573,8 @@ SQL
 
 rewrite_vectors() {
   [[ -n $rewrite ]] || return 0
-  psql_copy --set=identity="$rewrite" >/dev/null <<'SQL'
+  {
+    cat <<'SQL'
 BEGIN;
 SET LOCAL session_replication_role = replica;
 DO $$ BEGIN
@@ -556,9 +587,11 @@ WHERE model = (SELECT identity FROM public.embedder_active) AND model <> :'ident
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues, public.search_coverage_filled;
-COMMIT;
-VACUUM public.embeddings;
 SQL
+    # The copy's current set of the new store, in the same transaction.
+    cat -- "$current_set_sql"
+    printf 'COMMIT;\nVACUUM public.embeddings;\n'
+  } | psql_copy --set=identity="$rewrite" --set=forced="$forced" >/dev/null
 }
 
 rebuild_indexes() {

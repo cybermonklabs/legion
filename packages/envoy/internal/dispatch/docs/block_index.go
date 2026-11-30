@@ -632,10 +632,18 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // index does not hold, and a document under continuous editing would otherwise keep no window
 // at all until its settlement wrote the next version. This arm is the one reader of that
 // rendering: the owed-document arm leaves such a document owed, and its settlement indexes it at
-// the version it writes (indexOwedDocument). A version this build cannot read back is windowed
-// as whole text under no block, and a document the server cannot read at all is windowed the
-// same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
-// which is what is embedded.
+// the version it writes (indexOwedDocument).
+//
+// A document the server holds no text of is windowed from its latest version the same way, as
+// one whose live text is nothing: one it cannot read, and one whose stored history holds no
+// update, which reads as no document. Every document of a restored copy of the evaluation export,
+// which carries no doc_updates, and of a dispatch-seed database is such a document, and the
+// backfill of a new vector set marks each of them owed its windows in that set
+// (dispatch://INFRA-5538): windowed as its stored markdown under no block, which makes no window,
+// each would leave the set without its windows and with its mark deleted. In production every
+// document holds its doc_updates, so this changes no window of the embeddings store's set there.
+// Only a version this build cannot read back is windowed as its stored markdown under no block
+// (heldVersionBlocks), which makes no window.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	markdown, blocks, err := s.TextWithBlocks(ctx, artifactID)
 	unreadable := false
@@ -670,10 +678,10 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case err != nil:
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
-	switch {
-	case unreadable || markdown == "" && len(blocks) == 0:
-		markdown, blocks = stored, nil
-	case markdown != stored:
+	if unreadable {
+		markdown, blocks = "", nil
+	}
+	if markdown != stored {
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {

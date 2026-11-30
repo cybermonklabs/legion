@@ -1682,6 +1682,20 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 
+A night that holds the vector set catalog's three tables, `embedding_sets`, `embedding_set_rows` and `embedding_set_moves`, has them loaded too.
+A night without them restores as before, and every night of the export is without them until dispatch://INFRA-5542 adds them to it.
+A night that holds one or two of the three is partial, and the restore names the ones it lacks.
+The restore sets each loaded table's id sequence past the loaded ids, `embedding_sets`' among them.
+It builds no index of a restored set and counts none of its rows: the build that names the set does both when it boots.
+
+`--rewrite-identity` names the build's embedder identity.
+The copy's current set is the set that the newest row of `embedding_set_moves` names as `to_set_id`, where that set's catalog row is a live row of `embedding_set_rows`' store; otherwise it is the `embeddings` store's set.
+The restore writes the identity on `embeddings.model` and `embedder_active`, as it always did, and also on the current set's catalog row when the current set is in the new store.
+So the build's registration takes that row and serves the set's vectors instead of making a new set and embedding the whole copy.
+`--force-embedding` with `--rewrite-identity` gives a forced whole embedding instead: it deletes the current set's catalog row, its rows, its owed marks, its counts and its own indexes, and no other set's, so the build makes a new set and embeds the whole copy.
+Give it an identity that no build carries, as the copy Job's sentinel, so that the `embeddings` store's vectors are embedded again too.
+The statements are in `corpus-copy-current-set.sql`, which the copy Job also runs before each build that it writes an identity for.
+
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
 The flag omits snippets and delete marks, so the Job's output carries no item text.
@@ -1711,6 +1725,22 @@ base's. A copy answers in whatever time the machine and its load allow, so the b
 never a fixed number of milliseconds.
 
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
+
+## vector-set-night.sh
+
+Writes a night of the evaluation export from a Postgres, so that `corpus-copy.sh` can restore a copy whose current set is a set of the new store.
+Use it only on a seeded database: the night holds every row of the tables it dumps.
+It writes one gzipped `pg_dump` file for each table in `corpus-copy-tables.txt` and for `embedding_sets`, `embedding_set_rows` and `embedding_set_moves`, into `DIR/YYYY-MM-DD`, the layout that `corpus-copy.sh --source DIR` reads.
+
+```bash
+DATABASE_URL=postgres://... packages/envoy/scripts/vector-set-night.sh --out DIR [--night YYYY-MM-DD] [--pg-bin DIR]
+```
+
+The night is today's date in UTC unless `--night` names one, and a night that already exists is refused.
+`pg_dump` gets the URL without its password, and the password in `PGPASSWORD`.
+The files go into a hidden directory beside the night and move into place only when every file is whole, so a failed run leaves no night.
+The last line of its output is the night's directory.
+`vector-set-night.test.sh` tests it with a stand-in `pg_dump`.
 
 ## build-dispatch-build.sh
 

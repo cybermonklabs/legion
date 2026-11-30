@@ -50,6 +50,9 @@ RUN_REFUSAL = re.compile(
     rb"query [A-Za-z0-9._-]{1,64}: last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
 TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt").read_text(encoding="ascii").split())
+# The copy's current vector set of the new store takes the same identity write, or a forced
+# whole embedding's delete, from the statements corpus-copy.sh runs at the restore.
+CURRENT_SET_SQL = (TOOL_TREE / "packages/envoy/scripts/corpus-copy-current-set.sql").read_text(encoding="utf-8")
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -66,12 +69,46 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues, public.search_coverage_filled;
-SELECT definition FROM copy_hnsw
+""" + CURRENT_SET_SQL + r"""SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
 """
-# Issue text may have changed between the exports of issues and embeddings.
+# Issue text may have changed between the exports of issues and embeddings. The copy's current set
+# is read as corpus-copy-current-set.sql reads it: the live set of the new store that the newest
+# row of embedding_set_moves names, else the embeddings store's, whose identity is
+# embedder_active's; a copy migrated before the catalog existed has no set of the new store. A set
+# of the new store fixes its identity, and its issues' text is the set's text version's.
 RESTORED_COVERAGE_SQL = """
+SELECT to_regclass('public.embedding_sets') IS NOT NULL AS copy_has_catalog
+\\gset
+\\if :copy_has_catalog
+SELECT s.id IS NOT NULL AS copy_new_store, coalesce(s.id, 0) AS copy_current_set
+FROM (SELECT 1) one
+LEFT JOIN public.embedding_sets s
+  ON s.id = (SELECT m.to_set_id FROM public.embedding_set_moves m ORDER BY m.moved_at DESC, m.to_set_id DESC LIMIT 1)
+  AND s.store = 'embedding_set_rows' AND s.dropped_at IS NULL
+\\gset
+\\else
+\\set copy_new_store false
+\\endif
+\\if :copy_new_store
+WITH current_set AS (SELECT id, text_version FROM public.embedding_sets WHERE id = :copy_current_set), items AS (
+  SELECT r.embedding IS NOT NULL AND r.embedded_hash = encode(sha256(convert_to(t.body, 'UTF8')), 'hex') AS current
+  FROM public.issues i
+  CROSS JOIN current_set c
+  CROSS JOIN LATERAL (SELECT embedding_issue_text(c.text_version, i.key, i.title, issue_embedding_spec(i.key))) t(body)
+  LEFT JOIN public.embedding_set_rows r ON r.set_id = c.id AND r.kind = 'issue' AND r.id = i.key
+  WHERE t.body ~ '[^[:space:]]'
+  UNION ALL
+  SELECT r.embedding IS NOT NULL AND r.embedded_hash = r.content_hash
+  FROM public.embedding_set_rows r JOIN current_set c ON r.set_id = c.id
+  WHERE r.kind IN ('document_block', 'comment_block', 'message_block', 'ask_part')
+    AND r.text_snapshot ~ '[^[:space:]]'
+)
+SELECT json_build_object('vector_set', :copy_current_set, 'items', count(*), 'current', count(*) FILTER (WHERE current),
+                         'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
+FROM items;
+\\else
 WITH items AS (
   SELECT e.embedding IS NOT NULL AND e.model = a.identity
       AND e.embedded_hash = encode(sha256(convert_to(t.body, 'UTF8')), 'hex') AS current
@@ -86,9 +123,10 @@ WITH items AS (
   WHERE e.kind IN ('document_block', 'comment_block', 'message_block', 'ask_part')
     AND e.text_snapshot ~ '[^[:space:]]'
 )
-SELECT json_build_object('items', count(*), 'current', count(*) FILTER (WHERE current),
+SELECT json_build_object('vector_set', null, 'items', count(*), 'current', count(*) FILTER (WHERE current),
                          'not_current', count(*) FILTER (WHERE current IS NOT TRUE))
 FROM items;
+\\endif
 """
 TABLE_COUNTS_SQL = """
 SELECT table_name, (xpath('/row/n/text()', query_to_xml(

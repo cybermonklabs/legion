@@ -1282,6 +1282,123 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 	}
 }
 
+// A document whose stored history holds no update reads as no document (TextWithBlocks answers
+// no text): every document of a restored copy of the evaluation export, which carries no
+// doc_updates, and of a dispatch-seed database, which writes none. Its windows are still its
+// latest version's, with the ids the index holds for its blocks (heldVersionBlocks), whichever
+// set is owed them: the embeddings store's set for its windows_owed_at, and a set of the new store
+// for a mark alone, as the backfill of a new set marks every document (dispatch://INFRA-5538).
+//
+// The control is the branch the window arm took for such a document before: its stored markdown
+// under no block, which makes no window, while the write deleted the set's mark, so a next set on a
+// copy or a seeded database held no document's window and search never moved to it. With it, the
+// first assertion after the tick reads
+//
+//	the embeddings store holds no window of document … after the tick, want its stored version's
+func TestTheWindowArmWindowsTheStoredVersionOfADocumentWithNoStoredUpdate(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	const stored = "# Notes\n\nThe stored paragraph.\n"
+	owedDocument := createOwedDocument(t, database, service, "CORE-1", "", "owed", stored, "")
+	markedDocument := createOwedDocument(t, database, service, "CORE-1", "", "marked", stored, "")
+	settle(t, database, owedDocument)
+	settle(t, database, markedDocument)
+	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 2 {
+		t.Fatalf("first tick = %#v, want both documents' blocks indexed", tick)
+	}
+	var set int64
+	if err := database.Pool.QueryRow(ctx, `
+		insert into embedding_sets (store, identity, text_version, dimension)
+		values ('embedding_set_rows', 'test:next', 2, 1024) returning id
+	`).Scan(&set); err != nil {
+		t.Fatalf("register a set of the new store: %v", err)
+	}
+	// Both documents lose their stored history and their windows, as a copy and a seed hold none
+	// of the one and a new set none of the other; the first is owed its windows by its
+	// windows_owed_at, which marks it for the set too (embedding_windows_owe), the second by a
+	// mark of the set alone.
+	documents := []string{owedDocument, markedDocument}
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{`delete from doc_checkpoints where artifact_id = any($1::uuid[])`, []any{documents}},
+		{`delete from doc_snapshots where artifact_id = any($1::uuid[])`, []any{documents}},
+		{`delete from doc_updates where artifact_id = any($1::uuid[])`, []any{documents}},
+		{`delete from embeddings where kind = $1 and split_part(id, '#', 1) = any($2::text[])`,
+			[]any{refs.DocumentWindowKind, documents}},
+		{`update document_block_versions set windows_owed_at = now() where artifact_id = $1::uuid`, []any{owedDocument}},
+		{`insert into embedding_windows_owed (set_id, kind, owner_key) values ($1, $2, $3)`,
+			[]any{set, refs.DocumentWindowKind, markedDocument}},
+	} {
+		if _, err := database.Pool.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatalf("take the documents' stored history and windows (%s): %v", step.sql, err)
+		}
+	}
+	// A process of its own holds no room of either document, as a copy's or a seed's build holds
+	// none.
+	build := blockIndexProcess(t, database, "")
+	for _, document := range []string{owedDocument, markedDocument} {
+		if live, blocks, err := build.TextWithBlocks(ctx, document); err != nil || live != "" || len(blocks) != 0 {
+			t.Fatalf("document %s reads as %q with %d blocks (%v), want no text: this test is for a document with no stored update",
+				document, live, len(blocks), err)
+		}
+	}
+
+	if tick := reconcileBlockIndex(t, build, ""); tick.Windows != 2 {
+		t.Fatalf("the window arm gave windows to %d owners (%#v), want both documents", tick.Windows, tick)
+	}
+	windows := windowTextsOf(t, database, refs.DocumentWindowKind, owedDocument)
+	if !anyHolds(windows, "The stored paragraph.") {
+		t.Fatalf("the embeddings store holds no window of document %s after the tick, want its stored version's: %v",
+			owedDocument, windows)
+	}
+	for _, document := range []string{owedDocument, markedDocument} {
+		setWindows := map[string]string{}
+		rows, err := database.Pool.Query(ctx, `
+			select id, text_snapshot from embedding_set_rows
+			where set_id = $1 and kind = $2 and split_part(id, '#', 1) = $3
+		`, set, refs.DocumentWindowKind, document)
+		if err != nil {
+			t.Fatalf("read set %d's windows of %s: %v", set, document, err)
+		}
+		for rows.Next() {
+			var id, text string
+			if err := rows.Scan(&id, &text); err != nil {
+				t.Fatalf("scan a window of set %d: %v", set, err)
+			}
+			setWindows[id] = text
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read set %d's windows of %s: %v", set, document, err)
+		}
+		if !anyHolds(setWindows, "The stored paragraph.") {
+			t.Fatalf("set %d holds no window of document %s after the tick, want its stored version's: %v",
+				set, document, setWindows)
+		}
+		var marked bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from embedding_windows_owed where set_id = $1 and owner_key = $2)
+		`, set, document).Scan(&marked); err != nil || marked {
+			t.Fatalf("set %d still holds its mark of the windowed document %s = %v (%v)", set, document, marked, err)
+		}
+	}
+	if windows := windowTextsOf(t, database, refs.DocumentWindowKind, markedDocument); len(windows) != 0 {
+		t.Fatalf("the embeddings store took windows %v of document %s, which only the set was owed", windows, markedDocument)
+	}
+}
+
+// anyHolds reports whether a text of windows holds text.
+func anyHolds(windows map[string]string, text string) bool {
+	for _, window := range windows {
+		if strings.Contains(window, text) {
+			return true
+		}
+	}
+	return false
+}
+
 // Both arms of the block-index tick that write a document's rows - the owed arm indexing its
 // blocks (indexOwedDocument) and the window arm writing its windows (windowDocument) - take the
 // document owner's lock before they read what they write from (lockArtifactOwner), the lock every

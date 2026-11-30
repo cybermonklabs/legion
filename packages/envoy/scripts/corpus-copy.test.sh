@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Exercise source selection, migration input and COPY filtering without starting PostgreSQL
-# or contacting the network. The seeded round trip exercises the catalog SQL on PostgreSQL.
+# Exercise source selection, migration input, COPY filtering, the vector set catalog's tables and
+# the rewrite's statements without starting PostgreSQL or contacting the network. The seeded round
+# trip exercises the catalog SQL on PostgreSQL, and copy_run_job_test.py runs the current set's
+# statements (corpus-copy-current-set.sql) on a server where one is set.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -47,6 +49,9 @@ case $name in
       printf '%s\n' "$sql" >> "$work/loads"
     elif [[ $sql == 'SELECT name FROM unnest('* && -n ${COPY_TEST_MISSING:-} ]]; then
       printf '%s\n' "$COPY_TEST_MISSING"
+    elif [[ $sql == *'UPDATE public.embedder_active SET identity'* ]]; then
+      printf '%s\n' "$@" > "$work/rewrite-args"
+      printf '%s\n' "$sql" > "$work/rewrite"
     fi ;;
   curl)
     url= out= page= prefix=
@@ -108,7 +113,21 @@ cp -R -- "$whole" "$partial"
 rm -- "$partial/comments.sql.gz"
 foreign="$work/foreign"
 cp -R -- "$whole" "$foreign"
-printf 'COPY public.embedding_sets (id) FROM stdin;\nforbidden-row\n\\.\n' | gzip -n > "$foreign/embedding_sets.sql.gz"
+printf 'COPY public.embedding_rate_limits (identity) FROM stdin;\nforbidden-row\n\\.\n' | gzip -n > "$foreign/embedding_rate_limits.sql.gz"
+# A night that holds the vector set catalog, as vector-set-night.sh writes one from a Postgres on
+# which the head's build moved search to a set of the new store, and a night holding part of it.
+sets="$work/sets"
+cp -R -- "$whole" "$sets"
+printf '%s\n' 'COPY public.embedding_sets (id, store, identity, text_version, dimension, dropped_at) FROM stdin;' \
+  $'1\tembeddings\t\\N\t1\t1536\t2026-01-01 00:00:00+00' $'2\tembedding_set_rows\tazure:example.invalid/embed-next\t2\t1024\t\\N' \
+  '\.' "SELECT pg_catalog.setval('public.embedding_sets_id_seq', 2, true);" | gzip -n > "$sets/embedding_sets.sql.gz"
+printf '%s\n' 'COPY public.embedding_set_rows (set_id, kind, id, text_snapshot, content_hash) FROM stdin;' \
+  $'2\tissue\tACME-1\tExample issue\tabc' '\.' | gzip -n > "$sets/embedding_set_rows.sql.gz"
+printf '%s\n' 'COPY public.embedding_set_moves (from_set_id, to_set_id, moved_at, to_lacking, to_failed, from_failed) FROM stdin;' \
+  $'1\t2\t2026-01-01 00:00:00+00\t0\t0\t0' '\.' | gzip -n > "$sets/embedding_set_moves.sql.gz"
+part_sets="$work/part_sets"
+cp -R -- "$whole" "$part_sets"
+cp -- "$sets/embedding_sets.sql.gz" "$part_sets/"
 unknown="$work/unknown"
 cp -R -- "$whole" "$unknown"
 make_versions "$unknown" 1 3 998 999
@@ -133,7 +152,7 @@ status=0
 run_copy() {
   : > "$work/calls"
   : > "$work/loads"
-  rm -f -- "$work/requested"
+  rm -f -- "$work/requested" "$work/rewrite" "$work/rewrite-args"
   status=0
   COPY_TEST_EMAIL=${COPY_TEST_EMAIL:-eval@example.invalid} PATH="$work/bin:$PATH" \
     bash "$here/corpus-copy.sh" --pg-bin "$work/bin" --pg-data "$work" --port 55483 \
@@ -147,6 +166,35 @@ fail() {
 }
 pass() { printf 'PASS: %s\n' "$case_name"; }
 report_has() { jq -es "any(.[]; $1)" "$work/report" > /dev/null; }
+# loaded TABLE... succeeds when each TABLE's COPY block was loaded into its truncated table.
+loaded() {
+  local table
+  for table in "$@"; do
+    [[ $(<"$work/loads") == *$'TRUNCATE public.'"$table"$' CASCADE;\nCOPY public.'"$table"' ('* ]] || return 1
+  done
+}
+# restored_tables LIST succeeds when the restore's tables, whose keys, indexes and sequences it
+# sets after the load, are LIST (comma-separated): every psql call that names them names LIST.
+restored_tables() {
+  local line named=false
+  while IFS= read -r line; do
+    [[ $line == *' --set=tables='* ]] || continue
+    [[ $line == *" --set=tables=$1" ]] || return 1
+    named=true
+  done < "$work/calls"
+  $named
+}
+# reported_files NIGHT TABLE... succeeds when the report names each TABLE's file of NIGHT.
+reported_files() {
+  local night=$1 table
+  shift
+  for table in "$@"; do
+    report_has ".kind == \"file\" and .name == \"$night/$table.sql.gz\"" || return 1
+  done
+}
+mapfile -t inventory < "$here/corpus-copy-tables.txt"
+export_tables=$(IFS=,; printf '%s' "${inventory[*]:1}")
+set_tables=(embedding_sets embedding_set_rows embedding_set_moves)
 
 case_name='the newest whole night is chosen and a newer partial one is named'
 run_copy --source "$work/nights" --no-textsearch
@@ -209,8 +257,48 @@ pass
 
 case_name='a file outside the list is ignored and named'
 run_copy --source "$foreign" --no-textsearch
-[[ $status == 0 ]] && report_has '.kind == "ignored" and (.name | endswith("/embedding_sets.sql.gz"))' &&
-  ! grep -Eq 'embedding_sets|forbidden-row' "$work/calls" "$work/loads" || fail
+[[ $status == 0 ]] && report_has '.kind == "ignored" and (.name | endswith("/embedding_rate_limits.sql.gz"))' &&
+  ! grep -Eq 'embedding_rate_limits|forbidden-row' "$work/calls" "$work/loads" || fail
+pass
+
+case_name='a night without the vector set catalog restores the export'"'"'s tables alone'
+run_copy --source "$whole" --no-textsearch
+[[ $status == 0 ]] && restored_tables "$export_tables" && loaded "${inventory[@]:1}" &&
+  ! grep -q 'embedding_set' "$work/loads" && ! report_has '.kind == "file" and (.name | contains("embedding_set"))' || fail
+pass
+
+case_name='a night with the vector set catalog loads its three tables and moves the sequence past their ids'
+run_copy --source "$sets" --no-textsearch
+# The dump's own setval reaches psql, and the three tables are among the restore's tables, whose
+# sequences the restore sets past the loaded ids once every table is loaded.
+[[ $status == 0 ]] && loaded "${set_tables[@]}" &&
+  restored_tables "$export_tables,embedding_sets,embedding_set_rows,embedding_set_moves" &&
+  grep -Fxq "SELECT pg_catalog.setval('public.embedding_sets_id_seq', 2, true);" "$work/loads" &&
+  report_has '.kind == "timing" and .part == "sequences" and .status == 0' &&
+  reported_files local "${set_tables[@]}" && ! report_has '.kind == "ignored"' || fail
+pass
+
+case_name='a night holding part of the vector set catalog is partial and names the rest'
+run_copy --source "$part_sets" --no-textsearch
+[[ $status == 1 && ! -s $work/loads ]] &&
+  report_has '.kind == "night" and .night == "local" and .missing == ["embedding_set_rows","embedding_set_moves"]' || fail
+pass
+
+case_name='the rewrite names the current set by the identity, and a forced whole embedding deletes it'
+current_set_sql=$(<"$here/corpus-copy-current-set.sql")
+run_copy --source "$sets" --no-textsearch --rewrite-identity azure:example.invalid/embed-copy
+[[ $status == 0 ]] && grep -Fxq -- '--set=identity=azure:example.invalid/embed-copy' "$work/rewrite-args" &&
+  grep -Fxq -- '--set=forced=false' "$work/rewrite-args" &&
+  [[ $(<"$work/rewrite") == *$'public.search_coverage_filled;\n'"$current_set_sql"$'\nCOMMIT;\n'* ]] || fail
+run_copy --source "$sets" --no-textsearch --rewrite-identity copy-run:forced:1 --force-embedding
+[[ $status == 0 ]] && grep -Fxq -- '--set=identity=copy-run:forced:1' "$work/rewrite-args" &&
+  grep -Fxq -- '--set=forced=true' "$work/rewrite-args" &&
+  [[ $(<"$work/rewrite") == *"$current_set_sql"* ]] || fail
+pass
+
+case_name='a forced whole embedding needs an identity to rewrite to'
+run_copy --source "$sets" --no-textsearch --force-embedding
+[[ $status == 2 && ! -e $work/rewrite ]] && grep -Fq -- '--force-embedding needs --rewrite-identity' "$work/err" || fail
 pass
 
 case_name='a night missing an earlier migration restores with exactly its versions'
@@ -263,9 +351,9 @@ run_copy --source gs://example-bucket/dump --account eval@example.invalid --no-t
 [[ $status == 0 ]] && report_has '.kind == "account" and .email == "eval@example.invalid"' &&
   report_has '.kind == "night" and .night == "2026-01-02" and .status == "partial"' &&
   report_has '.kind == "file" and .name == "dump/2026-01-01/projects.sql.gz" and .generation == "1729000000000017" and .timeCreated == "2026-01-01T02:00:00.000Z"' &&
-  report_has '.kind == "ignored" and (.name | endswith("/embedding_sets.sql.gz"))' &&
+  report_has '.kind == "ignored" and (.name | endswith("/embedding_rate_limits.sql.gz"))' &&
   [[ $(jq -s '[.[] | select(.kind == "file")] | length' "$work/report") == 27 ]] &&
-  ! grep -Eq 'fixture-token|embedding_sets.sql.gz\?' "$work/calls" || fail
+  ! grep -Eq 'fixture-token|embedding_rate_limits.sql.gz\?' "$work/calls" || fail
 pass
 
 case_name='a bucket with a named night lists only that prefix'

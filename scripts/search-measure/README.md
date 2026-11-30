@@ -231,6 +231,13 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
+On a copy of the export, the Job writes the identity of each build of production's model on the copy's vectors before that build boots, so the build embeds nothing again; a marked build gets an identity that no build carries.
+The write covers the copy's current vector set wherever it is stored.
+For the `embeddings` store, it renames `embeddings.model` and `embedder_active`.
+For a set of the new store, which a night holds once the export carries `embedding_sets`, `embedding_set_rows` and `embedding_set_moves`, the current set is the one that the newest row of `embedding_set_moves` names, if its catalog row is live.
+The Job writes the identity on that row, and for a marked build it deletes the set with its rows, so that the build embeds the whole copy into a new set.
+`corpus-copy.sh` runs the same statements (`packages/envoy/scripts/corpus-copy-current-set.sql`) at the restore.
+The Job's count of the restored copy's coverage (`restored_coverage`) reads the same current set and names it as `vector_set`, or `null` for the `embeddings` store.
 Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
 The command checks the script in the commit of its own build.
 Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.

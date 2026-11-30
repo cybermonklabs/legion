@@ -353,6 +353,9 @@ jobs:
       - name: Restore source and migration tests for corpus-copy.sh (fakes curl, gunzip and psql; no network or Postgres)
         run: ../../.github/scripts/harness-pool.sh start scripts/corpus-copy.test.sh bash scripts/corpus-copy.test.sh
         working-directory: packages/envoy
+      - name: Night layout test for vector-set-night.sh (a stand-in pg_dump; no Postgres)
+        run: ../../.github/scripts/harness-pool.sh start scripts/vector-set-night.test.sh bash scripts/vector-set-night.test.sh
+        working-directory: packages/envoy
       # approve-check.sh's scan of its session (scripts/approve/scan.ts), k31's step (e): it finds a
       # logged binding's key as bare PEM and as PEM inside a JSON string, finds a token of the
       # broker's shape in each form a file, a URL or an environment writes it in, and is UNKNOWN,
