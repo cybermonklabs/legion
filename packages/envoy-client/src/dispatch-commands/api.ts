@@ -16,10 +16,9 @@
 // after Dispatch answers that the token it presented is not live (Dispatch authenticated
 // nothing, so nothing ran), and, once the answer's `Retry-After` passes, after a
 // `429 OVERLOADED` or `429 EDIT_QUEUE_FULL` (Dispatch answers both before the request runs) or a
-// GET's `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, three sends at most and no wait past the
-// client's deadline. A refusal is thrown as the client throws it, Dispatch's own error among
-// them, which the command prints and exits 1 on, and so is a write that may have taken effect,
-// which the client throws as a `DispatchWriteUnsettledError` (`#send` says which).
+// GET's `503 DATABASE_BUSY`, `503 REQUEST_TIMEOUT` or `503 SEARCH_BUSY`. It sends at most
+// three times and never waits past the client's deadline. The command prints a refusal and
+// exits 1. A write that may have taken effect throws `DispatchWriteUnsettledError`.
 //
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
