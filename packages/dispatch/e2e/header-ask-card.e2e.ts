@@ -576,6 +576,9 @@ for (const width of WIDTHS) {
     await at(page, width);
     for (const open of await surfaces(page, seeds, width)) {
       await open();
+      // The header and the card are read once they are drawn, as the other audits read them: a
+      // page still loading draws neither, and so holds no box to read.
+      await page.waitForLoadState("networkidle");
       await assertFits(page);
     }
   });
