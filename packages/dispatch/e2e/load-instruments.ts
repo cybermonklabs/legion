@@ -251,6 +251,63 @@ export const BOX_GROUPS = {
   "header's band": ["[data-identity-block]"],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
+/** Where a group of `IN_SHORT_GROUPS` stands: at every width, below the width the Contents pane
+ *  stands from, or from that width up. */
+export type GroupWidth = "any" | "below the pane" | "with the pane";
+
+/** The views a group of `IN_SHORT_GROUPS` is drawn in: every view that draws In short, the views
+ *  that draw the outline's In short above the stage, or the Spec view, which draws In short as its
+ *  own first group below 1024 px. */
+export type GroupViews = "any" | "outline" | "spec";
+
+/** One group of `IN_SHORT_GROUPS`: its selectors, the widths and views it stands at, and whether
+ *  its first element in document order alone is kept. */
+export interface WidthGroup {
+  readonly first?: boolean;
+  readonly selectors: readonly string[];
+  readonly views: GroupViews;
+  readonly width: GroupWidth;
+}
+
+/** The width the Contents pane stands beside the stage from: the page's `CONTENTS_PANE_QUERY`
+ *  (`web/src/features/issue-page/contents-frame.tsx`), 1024 px. */
+export const PANE_QUERY = "(min-width: 64rem)";
+
+/** In short's boxes, which R3 holds after their first drawing too (decision 628): its two rows,
+ *  wherever it stands, and what stands under them: below 1024 px the children's section under In
+ *  short above the stage, and the first row under the Spec view's own first group, and from
+ *  1024 px the Contents heading under In short in the Contents pane. Each group is recorded at the
+ *  widths it stands at (`GroupWidth`), and none fails a row it is not drawn in (`groupsUndrawn`
+ *  reads `BOX_GROUPS` alone): Conversation and Spec draw every group of their width and view
+ *  (`inShortUndrawn`). */
+export const IN_SHORT_GROUPS = {
+  "In short's rows": {
+    selectors: ['[data-testid="issue-three-things"] [data-brief-row]'],
+    views: "any",
+    width: "any",
+  },
+  "the children's section": {
+    selectors: ["[data-children-section]"],
+    views: "outline",
+    width: "below the pane",
+  },
+  "the first row under the Spec view's In short": {
+    first: true,
+    // The first statement after the wrapper of the Spec view's own In short group.
+    selectors: [
+      '[data-spec-body] div:has(> [data-testid="issue-three-things"]) ~ div [data-spec-statement]',
+    ],
+    views: "spec",
+    width: "below the pane",
+  },
+  "the Contents heading": {
+    // The pane's heading of the Contents list, which In short's own heading is not.
+    selectors: ['[data-testid="issue-contents"] h2:not([data-testid="issue-three-things"] h2)'],
+    views: "any",
+    width: "with the pane",
+  },
+} as const satisfies Readonly<Record<string, WidthGroup>>;
+
 /** The group of the rows in the viewport, which the frame recorder keeps beside `BOX_GROUPS`. */
 export const ROWS_GROUP = "rows in the viewport";
 
@@ -560,6 +617,22 @@ export function moveLine(move: BoxMove): string {
 export function groupsUndrawn(boxes: readonly Pick<BoxEntry, "group">[]): string[] {
   const drawn = new Set(boxes.map((entry) => entry.group));
   return Object.keys(BOX_GROUPS).filter((group) => !drawn.has(group));
+}
+
+/** Each group of `IN_SHORT_GROUPS` that stands at a width with the pane (`paned`) or without it,
+ *  in the Spec view (`spec`) or a view that draws the outline, and that the load drew no element
+ *  of. */
+export function inShortUndrawn(
+  boxes: readonly Pick<BoxEntry, "group">[],
+  paned: boolean,
+  spec: boolean
+): string[] {
+  const drawn = new Set(boxes.map((entry) => entry.group));
+  return Object.entries(IN_SHORT_GROUPS)
+    .filter(([, { width }]) => width === "any" || (width === "with the pane") === paned)
+    .filter(([, { views }]) => views === "any" || (views === "spec") === spec)
+    .map(([group]) => group)
+    .filter((group) => !drawn.has(group));
 }
 
 /** The box of the named row of `group` (`NAMED_GROUP` unless given) as frame `index` was drawn,
@@ -873,6 +946,12 @@ export interface NamedTarget {
 export interface PageConfig extends InstrumentConfig {
   readonly answerGroup: string;
   readonly groups: Readonly<Record<string, readonly string[]>>;
+  /** The groups recorded only at the widths they stand at (`IN_SHORT_GROUPS`), with the query of
+   *  the width the Contents pane stands from (`PANE_QUERY`); none where not given. */
+  readonly widthGroups?: {
+    readonly groups: Readonly<Record<string, WidthGroup>>;
+    readonly paneQuery: string;
+  };
   readonly namedGroup: string;
   readonly rowsGroup: string;
   /** The family of the typeface the app ships, whose faces each frame counts loaded. */
@@ -1162,8 +1241,24 @@ export function instrumentPage(config: PageConfig): void {
   };
   const recordBoxes = (index: number, top: number) => {
     if (config.boxes === "all") {
-      for (const [group, selectors] of Object.entries(config.groups)) {
-        for (const control of document.querySelectorAll(selectors.join(", "))) {
+      // The groups of every width, and those of this width alone (`PageConfig.widthGroups`).
+      const widthGroups = config.widthGroups;
+      const paned = widthGroups !== undefined && window.matchMedia(widthGroups.paneQuery).matches;
+      const groups = [
+        ...Object.entries(config.groups).map(
+          ([group, selectors]) => [group, selectors, false] as const
+        ),
+        ...Object.entries(widthGroups?.groups ?? {})
+          .filter(([, { width }]) => width === "any" || (width === "with the pane") === paned)
+          .map(([group, { first, selectors }]) => [group, selectors, first === true] as const),
+      ];
+      for (const [group, selectors, first] of groups) {
+        const query = selectors.join(", ");
+        const found = first
+          ? [document.querySelector(query)]
+          : [...document.querySelectorAll(query)];
+        for (const control of found) {
+          if (control === null) continue;
           keep(index, control, group, () => {
             // The script reads the DOM in the page itself: the control's name is its own, as the
             // page drew it in this frame, and no Playwright probe of a state still to come.
@@ -1720,6 +1815,7 @@ export async function installInstruments(page: Page, config: InstrumentConfig): 
   await page.addInitScript(instrumentPage, {
     ...config,
     groups: BOX_GROUPS,
+    widthGroups: { groups: IN_SHORT_GROUPS, paneQuery: PANE_QUERY },
     answerGroup: ANSWER_GROUP,
     namedGroup: NAMED_GROUP,
     rowsGroup: ROWS_GROUP,

@@ -67,6 +67,7 @@ import {
   firstScreenOf,
   firstScreenPaint,
   groupsUndrawn,
+  inShortUndrawn,
   type LoadCapture,
   type LoadRecord,
   largestContentfulPaint,
@@ -505,6 +506,16 @@ for (const view of LOAD_VIEWS) {
           `${which}: groups of boxes R3 holds that matched no element at this width`
         )
         .toEqual([]);
+      // In short's rows and what stands under them, which Conversation and Spec draw at both
+      // widths (decision 628): a group it drew no element of would hold no box to keep.
+      if (view.view === "conversation" || view.view === "spec") {
+        expect
+          .soft(
+            inShortUndrawn(load.record.boxes, loadWidth(testInfo) === 1440, view.view === "spec"),
+            `${which}: groups of In short's boxes that matched no element at this width`
+          )
+          .toEqual([]);
+      }
       expect
         .soft(
           boxesMoved(load.record, load.end).map(moveLine),

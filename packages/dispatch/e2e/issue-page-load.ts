@@ -10,7 +10,7 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/routes";
-import { getIssue } from "./api";
+import { editArtifact, getIssue } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { editNoticesSent } from "./issue-page-t-rows";
 import {
@@ -755,12 +755,36 @@ export function holdTasks(prefix: string, rate: number, records: readonly LoadRe
 
 /** The seeds the load rows read, one at a time in the worker's database. */
 export interface LoadSeeds {
-  /** The issue at the largest issue's shape (`seedLargestShape`), which every row but the first
-   *  focus's reads; seeded again, in a phase of its own, where that row's seed replaced it. */
+  /** The issue at the largest issue's shape with its spec opening with a summary callout
+   *  (`seedLargestShapeWithSummary`), which every row but the first focus's reads; seeded again,
+   *  in a phase of its own, where that row's seed replaced it. */
   shape(): Promise<LargestShapeSeed>;
   /** The same issue with one ask that waits on the reader (`seedLargestShapeWaiting`), in a phase
    *  of its own. */
   waiting(): Promise<LargestShapeSeed & { readonly waiting: string }>;
+}
+
+/** The summary callout the spec of `seedLargestShapeWithSummary` opens with: three sentences, as
+ *  the redesign's root issue's spec opens. */
+const SEED_SUMMARY =
+  ":::callout{#summary}\n" +
+  "The issue page draws its first screen within two and a half seconds at the largest issue's size. " +
+  "Each act the reader makes shows its result within two hundred milliseconds, so no reader waits on the page. " +
+  "It is done when nothing the page has drawn moves once it is drawn.\n:::";
+
+/**
+ * The issue at the largest issue's shape (`seedLargestShape`) with a summary callout of three
+ * sentences (`SEED_SUMMARY`) written as its spec's first block, so the tree read takes it as the
+ * issue's memo, the issue read carries it (`IssueDetails.memo`), and In short draws its sentences:
+ * the seed's one exception, the one seed every row of the load file reads but the first focus's
+ * (decision 628). T's seed holds no callout, so without it no row reads In short's sentences.
+ */
+export async function seedLargestShapeWithSummary(): Promise<LargestShapeSeed> {
+  const seeded = await seedLargestShape();
+  await editArtifact(seeded.specArtifactId, {
+    ops: [{ before: "start", markdown: SEED_SUMMARY, op: "insert" }],
+  });
+  return seeded;
 }
 
 /** How long one seed and its waits may take: about 14 s of seed, up to 30 s for its events and
@@ -828,7 +852,7 @@ export const test = base.extend<Record<never, never>, { readonly loadSeeds: Load
         shape: async () => {
           if (held?.kind === "shape") return held.seeded;
           if (held !== undefined) await resetDatabase();
-          const seeded = await settledSeed(browser, seedLargestShape);
+          const seeded = await settledSeed(browser, seedLargestShapeWithSummary);
           held = { kind: "shape", seeded };
           return seeded;
         },
