@@ -3126,7 +3126,8 @@ describe("the dispatch CLI", () => {
       markdown: ":::reading{#r1}\nThe agent reads the answer as REST for every service.\n:::",
     };
     let sent: { ops?: unknown } | undefined;
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    // Behind Dispatch's keyed layer: the edit's answer names its request's key back, as Dispatch's does.
+    const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
       if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
