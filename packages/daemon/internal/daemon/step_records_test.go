@@ -560,7 +560,7 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 	writePrompt(t, r.cfg, own)
 	r.restart()
 	architect := r.workerOf(child, claim.RoleArchitect)
-	r.publishReview(number, "APPROVED")
+	r.approveChild(child, number)
 	r.waitPhaseOf(child, phase.Accepting)
 	architect.model = "stand-in/architect-first"
 	architect.answer()
