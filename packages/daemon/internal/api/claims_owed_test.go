@@ -134,16 +134,16 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 }
 
 // Within the role's own phase the answer reads the entry the claim serves against the entry its
-// row stands on, as the completion route's entry fence reads the two (claimServes, entryFence), so
-// it never tells a claim it owes a completion that fence refuses (dispatch://INFRA-2746 R1). A
-// reviewer level with its row whose row records its completion owes nothing: its round waits for
-// a review, and the daemon sends a level claim no entry's work. The same row raised to an entry
-// the claim does not serve leaves the claim behind it, and it owes nothing there either, though
-// the row still records the completion: the route refuses a behind claim's completion
-// HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself (workflow.OwedEntry, which
-// admission, the entry sweep, a ready and the silence repair send it on). It still owes nothing
-// once that entry's task is queued to it and no turn has confirmed it, since the claim serves the
-// entry before it until a turn of the new task begins.
+// row stands on, as the completion route's entry fence reads the two (claimServes,
+// intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
+// (dispatch://INFRA-2746 R1). A reviewer level with its row whose row records its completion owes
+// nothing: its round waits for a review, and the daemon sends a level claim no entry's work. The
+// same row raised to an entry the claim does not serve leaves the claim behind it, and it owes
+// nothing there either, though the row still records the completion: the route refuses a behind
+// claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
+// (workflow.OwedEntry, which admission, the entry sweep, a ready and the silence repair send it
+// on). It still owes nothing once that entry's task is queued to it and no turn has confirmed it,
+// since the claim serves the entry before it until a turn of the new task begins.
 func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	ctx := context.Background()
@@ -485,7 +485,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// The reviewer's own move back to testing raises the tester's row to a second entry, marked
 	// as raised by a move back, while the tester's claim still serves the first: the work is to be
 	// done again at the same head, so the route refuses the first entry's completion whatever its
-	// commit reads (behindEntryClause), and the daemon sends the second entry's task itself.
+	// commit reads (intake.BehindEntryClause), and the daemon sends the second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -500,7 +500,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)
-		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, staleEntryCode)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 2)), http.StatusConflict, intake.StaleEntryCode)
 	})
 
 	t.Run("an open entry with no completion", func(t *testing.T) {

@@ -1659,8 +1659,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// parent's move into awaiting_children, record.Issue.ChildrenWaitedAt). The return takes the
 	// held testing back as testing, where the engine reads the stopped tester's completion as one of
 	// the current phase, and the fact carries no entry. What refuses it after the return is the
-	// completion route's entry fence (api's entryFence, behindEntryClause): the return's start is on
-	// an entry of its own, raised as a move back out of awaiting_children
+	// completion route's entry fence (intake.EntryFence, intake.BehindEntryClause): the return's
+	// start is on an entry of its own, raised as a move back out of awaiting_children
 	// (record.PhaseRow.EntryMovedBack), so the tester's claim, which still serves the stopped entry
 	// (supervise's RetireStoppedTask leaves its ServedEntry), reports a completion behind an entry a
 	// move back raised, which the fence refuses HANDOFF_STALE_ENTRY whatever head it names

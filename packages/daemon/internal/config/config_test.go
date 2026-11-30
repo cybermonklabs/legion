@@ -1212,15 +1212,18 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	}
 	// A token's run is found in the text, never in the command's words: one the command wrote
 	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
-	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
-	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
-	// refusal nor the live line, in any case. A URL the program prints keeps its password out of
-	// both too, whether its user holds a run, is a word of the command, or neither: the URL rule
+	// case that the command never wrote whole, a run of 16 letters that holds no digit, which only
+	// the rule's run of 16 finds, and a key of fewer than 10 characters pasted in the command's
+	// place, which holds no run of 10 for the rule above to find, are each in neither the refusal
+	// nor the live line, in any case. A URL the program prints keeps its password out of both too,
+	// whether its user holds a run, is a word of the command, or neither: the URL rule
 	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
 	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
 	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
 	// from short pieces, so no word of the command holds it whole.
 	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
+	// The run of 16 letters is joined at run time, as the command prints it, so no line holds it.
+	letters := "Qwerty" + "Asdfgh" + "Zxcv"
 	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
 	scheme := "https:" + "//"
 	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
@@ -1230,6 +1233,8 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
 		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
 			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a run of 16 letters with no digit the command never wrote whole", command: `echo "token $(printf %s Qwerty Asdfgh Zxcv) refused" >&2; exit 3`,
+			stderr: "token " + letters + " refused", want: "token [a token's run] refused", run: letters},
 		{name: "a short key pasted in the command's place", command: hex,
 			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
 		{name: "a URL whose user holds a run, its password after it", command: `printf 'fetch ` + scheme + `%s%s:%s%s@vault.%s%s/v1 refused\n' dead beef hunt er-two exam ple.com >&2; exit 3`,
