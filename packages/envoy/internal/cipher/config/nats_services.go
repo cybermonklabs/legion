@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -33,7 +34,9 @@ type NATSServiceKind string
 // deployment lists one jsread entry for each account its Legion pods run under. The leader
 // step-down service asks the leader of the notification stream, or of one of its consumers, to
 // step down, and reads nothing; a deployment lists one stepdown entry for each account its
-// step-down command runs under.
+// step-down command runs under. A client asks for a stepdown entry with the CONNECT user
+// natscred.StepDownUser, and for an entry of every other kind with natscred.ServiceUser (User),
+// so an account may hold one stepdown entry beside one entry of another kind.
 const (
 	NATSDispatch        NATSServiceKind = "dispatch"
 	NATSListener        NATSServiceKind = "listener"
@@ -85,6 +88,16 @@ func (s NATSService) Name() string {
 	return string(s.Kind) + "/" + s.Account
 }
 
+// User is the CONNECT user a client sends with its platform token to ask for this entry
+// (natscallout.decideService): natscred.StepDownUser for a stepdown entry, and
+// natscred.ServiceUser for an entry of every other kind.
+func (s NATSService) User() string {
+	if s.Kind == NATSStepDown {
+		return natscred.StepDownUser
+	}
+	return natscred.ServiceUser
+}
+
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
 // exchangeScope the two scopes an entry of a service takes.
 const (
@@ -114,25 +127,29 @@ const (
 // entry, since a deployment has one operator identity and one probe; an edge listener's entry with
 // * or -, or whose projects are no list of at most oauthwire.MaxProjects project keys named once
 // each; an account ParseAccount refuses (a namespace's default account, a Google default or
-// service-agent account); and an account given twice, since one account connects as one service.
-// A deployment may list more than one jsread entry and more than one stepdown entry, each its own
-// account.
+// service-agent account); and an account given twice for one CONNECT user (User), since one
+// account connects as one service for each user: two stepdown entries of one account, or two of
+// one account of other kinds, naming both. An account may hold one stepdown entry beside one entry
+// of another kind, the user telling them apart. A deployment may list more than one jsread entry
+// and more than one stepdown entry, each its own account.
 func ParseNATSServices(raw string) ([]NATSService, error) {
 	var services []NATSService
-	seen := map[string]string{}
+	type asked struct{ user, account string }
+	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
 	for _, text := range strings.Fields(raw) {
 		entry, err := parseNATSService(text)
 		if err != nil {
 			return nil, err
 		}
-		if other, twice := seen[entry.Account]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service, so name it once", NATSServicesVariable, entry.Account, other, text)
+		key := asked{entry.User(), entry.Account}
+		if other, twice := seen[key]; twice {
+			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user (user %s for every kind but %s, user %s for %s), so name it once", NATSServicesVariable, entry.Account, other, text, natscred.ServiceUser, NATSStepDown, natscred.StepDownUser, NATSStepDown)
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[entry.Account] = text
+		seen[key] = text
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}

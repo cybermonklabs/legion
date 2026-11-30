@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -136,10 +137,10 @@ func TestServiceKeeperHoldsTheConnectionWhileTheAuthServiceIsDown(t *testing.T) 
 }
 
 // The operator's connection renews as the operator. Its keeper's probe presents ServiceUser and
-// the later token, as every service's CONNECT does, and is admitted as operator/<account>; the
-// reconnect the keeper then forces is a new client of the hub's, decided as the operator again,
-// with natsgrant.Operator(OperatorPhaseHeld) while the hold row reads held, so JetStream answers
-// it a stream list, which no other phase's grant publishes.
+// the later token, as every CONNECT of Service's credential does, and is admitted as
+// operator/<account>; the reconnect the keeper then forces is a new client of the hub's, decided
+// as the operator again, with natsgrant.Operator(OperatorPhaseHeld) while the hold row reads held,
+// so JetStream answers it a stream list, which no other phase's grant publishes.
 //
 // It fails naming the probe when the probe presents another CONNECT user (service-sys, as the
 // earlier design's would have): the auth service refuses that probe, so the keeper never moves the
@@ -212,6 +213,115 @@ func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 	require.NoError(t, json.Unmarshal(reply.Data, &answer), "%s", reply.Data)
 	require.Nil(t, answer.Error, "%s", reply.Data)
 	require.Equal(t, "io.nats.jetstream.api.v1.stream_list_response", answer.Type)
+}
+
+// stepdownAccount is the service account the step-down tests' tokens name, listed in a stepdown
+// entry alone.
+const stepdownAccount = "system:serviceaccount:example-ns:example-stepdown"
+
+// userInfo is the CONNECT user and password option sends, read as nats.go reads them at each
+// CONNECT: the option applied to nats.go's default options, and their UserInfo handler called.
+func userInfo(t *testing.T, option nats.Option) (string, string) {
+	t.Helper()
+	opts := nats.GetDefaultOptions()
+	require.NoError(t, option(&opts))
+	require.NotNil(t, opts.UserInfo, "the option sets no UserInfo handler")
+	require.True(t, opts.IgnoreAuthErrorAbort, "the option does not retry a refused token")
+	return opts.UserInfo()
+}
+
+// The step-down credential sends the CONNECT user stepdown (StepDownUser), the one user the auth
+// service answers an account's stepdown entry for, and as the password the token its reader holds
+// at each CONNECT, retrying a refusal as Service does. The control is Service on the same reader,
+// which sends the user service and the same token.
+func TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken(t *testing.T) {
+	require.Equal(t, "stepdown", natscred.StepDownUser)
+	require.Equal(t, "service", natscred.ServiceUser)
+	file := filepath.Join(t.TempDir(), "token")
+	first := platformToken(stepdownAccount, time.Now().Add(time.Hour))
+	require.NoError(t, os.WriteFile(file, []byte(first+"\n"), 0o600))
+	reader := natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE")
+
+	option, _ := natscred.StepDown(reader)
+	user, password := userInfo(t, option)
+	require.Equal(t, natscred.StepDownUser, user)
+	require.Equal(t, first, password)
+	later := platformToken(stepdownAccount, time.Now().Add(50*time.Minute))
+	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
+	user, password = userInfo(t, option)
+	require.Equal(t, natscred.StepDownUser, user, "the next CONNECT")
+	require.Equal(t, later, password, "the next CONNECT sent a token the reader no longer holds")
+
+	t.Run("control: Service sends the user service", func(t *testing.T) {
+		option, _ := natscred.Service(reader)
+		user, password := userInfo(t, option)
+		require.Equal(t, natscred.ServiceUser, user)
+		require.Equal(t, later, password)
+	})
+}
+
+// The step-down credential's Keeper probes and renews as the step-down user. The hub's auth
+// service lists the account in a stepdown entry alone, which the user service does not reach, so
+// the connection is admitted as stepdown/<account>; ServiceRenewBefore ahead of its token's expiry
+// the keeper's probe, presenting user stepdown and the later token its file holds by then, is
+// admitted as stepdown/<account>, and the keeper reconnects once with that token, decided as
+// stepdown/<account> again. No connection is refused service_not_listed.
+//
+// A probe presenting user service, whatever the credential's user, is refused service_not_listed,
+// so the keeper never moves the connection to the later token before the first lapses: the test
+// fails naming the probe and the user it was closed as.
+func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
+	seen := &presented{}
+	rig := startRig(t, "stepdown/-/*="+stepdownAccount, natscallout.Deps{ServiceToken: seen.serviceToken})
+	stepdown := "stepdown/" + stepdownAccount
+	file := filepath.Join(t.TempDir(), "token")
+	first := platformToken(stepdownAccount, time.Now().Add(natscred.ServiceRenewBefore+2*time.Second))
+	later := platformToken(stepdownAccount, time.Now().Add(50*time.Minute))
+	require.NoError(t, os.WriteFile(file, []byte(first+"\n"), 0o600))
+
+	option, keeper := natscred.StepDown(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+	var reconnected atomic.Int64
+	nc, err := nats.Connect(rig.url, option, nats.Name("stepdown"), nats.CustomInboxPrefix(natsgrant.StepDownInbox),
+		nats.Timeout(10*time.Second), nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+	require.NoError(t, err, "the step-down token was refused:\n%s", rig.log.String())
+	defer nc.Close()
+	before, err := nc.GetClientID()
+	require.NoError(t, err)
+	require.Equal(t, stepdown, authorizedUser(t, rig.server, before), "the step-down service's first connection")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go keeper.Keep(ctx, nc)
+
+	require.NoError(t, os.WriteFile(file, []byte(later+"\n"), 0o600))
+	const probeName = "stepdown probe"
+	var refusedAs []string
+	admitted := func() bool {
+		refusedAs = refusedAs[:0]
+		for _, each := range connections(t, rig.server, "state=closed&auth=1") {
+			if each.Name != probeName {
+				continue
+			}
+			if each.AuthorizedUser == stepdown {
+				return true
+			}
+			refusedAs = append(refusedAs, each.AuthorizedUser+" ("+each.Reason+")")
+		}
+		return false
+	}
+	if !testwait.Holds(10*time.Second, 100*time.Millisecond, admitted) {
+		t.Fatalf("the keeper's probe %q was never admitted as %s: the hub closed it %d times, as %v, and the connection reconnected %d times\n%s",
+			probeName, stepdown, len(refusedAs), refusedAs, reconnected.Load(), rig.log.String())
+	}
+
+	testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the keeper's reconnect with the later token", func() bool {
+		return reconnected.Load() == 1 && nc.IsConnected() && seen.count(later) == 2
+	})
+	after, err := nc.GetClientID()
+	require.NoError(t, err)
+	require.NotEqual(t, before, after, "the keeper's reconnect kept the client id of the connection it replaced")
+	require.Equal(t, stepdown, authorizedUser(t, rig.server, after), "the keeper's reconnect")
+	require.Equal(t, 1, seen.count(first))
+	require.Zero(t, rig.refused(t, "service_not_listed"), "a connection of the step-down credential asked for an entry other than its stepdown entry")
 }
 
 // connection is one client connection as a server's monitoring endpoint reports it: auth=1 adds

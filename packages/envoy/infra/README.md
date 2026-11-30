@@ -5092,7 +5092,10 @@ answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`
 `stepdown`. The first two are each listed once, as `operator/-/*=<account>` and
 `probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
 `jsread/-/*=<account>`, and `stepdown` once for each account the operator's step-down command runs
-under, as `stepdown/-/*=<account>`.
+under, as `stepdown/-/*=<account>`. A client asks for a `stepdown` entry with the CONNECT user
+`stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
+other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
+entry of another kind, the user `service` reaching the other (below).
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
 hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
@@ -5181,7 +5184,15 @@ a stream or consumer; as every grant that holds a JetStream API request, it can 
 publish a JetStream answer on a reply subject of its choosing (`released`, above). The
 notification stream serves every project, so the grant cannot be held to projects: a `stepdown`
 entry takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-`
-at its start, naming the entry.
+at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
+`stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
+connect and each renewal probe) beside its platform token, and the user `service` never reaches
+one. So one account may be named in a `stepdown` entry and in one entry of another kind, a
+`jsread` entry among them, the user `service` reaching the other, and each connection holds one
+entry's grant, never both; a token whose account has no entry for the user it sent is refused
+`service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
+are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
+the user `stepdown`.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

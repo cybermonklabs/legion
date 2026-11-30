@@ -1141,12 +1141,14 @@ type Config struct {
 	// no machine id and refuses -, and a deployment lists one for each account its Legion pods run
 	// under; stepdown is the leader step-down service, whose grant only publishes the leader
 	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
-	// (natsgrant.StepDown): its entry takes no machine id and refuses -, and a deployment may list
-	// more than one, each its own account; operator, the deployment's one operator identity, whose
-	// grant is the writer hold's phase's and whose token alone writes the hold through
-	// /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for the
-	// projects the account's exchange entry lists, which operator and probe refuse, as they refuse
-	// a machine id and a second entry of their kind), each account written as
+	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
+	// more than one, each its own account, and a client asks for one with the CONNECT user
+	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
+	// so its account may also hold one entry of another kind; operator, the deployment's one
+	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
+	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, - for
+	// the projects the account's exchange entry lists, which operator and probe refuse, as they
+	// refuse a machine id and a second entry of their kind), each account written as
 	// BROKER_API_ACCOUNTS writes one, every entry read once at load (ParseNATSServices). An edge
 	// listener's entry, edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>, lists in place of * or
 	// - the projects its grant is built for and GET /v1/project-repositories answers that account
