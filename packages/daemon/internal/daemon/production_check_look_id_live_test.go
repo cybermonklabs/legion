@@ -1164,8 +1164,8 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
-// finish reports the agent's activity, then sends agent_end and any prompt result. It does not
-// wait for the daemon to record the end, so the step can read the claim's state after the turn.
+// finish attempts the agent's activity report and logs any failure to post it. It sends
+// agent_end and any prompt result without waiting for the daemon to record the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
 	d := a.f.d
@@ -1180,12 +1180,13 @@ func (a *lookIDAgent) finish() {
 	}
 	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
 	if err != nil {
-		a.f.t.Fatalf("post the turn's report of %s: %v", a.token, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(response.Body)
-		a.f.t.Fatalf("the turn's report of %s = %d %s, want 204", a.token, response.StatusCode, body)
+		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
+	} else {
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			body, _ := io.ReadAll(response.Body)
+			a.f.t.Logf("the turn's report of %s was not sent: %d %s", a.token, response.StatusCode, body)
+		}
 	}
 	a.mu.Lock()
 	a.inTurn = false

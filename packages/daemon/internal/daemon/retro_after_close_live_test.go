@@ -1190,8 +1190,9 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 }
 
 // serve reads the shim connection and answers protocol negotiations and state probes. It
-// acknowledges prompts and starts the turns the driver ends. It runs the architect's own prompt
-// turns separately so the reader can still answer while an activity report waits on the daemon.
+// acknowledges prompts and starts the turns the driver ends. It runs each prompt an idle
+// architect takes (workAlone) on a goroutine of its own, so the reader can still answer
+// while an activity report waits on the daemon.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
 	for {
@@ -1257,15 +1258,11 @@ func (a *retroAgent) workAlone(prompt shimwire.Prompt) {
 // state probe stops reading the turn streaming before its agent_end is written, so a probe the
 // daemon sends once it has read that end does not find a turn it never sees end.
 func (a *retroAgent) turnAlone(before <-chan struct{}, prompt shimwire.Prompt) {
-	counted := true
-	uncount := func() {
-		if counted {
-			counted = false
-			a.mu.Lock()
-			a.aloneTurns--
-			a.mu.Unlock()
-		}
-	}
+	uncount := sync.OnceFunc(func() {
+		a.mu.Lock()
+		a.aloneTurns--
+		a.mu.Unlock()
+	})
 	defer uncount()
 	if before != nil {
 		select {
@@ -1290,7 +1287,7 @@ func (a *retroAgent) turnAlone(before <-chan struct{}, prompt shimwire.Prompt) {
 
 // awaitTurnStart waits for the store to hold a start of the claim's turn at or after since, or
 // returns false if the test ends the connection. It reads the store, whose read returns its error,
-// since a turn of the architect's own waits here on a goroutine that is not the test's.
+// since an architect's prompt turn (turnAlone) waits here on a goroutine that is not the test's.
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if a.connectionEnded() {
@@ -1305,7 +1302,8 @@ func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	return !a.connectionEnded()
 }
 
-// reportActivity posts the turn-end report without blocking the shim reader.
+// reportActivity posts the turn-end report unless the connection has ended (connectionEnded).
+// A failure fails the test only while the connection is still up.
 func (a *retroAgent) reportActivity() {
 	if a.connectionEnded() {
 		return
@@ -1317,10 +1315,8 @@ func (a *retroAgent) reportActivity() {
 
 // connectionEnded says whether the proof closed the connection or began its cleanup.
 func (a *retroAgent) connectionEnded() bool {
-	select {
-	case <-a.sh.stopping:
+	if a.sh.ending() {
 		return true
-	default:
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1450,8 +1446,9 @@ func (a *retroAgent) ownTurn() {
 	a.r.waitState(a.token, supervise.StateIdle)
 }
 
-// beginOwnTurn starts a turn of the agent's own, one no prompt of the daemon's started, and returns
-// once the daemon holds the claim working; the agent reports it streaming until endOwnTurn.
+// beginOwnTurn waits for every prompt turn the architect works alone (workAlone) to finish
+// writing its frames. It starts a turn no prompt of the daemon's started and returns once the
+// store records its start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
 	a.r.until("no prompt turn running on "+string(a.token), retroWait, func() bool {
@@ -1459,6 +1456,13 @@ func (a *retroAgent) beginOwnTurn() {
 		defer a.mu.Unlock()
 		if a.aloneTurns > 0 {
 			return false
+		}
+		if a.aloneLast != nil {
+			select {
+			case <-a.aloneLast:
+			default:
+				return false
+			}
 		}
 		a.inTurn = true
 		return true

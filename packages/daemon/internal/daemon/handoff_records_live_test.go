@@ -1020,12 +1020,10 @@ func (c *handoffClaimant) endTurn() {
 		return
 	}
 	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
-		select {
-		case <-c.sh.stopping:
+		if c.sh.ending() {
 			return
-		default:
-			c.r.t.Errorf("%v", err)
 		}
+		c.r.t.Errorf("%v", err)
 	}
 	c.mu.Lock()
 	c.turn = false

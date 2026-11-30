@@ -1660,6 +1660,16 @@ func (s *shim) end() {
 	_ = s.conn.Close()
 }
 
+// ending reports whether the test has started to end the connection.
+func (s *shim) ending() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
 // send records a turn's start or end before writing its frame to the daemon.
 func (s *shim) send(frame shimwire.Frame) {
 	s.t.Helper()
@@ -1702,6 +1712,16 @@ func (s *shim) closed() {
 	}
 }
 
+// answerState answers a get_state request with the agent's streaming state.
+func (s *shim) answerState(id string, streaming bool) {
+	s.t.Helper()
+	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+	if err != nil {
+		s.t.Fatalf("encode the agent's state: %v", err)
+	}
+	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
+}
+
 // prompt answers every negotiation and state question before returning the daemon's prompt.
 // A state answer says whether the agent has started a turn it has not ended.
 func (s *shim) prompt() shimwire.Prompt {
@@ -1711,12 +1731,7 @@ func (s *shim) prompt() shimwire.Prompt {
 		case shimwire.NegotiateProtocol:
 			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
-			streaming := s.inTurn.Load()
-			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			if err != nil {
-				s.t.Fatalf("encode the agent's state: %v", err)
-			}
-			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+			s.answerState(f.ID, s.inTurn.Load())
 		case shimwire.Prompt:
 			return f
 		default:

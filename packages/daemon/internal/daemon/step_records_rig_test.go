@@ -1332,12 +1332,7 @@ func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.Back
 // cutShort says whether the test has cut short what c's pane waits for on sh from d: it stopped d,
 // closed sh itself (closeConn) or ended it (shim.end).
 func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
-	select {
-	case <-sh.stopping:
-		return true
-	default:
-	}
-	return d.stopped.Load() || c.cut.Load() == sh
+	return sh.ending() || d.stopped.Load() || c.cut.Load() == sh
 }
 
 // workedAlone is how many tasks the pane has taken to work in turns of their own (workAlone).
