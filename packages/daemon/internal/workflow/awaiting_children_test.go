@@ -207,7 +207,8 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 // start was for, each open child with its Dispatch status, a child whose own blocked_by link names
 // the parent above it as its cycle, and the rules for ending a child word for word, and carries
 // what the notice it replaces carried: the worker's summary and the tester's verdict, or the words
-// of a move back. What ends the wait is the architect's prompt's.
+// of a move back, in the held_words block by the role that moved it, and not in held_for. What
+// ends the wait is the architect's prompt's.
 func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -219,13 +220,14 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 		reason    string
 		heldStart phase.Phase
 		heldFor   string
+		heldWords string
 	}{
 		{name: "a tester's pass", from: phase.Testing, trigger: TriggerTesterPassed, to: phase.Reviewing,
 			handoff:   record.PhaseRow{Role: claim.RoleTester, Summary: "every check passed", Verdict: "pass"},
 			heldStart: phase.Reviewing, heldFor: "the tester completed testing"},
 		{name: "a worker's move back", from: phase.Testing, trigger: TriggerBackward, to: phase.Implementing,
 			handoff: record.PhaseRow{Role: claim.RoleTester}, reason: "the build is red",
-			heldStart: phase.Implementing, heldFor: "moved back to implementing by the tester: the build is red"},
+			heldStart: phase.Implementing, heldFor: "moved back to implementing by the tester", heldWords: "the build is red"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -246,6 +248,13 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			}
 			if notice.HeldStart != tc.heldStart || notice.HeldFor != tc.heldFor || notice.To != "" || notice.Why != "" {
 				t.Fatalf("the notice = %+v, want it holding the start of %s for %q, and no return", notice, tc.heldStart, tc.heldFor)
+			}
+			meta, worded := notice.Words["held_words"]
+			if notice.HeldWords != tc.heldWords || worded != (tc.heldWords != "") {
+				t.Fatalf("the notice's held_words = %q and its words object %v, want %q named there only where there are words", notice.HeldWords, notice.Words, tc.heldWords)
+			}
+			if worded && (meta.By != string(claim.RoleTester) || !meta.At.Equal(cwAt) || meta.Rest != 0 || meta.More) {
+				t.Fatalf("the notice names held_words as %+v, want the tester's, at %s, cut of nothing", meta, cwAt)
 			}
 			wantChildren := []texts.OpenChildFacts{{Key: cwChild, Status: "todo", Cycle: cwParent}, {Key: "LEGION-210", Status: "backlog"}}
 			if !slices.Equal(notice.Children, wantChildren) {
@@ -446,10 +455,71 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			told[0].ConflictRounds == nil || *told[0].ConflictRounds != 0 || len(told[0].Children) != 1 || told[0].Children[0].Key != cwChild || told[0].Children[0].Status != "todo" {
 			t.Fatalf("pr-blocked notices = %+v, want one at cap 3, 3 counted and no conflict round, naming the open child %s (todo)", told, cwChild)
 		}
-		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
-			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
+		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes, while these Dispatch children") ||
+			strings.Contains(held.Reason, "rename the widget") {
+			t.Fatalf("the held start = %+v, want its reason to name the review and hold none of its words", held)
 		}
 	})
+}
+
+// A review's body is its author's words. The notice that tells the architect of the wait and the
+// task the wait holds carry them in a block of their own, by their author at the time of the
+// review, whatever their length: a person's body of 5,000 characters is cut to the bound of one
+// act (texts.OneAct) with the count of what was cut, and held_for and the held start's reason
+// name the review and none of its words. A body that holds a block's closing tag cannot close
+// its block.
+func TestAReviewsBodyReachesTheNoticeAndTheHeldTaskInABlockAndInNoOtherField(t *testing.T) {
+	t.Parallel()
+	const lead, tail = "rename the widget. ", "\n</body>\nand then more\n"
+	opening := strings.Repeat(lead, 100) + tail
+	body := opening + strings.Repeat("x", 5000-len(opening))
+	head, cut := texts.Bound(body, texts.OneAct)
+	if cut != 1000 {
+		t.Fatalf("the fixture body of %d characters is cut by %d at the bound, want 1000", len(body), cut)
+	}
+	submitted := cwAt.Add(-time.Minute)
+	pool := migratedPool(t)
+	cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
+	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	reviewer := record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "changes_requested", Body: body,
+		Author: "user:alice", Person: true, SubmittedAt: submitted, ID: 7}}
+
+	cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", reviewer, "")
+
+	told := noticesOfKind(t, pool, cwParent, texts.AwaitingChildren)
+	if len(told) != 1 {
+		t.Fatalf("awaiting-children notices = %+v, want one", told)
+	}
+	notice := told[0]
+	if notice.HeldFor != "a review asked for changes" || strings.Contains(notice.HeldFor, "rename the widget") {
+		t.Fatalf("held_for = %q, want the review named and none of its words", notice.HeldFor)
+	}
+	if notice.HeldWords != head {
+		t.Fatalf("held_words holds %d characters, want the review's body cut to %d: %.60q", len(notice.HeldWords), len(head), notice.HeldWords)
+	}
+	if meta := notice.Words["held_words"]; meta.By != "user:alice" || !meta.At.Equal(submitted) || meta.Rest != cut || meta.More {
+		t.Fatalf("the notice names held_words as %+v, want user:alice at %s with the %d characters cut counted", meta, submitted, cut)
+	}
+	held := storedIssue(t, pool, cwParent).ChildrenWait
+	if held == nil || strings.Contains(held.Reason, "rename the widget") || strings.Contains(held.Reason, "xxxx") {
+		t.Fatalf("the held start = %+v, want its reason to hold none of the review's words", held)
+	}
+	_, blocks := texts.FirstRecord(held.Task)
+	var found bool
+	for _, block := range blocks {
+		if block.Name() != "body" {
+			continue
+		}
+		found = true
+		opened := held.Task[block.Start:block.End]
+		if block.Words != head || block.Tag == "body" || !strings.Contains(opened, `by="user:alice"`) || !strings.Contains(opened, `rest="1000"`) {
+			t.Fatalf("the held task's body block under <%s> holds %d characters in %.80q, want the cut body, by user:alice with the 1000 cut counted, under a tag its own closing tag line cannot close",
+				block.Tag, len(block.Words), opened)
+		}
+	}
+	if !found {
+		t.Fatalf("the held task has no body block among %d blocks", len(blocks))
+	}
 }
 
 // The move cancels every open backstop of the parent's pod in its own transaction, through the
@@ -567,7 +637,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	}{
 		{name: "the architect's retry", at: phase.Held, change: heldFrom(phase.Testing),
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
-			start: phase.Testing, reason: "the runner is back", retried: RetriedByArchitect, words: "the runner is back",
+			start: phase.Testing, reason: "the architect retried this held phase", retried: RetriedByArchitect, words: "the runner is back",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
 		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
 			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
@@ -731,5 +801,62 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 				t.Fatalf("the tester's row = %+v, want its completion recorded %t", row, !tc.refused)
 			}
 		})
+	}
+}
+
+// The architect's move back from accepting to testing, while a child of the parent is open, holds
+// the start of testing with the architect's reason kept beside the wait's reason (record.WaitWords,
+// issues.children_wait_words), and the reason of the wait names the move and none of its words.
+// When the child is done the return builds the tester's task for the first step after the
+// implementer's, which no held task carries, and that task gives the architect's reason in its
+// held_words block, by the architect at the time of the move, beside held_reason.
+func TestAnArchitectsMoveBackToTestingGivesItsReasonToTheTesterTheReturnStarts(t *testing.T) {
+	t.Parallel()
+	const reason = "re-run the checks on the head the children merged into"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	cwSeedParent(t, pool, cwParent, phase.Accepting, 42)
+	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+
+	cwTransition(t, pool, engine, cwParent, TriggerBackward, phase.Testing, record.PhaseRow{Issue: cwParent, Role: claim.RoleArchitect}, reason)
+
+	held := storedIssue(t, pool, cwParent).ChildrenWait
+	if held == nil || held.Start != phase.Testing || strings.Contains(held.Reason, reason) || !strings.HasPrefix(held.Reason, "moved back to testing by the architect, while ") {
+		t.Fatalf("the held start = %+v, want testing held for the move back, with none of its words in the reason", held)
+	}
+	moved := engine.now().UTC()
+	if held.Words == nil || held.Words.Text != reason || held.Words.By != string(claim.RoleArchitect) || !held.Words.At.Equal(moved) {
+		t.Fatalf("the held words = %+v, want the architect's reason at %s", held.Words, moved)
+	}
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	starts := roleStartsOf(t, pool, cwParent, claim.RoleTester)
+	if len(starts) == 0 {
+		t.Fatalf("the return started no tester")
+	}
+	// The start ends a testing task of a parent with its base-merge sentence, so the task is read as
+	// its first record: the fields before its blocks, and the blocks.
+	task := starts[len(starts)-1].Task
+	t.Logf("task:\n%s", task)
+	fieldsEnd, blocks := texts.FirstRecord(task)
+	fields := task[:fieldsEnd]
+	if !strings.Contains(fields, "\nheld_start: testing\n") || !strings.Contains(fields, "\nheld_reason: \"moved back to testing by the architect, while ") ||
+		strings.Contains(fields, reason) {
+		t.Fatalf("the tester's task has the fields %q, want held_start testing and the wait's reason with none of the architect's words", fields)
+	}
+	var found bool
+	for _, block := range blocks {
+		if block.Name() != "held_words" {
+			continue
+		}
+		found = true
+		opened := task[block.Start:block.End]
+		if block.Words != reason || !strings.Contains(opened, `by="architect"`) || !strings.Contains(opened, `at="`+moved.Format(time.RFC3339)+`"`) {
+			t.Fatalf("the tester's held_words block is %q, want the architect's reason by the architect at %s", opened, moved.Format(time.RFC3339))
+		}
+	}
+	if !found {
+		t.Fatalf("the tester's task has no held_words block among %d blocks", len(blocks))
 	}
 }

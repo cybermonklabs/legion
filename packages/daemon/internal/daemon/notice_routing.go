@@ -150,6 +150,26 @@ func (c *recomposedCatchUp) told(notice record.Notice) record.Notice {
 	return notice
 }
 
+// withoutMainsRelaunch is notice, the row's catch-up notice, without the key a catch-up of main's
+// release carries beside its reason (record.CatchUp.Relaunch). Main wrote the sentence of what the
+// architect's last process ended twice, in front of the reason and in that key, which it kept so
+// that its delivery composed the reason again (workflow.CatchUpReason at 36267ca7). This delivery
+// publishes the reason as the row holds it, as it does for every notice an earlier release
+// queued, so the sentence reaches the architect once, there; the key stays in the row so that a
+// row still queued at the deploy decodes (DecodeOutboxPayload refuses a key it does not know), and
+// goes out in no copy. A key whose sentence the reason does not carry goes out as it stands, so no
+// sentence is lost. A row this release queued never sets the key, and the row's own payload keeps
+// it either way.
+func withoutMainsRelaunch(notice record.Notice) record.Notice {
+	if notice.CatchUp == nil || notice.CatchUp.Relaunch == "" || !strings.Contains(notice.Reason, notice.CatchUp.Relaunch) {
+		return notice
+	}
+	catchUp := *notice.CatchUp
+	catchUp.Relaunch = ""
+	notice.CatchUp = &catchUp
+	return notice
+}
+
 // readNoticeTree reads row's tree in one repeatable-read transaction: whether the row's publish is
 // still owed (stillOwed: the row is still in the outbox under its lease, and a changes request is
 // still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A

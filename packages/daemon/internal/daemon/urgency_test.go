@@ -525,13 +525,14 @@ func designLow() []urgencyCase {
 		{texts.ChecksRed, arch, texts.Variant{Role: arch, Phase: phase.Merging}, texts.Med},
 		{texts.PRMerged, arch, texts.Variant{Phase: phase.Merging}, texts.Low},
 		// resting-root to the architect that owns the ancestor: a root that came to rest or to wait
-		// on the approval, or whose wait ended without opening, waits on nobody (the ancestor's
-		// sign-off and close wait for it by themselves) and is low; a root that left the workflow
-		// frees the ancestor's sign-off, close and retro, which the architect may be waiting to act
-		// on, and is med, as is a row that names no event. Every other reader is med.
+		// on the approval waits on nobody (the ancestor's sign-off and close wait for it by
+		// themselves) and is low; a root that stopped resting on the ancestor, by leaving the
+		// workflow or by the wait ending without opening, frees the ancestor's sign-off, close and
+		// retro, which the architect may be waiting to act on, and is med, as is a row that names no
+		// event. Every other reader is med.
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingOpened}, texts.Low},
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingPending}, texts.Low},
-		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingEnded}, texts.Low},
+		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingEnded}, texts.Med},
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingClosed}, texts.Med},
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingLeft}, texts.Med},
 		{texts.RestingRoot, arch, texts.Variant{}, texts.Med},

@@ -908,12 +908,22 @@ func RootResume(key string, waiting record.Awaiting, step record.DesignStep, gat
 	switch {
 	case gate == nil || !armed:
 	case gate.OnBasis() && gateOpen:
-		// An opening on the approval the step still stands on is named by the act (Basis opened);
-		// a step that stands open on another, or that the act did not open, names its own.
-		if !openedOnBasis || !namesBasisApproval(openedBy, *gate) {
-			task.Basis = texts.BasisStanding
+		// An opening on the approval the step still stands on is named by the act (Basis opened),
+		// and that approval is the one the document and the version name. A step that an opening
+		// opened and that stands open on another approval now, because a registration on another
+		// basis came between the answer and this send, keeps the act's own words (Basis opened, with
+		// the approval the answer names: no person approved the root's version), and names the
+		// approval it stands on now in fields of their own (StandingBasis). A step the act did not
+		// open names the one it stands on as its basis (Basis standing).
+		standing, version := stepRef(gate.Basis.Issue, step), gate.Basis.Version
+		switch {
+		case openedOnBasis && namesBasisApproval(openedBy, *gate):
+			task.BasisDocument, task.BasisVersion = standing, version
+		case openedOnBasis:
+			task.StandingBasis, task.StandingDocument, task.StandingVersion = true, standing, version
+		default:
+			task.Basis, task.BasisDocument, task.BasisVersion = texts.BasisStanding, standing, version
 		}
-		task.BasisDocument, task.BasisVersion = stepRef(gate.Basis.Issue, step), gate.Basis.Version
 	case gateOpen:
 		task.ApprovedVersion, task.CurrentFor = olderApproval(*gate)
 	case gate.PendingOnBasis():

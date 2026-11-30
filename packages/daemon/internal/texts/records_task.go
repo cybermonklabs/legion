@@ -99,7 +99,10 @@ const (
 // pull request merged, and the retro after an issue's close (Closed), name the role topic of the
 // tree root's architect, where a requirement the retro finds unmet goes (FindingsTo). The return
 // of an issue out of awaiting_children, where it waited on open children, names the start the
-// wait held (HeldStart) and why it was held (HeldReason).
+// wait held (HeldStart) and why it was held (HeldReason: the daemon's own sentence of the cause
+// and the open children, with no word of any author's), and gives the words behind that cause, a
+// move back's reason or the architect's retry's, in the held_words block, by their author at their
+// time (HeldWords).
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`
@@ -136,6 +139,7 @@ type PhaseAssignmentRecord struct {
 	StoppedTasks      []string          `json:"stopped_tasks,omitempty"`
 	HeldStart         phase.Phase       `json:"held_start,omitempty"`
 	HeldReason        string            `json:"held_reason,omitempty"`
+	HeldWords         *Words            `json:"held_words"`
 	Reason            *Words            `json:"reason"`
 	Body              *Words            `json:"body"`
 	TaskText          *Words            `json:"task_text"`
@@ -218,7 +222,11 @@ type PhaseResumeRecord struct {
 // it did (ActBasisEnded), then each that came after the act that answered. ActOnBasis says that a
 // changes request of the document the review was of (ActDocument, which is not the step in
 // question's where the two differ) was followed by an ancestor's approval that opened that step, so
-// the review asks for no revision now.
+// the review asks for no revision now. A step that an ancestor's approval opened and that stands
+// open on another ancestor's approval now, because a registration on another basis came between
+// the answer and the send, keeps Basis opened and the approval that opened it in BasisDocument and
+// BasisVersion, and says that it stands on another (StandingBasis) with that approval's document
+// (StandingDocument) and version (StandingVersion).
 //
 // The gate of the step in question now, wherever that step has a gate, whatever the act: its
 // document as a dispatch:// link (Document), its latest version, whether it is open, and whether
@@ -269,6 +277,9 @@ type RootResumeRecord struct {
 	BasisDocument       string    `json:"basis_document,omitempty"`
 	BasisVersion        int       `json:"basis_version,omitempty"`
 	BasisAsk            string    `json:"basis_ask,omitempty"`
+	StandingBasis       bool      `json:"standing_basis,omitempty"`
+	StandingDocument    string    `json:"standing_document,omitempty"`
+	StandingVersion     int       `json:"standing_version,omitempty"`
 	BasisEnded          []string  `json:"basis_ended,omitempty"`
 	ActOnBasis          bool      `json:"act_on_basis,omitempty"`
 	DocumentVersion     int       `json:"document_version,omitempty"`

@@ -35,7 +35,6 @@ func TestEachKindHasTheUrgencyItsRuleGives(t *testing.T) {
 		{RetroHeld, architect, Variant{}},
 		{RestingRoot, architect, Variant{Change: RestingOpened}},
 		{RestingRoot, architect, Variant{Change: RestingPending}},
-		{RestingRoot, architect, Variant{Change: RestingEnded}},
 	}
 	workers := map[phase.Phase]claim.Role{
 		phase.Planning: claim.RolePlanner, phase.Implementing: claim.RoleImplementer, phase.Retro: claim.RoleImplementer,

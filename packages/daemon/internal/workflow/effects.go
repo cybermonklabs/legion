@@ -1387,9 +1387,11 @@ type PhaseMove struct {
 	StoppedTasks []string
 	// HeldStart is the start a wait for open children held, where the task is the return from it
 	// built over the implementer's handoff (returnTask), and HeldReason is why that start was
-	// held and which children held it (record.ChildrenWait.Reason).
+	// held and which children held it (record.ChildrenWait.Reason), in the daemon's own sentence.
+	// HeldWords is the words behind that cause, where it has any (record.ChildrenWait.Words).
 	HeldStart  phase.Phase
 	HeldReason string
+	HeldWords  *texts.Words
 	Reason     string
 	At         time.Time
 }
@@ -1512,7 +1514,7 @@ func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, p
 			}
 		}
 	case move.HeldStart != "":
-		task.HeldStart, task.HeldReason = move.HeldStart, move.HeldReason
+		task.HeldStart, task.HeldReason, task.HeldWords = move.HeldStart, move.HeldReason, move.HeldWords
 	case move.Restarted != "":
 		task.Restarted, task.PlanVersion, task.StoppedTasks = move.Restarted, move.PlanVersion, move.StoppedTasks
 	}

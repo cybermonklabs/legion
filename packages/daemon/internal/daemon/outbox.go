@@ -2422,7 +2422,9 @@ const lowNoticeRecheck = time.Hour
 // and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
 // that read states, so a gate registered or an issue added while the row waited reaches the
 // architect with the catch-up (dispatch://INFRA-2819). What the architect's last process ended,
-// which the row was queued with (record.Notice.Relaunch), stays the row's. The kept decisions it
+// which the row was queued with (record.Notice.Relaunch), stays the row's; a row main queued
+// carries the sentence of it in its reason, which goes out as the row holds it, and the key it
+// keeps beside it for decoding goes out in no copy (withoutMainsRelaunch). The kept decisions it
 // tells are written again in that read from the ones the row claimed, each asked of the gates as
 // they stand then (workflow.CatchUpKept, workflow.SupersedingApproval), so a decision that stopped
 // being the person's word while the row waited is not named, and the kept approval is named as a
@@ -2619,7 +2621,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if payload.OwnerStep != nil {
 		told = r.supervisedClaim(architect).Claim
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), recomposed.told(notice), urgency, key)
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue),
+		recomposed.told(withoutMainsRelaunch(notice)), urgency, key)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err

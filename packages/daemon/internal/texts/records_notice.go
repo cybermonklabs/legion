@@ -583,10 +583,16 @@ type CatchUpRecord struct {
 // in accepting for this architect's acceptance, and each root that rests on the approval of an
 // issue it owns and is still in the workflow (Resting, CatchUpResting). Kept is what a person
 // decided on the tree while nobody could hear it, with the words of each decision. Decided is the
-// text of those decisions that an older daemon wrote, which this daemon writes no more.
+// text of those decisions that an older daemon wrote, which this daemon writes no more. Relaunch is
+// the sentence of what the architect's last process ended, which the release before the list's
+// records wrote in the catch-up beside the same sentence in front of its reason (main's
+// da1b3f82): this daemon writes none, since the facts of that are CatchUpRecord's own Relaunch,
+// and the key is here so that a row of that release still queued decodes. It is told once, in the
+// row's reason, and goes out in no copy (the daemon's withoutMainsRelaunch).
 type CatchUpFacts struct {
 	Generation uint64            `json:"generation"`
 	Launch     uint64            `json:"launch"`
+	Relaunch   string            `json:"relaunch,omitempty"`
 	HandedOver bool              `json:"handed_over,omitempty"`
 	Carried    bool              `json:"carried,omitempty"`
 	Gates      []CatchUpGate     `json:"gates"`
@@ -1154,7 +1160,11 @@ type OwnerStepRun struct {
 // AwaitingChildrenRecord is the notice of a parent that an open Dispatch child holds in
 // awaiting_children (workflow's awaitingChildrenNotice), and of its return from there to a phase
 // of the architect's own (workflow's ReturnFromChildren). The move in names the phase it left
-// (Phase), the start the wait holds (HeldStart) and what that start was for (HeldFor), the step the
+// (Phase), the start the wait holds (HeldStart) and what that start was for (HeldFor: the daemon's
+// own sentence of the trigger, the phase and the role, with no word of any author's), the words of
+// another author behind that cause in a block of their own (HeldWords: a review's body, cut at
+// OneAct where a person wrote it, or the reason of a worker's move back or of the architect's own
+// retry, each by its author at its time), the step the
 // return starts instead where the pull request has not merged by then (ReturnsTo, absent where it
 // is the held start), each open child with its Dispatch status, whether it was released and the
 // issue above it that a blocked_by link of its own names (Children), and what the phase-finished
@@ -1170,6 +1180,7 @@ type AwaitingChildrenRecord struct {
 	To           phase.Phase          `json:"to,omitempty"`
 	HeldStart    phase.Phase          `json:"held_start,omitempty"`
 	HeldFor      string               `json:"held_for,omitempty"`
+	HeldWords    string               `json:"held_words,omitempty" texts:"words"`
 	ReturnsTo    phase.Phase          `json:"returns_to,omitempty"`
 	Why          string               `json:"why,omitempty"`
 	Children     []OpenChildFacts     `json:"children,omitempty"`

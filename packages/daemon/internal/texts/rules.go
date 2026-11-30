@@ -138,18 +138,20 @@ func checksRedUrgency(reader claim.Role, v Variant) Urgency {
 
 // restingRootUrgency is the resting-root notice's rule, read from the event it tells
 // (Variant.Change). For the ancestor's architect it is Low where a root came to rest or to wait on
-// the ancestor's approval, or such a wait ended without opening (RestingOpened, RestingPending,
-// RestingEnded): the ancestor's sign-off and close wait for a resting root by themselves, and a
-// person answers the request, so nothing waits on the architect. It is Med where the root left the
-// workflow (RestingClosed, RestingLeft), since the ancestor's sign-off, close and retro no longer
-// wait for it and the architect may be waiting to act on them, and for a row that names no event.
-// It is Med for every other reader.
+// the ancestor's approval (RestingOpened, RestingPending): the ancestor's sign-off and close wait
+// for a resting root by themselves, and a person answers the request, so nothing waits on the
+// architect. It is Med where the root stopped resting on the ancestor: it left the workflow
+// (RestingClosed, RestingLeft), or the wait ended without opening (RestingEnded), which clears the
+// root's basis (record.EndPendingBasis) so that the root no longer rests on the ancestor. Then the
+// ancestor's sign-off, close and retro no longer wait for that root, and the architect may be
+// waiting to act on them; the same holds for a row that names no event. It is Med for every other
+// reader.
 func restingRootUrgency(reader claim.Role, v Variant) Urgency {
 	if reader != claim.RoleArchitect {
 		return Med
 	}
 	switch v.Change {
-	case RestingOpened, RestingPending, RestingEnded:
+	case RestingOpened, RestingPending:
 		return Low
 	}
 	return Med

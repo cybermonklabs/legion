@@ -95,3 +95,63 @@ func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
 		t.Errorf("CarriesRun = false, want true: a parent in awaiting_children started a phase")
 	}
 }
+
+// The words behind a held start's cause, which the wait keeps beside its reason
+// (issues.children_wait_words, ChildrenWait.Words), round-trip whole: the text, its author, the time
+// of the act and the count of what the bound cut off. A wait with no words reads back with none, a
+// row whose column is null, as a wait an earlier release recorded has it, reads as no words, and a
+// return from the wait leaves no value behind that a later read would give.
+func TestStoreRoundTripsTheWordsBehindAHeldStart(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	since := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	words := &WaitWords{Text: "re-run the checks on the merged head", By: "architect", At: since.Add(-time.Minute), Rest: 12, More: true}
+
+	waiting := issueFixture("LEGION-240")
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &ChildrenWait{Start: phase.Testing, Task: "test the head", Reason: "moved back to testing by the architect, while a child is open",
+		Since: since, Children: []string{"LEGION-241"}, Words: words}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, waiting))
+		got, err := records.Issue(ctx, tx, waiting.Key)
+		must(t, err)
+		if got.ChildrenWait == nil || got.ChildrenWait.Words == nil {
+			t.Fatalf("the held start reads back as %+v, want the words kept with it", got.ChildrenWait)
+		}
+		read := got.ChildrenWait.Words
+		if read.Text != words.Text || read.By != words.By || !read.At.Equal(words.At) || read.Rest != words.Rest || read.More != words.More {
+			t.Fatalf("the words read back as %+v, want %+v", read, words)
+		}
+	})
+
+	// A wait with no words keeps none, and a column an earlier release left null reads as none.
+	unworded := waiting
+	unworded.ChildrenWait = &ChildrenWait{Start: phase.Testing, Task: "test the head", Reason: "the implementer completed implementing", Since: since}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, unworded))
+		got, err := records.Issue(ctx, tx, unworded.Key)
+		must(t, err)
+		if got.ChildrenWait == nil || got.ChildrenWait.Words != nil {
+			t.Fatalf("a wait with no words reads back as %+v, want none", got.ChildrenWait)
+		}
+		var stored *string
+		must(t, tx.QueryRow(ctx, `select children_wait_words::text from issues where key = $1`, unworded.Key).Scan(&stored))
+		if stored != nil {
+			t.Fatalf("children_wait_words = %q for a wait with no words, want null", *stored)
+		}
+	})
+
+	// The return writes the issue with no wait, and the column goes with it.
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, waiting))
+		returned := waiting
+		returned.Phase, returned.ChildrenWait = phase.Testing, nil
+		must(t, records.PutIssue(ctx, tx, returned))
+		var stored *string
+		must(t, tx.QueryRow(ctx, `select children_wait_words::text from issues where key = $1`, waiting.Key).Scan(&stored))
+		if stored != nil {
+			t.Fatalf("children_wait_words = %q after the return, want null", *stored)
+		}
+	})
+}

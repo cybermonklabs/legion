@@ -557,6 +557,11 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 	ownRequest := []record.RootAsk{{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208", Open: true, WaitingOn: "human", Seq: 9}}
 	asked := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	const spec, ancestor = "dispatch://LEGION-208/spec", "dispatch://LEGION-100/spec"
+	later, other := basis, basis
+	later.Version = 5
+	other.Issue, other.ArtifactID = "LEGION-90", "artifact-90"
+	reopened := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, later)
+	moved := record.OpenOnBasis(record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, other)
 	for _, tc := range []struct {
 		name    string
 		waiting record.Awaiting
@@ -585,6 +590,27 @@ func TestTheResumeTaskOfAStepOnAnAncestorsApproval(t *testing.T) {
 			gate:    &record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 5},
 			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 5,
 				GateOpen: new(false), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3},
+		},
+		{
+			// The ancestor's approval opened the step and answered the wait; a registration on a later
+			// version of the ancestor's document came before the send, so the step stands on that
+			// approval now. The act is still the opening (Basis opened, with the approval the answer
+			// names, which no person gave of the root's version), and the basis it stands on now is in
+			// fields of its own.
+			name:    "an opening on an ancestor's approval that a registration on a later version of it replaced since",
+			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
+			gate:    &reopened,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
+				StandingBasis: true, StandingDocument: ancestor, StandingVersion: 5},
+		},
+		{
+			name:    "an opening on an ancestor's approval that a registration on another ancestor's replaced since",
+			waiting: record.Awaiting{Artifact: "artifact-208", GateVersion: 4, AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: approvalDetail(4, &open)},
+			gate:    &moved,
+			want: texts.RootResumeRecord{TaskHead: resumeHead, Act: texts.ActApproved, Document: spec, Version: 4, DocumentVersion: 4,
+				GateOpen: new(true), GateArmed: new(true), Basis: texts.BasisOpened, BasisDocument: ancestor, BasisVersion: 3,
+				StandingBasis: true, StandingDocument: "dispatch://LEGION-90/spec", StandingVersion: 3},
 		},
 		{
 			name:    "a person's answer of a question with the step open on an ancestor's approval",

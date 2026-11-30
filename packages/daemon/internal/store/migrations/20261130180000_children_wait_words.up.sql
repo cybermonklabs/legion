@@ -1,0 +1,35 @@
+-- 20261130180000_children_wait_words.up.sql — a parent's held start keeps the words behind its
+-- cause apart from its reason, so the task its return builds carries them in a block of their own
+-- (INFRA-3686).
+--
+-- A parent that an open Dispatch child holds in awaiting_children keeps the start it held
+-- (children_wait_start, children_wait_task, children_wait_reason, ...). Its reason named what the
+-- start was for, and where that was a worker's move back or the architect's retry it carried the
+-- author's words in the sentence. A text carries another author's words in a block of its own that
+-- names the author and the time (dispatch://INFRA-3686/spec R1), so the reason now holds the
+-- daemon's own sentence alone (workflow.childrenWaitReason).
+--
+-- issues.children_wait_words is record.ChildrenWait.Words: the words behind the cause as one JSON
+-- object ({"text": ..., "by": ..., "at": ..., "rest": ..., "more": ...}, record.WaitWords), written
+-- beside children_wait_reason in the one write of the issue that moves it into awaiting_children
+-- (workflow.awaitChildren). The return of a held testing, reviewing or accepting builds its task
+-- for the first step after the implementer's from the implementer's handoff and not from the held
+-- task (workflow.returnTask), and gives it these words as its held_words block, by their author at
+-- their time. Every other return starts the held task, which carries the words in its own blocks.
+--
+-- The column is null on every row it finds, which is what a wait an earlier release recorded says:
+-- its reason kept the words inside the sentence, and the task a return builds for it carries them
+-- there. It is null too on every wait whose cause has no words. The store writes it with the other
+-- held-start columns, null for none, and reads it back only where children_wait_start is set. The
+-- shape check of 20261114232555_awaiting_children is left as it stands.
+--
+-- What an older daemon binary reads on this schema. Its issues reads and writes name the columns it
+-- knows, so it reads every wait and ignores the words, and its writes leave the column as it
+-- stands: a wait it records after a rollback sits on a row that can still hold the words of an
+-- earlier wait, which this release would give the rebuilt task of that wait after a roll forward.
+-- docs/kubernetes.md ("Rolling back the release that carries a person's words in the daemon's
+-- texts") gives the statement that clears the column before that roll forward. This migration adds
+-- no key to an outbox payload.
+--
+-- There is no down file: migrations here are forward-only.
+alter table issues add column children_wait_words jsonb;

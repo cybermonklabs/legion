@@ -571,6 +571,21 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 	add("approved", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
 		AnsweredDetail: fmt.Sprintf("version %d", version)}, open, []record.RootAsk{still},
 		goldenWant("act", texts.ActApproved, "document", spec, "version", version, "with_person[0]", link(still.Ask)))
+	// An ancestor's approval that opened the step and answered the wait, and the approval of
+	// another ancestor that the step stands open on at the send, since a registration on another
+	// basis came between the answer and the send: the act stays the opening (basis opened, with the
+	// approval the answer names), and the basis the step stands on now is named in fields of its own.
+	{
+		opener, standing := r.key(11), r.key(12)
+		moved := record.OpenOnBasis(record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: art, LatestVersion: version},
+			record.GateBasis{Issue: standing, ArtifactID: "artifact-" + r.id("standing"), Version: 5 + r.n, Approval: record.EventMark{Seq: 41, At: r.at(6)},
+				Approver: "user:" + r.words("standing/person", 3)})
+		add("opened-then-moved", record.Awaiting{GateVersion: version, Artifact: art, AnsweredBy: record.AnsweredByApproval,
+			AnsweredDetail: fmt.Sprintf("version %d, opened on an ancestor's approval: a person's approval of the primary document of %s (dispatch://%s/spec) stands for its version %d",
+				version, opener, opener, 3+r.n)}, &moved, nil,
+			goldenWant("act", texts.ActApproved, "version", version, "basis", texts.BasisOpened, "basis_document", "dispatch://"+opener+"/spec",
+				"basis_version", 3+r.n, "standing_basis", true, "standing_document", "dispatch://"+standing+"/spec", "standing_version", 5+r.n))
+	}
 	// An approval of a step with no gate row yet (the next gated step, which nobody has registered,
 	// after the approval of the first answered the wait): no gate state but whether the design gate
 	// is armed, which says whether a person approved, armed in the first rendering and off in the

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,11 +50,18 @@ type childrenHold struct {
 	// testing, reviewing or accepting comes back as the first step of the walk after the
 	// implementer's (ReturnFromChildren); the start decorates either once (start).
 	Task string
-	// Cause is what the start was for: the reason the notice the move replaces carried — a worker's
-	// own move back with its words — or else the completion, review, retry or stop that raised it
-	// (heldCause). The move adds the open children to it for the held start's reason
-	// (childrenWaitReason).
+	// Cause is what the start was for, in the daemon's own sentence of the trigger, the phase and the
+	// role: a worker's own move back, a review that asked for changes, or else the completion,
+	// retry or stop that raised it (heldCause). It holds no word of any author's, and the move adds
+	// the open children to it for the held start's reason (childrenWaitReason), which the daemon
+	// keeps and sends as a field.
 	Cause string
+	// CauseWords is the words of another author behind Cause, nil where there are none: the reason
+	// of a worker's move back, the body of the review that asked for changes, or the reason of the
+	// architect's retry. The move's notice carries them in a block of their own, by their author at
+	// their time (awaitingChildrenNotice), and the wait keeps them apart from its reason
+	// (record.ChildrenWait.Words) for the task a rebuilt return gives (returnTask).
+	CauseWords *texts.Words
 	// Open is each open Dispatch child of the parent, with the status that holds it and the issue
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
 	// names at least one.
@@ -150,7 +158,8 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	for i, child := range hold.Open {
 		children[i] = child.Key
 	}
-	issue.ChildrenWait = &record.ChildrenWait{Start: hold.Start, Task: hold.Task, Reason: reason, Since: now, Children: children}
+	issue.ChildrenWait = &record.ChildrenWait{Start: hold.Start, Task: hold.Task, Reason: reason, Since: now, Children: children,
+		Words: record.WaitWordsOf(hold.CauseWords)}
 	issue.ChildrenWaitedAt = &now
 	if err := e.writeIssueOn(ctx, tx, issue, w); err != nil {
 		return err
@@ -319,34 +328,44 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	cause, causeWords := heldCause(trigger, issue.Phase, to, handoff, reason, now)
 	hold := childrenHold{Start: to, Task: task(moved, at, handoff, pr, phaseMove(trigger, issue.Phase, handoff, reason, now)),
-		Cause: heldCause(trigger, issue.Phase, to, handoff, reason), Open: open}
+		Cause: cause, CauseWords: causeWords, Open: open}
 	if finished, ok := replaced.(texts.PhaseFinishedRecord); ok {
 		hold.Replaced = finished
 	}
 	return e.awaitChildren(ctx, tx, issue, w, hold)
 }
 
-// heldCause is what a start the transition's guard held was for (childrenHold.Cause): a worker's
-// own move back, with the phase it asked for, the role and its words (noticeFor's TriggerBackward),
-// and otherwise the completion or the review that raised the start, with the review's own words
-// where it asked for changes: the body of the decision on the reviewer's row (handoff).
-func heldCause(trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string) string {
+// heldCause is what a start the transition's guard held was for (childrenHold.Cause), the daemon's
+// own sentence of the trigger, the phase and the role, with no word of any author's, and the words
+// behind it apart, for a block to carry (childrenHold.CauseWords): a worker's own move back names
+// the phase it asked for and the role, and its reason is that role's words, whole, by that role at
+// now, as noticeFor carries them (Dispatch's own bound already holds them,
+// backwardReasonRefusal); a review that asked for changes names no more than that, and its body is
+// its author's words, by the reviewer or by the login of the person who wrote it, at the time of
+// the review, cut where a person wrote it as the next implementer's task cuts it (rejectionBody).
+// The other triggers have no words.
+func heldCause(trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow, reason string, now time.Time) (string, *texts.Words) {
 	switch {
 	case trigger == TriggerBackward:
-		return fmt.Sprintf("moved back to %s by the %s: %s", to, RoleFor(from), reason)
+		by := RoleFor(from)
+		return fmt.Sprintf("moved back to %s by the %s", to, by), wordsOf(reason, string(by), now)
 	case trigger == TriggerReviewApproved:
-		return "a review approved the head"
-	case trigger == TriggerReviewRejected && handoff.Decision != nil && handoff.Decision.Body != "":
-		return "a review asked for changes: " + handoff.Decision.Body
+		return "a review approved the head", nil
 	case trigger == TriggerReviewRejected:
-		return "a review asked for changes"
+		if handoff.Decision == nil {
+			return "a review asked for changes", nil
+		}
+		return "a review asked for changes", rejectionBody(*handoff.Decision)
 	}
-	return fmt.Sprintf("the %s completed %s", RoleFor(from), from)
+	return fmt.Sprintf("the %s completed %s", RoleFor(from), from), nil
 }
 
 // childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason) and the
-// phase-ended message carries: what the start was for, and the open children that held it.
+// phase-ended message carries: what the start was for, in the daemon's own sentence, and the open
+// children that held it. It holds none of the words behind the cause (childrenHold.CauseWords),
+// which only the notice carries, each in a block of its own.
 func childrenWaitReason(parent string, hold childrenHold) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", hold.Cause, parent, openChildNames(hold.Open))
 }
@@ -363,7 +382,9 @@ func openChildNames(open []record.OpenChild) string {
 
 // awaitingChildrenNotice is what the parent's architect is told when the parent moves out of from
 // into awaiting_children (awaitChildren), the record of its kind (texts.AwaitingChildrenRecord):
-// the phase the parent left, the start it holds and what that start was for, each open child with
+// the phase the parent left, the start it holds and what that start was for in the daemon's own
+// sentence, with the words behind that cause, where there are any, in a block of their own by
+// their author at their time (HeldWords, childrenHold.CauseWords), each open child with
 // its Dispatch status, whether it was released and the issue above it that a blocked_by link of its
 // own names, since that wait never ends by itself, and the step the return goes to where that is
 // not the held start (childrenHold.Back). It carries the summary, by its worker, and the verdict
@@ -378,9 +399,17 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 	if hold.Back != "" && hold.Back != hold.Start {
 		notice.ReturnsTo = hold.Back
 	}
+	words := map[string]texts.WordsMeta{}
 	if summary := hold.Replaced.Summary; summary != "" {
 		notice.Summary = summary
-		notice.Words = map[string]texts.WordsMeta{"summary": hold.Replaced.Words["summary"]}
+		words["summary"] = hold.Replaced.Words["summary"]
+	}
+	if held := hold.CauseWords; held != nil && held.Text != "" {
+		notice.HeldWords = held.Text
+		words["held_words"] = texts.WordsMeta{By: held.By, At: held.At, Rest: held.Rest, More: held.More}
+	}
+	if len(words) > 0 {
+		notice.Words = words
 	}
 	return notice
 }
@@ -712,7 +741,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 		if err != nil {
 			return "", err
 		}
-		work = task(back, at, implementer, pr, PhaseMove{HeldStart: held.Start, HeldReason: held.Reason})
+		work = task(back, at, implementer, pr, PhaseMove{HeldStart: held.Start, HeldReason: held.Reason, HeldWords: held.Words.Words()})
 	}
 	if merged != nil {
 		work = texts.Joined(work, taskText(*merged))

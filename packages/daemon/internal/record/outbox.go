@@ -884,10 +884,13 @@ type Notice struct {
 	UnapprovedVersion int `json:"unapproved_version,omitempty"`
 	CurrentFor        int `json:"current_for,omitempty"`
 	// A parent's wait on its open children (awaiting-children, texts.AwaitingChildrenRecord): the
-	// start the wait holds, what that start was for, and the step the return starts instead where
-	// the pull request has not merged by then.
+	// start the wait holds, what that start was for in the daemon's own words (HeldFor), the words
+	// of another author behind that cause, a review's body or the reason of a worker's move back,
+	// in a block of their own (HeldWords, named in Words), and the step the return starts instead
+	// where the pull request has not merged by then.
 	HeldStart phase.Phase `json:"held_start,omitempty"`
 	HeldFor   string      `json:"held_for,omitempty"`
+	HeldWords string      `json:"held_words,omitempty"`
 	ReturnsTo phase.Phase `json:"returns_to,omitempty"`
 	// What ended a root's step's wait on an ancestor's approval request, or its standing open on
 	// an ancestor's approval (basis-ended, and the resting-root notice of that end:
@@ -1227,12 +1230,22 @@ type SilentIssue = texts.SilentIssue
 // publish, so a re-held copy, which carries only what the publish carried (Published), keeps it
 // for its own delivery.
 //
+// A row main's release queued carries that sentence in the catch-up too (Relaunch, main's
+// da1b3f82: "Your previous process ended because ..."), beside the same sentence in front of its
+// reason, and with no Notice.Relaunch: it stays the row's. The sentence reaches the architect once,
+// in the reason, which a row of an earlier release is told with as the row holds it, and the key
+// goes out in no copy. This release writes the key nowhere, so a rollback leaves no row the
+// earlier release refuses for it, and the key is here only so that a row main queued still
+// decodes (DecodeOutboxPayload refuses a key it does not know, and a row it refuses fails every
+// state read that passes it).
+//
 // It keeps record's own type rather than naming texts.CatchUpFacts, so that Gates keeps its
 // DesignStep and Kept its DecisionKind; its JSON, CatchUpTree's keys in its place, is that
 // record's, key for key (TestTheShapesRecordKeepsAreTheShapesTheRecordsDeclare).
 type CatchUp struct {
 	Generation uint64 `json:"generation"`
 	Launch     uint64 `json:"launch"`
+	Relaunch   string `json:"relaunch,omitempty"`
 	CatchUpTree
 	Decided string         `json:"decided,omitempty"`
 	Kept    *KeptDecisions `json:"kept,omitempty"`

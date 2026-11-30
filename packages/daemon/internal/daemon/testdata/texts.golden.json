@@ -574,6 +574,42 @@
     },
     {
       "kind": "root-resume",
+      "variant": "opened-then-moved",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: approved\ndocument: \"dispatch://ALPHA-1010/spec\"\nversion: 5\nbasis: opened\nbasis_document: \"dispatch://ALPHA-1011/spec\"\nbasis_version: 4\nstanding_basis: true\nstanding_document: \"dispatch://ALPHA-1012/spec\"\nstanding_version: 6\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 318,
+          "end": 358
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "opened-then-moved",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: approved\ndocument: \"dispatch://BRAVO-2010/spec\"\nversion: 6\nbasis: opened\nbasis_document: \"dispatch://BRAVO-2011/spec\"\nbasis_version: 5\nstanding_basis: true\nstanding_document: \"dispatch://BRAVO-2012/spec\"\nstanding_version: 7\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 318,
+          "end": 358
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
       "variant": "reply",
       "sample": 1,
       "reader": "architect",
@@ -7204,6 +7240,82 @@
     },
     {
       "kind": "awaiting-children",
+      "variant": "moved",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "awaiting-children on ALPHA-1320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "ALPHA-1320",
+        "children": [
+          {
+            "key": "ALPHA-1323",
+            "status": "todo",
+            "released": false,
+            "cycle": "ALPHA-1320"
+          },
+          {
+            "key": "ALPHA-1324",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "implementing",
+        "held_for": "moved back to implementing by the tester",
+        "held_words": "gryxnopl vqwiyuljq y",
+        "words": {
+          "held_words": {
+            "by": "tester",
+            "at": "2026-11-18T10:39:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
+      "variant": "moved",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "awaiting-children on BRAVO-2320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "BRAVO-2320",
+        "children": [
+          {
+            "key": "BRAVO-2323",
+            "status": "todo",
+            "released": false,
+            "cycle": "BRAVO-2320"
+          },
+          {
+            "key": "BRAVO-2324",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "implementing",
+        "held_for": "moved back to implementing by the tester",
+        "held_words": "qhq phjpwib jshetzpm",
+        "words": {
+          "held_words": {
+            "by": "tester",
+            "at": "2027-04-07T17:54:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
       "variant": "return",
       "sample": 1,
       "reader": "architect",
@@ -7548,7 +7660,7 @@
       "sample": 1,
       "reader": "architect",
       "form": "notice",
-      "urgency": "low",
+      "urgency": "med",
       "issue": "ALPHA-1321",
       "summary": "resting-root on ALPHA-1321",
       "payload": {
@@ -7576,7 +7688,7 @@
       "sample": 2,
       "reader": "architect",
       "form": "notice",
-      "urgency": "low",
+      "urgency": "med",
       "issue": "BRAVO-2321",
       "summary": "resting-root on BRAVO-2321",
       "payload": {

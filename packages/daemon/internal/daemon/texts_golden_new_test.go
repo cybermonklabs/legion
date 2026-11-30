@@ -59,6 +59,13 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 			"returns_to", phase.Implementing, "children[0].key", children[0].Key, "children[0].status", "todo", "children[0].cycle", parent,
 			"children[1].key", children[1].Key, "children[1].released", true, "summary", summary, "words.summary.by", string(claim.RoleTester),
 			"words.summary.at", r.at(68), "verdict", "pass"))
+	movedBack := r.words("awaiting/moved", 20)
+	b.notice(r, "moved", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
+		Phase: phase.Testing, HeldStart: phase.Implementing, HeldFor: "moved back to implementing by the tester", HeldWords: movedBack,
+		Children: children,
+		Words:    map[string]texts.WordsMeta{"held_words": {By: string(claim.RoleTester), At: r.at(69)}}},
+		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Implementing, "held_for", "moved back to implementing by the tester",
+			"held_words", movedBack, "words.held_words.by", string(claim.RoleTester), "words.held_words.at", r.at(69)))
 	b.notice(r, "return", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
 		Phase: phase.AwaitingChildren, To: phase.Accepting, HeldStart: phase.Accepting, Why: texts.ReturnMerged},
 		goldenWant("issue", parent, "phase", phase.AwaitingChildren, "to", phase.Accepting, "held_start", phase.Accepting, "why", texts.ReturnMerged))

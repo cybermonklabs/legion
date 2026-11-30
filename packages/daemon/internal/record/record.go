@@ -703,6 +703,58 @@ type ChildrenWait struct {
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
 	Children []string
+	// Words is the words of another author behind Reason's cause (a review's body, the reason of a
+	// move back or of the architect's retry), kept apart from Reason, which holds the daemon's own
+	// sentence alone, so the task a return builds for a rebuilt step (workflow's returnTask) gives
+	// them in a block of their own, by their author at their time. It is nil where the cause has
+	// none, and on a wait an earlier release recorded, which kept the words inside Reason.
+	Words *WaitWords
+}
+
+// WaitWords is the words ChildrenWait keeps beside its reason, as the issues table keeps them
+// (children_wait_words, one JSON object): the words after the bound that cut them, their author
+// and the time of the act, and the count the bound cut off or that more follows (texts.Words).
+type WaitWords struct {
+	Text string    `json:"text"`
+	By   string    `json:"by,omitempty"`
+	At   time.Time `json:"at,omitzero"`
+	Rest int       `json:"rest,omitempty"`
+	More bool      `json:"more,omitempty"`
+}
+
+// WaitWordsOf is words as a wait keeps them, nil for none.
+func WaitWordsOf(words *texts.Words) *WaitWords {
+	if words == nil || words.Text == "" {
+		return nil
+	}
+	return &WaitWords{Text: words.Text, By: words.By, At: words.At, Rest: words.Rest, More: words.More}
+}
+
+// Words is the words as a block carries them.
+func (w *WaitWords) Words() *texts.Words {
+	if w == nil {
+		return nil
+	}
+	return &texts.Words{Text: w.Text, By: w.By, At: w.At, Rest: w.Rest, More: w.More}
+}
+
+// stored is the value of the column that keeps w: null for none, else the object as JSON. The
+// object holds a text, a time and two numbers, so it always encodes.
+func (w *WaitWords) stored() any {
+	if w == nil {
+		return nil
+	}
+	encoded, _ := json.Marshal(w)
+	return string(encoded)
+}
+
+// childrenWaitWordsOf reads the column children_wait_words back.
+func childrenWaitWordsOf(raw []byte) (*WaitWords, error) {
+	var words WaitWords
+	if err := json.Unmarshal(raw, &words); err != nil {
+		return nil, err
+	}
+	return &words, nil
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is

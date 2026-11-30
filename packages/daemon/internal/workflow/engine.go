@@ -688,6 +688,17 @@ func retryCause(retry PhaseMove) string {
 	return "retry held phase"
 }
 
+// retryHeldCause is retryCause as the hold a retry makes keeps it where open children hold the
+// retried start (childrenHold): the daemon's own sentence, which names who retried, and the
+// architect's words, where it gave any, apart for a block to carry, by the architect at the time of
+// the retry (PhaseMove.At), as the restarted role's task carries them (PhaseAssignment).
+func retryHeldCause(retry PhaseMove) (string, *texts.Words) {
+	if words := wordsOf(retry.Reason, string(claim.RoleArchitect), retry.At); words != nil {
+		return "the architect retried this held phase", words
+	}
+	return retryCause(retry), nil
+}
+
 // releaseReason is the daemon's own reason for a todo's release of a held phase, which the log
 // line of the release and the hold the release makes where open children hold the retried start
 // carry: it names the status write that made it, since no caller of the status route names a
@@ -2449,8 +2460,9 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
+		cause, causeWords := retryHeldCause(retry)
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, issue, w, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, retry), Cause: retryCause(retry), Open: open})
+			Task: task(issue, at, record.PhaseRow{}, pr, retry), Cause: cause, CauseWords: causeWords, Open: open})
 	}
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return "", err

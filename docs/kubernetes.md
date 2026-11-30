@@ -3873,6 +3873,26 @@ where split_part(g.issue, '-', 1) = '<PROJECT>'
 The statement also clears a carried row whose named issue no longer holds a row on that document, and that costs one thing: until an approval of its document fills the column again, the daemon names such a row's document as it names that of every row that names no issue, from the store's rows on the document, else from Dispatch when the outbox runs the text's row, else by the bare artifact reference.
 This migration adds no key to an outbox payload.
 
+**The words behind a parent's held start need one statement.**
+The migration `20261130180000_children_wait_words` adds one `jsonb` column, `issues.children_wait_words`.
+It holds the words of another author behind the cause of a start that an open Dispatch child holds a parent from: the reason of a worker's move back or of the architect's retry, as one object (`text`, `by`, `at`, `rest`, `more`).
+The reason of the held start (`issues.children_wait_reason`) holds the daemon's own sentence alone.
+The task that the return builds for a held testing, reviewing or accepting, which it builds for the first step after the implementer's, carries the words in its `held_words` block, by their author at their time.
+A wait that an earlier release recorded holds null, and its reason keeps the words inside the sentence, as that release wrote them.
+An earlier image names the column in none of its reads or writes, so it reads every wait and ignores the words.
+Its writes also do not clear the column.
+A wait that it records on a row that still holds the words of an earlier wait keeps those words beside its own reason.
+After a roll forward, this release can then give the rebuilt task of that wait the words of the earlier one.
+To prevent this, run this statement before the roll forward, with the daemon of the project that ran the earlier image stopped, and with `<PROJECT>` replaced as above:
+
+```sql
+-- The words that an earlier daemon's wait can leave beside its reason, of one project.
+update issues set children_wait_words = null where split_part(key, '-', 1) = '<PROJECT>';
+```
+
+A wait whose words are cleared costs one thing: the task that its return builds for a rebuilt step gives its cause and no words.
+This migration adds no key to an outbox payload.
+
 **The earlier release drops the new keys of a review decision.**
 This release adds five keys to the review decision of a `phases` row (`phases.decision`, `record.ReviewDecision`): `author`, `person`, `submittedAt`, `bodyCut` and `id`.
 They are the facts of the review that the next implementer's task names beside the review's body.
@@ -3911,6 +3931,8 @@ This release adds fields to the payloads that its outbox queues:
 - A phase-finished notice of a role's own move back carries `moved_back`.
 
 - A worker-died notice of a role that does not work its issue's phase carries `nothing_held`, which says that its failure holds nothing.
+
+- An awaiting-children notice of a held start whose cause has another author's words behind it (a review's body, the reason of a move back or of the architect's retry) carries `held_words`, which `held_for` no longer holds.
 
 - A tree-stalled notice carries `first`, which tells the controller to read the tree first (`read_tree`), and `decide`, the choices the controller decides among once it has read the tree.
 
@@ -5033,6 +5055,7 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
 It removes the queued notices the earlier daemon cannot decode, drops the column and deletes the version row.
+20261130180000_children_wait_words, of dispatch://INFRA-3686 too, adds `issues.children_wait_words`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; a rollback past it is a roll forward in any case ([Rolling back the release that carries a person's words in the daemon's texts](#rolling-back-the-release-that-carries-a-persons-words-in-the-daemons-texts)).
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

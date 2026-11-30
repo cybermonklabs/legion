@@ -774,7 +774,8 @@ func atPath(payload any, path string) any {
 // Pause is the key main added at c7e1cbd5, the account of a project-paused or project-resumed
 // notice, and Count and GiveUps the two main added at 40b01992, the count and the names of an
 // intake-gave-up notice, and OwnerStep the key main added at 2099ee27f, the run an owner-step notice
-// tells, each in main's shape.
+// tells, and CatchUp's Relaunch the key main added at da1b3f82, the sentence of what the
+// architect's last process ended, each in main's shape.
 type mainNotice struct {
 	Kind             string             `json:"kind"`
 	Role             claim.Role         `json:"role,omitempty"`
@@ -883,6 +884,7 @@ type mainSilentIssue struct {
 type mainCatchUp struct {
 	Generation uint64             `json:"generation"`
 	Launch     uint64             `json:"launch"`
+	Relaunch   string             `json:"relaunch,omitempty"`
 	HandedOver bool               `json:"handed_over,omitempty"`
 	Carried    bool               `json:"carried,omitempty"`
 	Gates      []mainCatchUpGate  `json:"gates"`
