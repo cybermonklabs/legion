@@ -6,17 +6,9 @@ import (
 	"testing"
 )
 
-// TestASourcesQuestionMapIsKeptByTheBrowserForAMinute: a page reads the question map of an ask's,
-// a comment's or a message's text once, when the text mounts, and then reads the map of the
-// document that text belongs to (`kind=artifact`), which is the read an event refreshes. A page
-// loaded from a build before cybermonklabs/legion#6273 reads every source map it holds again on
-// each document version and each ask event anywhere, so a source read answers
-// `Cache-Control: private, max-age=60` and the browser answers those repeats from its own cache for
-// a minute. The answer depends on who asks - a caller who may not see the document is answered 404,
-// and the map leaves out the asks the caller may not see - so a cached source map says
-// `Vary: Cookie`, and a person who signs in after another on the same browser is never handed the
-// other's map. The document read carries no cache header, so a new question block reaches the page
-// on the event that announces it, and neither does a refusal, which no browser keeps.
+// TestASourcesQuestionMapIsKeptByTheBrowserForAMinute: a source map (ask, comment, message)
+// answers `Cache-Control: private, max-age=60` and `Vary: Cookie`; the document map and a refusal
+// answer neither (sourceQuestionsCacheControl says why).
 func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

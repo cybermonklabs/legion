@@ -515,10 +515,10 @@ var questionSourceKinds = []string{"artifact", "ask", "comment", "message"}
 // sourceQuestionsCacheControl lets a browser answer a repeat of an ask's, a comment's or a
 // message's question map from its own cache for a minute. A page reads a source's map once, when
 // its text mounts, and the document's map (kind=artifact) after that, which an event refreshes
-// and which carries no cache header. A page loaded from a build before
-// cybermonklabs/legion#6273 reads every source map it holds again on each document version and
-// each ask event anywhere, and this is the one answer of the server that reaches such a page
-// already open: its repeats within the minute stay in the browser. The map depends on who asks -
+// and which carries no cache header. A page loaded from an older build reads every source map it
+// holds again on each document version and each ask event anywhere, and this is the one answer of
+// the server that reaches such a page already open: its repeats within the minute stay in the
+// browser. The map depends on who asks -
 // refs.ScopeOf names a document only to a caller who may see it, and refs.QuestionMap leaves out
 // the asks the caller may not see - and a browser keeps an answer by its URL, so the answer also
 // says `Vary: Cookie` (sourceQuestionsVary): a person who signs in after another on the same
