@@ -350,14 +350,11 @@ if [ -n "$since" ]; then
     usage "--since $since is no legacy-subjects-gate reading of this version (3)"
   [ "$(jq -r .context <<<"$earlier")" = "$context" ] ||
     usage "--since $since read the cluster $(jq -r .context <<<"$earlier"), not $context"
+  [ "$(jq -s length <<<"$earlier")" = 1 ] || usage "--since $since holds more than one JSON document"
 fi
 
 work=$(mktemp -d)
 readonly work
-# The judgement reads the --since record from this file, never as one jq argument: its list of
-# old-form subjects grows with the stream, and Linux refuses one argument over 131,072 bytes, as it
-# did an outside listener's /metrics page.
-printf '%s\n' "$earlier" >"$work/earlier.json"
 # Each Job the gate made, and what became of it: tried while its deletion runs, deleted once
 # envoy is read back holding neither it nor a pod of it, or kept when it is not shown deleted.
 jobs_made=()
@@ -859,6 +856,10 @@ if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
 fi
 
 finished_at=$(date -u +%s)
+
+# The judgement reads the --since record from this file, never as one jq argument: its list of
+# old-form subjects grows with the stream, and Linux refuses one argument over 131,072 bytes.
+printf '%s\n' "$earlier" >"$work/earlier.json"
 
 # --- the judgement --------------------------------------------------------------------------------
 jq -n \

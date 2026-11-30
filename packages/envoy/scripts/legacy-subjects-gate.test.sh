@@ -54,7 +54,6 @@ set -euo pipefail
 
 # CPU seconds at main 8e248d6c, run 46127046034 (job 140924069070), longest first:
 # publishers 23.2, readings 21.5, rules 18.1, facts 15.8.
-# Source: dispatch://INFRA-6359/artifact/case-cpu-at-main-tsv.
 readonly groups=(publishers readings rules facts)
 
 is_group() {
@@ -1056,6 +1055,15 @@ expect_line "is no legacy-subjects-gate reading of this version (3)"
 [ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
 done_case
 
+new_case "a --since file with an array before a valid record is refused before any Job"
+first_reading_secs 200 reading
+{ printf '[]\n'; cat "$FAKE/earlier.json"; } >"$FAKE/multiple.json"
+reading --since "$FAKE/multiple.json"
+expect_status 2
+expect_line "legacy-subjects-gate.sh: --since $FAKE/multiple.json holds more than one JSON document"
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+done_case
+
 new_case "a --listener that is not <machine>=<url> is refused"
 run_gate --context example-cluster --record "$FAKE/record.json" --listener envoy-hub
 expect_status 2
@@ -1200,8 +1208,8 @@ for job in "$FAKE/created-job.json" "$FAKE/created-census-job.json"; do
 done
 done_case
 
-# Both readings read the oversized /metrics page. The old gate passed the page as one jq argument,
-# so Linux's 128 KiB argument limit stopped it before it wrote a record.
+# Both readings read the oversized /metrics page. Linux refuses one argument over 128 KiB, so the
+# gate must not pass the page to jq as one.
 new_case "an outside listener whose /metrics page is over 128 KiB is read, and the reading opens with its record"
 printf '# padding %0256d\n' {1..512} >>"$FAKE/outside/envoy-hub.example-tailnet.ts.net"
 first_reading_secs 200 reading
@@ -2401,6 +2409,22 @@ expect_status 3
 expect_line "UNKNOWN: the judgement could not read what the gate read: jq: error"
 expect_last "UNKNOWN"
 [ "$(jq -r .verdict "$FAKE/record.json" 2>/dev/null)" = unknown ] || fail "no record of verdict unknown was written"
+done_case
+
+new_case "a judgement that fails, --since a record over 128 KiB, is UNKNOWN with its record"
+first_reading_secs 200 reading
+jq -c '.subjects_old += [range(1; 4001) | "notifications.dispatch.issue.ACME-\(.).updated"]' \
+  "$FAKE/earlier.json" >"$FAKE/earlier.tmp"
+mv "$FAKE/earlier.tmp" "$FAKE/earlier.json"
+[ "$(wc -c <"$FAKE/earlier.json")" -gt 131072 ] || fail "the first reading's record is not over 128 KiB"
+cp "$root/gate/daemon-release-gate.sh" "$root/broken/"
+gate="$root/broken/legacy-subjects-gate.sh" reading --since "$FAKE/earlier.json"
+expect_status 3
+expect_line "UNKNOWN: the judgement could not read what the gate read: jq: error"
+expect_last "UNKNOWN"
+jq -e --slurpfile earlier "$FAKE/earlier.json" \
+  '.verdict == "unknown" and .compared_with == $earlier[0].read_at' "$FAKE/record.json" >/dev/null ||
+  fail "no record of verdict unknown comparing with the first reading was written"
 done_case
 
 new_case "a stream with no issue subject at all is UNKNOWN"
