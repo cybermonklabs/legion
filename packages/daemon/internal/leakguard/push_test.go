@@ -46,8 +46,11 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	}
 	write(t, "README.md", "one\n")
 	base := commit(t, "the commit the destination holds")
-	// The push's destination holds the base commit, on a remote-tracking ref of this repository:
-	// that is what makes it a commit no push adds.
+	// The push's destination holds the base commit, on a remote-tracking ref of this repository.
+	// Each push below names the destination by theURL, an https:// URL that neither of the guard's
+	// reads of the destination reaches under the GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard
+	// sets, so both reads fail and the remote-tracking refs bound the push (pushRecords): that is
+	// what makes the base a commit no push adds.
 	fixture.Run(repo, "git", "remote", "add", "origin", remote)
 	fixture.Run(repo, "git", "push", "--quiet", "origin", "main")
 	// origin then names the destination by the URL each push below is made to, which is the URL
@@ -66,7 +69,8 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 		// empty.
 		ref string
 		// newRef is whether the destination holds that ref already: a new one has no sha of its
-		// own to read the push's commits from, so they are read from the remote-tracking refs.
+		// own to bound the push's commits, so the remote-tracking refs bound them, since both of
+		// the guard's reads of theURL fail here (above).
 		newRef bool
 		// want is the report, "<record>: <class>" a line, as a function of the commit's sha, and
 		// nil where the push passes.
@@ -600,11 +604,14 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 }
 
 // A forward merge, the default branch merged onto an older tip of a branch the destination
-// holds, reads no commit the repository's remote-tracking refs hold. The default branch's commit
-// here adds a line the rules refuse, and origin/main holds it: it was fetched from the
-// destination, so the push of the merge does not publish it, whichever ref the push moves. A
-// commit that adds the same line on top of the merge is on no remote-tracking ref, so it is read
-// and refused, and it is the whole of the report.
+// holds, reads no commit the repository's remote-tracking refs hold where both of the guard's
+// reads of the destination fail. Here the destination is theURL, an https:// URL that neither read
+// reaches under the GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets, so the remote-tracking
+// refs bound the push, as on the base (pushRecords). The default branch's commit here adds a line
+// the rules refuse, and origin/main holds it: a push to the destination filed it there, so the
+// push of the merge does not publish it, whichever ref the push moves. A commit that adds the same
+// line on top of the merge is on no remote-tracking ref, so it is read and refused, and it is the
+// whole of the report.
 func TestAForwardMergeReadsNoCommitARemoteTrackingRefHolds(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
@@ -694,20 +701,24 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	return commits
 }
 
-// A push to a URL reads only the commits the remote with that URL does not hold. For `git push
-// <url>` git hands a pre-push hook the URL where a remote's name goes, and no remote-tracking ref
-// is filed under a URL, so the guard read every commit the destination already had as one the
-// push added: a push of a branch of this repository to its URL ran 83.7 minutes in the guard and
-// was refused over a commit already on main, where the same push to origin took 18 s. origin here
-// names the destination by its https URL, and its main holds a commit whose author a rule refuses;
-// the push's own commit names nothing. Each row names the destination as a push can: by origin's
-// name, which is the control; by that URL; by the URL with a token in its userinfo; in git's scp
-// syntax for ssh; and in other capitals, which GitHub reads as the same repository. In each, the
-// push's own commit is the one commit read, and the push passes. A second remote, local, names a
-// repository on this machine by a path that holds a space, and its main holds the same commits: a
-// push to that path holds local's refs and reads its own commit alone, as git prints the path on
-// one line. The last row pushes to a URL of a repository no remote names, whose tracking refs
-// nobody has, so it reads every commit and is refused over main's.
+// Where both of the guard's reads of the destination fail, or none is made, a push to a URL reads
+// only the commits the remote with that URL does not hold. Every row here is such a push: an
+// https:// URL, which neither read reaches under the GIT_ALLOW_PROTOCOL=file that
+// fixtureenv.MustGuard sets, a URL over ssh, for which no read is made, or a path where no
+// repository is. For `git push <url>` git hands a pre-push hook the URL where a remote's name
+// goes, and no remote-tracking ref is filed under a URL, so the guard read every commit the
+// destination already had as one the push added: a push of a branch of this repository to its URL
+// ran 83.7 minutes in the guard and was refused over a commit already on main, where the same push
+// to origin took 18 s. origin here names the destination by its https URL, and its main holds a
+// commit whose author a rule refuses; the push's own commit names nothing. Each row names the
+// destination as a push can: by origin's name, which is the control; by that URL; by the URL with
+// a token in its userinfo; in git's scp syntax for ssh; and in other capitals, which GitHub reads
+// as the same repository. In each, the push's own commit is the one commit read, and the push
+// passes. A second remote, local, names by a path that holds a space a repository that is not
+// there, so both reads of that path fail, and its main holds the same commits: a push to that path
+// holds local's refs and reads its own commit alone, as git prints the path on one line. The last
+// row pushes to a URL of a repository no remote names, whose tracking refs nobody has and whose
+// reads fail, so it reads every commit and is refused over main's.
 func TestAPushToAURLReadsOnlyWhatTheRemoteWithThatURLDoesNotHold(t *testing.T) {
 	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -798,13 +809,15 @@ func TestAPushToAURLReadsOnlyWhatTheRemoteWithThatURLDoesNotHold(t *testing.T) {
 	}
 }
 
-// Only the destination's own remote-tracking refs say what it holds. A commit that another
-// remote's tracking ref holds, here a commit of another repository that the push's branch is built
-// on, is one the destination need not have, so the push reads it whether it names the destination
-// by its remote's name or by its URL. That commit's author is one a rule refuses, and the report
-// names it and nothing else. A guard that took every remote's tracking refs for the destination's
-// would pass this push and publish the commit unread, and so would one that read the destination
-// out of the path of a third remote's URL, which names another host.
+// Where both of the guard's reads of the destination fail, only the destination's own
+// remote-tracking refs bound the push. Here the destination is theURL, an https:// URL that
+// neither read reaches under the GIT_ALLOW_PROTOCOL=file that fixtureenv.MustGuard sets. A commit
+// that another remote's tracking ref holds, here a commit of another repository that the push's
+// branch is built on, is one the destination need not have, so the push reads it whether it names
+// the destination by its remote's name or by its URL. That commit's author is one a rule refuses,
+// and the report names it and nothing else. A guard that took every remote's tracking refs for the
+// destination's would pass this push and publish the commit unread, and so would one that read the
+// destination out of the path of a third remote's URL, which names another host.
 func TestAPushReadsACommitOnlyAnotherRemoteHolds(t *testing.T) {
 	home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 	fixture := fixturegit.Isolated(t, home)
