@@ -436,15 +436,45 @@ func assertStoredOrder(t *testing.T, service *Service, artifactID string) Stored
 func storedOrderService(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
+	seedStoredOrder(t, service, artifactID)
+	return service, artifactID
+}
+
+// residentStoredOrderService is storedOrderService whose rooms stay resident until the test closes
+// them (newResidentTestService).
+func residentStoredOrderService(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, artifactID := newResidentTestService(t)
+	seedStoredOrder(t, service, artifactID)
+	return service, artifactID
+}
+
+// seedStoredOrder has service's document artifactID hold "First.\n\nSecond.\n", settled, with
+// settlement left to the test: what storedOrderService and residentStoredOrderService hold.
+func seedStoredOrder(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
-	return service, artifactID
 }
 
 // heldAppendService is storedOrderService over a store that holds the room's first browser append
 // until release is closed; entered closes once that append has reached the store.
 func heldAppendService(t *testing.T) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
+	t.Helper()
+	return heldAppendServiceIdleFor(t, 0)
+}
+
+// residentHeldAppendService is heldAppendService whose rooms stay resident until the test closes
+// them (newResidentTestService).
+func residentHeldAppendService(t *testing.T) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
+	t.Helper()
+	return heldAppendServiceIdleFor(t, stagedAhead)
+}
+
+// heldAppendServiceIdleFor is heldAppendService with each room idle for roomIdle before ygo's
+// idle sweep evicts it (Deps.RoomIdleTimeout); zero means roomIdleTimeout, as it does for New.
+func heldAppendServiceIdleFor(t *testing.T, roomIdle time.Duration) (service *Service, artifactID string, entered <-chan struct{}, release func()) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID = createDocument(t, database, "# First")
@@ -452,12 +482,13 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	releaseCh := make(chan struct{})
 	held := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: enteredCh, release: releaseCh}
 	service = New(Deps{
-		Store:       database,
-		Persistence: held,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
+		Store:           database,
+		Persistence:     held,
+		Events:          events.NewBroker(),
+		Identity:        headerIdentity(database),
+		Origins:         testOrigins,
+		Settle:          time.Hour,
+		RoomIdleTimeout: roomIdle,
 	})
 	release = func() {
 		if held.released.CompareAndSwap(false, true) {

@@ -33,8 +33,9 @@ import (
 func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// Each write to the peers' sockets ends at the test's give-up, not at ygo's ten seconds.
-	service.srv.PeerWriteTimeout = socketGiveUp(t)
+	// Each write to the peers' sockets, and ygo's wait for each socket's first frame (its handshake
+	// deadline), ends at the test's give-up, not at ygo's ten and thirty seconds.
+	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
 	service.settle = stagedAhead
 	var attempts atomic.Int64
 	service.afterSettleWarm = func(string) { attempts.Add(1) }
@@ -168,9 +169,10 @@ func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 
 func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	t.Helper()
-	service, artifactID := newTestService(t)
-	// Each write to the peer's socket ends at the test's give-up, not at ygo's ten seconds.
-	service.srv.PeerWriteTimeout = socketGiveUp(t)
+	service, artifactID := newResidentTestService(t)
+	// Each write to the peer's socket, and ygo's wait for its first frame (its handshake deadline),
+	// ends at the test's give-up, not at ygo's ten and thirty seconds.
+	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
@@ -304,8 +306,9 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// Each write to the peer's socket ends at the test's give-up, not at ygo's ten seconds.
-	service.srv.PeerWriteTimeout = socketGiveUp(t)
+	// Each write to the peer's socket, and ygo's wait for its first frame (its handshake deadline),
+	// ends at the test's give-up, not at ygo's ten and thirty seconds.
+	service.srv.PeerWriteTimeout, service.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)

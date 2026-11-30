@@ -79,7 +79,7 @@ func storedContentChanges(t *testing.T, database *store.Store, artifactID string
 // update is stored as the room measured it, and credits nobody.
 func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := residentStoredOrderService(t)
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("a shadow is resident before the write under test, so the drop below is not its")
 	}
@@ -133,7 +133,7 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 // resident.
 func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := residentStoredOrderService(t)
 	var installed bool
 	service.afterLiveCommit = onFirst(artifactID, func() {
 		installed = residentShadow(service, artifactID) != nil
@@ -156,7 +156,7 @@ func TestAShadowIsFreedOnceTheRoomHasStoredWhatItMeasures(t *testing.T) {
 // from its first commit on, measures.
 func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	service, artifactID := residentStoredOrderService(t)
 	closeDocumentRoom(t, service, artifactID)
 	opened := false
 	service.afterForkRead = func(room string) {
@@ -184,7 +184,7 @@ func TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt(t *testing.T) {
 // the failure, then its eviction's hand-over, leave no shadow on any record of the room.
 func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	t.Parallel()
-	service, artifactID, entered, release := heldAppendService(t)
+	service, artifactID, entered, release := residentHeldAppendService(t)
 	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	awaitHeldAppend(t, entered)
 	failed := service.room(artifactID)

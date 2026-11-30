@@ -229,7 +229,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
-	service := newShutdownTestService(t, database, appends)
+	service := newResidentShutdownTestService(t, database, appends)
 	// Registered after the service, it runs before the service's shutdown (cleanups run last in
 	// first out), so a row that fails while the room's batch is held lets the batch go rather than
 	// leave the shutdown waiting on it.
