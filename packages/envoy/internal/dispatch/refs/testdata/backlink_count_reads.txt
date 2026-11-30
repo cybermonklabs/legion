@@ -1,0 +1,23 @@
+# What refs.backlinkCountSQL("issue", nil, true) reads, as TestTriggerInventoryFromIssueStatement
+# reads it from the pg_depend rows of a temporary view of the statement and, recursively, of each
+# SQL function's body it calls: captured at 63ade0de7ec2, the base the count kept in the background
+# stands on. A line that begins with # is no part of the inventory. Each relation here carries the
+# four triggers that mark it (migration 20261130180342_backlink_counts), and a change of this file
+# is a change of what the marks must cover.
+relation artifacts: id, issue_key, ref_key
+relation ask_block_refs: ask_id, block_id, from_node, to_id, to_kind
+relation ask_blocks: ask_id, block_id, position
+relation block_refs: artifact_id, from_node, kind, node_address, node_kind, to_id, to_kind, to_types
+relation comment_block_refs: block_id, comment_id, from_node, to_id, to_kind
+relation comment_blocks: block_id, comment_id, position
+relation document_blocks: node_id, type
+relation graph_nodes: attributes, id, kind, made_by, state, visibility
+relation graph_tuples: asserted, from_id, from_kind, kind, seq, to_id, to_kind
+relation issue_links: issue_key, kind, target_key
+relation issues: key, parent_key
+relation message_block_refs: block_id, from_node, message_id, to_id, to_kind
+relation message_blocks: block_id, message_id, position
+relation refs: from_id, from_kind, kind, to_id, to_kind
+function block_pointer_targets(text, text)
+function block_ref_listed(text[], text)
+function user_threads_login(text)

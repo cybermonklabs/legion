@@ -83,8 +83,28 @@ const tables = [
   // name a position in the log this reset emptied.
   "search_text_versions",
   "search_text_versions_fill",
+  // The backlink count kept in the background (the `backlink_counts` migration): its
+  // definitions, the raw marks the triggers of every relation the count reads leave, the marks
+  // each definition took, its issue marks, the claims, the stored counts and the reports. No
+  // foreign key reaches them from the tables above, so the closure below does not find them: a
+  // mark a row left would have the next row's worker count again an issue whose key the next row's
+  // issue takes, and a stored count would answer that issue's count. The deletes below leave
+  // marks of their own, which the reset deletes last (backlinkMarks).
+  "backlink_mark_takes",
+  "backlink_issue_marks",
+  "backlink_count_claims",
+  "issue_backlink_counts",
+  "backlink_count_reports",
+  "backlink_count_definitions",
+  "backlink_marks",
   "user_sessions",
 ];
+
+// The table of raw marks, which the store's deletes below write as they empty the store: each
+// statement that deletes from graph_tuples or graph_nodes leaves a mark there through its trigger
+// (the `backlink_counts` migration), after the closure's deletes emptied it, so the reset deletes
+// it once more after them.
+const backlinkMarks = "backlink_marks";
 
 // The node and tuple store (migration 20261109013400), which the closure above never reaches:
 // it walks foreign keys from a named table to the tables that reference it, and the key runs the
@@ -406,10 +426,13 @@ async function resetDatabaseOnce(): Promise<void> {
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
-        -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
-        -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
-        -- trigger, so the second pass ends it. Nothing else in this schema deletes into another
-        -- table, so a reset of rows no delivery spec wrote pays one pass.
+        -- own deletions into delivery_changes; each relation the backlink count reads also marks
+        -- its deletions into backlink_marks, through a statement trigger (the backlink_counts
+        -- migration). So a pass that emptied a table whose deletion fires a trigger (pg_trigger's
+        -- tgtype bit 8, which a statement trigger sets too) probes again; neither the log table
+        -- nor backlink_marks has such a trigger, so the second pass ends it. Nothing else in this
+        -- schema deletes into another table, so a reset of rows no delivery spec wrote, and of no
+        -- issue, link, document or node, pays one pass.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
@@ -468,6 +491,12 @@ ${storeDeletes
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
+        -- The marks the store's deletes left (backlinkMarks): this block holds every table it
+        -- empties, so nothing else writes one meanwhile.
+        DELETE FROM ${backlinkMarks};
+        emptied := emptied || ${sqlLiteral(backlinkMarks)}::regclass;
+        RAISE LOG 'reset: ${backlinkMarks} % ms', ${elapsedMs};
+        phase_start := clock_timestamp();
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
         -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
         -- them where they stood, and the next insert would then collide with a row a trigger

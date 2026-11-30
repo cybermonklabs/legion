@@ -198,15 +198,36 @@ type reviewedTrigger struct {
 // a later migration that replaces the trigger's function changes the body the entry reviewed, so
 // that migration reads the entry again.
 //
-// graph_nodes' two are Dispatch's: the first type migration written after the store's backfill
-// (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes alone, and
-// the census admits it above the limit only beside them. Both run block_schema_changed, as
-// 20261109051232_graph_supertags created it and no later migration replaced it.
-var reviewedTriggers = []reviewedTrigger{
+// graph_nodes' first two are Dispatch's: the first type migration written after the store's
+// backfill (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes
+// alone, and the census admits it above the limit only beside them. Both run
+// block_schema_changed, as 20261109051232_graph_supertags created it and no later migration
+// replaced it. The four of graph_nodes and of graph_tuples that mark their writes for the backlink
+// count kept in the background are 20261130180342_backlink_counts's (backlinkMarkReviewed).
+var reviewedTriggers = slices.Concat([]reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_removed",
 		bounded: "it runs, after a delete of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
+}, backlinkMarkReviewed("graph_nodes"), backlinkMarkReviewed("graph_tuples"))
+
+// backlinkMarkReviewed is the four triggers 20261130180342_backlink_counts creates on table,
+// backlink_mark_<table>_insert, _update, _delete and _truncate, as reviewed there: the first three
+// run backlink_mark_<table>() once for each statement, never for each row, over the statement's
+// own transition rows, and the fourth runs backlink_mark_truncate() before a truncate alone.
+func backlinkMarkReviewed(table string) []reviewedTrigger {
+	function := "backlink_mark_" + table
+	mark := func(event, rows string) reviewedTrigger {
+		return reviewedTrigger{table: table, trigger: function + "_" + event,
+			bounded: "it runs " + function + " once after each " + event + " statement of " + table + ", not for each row, which reads that statement's own transition rows (" + rows + ") and no table, names the issues and node pairs those rows hold in at most one row it inserts into backlink_marks, a table of its migration that no foreign key reaches from these rows, and calls pg_notify('dispatch_backlink_marks', ''): its cost is one pass over the rows the statement wrote, a sort of them for an update, and it locks no other row and updates none"}
+	}
+	return []reviewedTrigger{
+		mark("insert", "new_rows"),
+		mark("update", "old_rows and new_rows"),
+		mark("delete", "old_rows"),
+		{table: table, trigger: function + "_truncate",
+			bounded: "it runs backlink_mark_truncate before a truncate of " + table + " alone, which no bounded write is: no insert and no update fires it"},
+	}
 }
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,
