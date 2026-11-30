@@ -22,10 +22,10 @@ import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./Du
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 import { HeaderDetails } from "./HeaderDetails";
 
-// The rows of the state table of `DueDateControl`, one test per row, each on both pages where the
-// row says so: today's
-// issue header, whose Details row draws the box, and the new issue page, whose row of Details
-// draws the day as text that opens the box. The day the issue holds is 2026-12-03.
+// One test per state of `DueDateControl` and the event it meets, each on both pages where the
+// state is drawn on both: today's issue header, whose Details row draws the box, and the new
+// issue page, whose row of Details draws the day as text that opens the box. The day the issue
+// holds is 2026-12-03.
 
 const KEY = "CORE-1";
 const HELD = "2026-12-03";

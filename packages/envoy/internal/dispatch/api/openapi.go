@@ -754,8 +754,15 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 // rawFieldKey answers the rawFieldSchemas key of one property, the rawFieldKeyOf of the struct
 // that declares its field and the property's json name, and whether that table names it. The
 // property's parent is the object that carries the field: the declaring struct itself, or one
-// that embeds it, whose fields are walked as openAPIObjectFields walks them until one is the
-// field reflected. So one row serves every body that embeds the struct it names.
+// that embeds it, whose fields are walked as openAPIObjectFields walks them. So one row serves
+// every body that embeds the struct it names.
+//
+// A reflect.StructField names no struct of its own, so the field is matched by its json name, Go
+// name, type, tag and index. A field the carrier declares shadows one of the same name that a
+// struct it embeds declares, and the reflector reaches both (interceptProp); where the two also
+// share their type, tag and index, the reflected field matches both, and rawFieldKey cannot tell
+// which struct declares it. It fails the emit then, naming the two, rather than give one field the
+// row of the other.
 func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
 	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
 		return false, rawFieldKeyOf{}
@@ -764,29 +771,35 @@ func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, ra
 	if carrier == nil {
 		return false, rawFieldKeyOf{}
 	}
+	var matched []rawFieldKeyOf
 	for key, field := range openAPIObjectFields(carrier) {
-		// The field itself, not its json name alone, says which struct declares it: a field the
-		// carrier declares shadows one of the same name that a struct it embeds declares, and
-		// the reflector reaches both (interceptProp).
 		if key.Field == p.Name && field.Name == p.Field.Name && field.Type == p.Field.Type &&
 			field.Tag == p.Field.Tag && slices.Equal(field.Index, p.Field.Index) {
-			_, named := rawFieldSchemas[key]
-			return named, key
+			matched = append(matched, key)
 		}
 	}
+	switch len(matched) {
+	case 0:
+		return false, rawFieldKeyOf{}
+	case 1:
+		_, named := rawFieldSchemas[matched[0]]
+		return named, matched[0]
+	}
+	e.fail("%s's property %s is declared alike by %v, so its rawFieldSchemas row cannot be "+
+		"told: rename one of the fields or give one another json name", carrier, p.Name, matched)
 	return false, rawFieldKeyOf{}
 }
 
 // resolveRawFields turns every rawFieldSchemas row into the schema its field carries, before any
 // route is walked: a row naming a Go type is reflected here, so the schema it refers to is
 // declared and nothing refers to a schema the document does not hold. The /api/v2 document
-// resolves only the rows of the structs whose fields its routes' JSON holds (openAPIReachOf), so
-// it declares no schema a row of the /api/v1 types alone names; the /api/v1 document resolves
-// every row, as it always has.
+// resolves only the rows of the structs whose fields its routes' JSON holds
+// (openAPIDeclarersOf), so it declares no schema a row of the /api/v1 types alone names; the
+// /api/v1 document resolves every row, as it always has.
 func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 	var declarers map[reflect.Type]bool
 	if e.version == apiV2 {
-		declarers = openAPIReachOf(routes)
+		declarers = openAPIDeclarersOf(routes)
 	}
 	keys := openAPISortedRawFieldKeys()
 	// The written-out rows first: a row naming a Go type is reflected, and that type's own
@@ -817,10 +830,10 @@ func (e *openAPIEmitter) resolveRawFields(routes []apiRoute) error {
 	return nil
 }
 
-// openAPIReachOf is every struct that declares a field the JSON of routes' requests and answers
-// holds: each object that JSON reaches (openAPIReach), and each struct such an object embeds,
-// which declares fields the object carries (openAPIObjectFields).
-func openAPIReachOf(routes []apiRoute) map[reflect.Type]bool {
+// openAPIDeclarersOf is every struct that declares a field the JSON of routes' requests and
+// answers holds: each object that JSON reaches (openAPIReach), and each struct such an object
+// embeds, which declares fields the object carries (openAPIObjectFields).
+func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 	reached := map[reflect.Type]bool{}
 	for _, route := range routes {
 		shape := route.shape()
