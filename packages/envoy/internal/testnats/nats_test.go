@@ -935,10 +935,9 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 // (reloadHeld). The test takes flagsMu while the Reload's hold waits for a client part-way through
 // a PUB (relay.hold), so the test has the lock before the Reload can ask for it, and then ends the
 // PUB. A request sent once the Reload's barrier has gone out is answered while the test still holds
-// the lock, and the Reload reloads once the test lets it go. Before reloadHeld, the Reload waited
-// for the lock with its clients held, and that request waited as long as the lock was held: in
-// TestAReloadUnderJetStreamRequestsAnswersEveryOne, with flagsMu taken for 61 s while its Reload
-// held its clients, 32 of 32 requests drew no answer within their minute.
+// the lock, and the Reload reloads once the test lets it go. A Reload that waited for the lock with
+// its clients held would hold that request until the test's waits end, and the test would fail
+// naming it.
 func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing.T) {
 	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
 	server, uri := Start(t)
