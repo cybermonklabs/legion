@@ -1018,8 +1018,8 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  // A server written before `references_changed_truncated_kinds` (#2324, which added the list and
-  // the document and block kinds together) counted issues and asks alone.
+  // A server written before `references_changed_truncated_kinds`, which came with the document
+  // and block kinds, counted issues and asks alone.
   "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
@@ -2051,19 +2051,12 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// A person taken off a project this page holds nothing of (PROJ) moves none of its reads: none
-// answers a record of PROJ, no list shows a node of it, and no ask here counts anything. The rows
-// of a loss and a gain on a page that holds the project are the request ledger's
-// (`features/refs/reference-read-ledger.test.ts`); a change of access also reads every question
-// map (`questionMapTargets`, held by `api/question-map-refresh.test.ts`), none of which is here.
-// The feed knows the type, so it is no unknown one, which would refresh every query.
-test("a person taken off another project refreshes none of this page's reads", () => {
-  const removed = event(
-    "project.access_changed",
-    { change: "person_removed", project: "PROJ" },
-    { issue_key: null, project: "PROJ" }
-  );
-  expect(refreshedReads(removed)).toEqual([]);
+// No read of this page carries a project's owner, visibility or access list yet, and the one
+// family a change of them refreshes, every question-map read (`questionMapTargets` in
+// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
+// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
+test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
+  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here

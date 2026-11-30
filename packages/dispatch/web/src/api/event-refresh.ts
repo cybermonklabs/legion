@@ -1026,71 +1026,6 @@ function priorityWriteTargets(
 }
 
 /**
- * What a change of who may see a project (`project.access_changed`) changes of the reads that
- * answer a record as the viewer may see it: an issue's summary, an ask's read (the reply-thread
- * card's read of it too), a comment's read and a reference list, whose edges, like an ask's count
- * (`referenced_by_count`), hold only what the viewer may see. The event names no person, so a tab
- * cannot tell whether its own viewer is the one who lost or gained the project. A loss can change
- * a read that answers something of the project (an ask or a comment of a document whose project
- * the row does not name may be one), a list that shows the project's node or an edge from it, and
- * an ask whose count may hold the project's citations; a gain can change a read that answered
- * nothing, and every list and ask, which may now show the project's. A person or group added is a
- * gain alone, one taken off a loss alone, and an owner or a visibility either; a change of the
- * project's Slack channels moves what nobody may see. The question maps are read again by
- * `questionMapTargets`.
- */
-function accessChangeTargets(
-  event: Extract<DispatchEvent, { type: "project.access_changed" }>
-): RefreshTarget[] {
-  const { change, project } = event.payload;
-  if (change === "slack_channels") {
-    return [];
-  }
-  const gained = change !== "person_removed" && change !== "group_removed";
-  const lost = change !== "person_added" && change !== "group_added";
-  const onProjectIssue = (key: unknown) => typeof key === "string" && issueProject(key) === project;
-  // An ask's or a comment's row names its issue, and an ask of a project document names the
-  // document's project (`anchor_artifact`, `approval_artifact`); a comment of one names only the
-  // document's id.
-  const mayBeProjects = (row: unknown) => {
-    if (row === undefined) return false;
-    const key = field(row, "issue_key");
-    if (typeof key === "string") return issueProject(key) === project;
-    const named = [field(row, "anchor_artifact"), field(row, "approval_artifact")]
-      .map((document) => field(document, "project"))
-      .find((each): each is string => typeof each === "string");
-    return named === undefined || named === project;
-  };
-  const ask: RefreshCheck = (data) => {
-    if (gained) return true;
-    const row = field(data, "ask");
-    const count = field(row, "referenced_by_count");
-    return row !== undefined && (mayBeProjects(row) || (typeof count === "number" && count > 0));
-  };
-  const showsProject = ({ edges, node }: GraphReferences) =>
-    [node, ...(edges ?? []).map((edge) => edge.node)].some(
-      (each) => each.project === project || onProjectIssue(each.issue_key)
-    );
-  return [
-    {
-      queryKey: ["issue-summary"],
-      when: (data, { queryKey }) =>
-        onProjectIssue(queryKey[1]) && (data === undefined ? gained : lost),
-    },
-    { queryKey: ["ask"], when: ask },
-    { queryKey: ["ask-thread"], when: ask },
-    {
-      queryKey: ["comment"],
-      when: (data) => (data === undefined ? gained : lost && mayBeProjects(field(data, "comment"))),
-    },
-    {
-      queryKey: ["references", "to"],
-      when: (data) => gained || (data !== undefined && showsProject(data as GraphReferences)),
-    },
-  ];
-}
-
-/**
  * Which question maps each event type can change, each rule one that `questionMapTargets`
  * applies. A record over every type the feed carries (`EventType`), so a type added to the union
  * fails the typecheck until it is given its rule here.
@@ -1462,10 +1397,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return priorityWriteTargets(event);
   }
   if (event.type === "project.access_changed") {
-    // No read of the dashboard carries a project's owner, visibility or access list, but every
-    // read answers a record as its viewer may see it, so a change of who may see the project
-    // moves the reads that hold the project's records, edges and counts.
-    return accessChangeTargets(event);
+    // An owner given, or another change of who may see the project: no read of the dashboard
+    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
+    // What the reader may see of each question map is read again by `questionMapTargets`.
+    return [];
   }
   if (event.type === "subscription.remove_requested") {
     return [];
@@ -1820,8 +1755,8 @@ const TRUNCATED_KIND_READS: Readonly<Partial<Record<string, readonly RefreshTarg
 };
 
 /** The kinds a server written before `references_changed_truncated_kinds` counted, and so the
- *  kinds an event it cut without that list may have cut: #2324 added the list and the document
- *  and block kinds together. */
+ *  kinds an event it cut without that list may have cut: the list came with the document and
+ *  block kinds, and before it the server counted issues and asks alone. */
 const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
 
 /**

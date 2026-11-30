@@ -594,68 +594,29 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
-  // Access loss and gain. The event names the project and the kind of change, and no person, so
-  // a tab cannot tell whether its own viewer is the one who lost or gained the project. A person
-  // taken off CORE may be this viewer: each read that answers something of CORE now answers that
-  // it does not exist, a reference list loses CORE's edges, and an ask's count (the server counts
-  // what the viewer may see) loses CORE's citations, as ask-7's of OTHER-1 may. A list that shows
-  // nothing of CORE, an ask that counts nothing, and every other read of another project, cannot
-  // change.
-  "access loss: a person taken off a project reads each read of the project, each list showing an edge of it, and no other":
+  // Access loss and gain. No GET route is scoped by project at this head (`api/project_scope.go`):
+  // a summary, an ask, a comment and a reference list answer the same whoever may see the
+  // project, and a list's edges and an ask's count leave out only what an author reserves
+  // (`refs/visibility.go`). So a change of who may see a project moves none of these reads, and
+  // reads none of them; the rule for one waits until a read is scoped by project, and is written
+  // against that read's answers.
+  "access loss: a person taken off a project reads none of these reads, none of which is scoped by project":
     {
       event: event(
         "project.access_changed",
         { change: "person_removed", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {
-        ask: 1,
-        citedAsk: 1,
-        citedPanel: 1,
-        comment: 1,
-        commentBlock: 1,
-        draftPanel: 1,
-        issuePanel: 1,
-        notesBlock: 1,
-        notesPanel: 1,
-        otherAsk: 1,
-        otherComment: 1,
-        otherSummary: 1,
-        parentPanel: 1,
-        root: 1,
-        specBlock: 1,
-        specPanel: 1,
-        summary: 1,
-        unrelatedPanel: 1,
-      },
+      reads: {},
     },
-  // A person given CORE may be this viewer: a read that answered nothing may now answer, every
-  // list may now show CORE's edges and every ask may now count CORE's citations. A summary or a
-  // comment that already answers stood for a viewer who could see it, so it cannot change.
-  "access gain: a person given a project reads every reference list and every ask, and no read that answers":
+  "access gain: a person given a project reads none of these reads, none of which is scoped by project":
     {
       event: event(
         "project.access_changed",
         { change: "person_added", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {
-        ask: 1,
-        citedAsk: 1,
-        citedPanel: 1,
-        commentBlock: 1,
-        draftPanel: 1,
-        issuePanel: 1,
-        notesBlock: 1,
-        notesPanel: 1,
-        otherAsk: 1,
-        otherProjectAsk: 1,
-        otherProjectPanel: 1,
-        parentPanel: 1,
-        specBlock: 1,
-        specPanel: 1,
-        unrelatedPanel: 1,
-      },
+      reads: {},
     },
   "access: a change of a project's Slack channels moves what nobody may see, and reads nothing": {
     event: event(
@@ -696,9 +657,9 @@ const ROWS: Readonly<Record<string, Row>> = {
       }),
       reads: { draftPanel: 1, notesBlock: 1, notesPanel: 1, specBlock: 1, specPanel: 1 },
     },
-  // A server written before `references_changed_truncated_kinds` (#2324, which added the list and
-  // the document and block kinds together) counted issues and asks alone, so its cut is of those
-  // two kinds, and moves no document's panel or block.
+  // A server written before `references_changed_truncated_kinds`, which came with the document
+  // and block kinds, counted issues and asks alone, so its cut is of those two kinds, and moves no
+  // document's panel or block.
   "truncated: an event cut with no kinds (an older server) reads every issue panel and every ask, the two kinds it counted":
     {
       event: commentWrite("comment.created", "comment-8", { references_changed_truncated: true }),
