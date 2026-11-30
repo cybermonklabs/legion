@@ -648,3 +648,87 @@ test("a press on the Spec view opened at a block's address keeps the page where 
     }
   });
 });
+
+/** Opens the Conversation outline of `seeded` at the address of its callout's block, as a
+ *  followed link to that block opens it, and waits until the load has gone quiet. The address's
+ *  landing leaves the focus on the callout's row, and keeps it there until the reader acts. */
+async function openOutlineAtAddress(page: Page, seeded: PressesSeed): Promise<void> {
+  const load = watchApiRequests(page);
+  await gotoIssue(page, `/issues/${seeded.key}/conversation#b-${CALLOUT.block}`);
+  await expectOpeningLanded(page);
+  await expectLoadSettled(load);
+}
+
+// R9: on the Conversation outline opened at the address of a block, a press on the words of
+// another row puts the caret in the word pressed and keeps the page where it stands: the editor
+// the press opens draws the whole document, the addressed block among it, and follows no address
+// as it is drawn. Read at 1440 px with the mouse and at 390 px with a finger, once the page has
+// stopped moving.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, one load of the outline read
+// once it has gone quiet, and one press read once the page has stopped moving.
+test("a press on the Conversation outline opened at a block's address keeps the page where it stands @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    await openOutlineAtAddress(page, seeded);
+    const statement = nodeRow(page, seeded.pressed.statement).first();
+    const { at, word } = PRESSED.statement;
+    const point = await wordPoint(page, statement, PRESSED.statement, "statement");
+    const before = await settledScrollTop(page);
+    await pressAt(page, point, phone);
+    await expect
+      .poll(() => caretWord(page, "selection"), {
+        message: `a press ${at} characters into "${word}" of the statement put the caret elsewhere`,
+      })
+      .toEqual({ offset: at, word });
+    const moved = (await settledScrollTop(page)) - before;
+    expect(
+      Math.abs(moved),
+      `a press on the statement's words, on the outline opened at a block's address, moves the page ${moved} px`
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(() => caretInNode(page), { message: "Escape left the caret in the statement" })
+      .toBe(false);
+  });
+});
+
+// R9: Enter on a row of the Conversation outline opened at the address of a block puts the caret
+// in the row's block and keeps the page where it stands, as a press does: the row's editor
+// follows no address as it is drawn. The row is brought to the middle of the screen and given the
+// focus first, and the page is read once it has stopped moving, before Enter and after it.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, one load of the outline read
+// once it has gone quiet, and one Enter read once the page has stopped moving.
+test("Enter on a row of the Conversation outline opened at a block's address keeps the page where it stands @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+    await openOutlineAtAddress(page, seeded);
+    const statement = nodeRow(page, seeded.pressed.statement).first();
+    await statement.evaluate((row) => row.scrollIntoView({ block: "center" }));
+    await statement.focus();
+    await expect(statement, "the statement's row takes no focus").toBeFocused();
+    const before = await settledScrollTop(page);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInRowBlock(page, PRESSED.statement.block), {
+        message: "Enter on the statement's row put no caret in its block",
+      })
+      .toBe(true);
+    const moved = (await settledScrollTop(page)) - before;
+    expect(
+      Math.abs(moved),
+      `Enter on the statement's row, on the outline opened at a block's address, moves the page ${moved} px`
+    ).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await expect
+      .poll(() => caretInNode(page), { message: "Escape left the caret in the statement" })
+      .toBe(false);
+  });
+});
