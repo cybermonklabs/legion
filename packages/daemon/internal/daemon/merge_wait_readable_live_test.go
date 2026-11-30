@@ -75,9 +75,8 @@ import (
 const mergeWaitBase = "main"
 
 // The two heads the proof drives: the head the round is approved at, and the head a push moves it
-// to. They are full commit SHAs because a review the review App submits decides a round only when
-// the head its Legion footer names is the pull request's current head, and the daemon reads no
-// shorter spelling there (intake.PullRequestReview.LegionHead, over reviewround.IsHead).
+// to. They are full commit SHAs, as GitHub spells every head it reports and as the reviewer's
+// verdict names the head it read.
 const (
 	mergeWaitFirstHead  = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	mergeWaitSecondHead = "8b3e5f1c9d04a7268f1b3c5d7e9a0b2c4d6e8f13"
@@ -731,9 +730,9 @@ func mergeWaitShort(sha string) string {
 // request the proof drives answered as GET /pulls/{number} answers one (daemon's
 // githubPullRequest) — its number, its state, the base it sits on, the head it stands at, GitHub's
 // clock for it, its lazily computed `mergeable` and `mergeable_state`, GitHub's own merge state
-// for that head — with its reviews as none (readReviews) and the branch's open pull requests as
-// none, which is what the per-issue read lists for an issue whose record holds none open. Its
-// GraphQL endpoint answers a batch's query of pull requests by number (the daemon's chunkQuery)
+// for that head — and the branch's open pull requests as none, which is what the per-issue read
+// lists for an issue whose record holds none open. Its GraphQL endpoint answers a batch's query of
+// pull requests by number (the daemon's chunkQuery)
 // with each it serves, as GraphQL spells the same answer and counted as answered, or 503 while any
 // of them is withheld, since GitHub answers a query whole or not at all; every other query it
 // answers as knowing no pull request. It also answers what a launch
@@ -909,9 +908,6 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 	}
 	for number, pull := range g.pulls {
 		switch rest {
-		case fmt.Sprintf("/pulls/%d/reviews", number):
-			g.write(w, []any{})
-			return true
 		case fmt.Sprintf("/pulls/%d", number):
 			if pull.withheld {
 				pull.refused++

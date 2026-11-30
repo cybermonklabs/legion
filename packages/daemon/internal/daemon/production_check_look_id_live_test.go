@@ -487,7 +487,6 @@ func (f *lookIDFixture) serve(key string, number int, head string) {
 		"number": number, "state": "open", "mergeable": true,
 		"base": map[string]string{"ref": lookIDBranch}, "head": map[string]string{"ref": claim.IssueBranch(key), "sha": head},
 	}
-	f.github.also[path+"/reviews"] = []any{}
 }
 
 // leaveStreamEmpty leaves the run's ENVOY_NOTIFICATIONS stream as the next fixture's proof

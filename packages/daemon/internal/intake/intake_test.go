@@ -2274,13 +2274,12 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 
 // The workflow decides a review round inside a transaction and performs no I/O, so whether the
 // review's author may write to the repository is read before the fact is applied, and only for a
-// review that decides a round, names its author and came by its webhook: an approval and a
-// comment cost no GitHub call, since neither decides a round whoever writes it, and neither does
-// a review the producer gave no author or one the daemon read from GitHub's list, which the
-// workflow refuses for the list. A request for changes in GitHub's upper case is looked up as the
-// workflow counts it (PullRequestReview.Decides). A read that fails is returned, so the delivery
-// is retried rather than applied with a permission nobody read, and a daemon with no reader
-// leaves every review's write access false.
+// review that decides a round and names its author: an approval and a comment cost no GitHub call,
+// since neither decides a round whoever writes it, and neither does a review the producer gave no
+// author. A request for changes in GitHub's upper case is looked up as the workflow counts it
+// (PullRequestReview.Decides). A read that fails is returned, so the delivery is retried rather
+// than applied with a permission nobody read, and a daemon with no reader leaves every review's
+// write access false.
 func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing.T) {
 	t.Parallel()
 	review := PullRequestReview{Repo: "acme/widgets", Number: 42, State: "changes_requested", Author: "a-writer", CommitID: "head"}
@@ -2295,8 +2294,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 		review.Author = author
 		return review
 	}
-	listed := review
-	listed.ReadFromList = true
 	for _, tc := range []struct {
 		name     string
 		fact     Fact
@@ -2314,7 +2311,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 			wantAsks: nil},
 		{name: "a comment, which decides nothing whoever writes it", fact: withState(review, "commented"), spec: answering(true, nil),
 			wantAsks: nil},
-		{name: "a request for changes read from the list", fact: listed, spec: answering(true, nil), wantAsks: nil},
 		{name: "a request for changes with no author", fact: withAuthor(review, ""), spec: answering(true, nil), wantAsks: nil},
 		{name: "a daemon with no reader", fact: review, spec: ConsumerSpec{}, wantAsks: nil},
 	} {

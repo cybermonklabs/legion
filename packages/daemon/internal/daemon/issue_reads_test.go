@@ -53,6 +53,39 @@ func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	}
 }
 
+// No review GitHub lists decides anything on a Legion issue's pull request: the reviewer's verdict
+// comes with its completion, no review of the review App decides a round, and GitHub moves a listed
+// review's commit_id to the pull request's current head (dispatch://INFRA-1557). So the per-issue
+// read asks GitHub for no list of reviews, at a handoff or at the daemon's start: it reads the pull
+// request and applies the head and mergeability GitHub shows, and nothing else.
+func TestThePerIssueReadAsksGitHubForNoReviews(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim"})
+	var reviews atomic.Int32
+	api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/widgets/pulls/86":
+			w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true}`))
+		case strings.HasSuffix(r.URL.Path, "/reviews"):
+			reviews.Add(1)
+			w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+	w := readRuntime(pool, api, quietLogger())
+	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1"); err != nil {
+		t.Fatalf("read the issue's pull request: %v", err)
+	}
+	if _, pr := capturePhase(t, pool); pr.Mergeability != record.MergeabilityMergeable {
+		t.Fatalf("after the read the record holds mergeability %q, want mergeable: the read applied what GitHub shows", pr.Mergeability)
+	}
+	if got := reviews.Load(); got != 0 {
+		t.Fatalf("the per-issue read asked GitHub for the pull request's reviews %d times, want none", got)
+	}
+}
+
 // An issue's pull request is recorded only by its opened webhook, so one lost leaves the issue in
 // implementing with its pull request open on GitHub and its implementer waiting. The per-issue read
 // of an issue whose record holds no pull request looks up the open one on the issue's branch and
@@ -214,8 +247,6 @@ func newIssueReadStandIn(t *testing.T, updated time.Time) *issueReadStandIn {
 			w.Write([]byte(pull(86, "CAPTURE-1")))
 		case "/repos/acme/widgets/pulls/87":
 			w.Write([]byte(pull(87, "CAPTURE-2")))
-		case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/pulls/87/reviews":
-			w.Write([]byte(`[]`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -271,8 +302,6 @@ func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T)
 				answered = time.Now()
 			}
 			mu.Unlock()
-		case "/repos/acme/widgets/pulls/86/reviews":
-			w.Write([]byte(`[]`))
 		case "/repos/acme/widgets/activity":
 			mu.Lock()
 			if followed.IsZero() {

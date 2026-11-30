@@ -787,41 +787,28 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 // which reaches the daemon with its completion of reviewing (handoff, decisionOf), so the one
 // GitHub review that decides is a person's request for changes, delivered by its webhook, which
 // refuses the head. No approval decides: on a head a Legion issue owns only the review steps'
-// verdicts pass it (spec R5, dispatch://INFRA-4192/ask/9908dfb3-4731-446c-a3cb-cfbb00149b83).
-// Two places judge a review - this engine, for the review a webhook delivers, and the daemon's read
-// of GitHub's list of a pull request's reviews (daemon's reviewToApply), which applies only a
-// review this takes - and both ask this one judgement, so neither judges by a narrower rule than
-// the other. The whole rule, in this order:
+// verdicts pass it, and no one else's review stands in for the Legion reviewer's. The whole rule,
+// in this order:
 //
 //   - A review the review App submitted (Config.ReviewAppLogin) decides nothing. The reviewer
 //     sends its verdict with its completion, and approves the head on GitHub with the review App's
 //     token only while a ruleset requires an approving review; that approval decides nothing.
-//   - A review the daemon read from GitHub's list of the pull request's reviews
-//     (intake.PullRequestReview.ReadFromList) decides nothing. The list answers with GitHub's own
-//     commit_id for every review it holds, and that id moves to the pull request's current head
-//     (dispatch://INFRA-1557), so a listed review is no evidence of the code it read.
 //   - A person's approval decides nothing: an agent can submit an approval on a person's account,
 //     and the round of a Legion issue is its reviewer's.
-//   - A request for changes from an account with no write access to the repository
+//   - A request for changes from an account that is no person with write access to the repository
 //     (intake.PullRequestReview.AuthorCanWrite, which the daemon's reviewerCanWrite reads from
-//     GitHub before the fact reaches this transaction) decides nothing: on a public repository any
-//     account can review.
+//     GitHub before the fact reaches this transaction: an account of type User with write access)
+//     decides nothing: on a public repository any account can review.
 //   - A person's request for changes, delivered by its webhook, refuses the head on the commit_id
 //     the event carried, and so decides the round.
-//
-// No rule turns on the head the record holds, so a refusal stands at every head the record can
-// come to hold, which is what lets the daemon's read judge a listed review once (daemon's
-// refuseReview).
 func (e *Engine) RefusesRound(review intake.PullRequestReview) string {
 	switch {
 	case e.byReviewApp(review.Author):
 		return "the review App wrote it, and no review of the review App decides a round: the reviewer's verdict comes with its completion of reviewing"
-	case review.ReadFromList:
-		return "a person's review read from the list"
 	case strings.EqualFold(review.State, "approved"):
 		return "a person's approval decides no review round of a Legion issue: only its review steps' verdicts do"
 	case !review.AuthorCanWrite:
-		return "its author is no account with write access to the repository"
+		return "its author is no person with write access to the repository"
 	}
 	return ""
 }
@@ -860,7 +847,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		}
 		if reason := e.RefusesRound(fact); reason != "" {
 			e.logOnCommit(ctx, "workflow: a review decides nothing: "+reason, "issue", issue.Key, "pull_request", pr.Number,
-				"author", fact.Author, "state", state, "commit_id", fact.CommitID, "head", pr.HeadSHA, "read_from_list", fact.ReadFromList)
+				"author", fact.Author, "state", state, "commit_id", fact.CommitID, "head", pr.HeadSHA)
 			decides = false
 		}
 	}

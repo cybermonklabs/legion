@@ -179,7 +179,6 @@
   - TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody  # 2.6 s
   - TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask  # 0.3 s
   - TestARaisePastAnUnfinalCreditGoesWithThatCredit  # 0.3 s
-  - TestARateLimitOnTheReviewsReadEndsTheRead  # 0.1 s
   - TestARateLimitedBaseQueryAsksEachRoundOnce  # 1.1 s
   - TestARateLimitedBatchReadWaitsWhatGitHubAsks  # 1.1 s
   - TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait  # 0.3 s
@@ -1362,7 +1361,6 @@
   - TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead  # 0.7 s
   - TestALeftPodWithALiveRoleIsReadBeforeItsClose  # 0.3 s
   - TestALingeringTreesSummaryIsLeftWithNothingToSay  # 0.1 s
-  - TestAListedApprovalDecidesOnTheHeadItsFooterNamesAcrossAForcePush  # 0.4 s
   - TestAListenerReportMarksAWaitingWake  # 0.2 s
   - TestALooksTaskEndsAtEveryPlace  # 0.9 s
   - TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver  # 0.1 s
@@ -1939,7 +1937,6 @@
   - TestTheRepositoryCacheReachesTheSandboxRuntime  # 0.1 s
   - TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsReady  # 3.3 s
   - TestTheResumesPassIsAFactOfItsOwnAppliedOnce  # 0.1 s
-  - TestTheReviewsReadDecodesGitHubsOwnAnswer  # 0.1 s
   - TestTheRootArchitectsStartIsQueuedOncePerTree  # 0.2 s
   - TestTheRootArchitectsSummaryNamesADecisionOnlyMemberOwedTheOpeningAsTold  # 0.1 s
   - TestTheRootArchitectsSummaryReachesItAtTheEntryItsRowNames  # 0.3 s

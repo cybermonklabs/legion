@@ -446,11 +446,11 @@ func (c *liveClaimant) endTurn() {
 
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
 // pull request at the head the driver last pushed, with its base and the `mergeable` the driver
-// last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
-// query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
-// spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
-// pull request. It also answers what a launch and a disarm read: any repository, with
+// last set, true until it sets one (conflicts; readPullRequest), and the `mergeable_state` a proof
+// sets (mergeState). Its GraphQL endpoint answers a batch's query of pull requests by number (the
+// daemon's chunkQuery) with each it serves, as GraphQL spells the same answer (liveBatchNode), null
+// for any other, and every other query as knowing no pull request. It also answers what a launch
+// and a disarm read: any repository, with
 // the proof's base as its default branch. Anything else is answered 404 unless the proof's also
 // answers it, so a read the proof did not foresee fails the step that waited on it rather than
 // reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
@@ -561,8 +561,6 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	switch {
 	case rest == "":
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": g.base})
-	case rest == fmt.Sprintf("/pulls/%d/reviews", g.number):
-		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,

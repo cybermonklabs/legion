@@ -1583,7 +1583,7 @@ func reviewerDecision(t *testing.T, pool *pgxpool.Pool) *record.ReviewDecision {
 // only, so the round stays open while the push's head comes, and the arrival of that head, which
 // no verdict read, moves nothing. The commit the reviewer's next round is told
 // (record.PhaseRow.ReviewedHead) is the verdict's commit for the same reason.
-func TestTheRoundRecordsTheHeadTheReviewsFooterNames(t *testing.T) {
+func TestTheRoundRecordsTheHeadTheVerdictNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
@@ -1611,45 +1611,19 @@ func TestTheRoundRecordsTheHeadTheReviewsFooterNames(t *testing.T) {
 	}
 }
 
-// A person's request for changes refuses the head by the commit_id its webhook carried; the same
-// person's review read from GitHub's list of the pull request's reviews decides nothing, since the
-// list answers with GitHub's own commit_id for every review it holds and that id moves with the
-// pull request (intake.PullRequestReview.ReadFromList, dispatch://INFRA-1557). The refusal records
-// nothing on the reviewer's row, and it is logged naming its author.
-func TestAPersonsReviewDecidesByWebhookAndNotFromTheList(t *testing.T) {
+// A person's request for changes, delivered by its webhook, refuses the head by the commit_id the
+// event carried, and the round it ends sends the work back once the reviewer has completed.
+func TestAPersonsRequestForChangesByItsWebhookSendsTheWorkBack(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		readFromList bool
-		want         phase.Phase
-	}{
-		{name: "by its webhook", want: phase.Implementing},
-		{name: "read from the list", readFromList: true, want: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			var logs bytes.Buffer
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil))))
-			apply("request-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
-				Author: "a-writer", AuthorCanWrite: true, ReadFromList: tc.readFromList, Body: "rename the widget",
-				SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
-			apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
-			if got := issuePhase(t, pool); got != tc.want {
-				t.Fatalf("after the writer's request for changes the issue is in %s, want %s", got, tc.want)
-			}
-			if !tc.readFromList {
-				return
-			}
-			if got := reviewerDecision(t, pool); got != nil {
-				t.Fatalf("the reviewer's decision = %+v, want nothing recorded", got)
-			}
-			if got := logs.String(); !strings.Contains(got, "a review decides nothing: a person's review read from the list") ||
-				!strings.Contains(got, "author=a-writer") {
-				t.Fatalf("logs = %s, want the refusal naming the author", got)
-			}
-		})
+	pool := migratedPool(t)
+	seedReviewOf(t, pool, headOne, "green")
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply("request-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
+		Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget", SubmittedAt: time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC)})
+	apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1})
+	if got := issuePhase(t, pool); got != phase.Implementing {
+		t.Fatalf("after the writer's request for changes the issue is in %s, want implementing", got)
 	}
 }
 

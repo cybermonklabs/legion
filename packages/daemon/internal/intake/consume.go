@@ -235,8 +235,8 @@ type ConsumerSpec struct {
 // of the nak delay its delivery count earns (nakDelay) when that is longer (retryDelay). The
 // daemon's preparations return one when a fact must wait for something outside the daemon, such
 // as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
-// that is being read again (internal/daemon's repositories.go, review_body.go and
-// review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
+// that is being read again (internal/daemon's repositories.go and review_permission.go). The
+// workflow returns one, with Waiting set, when a listener's wake report
 // finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
 //
 // Waiting marks a retry that is expected rather than a failure: nakResolve logs it at INFO, and
@@ -1458,13 +1458,14 @@ func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, e
 	return spec.PrepareArtifact(read, artifact)
 }
 
-// resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission
-// (ResolveAuthorCanWrite), before the fact enters its transaction, within AckWait: a
-// PullRequestReview's request for changes, the one review of a Legion head's pull request that
-// decides anything (a person's refuses the head and ends its review round), and an
-// OutsideReview's approval or request for changes, whose author's word is the verdict of a head no
-// Legion issue owns. A Legion head's approval decides nothing whoever writes it, so it costs no
-// GitHub call. Every other fact passes through untouched.
+// resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission,
+// before the fact enters its transaction, within AckWait: a PullRequestReview's request for
+// changes, the one review of a Legion head's pull request that decides anything (a person's refuses
+// the head and ends its review round), and an OutsideReview's approval or request for changes,
+// whose author's word is the verdict of a head no Legion issue owns. A Legion head's approval
+// decides nothing whoever writes it, so it costs no GitHub call, and neither does a review that
+// does not decide (Decides) or names no author. No reader (a test, or a daemon without one) leaves
+// AuthorCanWrite false. Every other fact passes through untouched.
 func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
 	review, ok := fact.(PullRequestReview)
 	outside, isOutside := fact.(OutsideReview)
@@ -1474,35 +1475,19 @@ func resolveReviewPermission(ctx context.Context, spec ConsumerSpec, fact Fact) 
 	case !ok || !strings.EqualFold(review.State, "changes_requested"):
 		return fact, nil
 	}
+	if spec.ReviewPermission == nil || review.Author == "" || !review.Decides() {
+		return fact, nil
+	}
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
-	review, err := ResolveAuthorCanWrite(read, review, spec.ReviewPermission)
+	canWrite, err := spec.ReviewPermission(read, review)
 	if err != nil {
 		return nil, err
 	}
+	review.AuthorCanWrite = canWrite
 	if isOutside {
 		return OutsideReview{PullRequestReview: review}, nil
 	}
-	return review, nil
-}
-
-// ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
-// author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
-// own read of a pull request's reviews alike, so the workflow's RefusesRound judges both on the
-// same answer. Only a review that decides (Decides), names its author and came by its webhook is
-// looked up: any other review decides nothing whoever writes it - a listed one is refused for the
-// list (PullRequestReview.ReadFromList) - so it costs no GitHub call. No
-// reader (a test, or a daemon without one) leaves AuthorCanWrite false. A failed read is returned
-// with the review unchanged.
-func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permission func(context.Context, PullRequestReview) (bool, error)) (PullRequestReview, error) {
-	if permission == nil || review.Author == "" || review.ReadFromList || !review.Decides() {
-		return review, nil
-	}
-	canWrite, err := permission(ctx, review)
-	if err != nil {
-		return review, err
-	}
-	review.AuthorCanWrite = canWrite
 	return review, nil
 }
 

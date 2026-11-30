@@ -23,9 +23,9 @@ import (
 )
 
 // pullStandIn is GitHub's REST API for acme/widgets as the per-issue read sees it: pull request 86
-// answered with pull, and no review on it. Its GraphQL endpoint answers the query a REST read of
-// a `blocked`, MERGEABLE head asks for that head's whole answer (readWholeAnswer) from the same
-// answer, as GitHub answers both about the one pull request (graphQLAnswerOf).
+// answered with pull. Its GraphQL endpoint answers the query a REST read of a `blocked`, MERGEABLE
+// head asks for that head's whole answer (readWholeAnswer) from the same answer, as GitHub answers
+// both about the one pull request (graphQLAnswerOf).
 func pullStandIn(t *testing.T, pull string) *httptest.Server {
 	t.Helper()
 	return pullStandInWith(t, pull, func(asked []int) string {
@@ -46,8 +46,6 @@ func pullStandInWith(t *testing.T, pull string, graphQL func(asked []int) string
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
 			_, _ = w.Write([]byte(pull))
-		case "/repos/acme/widgets/pulls/86/reviews":
-			_, _ = w.Write([]byte(`[]`))
 		case "/graphql":
 			_, _ = io.WriteString(w, graphQL(readBatchRequest(t, r)))
 		default:

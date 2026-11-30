@@ -1027,14 +1027,6 @@ type PullRequestReview struct {
 	// write access.
 	AuthorCanWrite bool
 	Body           string
-	// ReadFromList is whether the daemon's own read of GitHub's list of the pull request's
-	// reviews produced this fact (daemon's reviewToApply) rather than the review's webhook, which
-	// the decoder never sets it from. The list answers with GitHub's current commit_id for every
-	// review it holds (dispatch://INFRA-1557), where the webhook's envelope carries
-	// the commit_id the event was delivered with, so the workflow lets a person's listed review
-	// decide no round while the same person's webhook review decides as it always has
-	// (workflow's RefusesRound).
-	ReadFromList bool
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }

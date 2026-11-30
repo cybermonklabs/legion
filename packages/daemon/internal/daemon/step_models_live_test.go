@@ -1317,7 +1317,7 @@ func (r *stepModelsLive) serveGitHub() {
 
 func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	rest, ours := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
-	number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
+	number := strings.TrimPrefix(rest, "/pulls/")
 	var pull *stepModelsPull
 	if n, err := strconv.Atoi(number); err == nil && strings.HasPrefix(rest, "/pulls/") {
 		if at := slices.IndexFunc(g.pulls, func(p stepModelsPull) bool { return p.number == n }); at >= 0 {
@@ -1341,10 +1341,8 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			answers[i] = p.answer()
 		}
 		_, _ = fmt.Fprintf(w, "[%s]", strings.Join(answers, ","))
-	case req.Method == http.MethodGet && ours && pull != nil && !reviews:
+	case req.Method == http.MethodGet && ours && pull != nil:
 		_, _ = io.WriteString(w, pull.answer())
-	case req.Method == http.MethodGet && ours && pull != nil && reviews:
-		_, _ = io.WriteString(w, `[]`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
