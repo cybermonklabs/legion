@@ -6344,7 +6344,7 @@ Each item below names a path with its method and identity, then its purpose.
     Both are always present, and null where there is none, because the Legion daemon reads an absent `resolved_priority` as a Dispatch that resolves none (`packages/daemon/internal/dispatch/wire.go`).
     One rule resolves them for every read, the walk `refs.IssuePriorityTerms` in `internal/dispatch/refs/issues.go`; this list reads that walk's rows from its one walk up its rows' parent chains (`refs.IssueChainTerm`), which takes the same step.
     A chain that reaches the cap with no priority resolves none, and the read refuses nothing.
-    Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
+    Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, every `/api/v2` read that answers an ask (`GET /api/v2/asks` in every `state`, `GET /api/v2/asks/{id}`, an issue's and a document's asks, `include=open_asks` and `include=open_questions`, each ask carrying `resolved_priority` and `priority_from`, null on a project document's ask) and `sort=priority` on `GET /api/v2/asks`, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 

@@ -23,9 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
 			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
-			"INVALID_QUERY). " + askRowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
-			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
+			"INVALID_QUERY). " + askRowText + " sort=priority (the default, in every state: by the priority the ask's " +
+			"issue resolves to (its own, else that of the nearest issue above it that has one; none last), then by whose " +
+			"turn it is (the person's before the agent's), then by the latest activity, newest first) or created_at " +
+			"(oldest first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
 			"count the rows among " +

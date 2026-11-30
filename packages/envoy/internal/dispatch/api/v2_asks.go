@@ -72,8 +72,10 @@ var (
 
 // askRowText is what a description of a route answering asks says of the row it answers.
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+	"\"\" for an ask no address names), the priority its issue resolves to (resolved_priority: its own, else " +
+	"that of the nearest issue above it that has one) and the key of the issue that comes from (priority_from, " +
+	"null where it is the issue's own), those two always present and null on a project document's ask, which " +
+	"has no issue; include=thread adds its thread and include=mark (the person scope) the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -111,9 +113,14 @@ type askWriteV2 struct {
 }
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
-// answers it (askWriteV2) and the members include= adds.
+// answers it (askWriteV2), the priority its issue resolves to, and the members include= adds.
 type askV2 struct {
 	askWriteV2
+	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
+	// document's ask, which has no issue. A write's answer (askWriteV2) carries neither
+	// (dispatch://INFRA-6278/spec R9).
+	ResolvedPriority *int    `json:"resolved_priority"`
+	PriorityFrom     *string `json:"priority_from"`
 	// Thread is the ask's thread, with include=thread.
 	Thread *askThread `json:"thread,omitempty"`
 	// Mark is the caller's mark on the ask, with include=mark.
@@ -146,7 +153,8 @@ type askListV2Query struct {
 	To   *time.Time `query:"to"`
 	// Include adds thread, which renders each listed row whole (renders), and mark.
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	// Sort is priority (the Inbox's order) or created_at.
+	// Sort is priority (the Inbox's order: the priority each ask's issue resolves to first, in
+	// every state) or created_at.
 	Sort querySort `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
@@ -231,6 +239,9 @@ type askV2Read struct {
 	order      string
 	// markOf is the login whose snooze each row carries (include=mark), "" for none.
 	markOf string
+	// writeBack says the statement is a write's read-back (writtenAskRowsV2), whose answer
+	// (askWriteV2) drops the resolved priority, so it makes no priority walk and reads none.
+	writeBack bool
 }
 
 // argument binds value and answers its placeholder.
@@ -258,17 +269,38 @@ const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, 
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
+// adds, the priority its issue resolves to, and the caller's snooze where read carries a mark;
+// completeAsksV2 fills in the rest.
+//
+// The resolved priority is listInbox's: `subjects` is the issues of every ask read's clause
+// selects, not only the page's, so the walk (refs.IssuePriorityTerms) climbs once for the
+// statement, and an order by the resolved priority (askListOrder) reads it on every row it sorts.
+// The clause is the read's own, askStateCondition's literal state in it, so the open asks' partial
+// index stays eligible inside `subjects` too. Every condition of a clause reads the ask, its
+// issue, its document and their project alone (askedOfPersonJoins). A write's read-back
+// (writeBack) makes no walk and reads both null, since its answer drops them.
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
+	walk, priority, priorityJoin := ``, `null::int, null::text`, ``
+	if !read.writeBack {
+		walk = `with recursive subjects as (
+			select distinct i.key
+			from asks a` + askedOfPersonJoins + `
+			where ` + read.clause() + ` and i.key is not null
+		), ` + refs.IssuePriorityTerms + `
+		`
+		priority = refs.IssuePriorityColumns
+		priorityJoin = `
+		` + refs.IssuePriorityJoin
+	}
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
 		snooze = `sn.snoozed_until`
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + snoozeJoin + `
+	statement := walk + `select ` + askReadColumns + askV2Columns + `, ` + priority + `, ` + snooze + `
+		` + askReadFrom + priorityJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -285,7 +317,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
 		var snoozedUntil *time.Time
 		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &snoozedUntil)
+			&documentProject, &documentSlug, &documentName, &row.ResolvedPriority, &row.PriorityFrom, &snoozedUntil)
 		if err != nil {
 			return nil, err
 		}
@@ -437,10 +469,10 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-// askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
-// one, or 404 ASK_NOT_FOUND.
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
+// askV2ByID is the ask id names as askV2Rows reads it on q under read, whose mark and write-back
+// it keeps, or 404 ASK_NOT_FOUND.
+func (s *server) askV2ByID(ctx context.Context, q queryer, id string, read askV2Read) ([]askV2, error) {
+	read.order = "a.id"
 	read.where("a.id = " + read.argument(id))
 	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
@@ -459,7 +491,7 @@ func askNotFoundV2(id string) *apiError {
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
 func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
+	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, askV2Read{markOf: include.markOf})
 	if err != nil {
 		return askV2{}, err
 	}
@@ -470,12 +502,12 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, incl
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
-// tables: its row (askV2ByID) and what a list of asks batches beside it (loadAskDetails),
-// its inbound backlink count as who counts it, for completeWrittenAskV2 to complete. A write of
-// the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
-// fails rolls the write back.
+// tables: its row (askV2ByID, as a write-back that makes no priority walk) and what a list of asks
+// batches beside it (loadAskDetails), its inbound backlink count as who counts it, for
+// completeWrittenAskV2 to complete. A write of the ask reads them on its own transaction before it
+// commits (writtenAskV2), so a read that fails rolls the write back.
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id, askV2Read{writeBack: true})
 	if err != nil {
 		return nil, err
 	}
@@ -562,9 +594,10 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order
-// (listInbox): the issue's priority, unset last, then whose turn it is, a person's before an
-// agent's ('human' sorts after 'agent', so descending), then the latest activity, newest first;
-// a sort descending after a - reverses every key of it.
+// (listInbox), in every state: the priority the ask's issue resolves to (refs.IssuePriorityResolved,
+// over askV2Rows' walk), none last, then whose turn it is, a person's before an agent's ('human'
+// sorts after 'agent', so descending), then the latest activity, newest first; a sort descending
+// after a - reverses every key of it.
 func askListOrder(sort querySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
@@ -572,9 +605,9 @@ func askListOrder(sort querySort) string {
 	case sort.Field == "created_at":
 		return "a.created_at asc, a.id asc"
 	case sort.Descending:
-		return "i.priority desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
+		return refs.IssuePriorityResolved + " desc nulls first, waiting_on asc, coalesce(lr.created_at, a.created_at) asc, a.id asc"
 	}
-	return "i.priority asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
+	return refs.IssuePriorityResolved + " asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
 // askStateCondition is the condition of an ask list's state, the state written in as a literal so
