@@ -141,7 +141,7 @@ func TestAnEarlierTextBringsBackItsChecks(t *testing.T) {
 	if !strings.Contains(texts["a-bill-is-sent"], "A bill is sent.\n") {
 		t.Errorf("a-bill-is-sent reads %q, want its first text back", texts["a-bill-is-sent"])
 	}
-	if !strings.Contains(texts["a-sent-bill-reads-sent"], "Claim: A sent bill reads sent.") {
+	if !strings.Contains(texts["a-sent-bill-reads-sent"], "\nclaim: A sent bill reads sent.\n") {
 		t.Errorf("a-sent-bill-reads-sent reads %q, want the claim it held with the first text", texts["a-sent-bill-reads-sent"])
 	}
 	if text, held := texts["a-mailed-bill-has-a-stamp"]; held {
@@ -176,7 +176,7 @@ func TestRestoringAnEarlierTextBringsBackARemovedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restoring the first text of a-bill-is-sent answers %v, want it approved with the check that text held", err)
 	}
-	if text := current(t, database)["a-sent-bill-reads-sent"]; !strings.Contains(text, "Claim: A sent bill reads sent.") {
+	if text := current(t, database)["a-sent-bill-reads-sent"]; !strings.Contains(text, "\nclaim: A sent bill reads sent.\n") {
 		t.Errorf("a-sent-bill-reads-sent reads %q, want the claim it held with the first text", text)
 	}
 	history, err := ReadNode(context.Background(), database.Pool, "CORE", "acme/app", "a-sent-bill-reads-sent")
@@ -237,7 +237,7 @@ func TestARestoredTextBringsBackItsChecksBesideTheirCurrentContext(t *testing.T)
 				check("a-mailed-bill-has-a-stamp", "a-bill-is-sent", "A mailed bill has a stamp.", ""))
 			restored := mustApply(t, database, issue(3), append([]string{statement("a-bill-is-sent", "A bill is sent.", ` base="2"`)}, arm.checks...)...)
 			texts := current(t, database)
-			if got := texts["a-sent-bill-reads-sent"]; !strings.Contains(got, "Claim: "+arm.claim) {
+			if got := texts["a-sent-bill-reads-sent"]; !strings.Contains(got, "\nclaim: "+arm.claim+"\n") {
 				t.Errorf("a-sent-bill-reads-sent reads %q after the restore, want the claim %q", got, arm.claim)
 			}
 			if !writes(restored, "a-sent-bill-reads-sent", arm.act, false) {

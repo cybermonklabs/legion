@@ -289,9 +289,9 @@ func TestImportLevel(t *testing.T) {
 		t.Errorf("the import writes %v, want %v", written, wantWritten)
 	}
 	for id, kind := range map[string]string{
-		"orders-are-billed-once": `kind="behavior"`, "a-bill-follows-each-rule": `kind="structure"`,
-		"the-bank-keeps-each-payment": `kind="structure"`, "a-total-is-exact": `kind="property"`,
-		"billing-bank": `kind="interface"`,
+		"orders-are-billed-once": "kind: behavior", "a-bill-follows-each-rule": "kind: structure",
+		"the-bank-keeps-each-payment": "kind: structure", "a-total-is-exact": "kind: property",
+		"billing-bank": "kind: interface",
 	} {
 		node := rig.requireVersions(t, specRepo, id, kind)
 		provenance := node.Versions[0].Provenance
@@ -303,8 +303,8 @@ func TestImportLevel(t *testing.T) {
 			t.Errorf("%s names the notes %+v, want version 1 of %s under the person's approval answering %s", id, read, notes.ID, notesAsk)
 		}
 	}
-	rig.requireVersions(t, specRepo, "the-bank-keeps-each-payment", `serves="orders-are-billed-once"`)
-	rig.requireVersions(t, specRepo, "ledger", `parent="billing"`)
+	rig.requireVersions(t, specRepo, "the-bank-keeps-each-payment", "serves:\n  - orders-are-billed-once\n")
+	rig.requireVersions(t, specRepo, "ledger", "parent: billing\n")
 	for _, hold := range imported.Held {
 		if hold.Text == "" || hold.Provenance.Issue != rig.level.Key || hold.Provenance.Ask == nil || *hold.Provenance.Ask != ask {
 			t.Errorf("the hold of %s keeps %q and %+v, want its approved text and provenance", hold.ID, hold.Text, hold.Provenance)
@@ -328,7 +328,7 @@ func TestImportLevel(t *testing.T) {
 			":::requirement{#an-unowned-bill-is-flagged kind=\"behavior\" about=\"billing\" under=\"a-bill-has-no-owner\"}\nAn unowned bill is flagged.\n:::\n", "")
 	rig.approve(t, rig.request(t, supplied, false))
 	rig.requireVersions(t, specRepo, "a-bill-has-no-owner", "A bill has no owner of its own.")
-	rig.requireVersions(t, specRepo, "an-unowned-bill-is-flagged", `parent="a-bill-has-no-owner"`)
+	rig.requireVersions(t, specRepo, "an-unowned-bill-is-flagged", "parent: a-bill-has-no-owner\n")
 
 	again := rig.imported(t, "notes.md")
 	if len(again.Written) != 0 || len(again.Held) != 0 {

@@ -46,11 +46,13 @@ func TestFromVersionsReadsTheTypedBlocksOfEachVersion(t *testing.T) {
 }
 
 // A block a quote or a list item holds is read with its own text, as the block alone renders it:
-// no marker of its container is part of the node it gives.
+// no marker of its container is part of the node it gives, on its second line as on its first. A
+// text of The Spec's files holds no empty line, so the quoted statement's two lines are one
+// paragraph, which the renderer writes as one line.
 func TestFromVersionsReadsABlockAQuoteOrAListHoldsWithoutItsMarkers(t *testing.T) {
 	t.Parallel()
 	spec := VersionText{Document: testIssue + "/spec", Version: 1, Markdown: "# The spec\n\n" +
-		"> :::requirement{#a-quoted-bill-is-sent kind=\"behavior\"}\n> A quoted bill is sent.\n>\n> It is sent once.\n> :::\n\n" +
+		"> :::requirement{#a-quoted-bill-is-sent kind=\"behavior\"}\n> A quoted bill is sent.\n> It is sent once.\n> :::\n\n" +
 		"- A list.\n\n  :::requirement{#a-listed-bill-is-sent kind=\"behavior\"}\n  A listed bill is sent.\n  :::\n"}
 	request, err := FromVersions(testIssue, spec, nil)
 	if err != nil {
@@ -65,7 +67,7 @@ func TestFromVersionsReadsABlockAQuoteOrAListHoldsWithoutItsMarkers(t *testing.T
 			texts[proposal.ID] = statement.Text
 		}
 	}
-	want := map[string]string{"a-quoted-bill-is-sent": "A quoted bill is sent.\n\nIt is sent once.", "a-listed-bill-is-sent": "A listed bill is sent."}
+	want := map[string]string{"a-quoted-bill-is-sent": "A quoted bill is sent. It is sent once.", "a-listed-bill-is-sent": "A listed bill is sent."}
 	if len(texts) != len(want) {
 		t.Fatalf("the request reads the statements %q, want %q", texts, want)
 	}

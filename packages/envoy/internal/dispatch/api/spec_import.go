@@ -240,7 +240,7 @@ func levelNotes(ctx context.Context, q queryer, key, name string, approval *leve
 	var id string
 	err := q.QueryRow(ctx, `
 		select id::text from artifacts
-		where issue_key = $1 and kind = 'doc' and (name = $2 or slug = $2) and retired_at is null
+		where issue_key = $1 and kind = 'doc' and (name = $2 or slug = $2)
 		order by created_at limit 1
 	`, key, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {

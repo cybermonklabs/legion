@@ -91,7 +91,7 @@ type specNodeRead struct {
 	Versions []struct {
 		Version    int            `json:"version"`
 		At         time.Time      `json:"at"`
-		Block      string         `json:"block"`
+		Document   string         `json:"document"`
 		Provenance specProvenance `json:"provenance"`
 	} `json:"versions"`
 }
@@ -250,7 +250,7 @@ func (r *specRig) node(t *testing.T, repo, id string) (specNodeRead, bool) {
 }
 
 // requireVersions fails unless the approved spec of repo holds id with exactly the versions whose
-// blocks hold each of texts, oldest first, and answers the node.
+// documents hold each of texts, oldest first, and answers the node.
 func (r *specRig) requireVersions(t *testing.T, repo, id string, texts ...string) specNodeRead {
 	t.Helper()
 	node, held := r.node(t, repo, id)
@@ -262,8 +262,8 @@ func (r *specRig) requireVersions(t *testing.T, repo, id string, texts ...string
 	}
 	for index, text := range texts {
 		version := node.Versions[index]
-		if version.Version != index+1 || !strings.Contains(version.Block, text) {
-			t.Errorf("version %d of %s of %s is %d %q, want version %d holding %q", index+1, id, repo, version.Version, version.Block, index+1, text)
+		if version.Version != index+1 || !strings.Contains(version.Document, text) {
+			t.Errorf("version %d of %s of %s is %d %q, want version %d holding %q", index+1, id, repo, version.Version, version.Document, index+1, text)
 		}
 	}
 	return node
@@ -297,8 +297,8 @@ func TestApprovalWritesTheChangeRequest(t *testing.T) {
 	rig := newSpecRig(t)
 	seed := rig.seed(t)
 	rig.requireVersions(t, specRepo, "an-order-is-paid-once", "An order is paid once.")
-	rig.requireVersions(t, specRepo, "a-second-payment-is-refused", "Claim: A second payment of one order is refused.")
-	rig.requireVersions(t, specRepo, "billing-to-bank", `kind="interface"`)
+	rig.requireVersions(t, specRepo, "a-second-payment-is-refused", "claim: A second payment of one order is refused.")
+	rig.requireVersions(t, specRepo, "billing-to-bank", "kind: interface")
 
 	fixture := rig.issue(t, "Fixture 2: refunds", specRepo, fixtureTwoSpec, paidOnceCheck("1")+"\n"+refundCheck)
 	ask := rig.request(t, fixture, true)
@@ -306,7 +306,7 @@ func TestApprovalWritesTheChangeRequest(t *testing.T) {
 
 	changed := rig.requireVersions(t, specRepo, "an-order-is-paid-once", "An order is paid once.", "An order is paid once, and a second payment is refused.")
 	added := rig.requireVersions(t, specRepo, "a-refund-returns-the-payment", "A refund returns the payment of an order.")
-	check := rig.requireVersions(t, specRepo, "a-refund-is-paid-back", "Claim: A refund pays the payment of its order back.")
+	check := rig.requireVersions(t, specRepo, "a-refund-is-paid-back", "claim: A refund pays the payment of its order back.")
 	for _, id := range []string{"a-second-payment-is-refused", "a-bill-names-its-order", "billing", "bank", "billing-to-bank"} {
 		node, _ := rig.node(t, specRepo, id)
 		if len(node.Versions) != 1 || node.Versions[0].Provenance.Issue != seed.Key {
@@ -349,7 +349,7 @@ func TestRestoringAnEarlierTextBringsBackItsCheckBesideTheVerificationDocument(t
 	const (
 		firstText  = "An order is paid once."
 		secondText = "An order is paid once, and a second payment is refused."
-		firstClaim = "Claim: A second payment of one order is refused."
+		firstClaim = "claim: A second payment of one order is refused."
 		loggedText = "A second payment of one order is refused and logged."
 	)
 	paidOnce := func(text, base string) string {
@@ -370,13 +370,13 @@ func TestRestoringAnEarlierTextBringsBackItsCheckBesideTheVerificationDocument(t
 			rig.seed(t)
 			second := rig.issue(t, "Refuse and log a second payment", specRepo, paidOnce(secondText, "1"), paidOnceCheckClaiming(loggedText, "1"))
 			rig.approve(t, rig.request(t, second, true))
-			rig.requireVersions(t, specRepo, "a-second-payment-is-refused", firstClaim, "Claim: "+loggedText)
+			rig.requireVersions(t, specRepo, "a-second-payment-is-refused", firstClaim, "claim: "+loggedText)
 
 			restore := rig.issue(t, "The first text again", specRepo, paidOnce(firstText, "2"), arm.checks)
 			ask := rig.request(t, restore, arm.named)
 			rig.approve(t, ask)
 			rig.requireVersions(t, specRepo, "an-order-is-paid-once", firstText, secondText, firstText)
-			check := rig.requireVersions(t, specRepo, "a-second-payment-is-refused", firstClaim, "Claim: "+loggedText, firstClaim)
+			check := rig.requireVersions(t, specRepo, "a-second-payment-is-refused", firstClaim, "claim: "+loggedText, firstClaim)
 			provenance := check.Versions[2].Provenance
 			if provenance.Act != "brought_back" || provenance.BroughtBackWith != "an-order-is-paid-once" ||
 				provenance.Issue != restore.Key || provenance.Ask == nil || *provenance.Ask != ask {
