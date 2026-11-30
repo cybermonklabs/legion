@@ -13,6 +13,7 @@ import { dispatchOrigins, hereHref } from "../../api/origins";
 import { borderDefault } from "../../theme/classes";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import { REFERENCE_WORDS } from "./reference-words";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -648,7 +649,8 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
  * it covers (`ReferenceAnchor.marked`, `markedStretches`), so `RefLink` can draw the server's
  * marks again wherever it draws those words. An anchor that becomes its words, and one whose
  * words are formatted in part and stay as the paint drew them (`portalHost`), keep their own
- * nodes, and with them the marks inside them.
+ * nodes, and with them the marks inside them. The words go on as `REFERENCE_WORDS`: on the
+ * element the portal draws into, or on the link where they stay as the paint drew them.
  *
  * `@legion/proof-editor`'s Markdown link serializer sanitizes a `dispatch://` href to `""`
  * (Milkdown's link sanitizer only allows http/https/mailto/tel/ftp — a document strangers can
@@ -732,6 +734,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.setAttribute("data-dispatch-ref", reference);
     }
     const { host, wordsKept } = portalHost(link);
+    (wordsKept ? link : host).setAttribute(REFERENCE_WORDS, text);
     targets.push({
       anchor: link,
       host,

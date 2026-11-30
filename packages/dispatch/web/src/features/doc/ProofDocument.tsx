@@ -196,6 +196,13 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** Whether the document follows a `#b-` address to the block it names, as its editor binds and
+   *  at each later change of the address (`followBlockHash`). True unless the host passes it: a
+   *  row of an issue's outline turns it off for the editor it holds (`issue-page/StagedDocument`),
+   *  since each view lands on the addressed row itself and a press there must not move the page.
+   *  Read only on `surface="page"`, which alone follows the address. Fixed for the life of a
+   *  mount, as `surface` is. */
+  followsAddress?: boolean;
   /** How the document's reads of who is reading, the issue's decisions and an open question's
    *  thread are kept fresh: by events where the host says so (the new issue page's opened
    *  document, `EVENT_FRESH`), else by the app's defaults. */
@@ -274,6 +281,7 @@ function setSearchHighlights(root: HTMLElement, query: string): void {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  followsAddress = true,
   freshness,
   highlight,
   highlightTerm = "",
@@ -591,8 +599,11 @@ export function ProofDocument({
   // The block the address names, focused in `handle`: a `#b-` hash names a block of the
   // document the reader is on, written whole or short, and an id written short names the one
   // block of this document it starts. A hash naming no block of it focuses nothing.
+  // A document that follows no address (`followsAddress`) focuses nothing here, as its editor
+  // binds and at a later change of the address alike, since both come through this one call.
   const followBlockHash = useCallback(
     (handle: EditorHandle) => {
+      if (!followsAddress) return;
       const blockLink = window.location.hash;
       if (!blockLink.startsWith("#b-") || blockLink === followedHashRef.current) {
         return;
@@ -630,7 +641,7 @@ export function ProofDocument({
         if (window.location.hash === linkHash) focusLinked();
       });
     },
-    [focusInEditor]
+    [focusInEditor, followsAddress]
   );
   // A `#id` names a question of the text's own document, so a reader who follows one from the
   // margin, or any other `#b-` link of the document already open, stays on this page: the

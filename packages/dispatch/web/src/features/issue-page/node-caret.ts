@@ -9,6 +9,7 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import { type CaretAt, firstPlace, lastPlace, placeAt } from "./caret-place";
 import { canHoldFocus } from "./focus-keeper";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 
@@ -57,12 +58,13 @@ export const EDITOR_BOX_ATTRIBUTE = "data-editor-box";
  * the task that gives it the focus (`selectInEditor`), so no key reaches it before its selection
  * is the block's. Called again, it puts back a caret the editor dropped or moved as it redrew
  * itself (`useNodeEditing.ts`), in the node's block and nowhere else.
+ * With `at`, it places the caret where the press was instead (`placeAt`).
  */
-export function caretInBlock(host: HTMLElement, blockId: string | undefined): boolean {
+export function caretInBlock(host: HTMLElement, blockId: string | undefined, at?: CaretAt) {
   const drawn = drawnBlock(host, blockId);
   if (drawn === null) return false;
   drawn.editable.focus({ preventScroll: true });
-  selectInEditor(firstPlace(drawn.block));
+  selectInEditor(at === undefined ? firstPlace(drawn.block) : placeAt(drawn.block, at));
   return true;
 }
 
@@ -767,16 +769,35 @@ function keyAtBlock(
  * still gets a box of that many lines. The row is then taller than the window, and the page is
  * scrolled only as far as brings the box on screen, the body running on under the foot's box.
  *
+ * With `at`, it holds the box as above but scrolls only the box, to put the caret's line at `at.y`.
+ * A block near the document's start or end can stand where the box's scroll range does not reach,
+ * so the box is padded at its top or its foot by the room that scroll lacks, as CodeMirror's
+ * `scrollPastEnd` gives an editor room past its last line; with no `at`, as for Enter, it has none.
  * Answers what drops that second look.
  */
-export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined): () => void {
+export function holdEditorAtBlock(host: HTMLElement, blockId: string | undefined, at?: CaretAt) {
   const box = host.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`);
   if (box === null) return () => {};
   const editable = box.querySelector<HTMLElement>('[contenteditable="true"]');
   const least = LEAST_BOX_LINES * lineHeightOf(editable ?? box);
   const place = () => {
-    holdBoxInRow(host, box, least);
+    holdBoxInRow(host, box, least, at === undefined);
     const block = blockIn(box, blockId);
+    // The room a press's scroll is given, read again from none at each look.
+    box.style.paddingTop = box.style.paddingBottom = "";
+    if (at !== undefined) {
+      const caret = block === null ? null : caretBox(placeAt(block, at));
+      if (caret === null) return;
+      const to = box.scrollTop + (caret.top + caret.bottom) / 2 - at.y;
+      // The box is at most `maxHeight` tall, its padding in it, so the room at its foot is what
+      // the scroll needs past the range its content gives it at that height, in whole pixels:
+      // `scrollHeight` is one, and a padding of a fraction more can leave the range a pixel short.
+      const short = to - (box.scrollHeight - Number.parseFloat(box.style.maxHeight));
+      if (to < 0) box.style.paddingTop = `${-to}px`;
+      else if (short > 0) box.style.paddingBottom = `${Math.ceil(short)}px`;
+      box.scrollTop = Math.max(0, to);
+      return;
+    }
     if (block !== null) scrollElementToTop(block, box);
   };
   place();
@@ -799,8 +820,10 @@ const NORMAL_LINE_HEIGHT = 1.2;
  * the box and under it is read from where the two stand, so it counts whatever the row draws
  * there: the body under the words, and on a phone the line of the tag, the author and the time
  * under them (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`).
+ * With `bring` false, as for a press (`holdEditorAtBlock`'s `at`), it holds the box alone and
+ * brings nothing on screen.
  */
-function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
+function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number, bring: boolean): void {
   const published = getComputedStyle(document.documentElement);
   const height = (property: string) => {
     const value = Number.parseFloat(published.getPropertyValue(property));
@@ -818,7 +841,7 @@ function holdBoxInRow(row: HTMLElement, box: HTMLElement, least: number): void {
   // Whole pixels down, so a row that ends on the line the foot's box starts at is not read as
   // reaching under it by a fraction and scrolled for it.
   box.style.maxHeight = `${Math.floor(cap)}px`;
-  bringOnScreen(cap > fits ? box : row);
+  if (bring) bringOnScreen(cap > fits ? box : row);
 }
 
 /** One line of `element`'s text, in px, from its computed style. */
@@ -866,28 +889,6 @@ function selectionIn(block: HTMLElement): readonly [Point, Point] | null {
   ];
 }
 
-/** The first place of `block` a caret can stand at: the start of its first text a caret can
- *  enter, or the block itself where it holds none. An atom's text and a collaborator's cursor
- *  label sit in `contenteditable="false"`, where a caret cannot go. The walk stops at that text. */
-function firstPlace(block: HTMLElement): Point {
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.parentElement?.isContentEditable === true) return [node, 0];
-  }
-  return [block, 0];
-}
-
-/** The last place of `block` a caret can stand at: the end of its last text a caret can enter,
- *  or the block itself where it holds none (`firstPlace`). */
-function lastPlace(block: HTMLElement): Point {
-  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-  let last: Node | null = null;
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.parentElement?.isContentEditable === true) last = node;
-  }
-  return last === null ? [block, 0] : [last, last.textContent?.length ?? 0];
-}
-
 /** Where `point` stands against `edge` in the page: before it (negative), at it (zero) or after
  *  it (positive). */
 function compare(point: Point, edge: Point): number {
@@ -907,12 +908,18 @@ function sameLine(point: Point, edge: Point): boolean {
   return middle >= line.top && middle <= line.bottom;
 }
 
-/** The box of a caret at `point`: the collapsed range's own, or the box of the element it is in
- *  where the browser draws the range none - a place between elements, an empty paragraph. */
+/** The box of a caret at `point`: the collapsed range's own; where the browser draws the range
+ *  none, right after an atom - an element the caret cannot enter - the atom's last line; and
+ *  else the box of the element the place is in, as for an empty paragraph. */
 function caretBox([node, offset]: Point): DOMRect | null {
   const range = document.createRange();
   range.setStart(node, offset);
   const own: DOMRect | undefined = range.getClientRects()[0];
   if (own !== undefined) return own;
+  const before = node.childNodes[offset - 1];
+  const atom = before instanceof HTMLElement && !before.isContentEditable;
+  const lines = atom ? before.getClientRects() : undefined;
+  const last = lines?.[lines.length - 1];
+  if (last !== undefined) return last;
   return (node instanceof Element ? node : node.parentElement)?.getBoundingClientRect() ?? null;
 }

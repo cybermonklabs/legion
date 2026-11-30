@@ -96,6 +96,9 @@ export function StagedDocument({
         ) : (
           <ProofDocument
             artifact={artifact}
+            // Each view lands on the row an address names itself, and a press or Enter on a row
+            // keeps the page where it stands, so the row's editor follows no `#b-` address.
+            followsAddress={false}
             highlight={undefined}
             highlightTerm={undefined}
             isClosed={isClosed}
