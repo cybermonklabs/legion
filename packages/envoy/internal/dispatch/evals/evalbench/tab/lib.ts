@@ -511,26 +511,41 @@ export function judgedFields(name: string, raw: number | null, moment: Judged | 
 }
 
 /** The node's CPU platform, from /proc/cpuinfo: the first `model name` (null where it names none,
- *  as on an Arm node) and how many logical CPUs it lists (its `processor` entries, the machine's
- *  whole count however few of them the container may use). Heads are compared only between runs on
- *  one CPU model (the ruling of 08:14Z). */
+ *  as on an Arm node), the first `cpu family`, `model`, `stepping` and `microcode` (each null where
+ *  it names none), and how many logical CPUs it lists (its `processor` entries, the machine's whole
+ *  count however few of them the container may use). Heads are compared only between runs on one
+ *  CPU model (the ruling of 08:14Z); two node pools whose model names read alike can still be
+ *  different CPUs, which the family, model, stepping and microcode tell apart
+ *  (dispatch://INFRA-2918/comment/eebb769d-c8c4-4204-904b-0395fe330d43). */
 export interface Cpu {
   model: string | null;
+  family: string | null;
+  modelNumber: string | null;
+  stepping: string | null;
+  microcode: string | null;
   logical: number;
 }
 
 /** The Cpu that the text of /proc/cpuinfo states. */
 export function cpuOf(cpuinfo: string): Cpu {
-  let model: string | null = null;
+  const first = new Map<string, string | null>();
   let logical = 0;
   for (const line of cpuinfo.split("\n")) {
     const colon = line.indexOf(":");
     if (colon < 0) continue;
     const key = line.slice(0, colon).trim();
     if (key === "processor") logical++;
-    else if (key === "model name" && model === null) model = line.slice(colon + 1).trim() || null;
+    else if (!first.has(key)) first.set(key, line.slice(colon + 1).trim() || null);
   }
-  return { model, logical };
+  const of = (key: string) => first.get(key) ?? null;
+  return {
+    model: of("model name"),
+    family: of("cpu family"),
+    modelNumber: of("model"),
+    stepping: of("stepping"),
+    microcode: of("microcode"),
+    logical,
+  };
 }
 
 /** The Cpu of the node the step runs on (cpuOf over /proc/cpuinfo); none where the file cannot be
@@ -539,25 +554,30 @@ export function readCpu(): Cpu {
   try {
     return cpuOf(readFileSync("/proc/cpuinfo", "utf8"));
   } catch {
-    return { model: null, logical: 0 };
+    return cpuOf("");
   }
 }
 
 /** The machine's fields on a RESULT line: the index and the scale, each in full so index ÷ 1500 can
- *  be checked, the node with its machine type (job.sh), and its CPU model and logical CPUs (`unread`
- *  where the run read none). The CPU model is a JSON string, in double quotes with any quote or
- *  backslash escaped, as slog's text lines quote a value with a space (Logged reads that form):
- *  `cpu_model="AMD EPYC 7B13"`. */
+ *  be checked, the node with its machine type (job.sh), and its CPU model, family, model number,
+ *  stepping, microcode and logical CPUs (`unread` where the run read none). The CPU model is a JSON
+ *  string, in double quotes with any quote or backslash escaped, as slog's text lines quote a value
+ *  with a space (Logged reads that form): `cpu_model="AMD EPYC 7B13"`; each other field is one
+ *  word as /proc/cpuinfo states it, JSON-quoted too where it holds a space or a quote. */
 export function speedFields(
   speed: Speed | null,
   node: string,
   instanceType: string,
   cpu: Cpu
 ): string {
+  const word = (value: string | null) =>
+    value === null ? "unread" : /[\s"\\]/.test(value) ? JSON.stringify(value) : value;
   return (
     `index=${speed?.index ?? "none"} reference_index=${REFERENCE_INDEX} scale=${speed?.scale ?? "none"} ` +
     `node=${node === "" ? "unnamed" : node} instance_type=${instanceType === "" ? "unread" : instanceType} ` +
     `cpu_model=${cpu.model === null ? "unread" : JSON.stringify(cpu.model)} ` +
+    `cpu_family=${word(cpu.family)} cpu_model_number=${word(cpu.modelNumber)} ` +
+    `cpu_stepping=${word(cpu.stepping)} cpu_microcode=${word(cpu.microcode)} ` +
     `logical_cpus=${cpu.logical === 0 ? "unread" : cpu.logical}`
   );
 }

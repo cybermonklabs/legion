@@ -64,7 +64,9 @@
 // the index and the scale (index ÷ 1500), each in full, the node (--node), its
 // node.kubernetes.io/instance-type (--instance-type, `unread` where the run read none: its reader
 // records the type from outside), and its CPU model (`cpu_model`, a JSON string in double quotes,
-// `unread` where /proc/cpuinfo names none) and logical CPUs (`logical_cpus`): heads are compared
+// `unread` where /proc/cpuinfo names none), its family, model number, stepping and microcode
+// (`cpu_family`, `cpu_model_number`, `cpu_stepping`, `cpu_microcode`, which tell apart two CPUs
+// whose model names read alike) and logical CPUs (`logical_cpus`): heads are compared
 // only between runs on one CPU model. Each moment is stated as `<moment>_raw_ms`,
 // `<moment>_scaled_ms` and `<moment>_judged_ms` side by side, then the two parts it is scaled from,
 // `<moment>_waits_ms` and `<moment>_main_ms`, each rounded to 0.1 ms; each load's line states the

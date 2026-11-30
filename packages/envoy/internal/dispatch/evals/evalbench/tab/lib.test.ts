@@ -352,40 +352,60 @@ describe("cpuOf and the machine's fields", () => {
   const x86 = [
     "processor\t: 0",
     "vendor_id\t: AuthenticAMD",
+    "cpu family\t: 23",
+    "model\t\t: 49",
     "model name\t: AMD EPYC 7B13",
+    "stepping\t: 0",
+    "microcode\t: 0x830107a",
     "flags\t\t: fpu vme",
     "",
     "processor\t: 1",
     "vendor_id\t: AuthenticAMD",
+    "cpu family\t: 24",
     "model name\t: AMD EPYC 7B13 (a later line is not read)",
     "",
   ].join("\n");
+  const none = { family: null, modelNumber: null, stepping: null, microcode: null };
 
-  test("the first model name and every logical CPU", () => {
-    expect(cpuOf(x86)).toEqual({ model: "AMD EPYC 7B13", logical: 2 });
+  test("the first model name, family, model, stepping and microcode, and every logical CPU", () => {
+    expect(cpuOf(x86)).toEqual({
+      model: "AMD EPYC 7B13",
+      family: "23",
+      modelNumber: "49",
+      stepping: "0",
+      microcode: "0x830107a",
+      logical: 2,
+    });
     // An Arm node's cpuinfo names no model; an empty or unread one names nothing.
     expect(
       cpuOf("processor\t: 0\nCPU part\t: 0xd0c\n\nprocessor\t: 1\nCPU part\t: 0xd0c\n")
-    ).toEqual({
+    ).toEqual({ model: null, ...none, logical: 2 });
+    expect(cpuOf("")).toEqual({ model: null, ...none, logical: 0 });
+    expect(cpuOf("processor\t: 0\nmodel name\t:   \n")).toEqual({
       model: null,
-      logical: 2,
+      ...none,
+      logical: 1,
     });
-    expect(cpuOf("")).toEqual({ model: null, logical: 0 });
-    expect(cpuOf("processor\t: 0\nmodel name\t:   \n")).toEqual({ model: null, logical: 1 });
   });
 
   test("the CPU model a JSON string beside the index and the machine type, or unread", () => {
     const fields = speedFields(speedOf(2400), "node-a", "e2-standard-32", {
       model: 'Intel(R) Xeon(R) CPU @ 2.20GHz "B"',
+      family: "6",
+      modelNumber: "85",
+      stepping: "7",
+      microcode: "0xffffffff",
       logical: 32,
     });
     expect(fields).toBe(
       "index=2400 reference_index=1500 scale=1.6 node=node-a instance_type=e2-standard-32 " +
-        'cpu_model="Intel(R) Xeon(R) CPU @ 2.20GHz \\"B\\"" logical_cpus=32'
+        'cpu_model="Intel(R) Xeon(R) CPU @ 2.20GHz \\"B\\"" cpu_family=6 cpu_model_number=85 ' +
+        "cpu_stepping=7 cpu_microcode=0xffffffff logical_cpus=32"
     );
-    expect(speedFields(null, "", "", { model: null, logical: 0 })).toBe(
+    expect(speedFields(null, "", "", { model: null, ...none, logical: 0 })).toBe(
       "index=none reference_index=1500 scale=none node=unnamed instance_type=unread " +
-        "cpu_model=unread logical_cpus=unread"
+        "cpu_model=unread cpu_family=unread cpu_model_number=unread cpu_stepping=unread " +
+        "cpu_microcode=unread logical_cpus=unread"
     );
   });
 });
