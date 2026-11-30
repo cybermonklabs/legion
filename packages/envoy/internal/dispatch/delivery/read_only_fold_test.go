@@ -566,7 +566,7 @@ func (q foldQuestion) String() string {
 // on the rows the writers left, as a writer's read-throughs store them, in a transaction rolled
 // back once the writer's read has run in it. The read-only form runs on the rows the writers left,
 // with the request's answers, and must give the oracle's answer to every question (foldQuestions).
-// The request must hold at most two answers for each run of equal answers (foldAnswerRuns, plan
+// The request must hold at most three answers for each run of equal answers (foldAnswerRuns, plan
 // D33).
 //
 // The negative control for the two histories of an answer of the row's own second is the read-only
@@ -578,8 +578,8 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 		t.Run(history.name, func(t *testing.T) {
 			pool, ctx, attributor, answers := foldSetup(t, history.steps)
 			if held, runs := len(answers.columns.repo), foldAnswerRuns(history.steps); held != runs {
-				t.Errorf("the request holds %d answers, want %d, at most two for each run of its answers for one pull request equal in every "+
-					"column but checked_at: the writer's upserts of a run leave the row as the upserts of its first and its last do (plan D33)", held, runs)
+				t.Errorf("the request holds %d answers, want %d, at most three for each run of its answers for one pull request equal in every "+
+					"column but checked_at (HeadAnswers.Add, plan D33)", held, runs)
 			}
 			questions := foldQuestions(t, history.steps)
 			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
@@ -594,6 +594,71 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule replays a run of three equal answers on a merged
+// row a rule older than every other judged (rule 0): no read time, a read time, no read time. The
+// writer's upserts leave the row with no read time and AttributionRuleVersion, since the middle
+// upsert carried a read time (headLaidRules), and the read-only laying must lay the same row from
+// the answers HeadAnswers holds. The row's read time and rule are compared directly, since no read
+// of the results path shows the rule (foldQuestions).
+//
+// The negative control is HeadAnswers.Add replacing the second answer's read time with the third's
+// none, as it did before it held a third answer: the read-only laying then keeps rule 0.
+func TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedFoldIssues(t, ctx, pool)
+	stored := timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(10))
+	foldWrite(t, ctx, pool, delivered(stored))
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = 0 where repo = $1 and number = 5`, deliveryRepo); err != nil {
+		t.Fatalf("judge #5 by rule 0: %v", err)
+	}
+	run := []PullRequestHead{
+		timed(stored, at(6), nil),
+		timed(stored, at(6), read(20)),
+		timed(stored, at(6), nil),
+	}
+	var answers HeadAnswers
+	for _, answer := range run {
+		answers.Add(CommitPulls{Heads: []PullRequestHead{answer}, storedUnder: answer.Repo})
+	}
+	if held := len(answers.columns.repo); held != 3 {
+		t.Errorf("the request holds %d answers of the run, want 3: the middle answer's read time raises the rule", held)
+	}
+
+	type laidRow struct {
+		checkedAt *time.Time
+		rule      int
+	}
+	const question = ` select checked_at, attribution_rule from pull_request_heads where repo = $1 and number = 5`
+	var readOnly laidRow
+	if err := pool.QueryRow(ctx, "with recursive "+answeredHeadsRelation(2, "")+question,
+		append([]any{deliveryRepo}, answers.args()...)...).Scan(&readOnly.checkedAt, &readOnly.rule); err != nil {
+		t.Fatalf("read the laid row: %v", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the writer's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for index, answer := range run {
+		if _, err := upsertHeadRow(ctx, tx, answer); err != nil {
+			t.Fatalf("the writer's upsert of answer %d: %v", index+1, err)
+		}
+	}
+	var writer laidRow
+	if err := tx.QueryRow(ctx, question[1:], deliveryRepo).Scan(&writer.checkedAt, &writer.rule); err != nil {
+		t.Fatalf("read the writer's row: %v", err)
+	}
+	if writer.checkedAt != nil || writer.rule != AttributionRuleVersion {
+		t.Fatalf("the writer's row is read at %v under rule %d, want no read time and rule %d", writer.checkedAt, writer.rule, AttributionRuleVersion)
+	}
+	if readOnly.checkedAt != nil || readOnly.rule != writer.rule {
+		t.Fatalf("the read-only laying gives read time %v and rule %d, want the writer's: no read time and rule %d",
+			readOnly.checkedAt, readOnly.rule, writer.rule)
 	}
 }
 
@@ -634,7 +699,7 @@ func foldHistories() []foldHistory {
 		// read-only refresh stamps every read it makes) and the second carrying none (as
 		// ReadCommitPulls answers an incomplete read). An incomplete write's read time is the
 		// write's own, none included, so the writer's second upsert leaves the row unread, and the
-		// request's one answer for the run must carry no read time either.
+		// request holds both answers, the second carrying no read time either.
 		{"two incomplete answers equal but for their read times, the second carrying none", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(incomplete(head(5, sha("2"))), at(2), read(20))),
@@ -642,7 +707,8 @@ func foldHistories() []foldHistory {
 		}},
 		// A complete answer that carries no read time. ReadCommitPulls stamps every complete
 		// answer, but the statement reads a missing read time from has_checked_at, not from
-		// complete, so this answer keeps the row's read time, as the upsert's coalesce keeps it.
+		// complete, so this answer leaves the row with no read time, as the writer's upsert does:
+		// a write's read time is its own, none included (headLaidRules).
 		{"a complete answer with no read time over a stored row", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(credited(head(5, sha("2")), foldIssue), at(2), nil)),
@@ -728,12 +794,30 @@ func foldHistories() []foldHistory {
 		}},
 		// The same answer three times: the first leaves the row unread, the second meets the
 		// first's own facts and is read at minute 21, and the third at minute 22. The request
-		// holds the first and the last.
+		// holds the first and one answer carrying the last read time.
 		{"a run of equal answers of the row's own second at another head", []foldStep{
 			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(20))),
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(21))),
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(5), read(22))),
+		}},
+		// A delivery stored pull request 5 open at sha 2 at minute 5, read; the request's read of
+		// the same second says it merged at that head. A merge is final, so the read is no
+		// conflict: the writer stores the merge read at minute 20 (headReadConflict), and so must
+		// the read-only laying.
+		{"an answer of the row's own second that says the open pull request merged", []foldStep{
+			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
+			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(5), read(20))),
+		}},
+		// A run of equal answers carrying no read time, a read time, and none again, as a request
+		// whose read-throughs answer incomplete reads beside a stamped one can hold. The request
+		// holds all three, so the read time in the middle, which raises the row's rule, is not lost
+		// (TestARunWhoseMiddleAnswerAloneIsReadRaisesTheRule).
+		{"a run of equal answers whose middle answer alone carries a read time", []foldStep{
+			delivered(timed(credited(head(5, sha("2")), foldIssue), at(5), read(10))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), nil)),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), read(20))),
+			answered(timed(credited(head(5, sha("1")), foldIssue), at(6), nil)),
 		}},
 	}
 }
@@ -1031,15 +1115,19 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 	return answers
 }
 
-// foldAnswerRuns is how many answers a request that read the answers of steps holds: at most two
-// for each run of its answers for one pull request equal in every column of HeadAnswers but
-// checked_at, renamed_from among them. The writer's upserts of such a run leave the row as the
-// upserts of its first and its last do, so HeadAnswers.Add lays the run on as those two (plan
-// D33).
+// foldAnswerRuns is how many answers a request that read the answers of steps holds, by the rule
+// HeadAnswers.Add states: for each run of its answers for one pull request equal in every column
+// of HeadAnswers but checked_at, renamed_from among them, the first; then one answer each later
+// repeat replaces the read time of; and a third only where that second answer carries a read time
+// and a repeat carries none, after which each repeat replaces the third's (plan D33).
 func foldAnswerRuns(steps []foldStep) int {
+	type run struct {
+		answer   string
+		held     int
+		lastRead bool
+	}
 	held := 0
-	last := map[string]string{}
-	run := map[string]int{}
+	runs := map[string]run{}
 	for _, step := range steps {
 		if step.writer != foldAnswered {
 			continue
@@ -1052,14 +1140,20 @@ func foldAnswerRuns(steps []foldStep) int {
 			pull := fmt.Sprintf("%s#%d", head.Repo, head.Number)
 			answer := fmt.Sprintf("%s %s %s %s %t %s %s", head.HeadSHA, head.BaseRef, head.State,
 				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt), renamedFrom)
-			if answer != last[pull] {
-				run[pull] = 0
+			current, known := runs[pull]
+			switch {
+			case !known || current.answer != answer:
+				current = run{answer: answer, held: 1}
+			case current.held == 1 || (current.held == 2 && current.lastRead && head.CheckedAt == nil):
+				current.held++
+			default:
+				current.lastRead = head.CheckedAt != nil
+				runs[pull] = current
+				continue
 			}
-			run[pull]++
-			if run[pull] <= 2 {
-				held++
-			}
-			last[pull] = answer
+			current.lastRead = head.CheckedAt != nil
+			runs[pull] = current
+			held++
 		}
 	}
 	return held

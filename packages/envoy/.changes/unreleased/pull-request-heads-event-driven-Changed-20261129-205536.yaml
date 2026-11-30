@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
   The delivery reconcile no longer reads every open pull request from GitHub every five minutes.
-  It reads an open pull request's head row only while no read has decided it: a `pull_request`
-  event that saw less than a read does or did not say the pull request's state, an event or a read
-  of the stored row's own second that disagrees with it, and an issue write that adds or removes a
-  link to the pull request's URL each leave the row unread, and the next pass reads it while it is
-  open or merged.
+  It reads an open pull request's head row only while no read has decided it. These leave the row
+  unread, and the next pass reads it while it is open or merged: a `pull_request` event that saw
+  less than a read does or did not say the pull request's state; an event of the stored row's own
+  second that says open over closed, closed over open, or another head; a read of the stored row's
+  own second whose head or state differs from the row's, unless it says merged; and an issue write
+  that adds or removes a link to the pull request's URL.
   GitHub's `pull_request` events carry every other change of an open pull request, and the
   redelivery sweep sends again a delivery the listener failed. No write, an event's or a read's,
   un-merges a merged row. A raised attribution rule now offers each open row once, before the

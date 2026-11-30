@@ -84,8 +84,10 @@ type PullRequestHead struct {
 	// events in one second can arrive in either order, and EventAt, GitHub's updated_at, counts
 	// whole seconds, so it cannot order their copies: such a copy no newer than the row settles
 	// no state it disagrees with, and is no read of the pull request (headLaidRules). The zero
-	// value is a read's, which stores the state it read, and leaves the row unread where it lands
-	// in the row's own second and disagrees with it (headReadConflict).
+	// value is a read's. A read stores the state it read, except that one saying a merged row is
+	// not merged stores nothing (headWriteKeepsMerge); and one in the row's own second whose head
+	// or state differs from the row's leaves the row unread, unless it says merged
+	// (headReadConflict).
 	FromEvent bool
 }
 
@@ -426,23 +428,35 @@ const headWriteRollback = 2 * time.Second
 // read besides its key, (repo, number), in the order headLaidRules writes them.
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule`
 
+// headComparisons is how a caller of headLaidRules compares a write with the row it lands on, over
+// its own columns, given once: headDiffers is the SQL that the write's head differs from the
+// row's, and stateColumn is the column both sides hold the state in, whose value for a merged pull
+// request is merged. The writer compares its own columns (upsertHeadQuery); the read-only caller,
+// which carries its text columns by place, compares the codes it carries for the head and the
+// state (answeredHeadsRelation, headStateCode).
+type headComparisons struct {
+	headDiffers, stateColumn, merged string
+}
+
 // headLaidRules is upsertHeadRow's rule for each of headLaidColumns, one expression a column, in
-// their order: stored is the row a write lands on and excluded the row it writes, as `on conflict
-// … do update` names them, and complete is the SQL that says whether the write read every
-// attribution source (PullRequestHead.AttributionComplete). The commit and the base branch are
-// the write's; the issue is the write's only where it read every source; the read time is the
-// write's, none included, except where UpsertPullRequestHead's list of unread rows says otherwise:
-// an event's copy no newer than the row that agrees with it keeps the row's, and a conflict the
-// list names leaves none; and any other time the write carries none of keeps the row's.
-// upsertHeadRow's `do update set` runs them, and so does a read-only caller's read as it lays each
-// answer of its request on the stored row (answeredHeadsRelation). Both run them under one guard,
-// headWriteApplies and headWriteKeepsMerge, and readConflict is headReadConflict over each one's
-// own columns, so the two lay one answer one way.
+// their order, and beside them the guard a write applies under: stored is the row a write lands on
+// and excluded the row it writes, as `on conflict … do update` names them, and complete is the SQL
+// that says whether the write read every attribution source (PullRequestHead.AttributionComplete).
+// The commit and the base branch are the write's; the issue is the write's only where it read
+// every source; the read time is the write's, none included, except where UpsertPullRequestHead's
+// list of unread rows says otherwise: an event's copy no newer than the row that agrees with it
+// keeps the row's, and a conflict the list names leaves none; and any other time the write carries
+// none of keeps the row's. The guard is the event-time guard (headWriteApplies) and the refusal of
+// an un-merge (headWriteKeepsMerge). upsertHeadRow's `do update set` runs the rules under the
+// guard, and so does a read-only caller's read as it lays each answer of its request on the stored
+// row (answeredHeadsRelation). Each builds them here from its own comparisons alone, compare, so
+// the two lay one answer one way.
 //
 // The state is the write's, except where it is an event's copy of the pull request: fromEvent is
-// the SQL that says so (PullRequestHead.FromEvent), and it is empty for a caller whose every write
-// is a read of GitHub — the read-only caller's, whose answers are reads and which carries the
-// state by place and never reads it. An event's copy is the pull request as it stood at that
+// the SQL that says so (PullRequestHead.FromEvent), and every write it does not say is one is a
+// read of GitHub (headReadConflict). It is empty for a caller whose every write is a read — the
+// read-only caller's, whose answers are reads, which carries the state by place and compares it
+// through state_code. An event's copy is the pull request as it stood at that
 // event, and its event time counts whole seconds, so a copy at the row's own event time, or one
 // that carries no time or lands on a row that holds none, may be older than the copy the row
 // holds. Such a copy no newer than the row that says open where the row says closed, or closed
@@ -464,15 +478,24 @@ const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked
 // would stand until the pull request's next event. A write that says a merged row is not merged
 // changes nothing at all (headWriteKeepsMerge), so these rules never meet a merged row with
 // another state.
-func headLaidRules(complete, hasMerge, fromEvent, readConflict string) []string {
+func headLaidRules(complete, hasMerge, fromEvent string, compare headComparisons) (rules []string, guard string) {
+	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
+	stateDiffers := writeState + " <> " + rowState
+	writeMerged := writeState + " = " + compare.merged
+	isRead := "true"
+	if fromEvent != "" {
+		isRead = "not " + fromEvent
+	}
+	readConflict := headReadConflict(isRead, writeMerged, compare.headDiffers, stateDiffers)
+	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
 	state := "excluded.state"
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
 	rule := "case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
 	if fromEvent != "" {
 		noNewer := "(" + fromEvent + " and not coalesce(excluded.event_at > stored.event_at, false))"
-		unordered := "(" + noNewer + " and excluded.state <> stored.state and excluded.state <> 'merged')"
+		unordered := "(" + noNewer + " and " + stateDiffers + " and " + writeState + " <> " + compare.merged + ")"
 		state = "case when " + unordered + " then 'open' else excluded.state end"
-		moved := "(" + noNewer + " and excluded.head_sha is distinct from stored.head_sha)"
+		moved := "(" + noNewer + " and " + compare.headDiffers + ")"
 		checked = "case when " + unordered + " or " + moved + " or " + readConflict + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
 		rule = "case when " + noNewer + " or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
 	}
@@ -485,7 +508,7 @@ func headLaidRules(complete, hasMerge, fromEvent, readConflict string) []string 
 		"case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end",
 		"coalesce(excluded.merged_at, stored.merged_at)",
 		rule,
-	}
+	}, guard
 }
 
 // headReadConflict is the rule for a read of GitHub that lands in the row's own second, over stored
@@ -502,18 +525,18 @@ func headLaidRules(complete, hasMerge, fromEvent, readConflict string) []string 
 // answering closed in that second.
 //
 // isRead is the SQL that the write is a read; merged is the SQL that it says merged; headDiffers
-// and stateDiffers say whether its head and its state differ from the row's. The writer compares
-// the columns themselves (upsertHeadQuery); the read-only caller, which carries its text columns by
-// place, compares the codes it carries for them (answeredHeadsRelation).
+// and stateDiffers say whether its head and its state differ from the row's. headLaidRules builds
+// all four from its caller's comparisons, and is its one caller.
 func headReadConflict(isRead, merged, headDiffers, stateDiffers string) string {
 	return "(" + isRead + " and excluded.event_at = stored.event_at and not " + merged +
 		" and (" + headDiffers + " or " + stateDiffers + "))"
 }
 
-// headWriteKeepsMerge is the refusal of any write that says a merged row is not merged, which both
-// upsertHeadRow and a read-only caller's laying apply beside the event-time guard
-// (headWriteApplies); upsertHeadQuery says why. storedMerged and excludedMerged say whether the
-// row and the write say merged, over the caller's columns.
+// headWriteKeepsMerge is the refusal of any write that says a merged row is not merged, which
+// headLaidRules puts in the guard of both upsertHeadRow and a read-only caller's laying, beside the
+// event-time guard (headWriteApplies); upsertHeadQuery says why. storedMerged and excludedMerged
+// say whether the row and the write say merged, which headLaidRules builds from its caller's
+// comparisons.
 func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
 	return "not (" + storedMerged + " and not " + excludedMerged + ")"
 }
@@ -525,6 +548,11 @@ func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
 // A read-only caller's read tests it as it lays an answer of its request on the stored row, and
 // keeps the row as it stands where it is false (answeredHeadsRelation).
 const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`
+
+// upsertHeadRules and upsertHeadGuard are headLaidRules over the writer's own columns, for
+// upsertHeadQuery.
+var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$17::boolean",
+	headComparisons{headDiffers: "excluded.head_sha is distinct from stored.head_sha", stateColumn: "state", merged: "'merged'"})
 
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
 // order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
@@ -543,13 +571,12 @@ var upsertHeadQuery = `
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16)
 	on conflict (repo, number) do update set
-		(` + headLaidColumns + `) = (` + strings.Join(headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$17::boolean",
-	headReadConflict("not $17::boolean", "excluded.state = 'merged'", "excluded.head_sha is distinct from stored.head_sha", "excluded.state <> stored.state")), ", ") + `),
+		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		attribution_source = case when $13::boolean
 			then excluded.attribution_source else stored.attribution_source end,
 		title = excluded.title,
 		url = excluded.url
-	where ` + headWriteApplies + ` and ` + headWriteKeepsMerge("stored.state = 'merged'", "excluded.state = 'merged'")
+	where ` + upsertHeadGuard
 
 // upsertHeadRow is the head row's own statement (upsertHeadQuery), which UpsertPullRequestHead's
 // doc comment explains in full: it is here, on a refs.Execer — the pool, or a transaction already
@@ -792,20 +819,24 @@ func answeredHeadsRelation(first int, keeps string) string {
 	// laid row gives it to the read (laid): a text column by place, beside the stored row's value
 	// (stored, carried), and every other by value.
 	columns := strings.Split(headLaidColumns, ", ")
-	merged := strconv.Itoa(int(headStateCode("merged")))
-	rules := headLaidRules("excluded.complete", "excluded.has_merge_commit", "",
-		headReadConflict("true", "excluded.state_code = "+merged, "excluded.head_code <> stored.head_code",
-			"excluded.state_code <> stored.state_code"))
-	applies := "(" + headWriteApplies + " and " +
-		headWriteKeepsMerge("stored.state_code = "+merged, "excluded.state_code = "+merged) + ")"
+	rules, guard := headLaidRules("excluded.complete", "excluded.has_merge_commit", "", headComparisons{
+		headDiffers: "excluded.head_code <> stored.head_code", stateColumn: "state_code",
+		merged: strconv.Itoa(int(headStateCode("merged"))),
+	})
+	applies := "(" + guard + ")"
+	// lay is one column of a step's row: the answer's where no row is stored, rule where the guard
+	// holds, and the row's as it stands where it does not.
+	lay := func(column, rule string) string {
+		return fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
+			column, applies, rule, column)
+	}
 	started := make([]string, len(columns))
 	excluded := make([]string, len(columns), len(columns)+4)
 	laying := make([]string, len(columns))
 	laid := make([]string, len(columns))
 	var storedNames, stored, carried []string
 	for index, column := range columns {
-		laying[index] = fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
-			column, applies, rules[index], column)
+		laying[index] = lay(column, rules[index])
 		if arrayOf[column].kind == "text" {
 			started[index] = "0::bigint"
 			excluded[index] = "stored.next_place as " + column
@@ -824,12 +855,14 @@ func answeredHeadsRelation(first int, keeps string) string {
 		arrayOf["has_merge_commit"].at("stored.next_place")+" as has_merge_commit",
 		arrayOf["head_code"].at("stored.next_place")+" as head_code",
 		arrayOf["state_code"].at("stored.next_place")+" as state_code")
-	// The codes of the stored row a pull request's laying starts from, and of each row it lays.
 	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
 		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
 		storedStateCode("stored.state")
-	layingCodes := "case when not stored.found or " + applies + " then excluded.head_code else stored.head_code end, " +
-		"case when not stored.found or " + applies + " then excluded.state_code else stored.state_code end"
+	// A code is laid by its column's rule, which for a read is the write's own value.
+	if rules[0] != "excluded.head_sha" || rules[2] != "excluded.state" {
+		panic("answeredHeadsRelation: a read's head or state rule is no longer the write's own value, so head_code and state_code no longer follow it")
+	}
+	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code")
 	// unnest is the answers as rows, with only the columns names lists, and their places.
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
@@ -905,10 +938,9 @@ func answeredHeadsRelation(first int, keeps string) string {
 type HeadAnswers struct {
 	columns answerColumns
 	merges  []PullRequestHead
-	// last is the place in columns of the last answer held for each pull request, and repeated
-	// whether that answer repeats the one held before it (Add).
-	last     map[pullRequestKey]int
-	repeated map[pullRequestKey]bool
+	// runs is, for each pull request, the place in columns of the last answer held for it and how
+	// many answers its run of equal answers holds (Add).
+	runs map[pullRequestKey]heldRun
 	// headCodes is the code of each head the answers name, 1 for the first named (Add).
 	headCodes map[string]int32
 }
@@ -918,6 +950,12 @@ type HeadAnswers struct {
 type pullRequestKey struct {
 	repo   string
 	number int
+}
+
+// heldRun is the last answer HeadAnswers holds for one pull request, by its place in the columns,
+// and how many answers the run of equal answers it ends holds, one to three (HeadAnswers.Add).
+type heldRun struct {
+	place, held int
 }
 
 // answerColumns is the answers column by column, in the order the request read them, as
@@ -957,9 +995,9 @@ var answerArrays = [...]answerArray{
 	{"head_code", "integer", ""}, {"state_code", "integer", ""},
 }
 
-// headStates is each state a head row stores, its code its place plus one: the codes
-// answeredHeadsRelation compares states by (head_code and state_code), as HeadAnswers.Add codes an
-// answer's state and storedStateCode a stored row's.
+// headStates is each state a head row stores, its code its place plus one: the state codes
+// answeredHeadsRelation compares states by (state_code), as HeadAnswers.Add codes an answer's
+// state and storedStateCode a stored row's.
 var headStates = [...]string{"open", "closed", "merged"}
 
 // headStateCode is state's code (headStates), 0 for a state it does not name.
@@ -999,18 +1037,22 @@ func (a answerArray) at(place string) string {
 // stores all the same (ReadThroughCommitPulls).
 //
 // A head equal in every column but checked_at to the last answer held for its pull request
-// (answerColumns.equalsButCheckedAt) follows it once, and after that replaces the answer it would
-// follow: that answer takes the head's checked_at. A writer's upserts of a run of equal answers
-// leave the row as upserts of its first and its last do. The event-time guard and the refusal of
-// an un-merge let each through, or refuse each, as they let the first; the first may meet a row of
-// its own second that it disagrees with, which leaves the row unread (headReadConflict); every
-// answer after it meets the first's own facts, so it disagrees with nothing, and its read time is
-// its own (headLaidRules). So a run of equal answers, which every result commit behind one pull
-// request's head makes, is laid on as at most two, and the cost of laying a request's answers
-// grows with its distinct answers alone (plan D33). The merge of each head is kept all the same,
-// as a writer's store of it writes its branch answer. Each answer carries the code of its head,
-// one code for each head the request's answers name, and of its state (headStateCode), which
-// answeredHeadsRelation compares where a step carries the head and the state by place.
+// (answerColumns.equalsButCheckedAt) repeats it. A writer's upserts of such a run leave the row's
+// read time as the run's last answer leaves it, and its rule as AttributionRuleVersion where any
+// answer of the run carried a read time (headLaidRules). The event-time guard and the refusal of
+// an un-merge let each answer through, or refuse each, as they let the first; the first may meet a
+// row of its own second that it disagrees with, which leaves the row unread (headReadConflict);
+// every answer after it meets the first's own facts, so it disagrees with nothing, and its read
+// time is its own. So the run is held as at most three answers: the first; then one answer whose
+// read time each later repeat replaces, so it carries the last repeat's; and a third only where
+// that second answer carries a read time and a repeat carries none, so the read time that raised
+// the rule is not lost, after which each repeat replaces the third's. A run of equal answers,
+// which every result commit behind one pull request's head makes, is so laid on as at most three,
+// and the cost of laying a request's answers grows with its distinct answers alone (plan D33). The
+// merge of each head is kept all the same, as a writer's store of it writes its branch answer.
+// Each answer carries the code of its head, one code for each head the request's answers name, and
+// of its state (headStateCode), which answeredHeadsRelation compares where a step carries the head
+// and the state by place.
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
 	for _, head := range pulls.Heads {
@@ -1026,16 +1068,20 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 			renamedFrom = &under
 		}
 		pull := pullRequestKey{repo: head.Repo, number: head.Number}
-		last, held := a.last[pull]
-		repeats := held && c.equalsButCheckedAt(last, head, renamedFrom)
-		if repeats && a.repeated[pull] {
-			c.checkedAt.set(last, head.CheckedAt)
-			continue
+		run, known := a.runs[pull]
+		held := 1
+		if known && c.equalsButCheckedAt(run.place, head, renamedFrom) {
+			lostRead := run.held == 2 && c.checkedAt.present[run.place] && head.CheckedAt == nil
+			if run.held == 3 || (run.held == 2 && !lostRead) {
+				c.checkedAt.set(run.place, head.CheckedAt)
+				continue
+			}
+			held = run.held + 1
 		}
-		if a.last == nil {
-			a.last, a.repeated, a.headCodes = map[pullRequestKey]int{}, map[pullRequestKey]bool{}, map[string]int32{}
+		if a.runs == nil {
+			a.runs, a.headCodes = map[pullRequestKey]heldRun{}, map[string]int32{}
 		}
-		a.last[pull], a.repeated[pull] = len(c.repo), repeats
+		a.runs[pull] = heldRun{place: len(c.repo), held: held}
 		headCode, coded := a.headCodes[head.HeadSHA]
 		if !coded {
 			headCode = int32(len(a.headCodes) + 1)
@@ -1342,7 +1388,7 @@ const PullRequestHeadBatch = 200
 // it.
 //
 // This list is the one statement of the pass's limits; every other passage cites it. Each of these
-// reaches an open row only at the pull request's next event or its merge:
+// reaches an open pull request's row only at the pull request's next event or its merge:
 //
 //   - a close or a merge whose delivery was lost, which leaves the row open and its issue's checks
 //     held back;
@@ -1363,7 +1409,9 @@ const PullRequestHeadBatch = 200
 //
 // A lost `synchronize` heals in part: a result recorded at the new head reads GitHub through,
 // since no stored row heads that commit (HeadStoredAt). A read in the row's own second that leaves
-// the row open but differs from it leaves it unread, so the pull request is read once more. The pass
+// the row open but differs from it leaves it unread, and the row is read until a read agrees with
+// it: where the read that left it unread was the stale one, the next read lands in the same second
+// and differs from the stale head stored, so the pull request is read twice more. The pass
 // reads at most limit rows, in the order of their repository and number, so a burst of unread rows
 // larger than that, as the migration that left every open row unread makes, is read over several
 // passes.

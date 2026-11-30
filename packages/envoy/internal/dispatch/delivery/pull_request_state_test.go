@@ -466,6 +466,40 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
+// A read of GitHub in the row's own `updated_at` second that says the open pull request merged is
+// no conflict: a merge is final, so no event of that second can be newer. The read stores the
+// merge and stamps the row, and no pass reads it again.
+//
+// The negative control is headReadConflict without its `not merged` term: the read then leaves the
+// row unread, and the next pass reads it.
+func TestAReadInTheRowsOwnSecondThatSaysMergedStampsTheRow(t *testing.T) {
+	fastPageRetries(t)
+	intake := newStateIntake(t)
+	const number = 6487
+	const at = "2026-11-23T21:30:00Z"
+	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
+	intake.deliver(number, pullRequestStateEvent(issue, "synchronize", "open", number, at))
+	if open := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); open.State != "open" || open.CheckedAt == nil {
+		t.Fatalf("after the push #%d is %q checked at %v, want open and read", number, open.State, open.CheckedAt)
+	}
+	second := time.Date(2026, 11, 23, 21, 30, 0, 0, time.UTC)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(intake.ctx, intake.pool, nil, PullRequestHead{
+		Repo: "acme/widgets", Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue,
+		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+		EventAt: &second, CheckedAt: &readAt, MergeCommitSHA: "6487000000000000000000000000000000006487", MergedAt: &second,
+	}); err != nil {
+		t.Fatalf("write the read that says #%d merged: %v", number, err)
+	}
+	if stored := readHead(t, intake.ctx, intake.pool, "acme/widgets", number); stored.State != "merged" || stored.CheckedAt == nil {
+		t.Fatalf("after a read of the push's own second that says merged #%d is %q checked at %v, want merged and read",
+			number, stored.State, stored.CheckedAt)
+	}
+	if reads := intake.reconcileAnswering(issue, "closed", at); reads != 0 {
+		t.Fatalf("the pass after the read read %d pull requests, want none: the merge is stamped", reads)
+	}
+}
+
 // A row that holds a closed pull request as open, as an event before the state was read from
 // GitHub's word could leave one, is closed at the reconcile's next pass once the row is unread,
 // and its issue's head set lets it go. Such a row was stamped by the read that last decided it,
