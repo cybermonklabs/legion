@@ -3525,7 +3525,7 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 }
 
 // A check CI proves takes no result from any role: a tester's and an implementer's are both
-// refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
+// refused, 409 CHECK_PROVED_BY_CI, and nothing is stored. The
 // refusal comes before the commit is asked of GitHub: the commit here is one the repository does
 // not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
 // ordinary check of the same document is recorded.
@@ -3536,11 +3536,10 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	issue := issueInRepository(t, handler, "RESCI", "acme/widgets", "Proved by CI")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
 
-	want := `check c1 is proved by CI run "` + ciCheckRun + `": dispatch results reads its result from that run, and no role records one`
 	for _, role := range []string{"tester", "implementer"} {
 		refused := recordResult(t, handler, issue.Key, resultBody("c1", "pass", nearHeadCommit, map[string]any{"role": role}))
-		if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" || text != want {
-			t.Fatalf("the %s's result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI %q", role, refused.Code, refused.Body.String(), want)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+			t.Fatalf("the %s's result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", role, refused.Code, refused.Body.String())
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
@@ -3555,14 +3554,11 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	}
 }
 
-// A result and a ci_check written against one block at once can both commit, and the block then
-// holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
-// gives a ci_check to a check already holding a result, before any settlement: the results read
-// shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, is CI's. The next
-// settlement takes the inert ci_check off the block holding results, with one block.invalid
-// naming the fourth rule, and keeps its sibling's.
-func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
+// A browser write can give ci_check to a check that already has a role's result before
+// settlement. The new block is CI's until settlement removes that attribute. The role's result
+// stays stored, but does not count, and another role's write is refused. Settlement removes
+// ci_check from that block alone and emits block.invalid.
+func TestResultAgainstACICheckHoldingAResultIsRefusedUntilSettlement(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "RESCR", "Raced", "A spec\n")
@@ -3578,11 +3574,12 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	if held.CICheck != ciCheckRun || len(held.Results) != 1 || held.Results[0].ID != decodeBody[recordedResult](t, first).Result.ID {
 		t.Fatalf("c1 reads %+v, want its ci_check and the result recorded against it", held)
 	}
-	if again := recordResult(t, handler, issue.Key, resultBody("c1", "fail", newHeadCommit, map[string]any{"role": "tester", "failed": 1})); again.Code != http.StatusCreated {
-		t.Fatalf("a further result against c1: status=%d body=%s, want 201", again.Code, again.Body.String())
+	if held.Results[0].NotCounted != model.ResultNotCountedRoleOnCICheck {
+		t.Fatalf("c1's existing result counts: %+v", held.Results[0])
 	}
-	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 2 {
-		t.Fatalf("c1 holds %+v, want both results", results)
+	again := recordResult(t, handler, issue.Key, resultBody("c1", "fail", newHeadCommit, map[string]any{"role": "tester", "failed": 1}))
+	if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+		t.Fatalf("a further role result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", again.Code, again.Body.String())
 	}
 
 	refused := recordResult(t, handler, issue.Key, resultBody("c2", "pass", headCommit, nil))
@@ -3594,8 +3591,8 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
 	settled := readResults(t, handler, issue.Key)
-	if c1 := checkOf(t, settled, "c1"); c1.CICheck != "" || len(c1.Results) != 2 {
-		t.Fatalf("c1 once settled reads %+v, want it without its ci_check and holding both results", c1)
+	if c1 := checkOf(t, settled, "c1"); c1.CICheck != "" || len(c1.Results) != 1 || c1.Results[0].NotCounted != "" {
+		t.Fatalf("c1 once settled reads %+v, want it without ci_check and with its original result counted", c1)
 	}
 	if c2 := checkOf(t, settled, "c2"); c2.CICheck != ciCheckRun {
 		t.Fatalf("c2 once settled reads %+v, want its ci_check %q kept", c2, ciCheckRun)

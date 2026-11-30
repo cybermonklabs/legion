@@ -11,10 +11,12 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -72,18 +74,17 @@ type limitedToken struct {
 	seed func(t *testing.T, rig *brokerTokenRig)
 }
 
-// presentingProbe is the request caller sends route when a walk below presents token: the probe
-// a read-only walk sends (readOnlyWalkToken.probe), its path, body and Idempotency-Key, under the
-// DPoP scheme with a fresh proof of caller's key.
-func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string) *http.Request {
+// presentingProbe uses the read-only walk's path and body with a separate
+// idempotency key for each route. Listed writes can reach the keyed layer.
+func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string, index int) *http.Request {
 	t.Helper()
-	return readOnlyWalkToken{token: token}.probe(t, c, route)
+	request := readOnlyWalkToken{token: token}.probe(t, c, route)
+	request.Header.Set(contracts.IdempotencyKeyHeader, "results-probe-"+strconv.Itoa(index))
+	return request
 }
 
-// resultsLimitedToken is the results token as the walks take it: one of project TEST, the
-// project a probe's {key} names, which the seed creates, so the listed row's project check
-// (withinProjectScope) finds the project the token names. Its listed row answers the mounted
-// walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer.
+// resultsLimitedToken seeds the project and issue named by the route probes.
+// The probe body names actor, so both result handlers refuse it with 400 RESULT_INPUT.
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -91,12 +92,24 @@ func resultsLimitedToken() limitedToken {
 		listed:  func(route apiRoute) bool { return route.ResultsScope },
 		refusal: apicode.ResultsOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
+			"POST /api/v1/issues/{key}/results":   {http.StatusBadRequest, "RESULT_INPUT"},
 			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()
 			if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": resultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
+			}
+			created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": resultsTokenProject, "title": "Results route fixture",
+			})
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create issue in %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
+			}
+			if issue := decodeBody[struct {
+				Key string `json:"key"`
+			}](t, created); issue.Key != resultsTokenProject+"-1" {
+				t.Fatalf("create issue in %s: got %q, want the issue the route probe names", resultsTokenProject, issue.Key)
 			}
 		},
 	}
@@ -135,7 +148,7 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		mux := http.NewServeMux()
 		mux.Handle(name, rig.served.routeHandler(route))
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, caller.presentingProbe(t, route, presented))
+		mux.ServeHTTP(response, caller.presentingProbe(t, route, presented, walked))
 		if token.listed(route) {
 			listed++
 			if _, known := token.listAnswers[name]; !known {
@@ -202,7 +215,7 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	walked := 0
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
-		response := rig.serve(caller.presentingProbe(t, route, presented))
+		response := rig.serve(caller.presentingProbe(t, route, presented, walked))
 		if !token.listed(route) {
 			if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
 				t.Errorf("%s %s for %s, want 403 %s", name, why, token.kind, token.refusal)
@@ -231,14 +244,14 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 }
 
 // TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
-// reaches the handler of the one row the results list names and of no other row, and no socket.
+// reaches the two handlers the results list names, no other handler and no socket.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
-// TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
-// results token 403 RESULTS_ONLY_TOKEN on every row but the listed one, whose handler answers it.
+// TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: a results token gets
+// 403 RESULTS_ONLY_TOKEN except on the listed routes, which answer from their handlers.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())

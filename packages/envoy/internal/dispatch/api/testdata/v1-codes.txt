@@ -319,6 +319,9 @@ REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
+BRANCH_NOT_THE_ISSUES 403 # the CI job reports its own issue check
+REF_NOT_A_BRANCH 403 # the CI job reports its own issue check
+REPOSITORY_NOT_THE_ISSUES 403 # the CI job reports its own issue check
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
