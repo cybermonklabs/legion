@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
 // testProxyRoot is the one root approveSettings' proxy is trusted by.
@@ -67,6 +68,9 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
 	if release["proxy_password"] != held || name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
 		t.Errorf("the proxy release = %v; want the placeholder as the proxy password and DISPATCH_APPROVE_TOKEN's value", release)
+	}
+	if slots, _ := name["slots"].(map[string]any); len(slots) != 1 || slots[slot.Value] != held {
+		t.Errorf("DISPATCH_APPROVE_TOKEN's slots = %v; want exactly {%q: the placeholder}", name["slots"], slot.Value)
 	}
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Fatalf("the trade stored %d access tokens; want none", after-before)
