@@ -20,13 +20,13 @@ import (
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
 // connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
 // either. A Proxy started with ProxyLatency adds a round trip's delay to everything it relays, as
-// the route to a remote NATS hub does, and one started with ProxyRate moves no faster than its
-// rate, as a slow link does. Both run on the proxy's clock (ProxyClock).
+// the route to a remote NATS hub does, and SetLatency changes that delay while the proxy runs; one
+// started with ProxyRate moves no faster than its rate, as a slow link does. Both run on the
+// proxy's clock (ProxyClock).
 type Proxy struct {
 	listener net.Listener
 	target   string
 	url      string
-	delay    time.Duration
 	// clock is the clock the delay and the rate run on: clock.Real for a test that takes the
 	// latency as it comes, and a clocktest.Fake for one that asserts what the proxy holds back.
 	clock   clock.Clock
@@ -37,6 +37,9 @@ type Proxy struct {
 	rate int
 
 	mu sync.Mutex
+	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
+	// (holding).
+	delay time.Duration
 	// conns are both ends of every connection the proxy is relaying.
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
@@ -116,6 +119,26 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 // URL is the NATS URL of the proxy's address: the target's, credentials included, with the host
 // and port the proxy listens on.
 func (p *Proxy) URL() string { return p.url }
+
+// SetLatency sets the round trip the proxy adds, as ProxyLatency does, for every chunk it reads from
+// now on; a chunk read before keeps the delay it was read with, and chunks are written on in the
+// order they were read. A test whose subject is what a client does over a slow link connects the
+// client first and then slows the link: nats-server closes a connection whose CONNECT has not come
+// by its auth timeout, 2 s by default (AUTH_TIMEOUT, server/const.go in v2.15.1), counted from
+// when it accepted the connection, and a connect through the latency spends one round trip of it
+// before its CONNECT arrives.
+func (p *Proxy) SetLatency(rtt time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.delay = rtt / 2
+}
+
+// holding is the delay a chunk read now is held for (SetLatency).
+func (p *Proxy) holding() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.delay
+}
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
 // dial the network refuses ends: a client through it is disconnected at once, and each of its
@@ -246,7 +269,8 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	defer p.untrack(dst, src)
 	type chunk struct {
 		data []byte
-		due  time.Time
+		// due is when the chunk is written on, or the zero time for one read with no latency.
+		due time.Time
 	}
 	queue := make(chan chunk, 4096)
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's address.
@@ -261,7 +285,11 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
 			if read > 0 {
-				queue <- chunk{data: bytes.Clone(buffer[:read]), due: p.clock.Now().Add(p.delay)}
+				var due time.Time
+				if delay := p.holding(); delay > 0 {
+					due = p.clock.Now().Add(delay)
+				}
+				queue <- chunk{data: bytes.Clone(buffer[:read]), due: due}
 				if p.rate > 0 {
 					if err := p.clock.Sleep(p.ctx, time.Duration(read)*time.Second/time.Duration(p.rate)); err != nil {
 						return
@@ -274,8 +302,8 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 		}
 	}()
 	for c := range queue {
-		// A proxy with no latency arms no timer: its chunks are due as they are read.
-		if p.delay > 0 {
+		// A chunk read with no latency arms no timer: it is due as it is read.
+		if !c.due.IsZero() {
 			if err := p.clock.Sleep(p.ctx, c.due.Sub(p.clock.Now())); err != nil {
 				break
 			}

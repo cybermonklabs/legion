@@ -905,7 +905,11 @@ func (s *Server) launch(t testing.TB) {
 	}
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	go srv.Start()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	launched := false
 	defer func() {
 		if !launched {
@@ -917,6 +921,13 @@ func (s *Server) launch(t testing.TB) {
 		// The log as the wait left it, before the shutdown, which has no bound of its own.
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
+	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
+	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
+	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
+	// that Start said: a test that read it as soon as the listener accepted could miss that line,
+	// as TestTheLogHoldsWhatTheServerSaidAcrossARestart did, counting one ready across a stop and a
+	// start.
+	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	// Before s.srv is set the relay refuses every connection, so no client request reaches the
 	// server before its system account's response timers are set past any test (responseThreshold).
 	if err := outliveResponseTimers(srv); err != nil {
