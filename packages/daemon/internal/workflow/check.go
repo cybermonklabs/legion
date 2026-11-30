@@ -320,7 +320,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Report pass once each check above has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
 		"A fail starts the next change of this issue, so send it to no controller. " +
-		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.")
+		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says. " +
+		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved, with no result recorded. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +

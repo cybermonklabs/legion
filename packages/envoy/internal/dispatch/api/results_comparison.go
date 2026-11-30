@@ -17,7 +17,7 @@ import (
 // heads a `before_merge` check compares with are results_head_bases.go's (headBases), and the merge
 // of the work a branch check's commit must hold is results_merge.go's (mergeOn, holds). It holds
 // no policy about GitHub: what is asked, how long an answer is believed and what is written back
-// are delivery's (delivery/branch.go, delivery/merge_holds.go, delivery/commit_pull_reads.go,
+// are delivery's (delivery/branch.go, delivery/merges.go, delivery/commit_pull_reads.go,
 // delivery.Attributor.HeadsAttributedTo, delivery.Attributor.ReadThroughCommitPulls). What lives
 // here is the choice of bases (comparedWith, branchBases, branchesIn) and one memo per read, so a
 // tab listing twenty results against a handful of commits costs a handful of round trips.

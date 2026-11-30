@@ -189,6 +189,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
 			"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.",
+			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
 				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
