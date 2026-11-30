@@ -150,6 +150,44 @@ func TestTheWalkJudgesAClaimOfARoleOfThePlanThatWaitsOnItsPodByItsSlot(t *testin
 	}
 }
 
+// Two claims of the checker wait on a pod built before the deployment defined it: the checker's
+// own claim, in its own slot, and a keyed agent's claim re-roled to the checker in the
+// implementer's slot. The walk cannot read whether the issue's plan defines the checker. The keyed
+// claim is judged by nothing in that reading, so it adds no reason and is told of nowhere; the
+// checker's own claim needs no read, since its slot is its role, so it is judged by its role as on
+// any reading: the notice of the wait names it, and a start of it in its own slot still gives its
+// reason of runtime.DriftRoles.
+//
+// The fault it guards: a failed read of a role's plan, made for a wait in another slot, hides the
+// waits of that role in its own slot, which no plan can change, so the controller is not told of
+// them and the round they would open waits on a read that does not concern them.
+func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
+	t.Parallel()
+	keyed := keyedToken(t, claim.RoleImplementer)
+	own := keyedToken(t, checkerRole)
+	keyedLoc, ownLoc := awaitedLocator(keyed, podUpdatePod, 2), awaitedLocator(own, podUpdatePod, 2)
+	group := []supervise.Claim{{Token: keyed, Issue: podUpdateIssue, Role: checkerRole, AwaitsPod: &keyedLoc},
+		{Token: own, Issue: podUpdateIssue, Role: checkerRole, AwaitsPod: &ownLoc}}
+	waiting := []record.WaitingClaim{{Token: keyed, Role: checkerRole}, {Token: own, Role: checkerRole}}
+	read := func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+		return record.PlanRole{}, false, errors.New("the store did not answer")
+	}
+	plans := readPodPlanRoles(context.Background(), read, podUpdateIssue, podUpdatePod, group, waiting)
+	if plans.err() == nil {
+		t.Fatal("the reading of a plan whose read fails answers no error")
+	}
+	rt := podRolesRuntime{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}
+	want := []podWaiter{{key: string(own), role: checkerRole, made: "before the deployment defined checker"}}
+	if got := awaitingWaiters(rt, podUpdateIssue, podUpdatePod, group, plans); !slices.Equal(got, want) {
+		t.Errorf("awaitingWaiters = %+v, want the checker's own claim alone, %+v", got, want)
+	}
+	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
+	wantReasons := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(checkerRole, podUpdatePod, string(checkerRole))}}
+	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, wantReasons) {
+		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, wantReasons)
+	}
+}
+
 // A round found open at the boot over drift that only drains, where a keyed agent's start of the
 // checker waits on the pod in the implementer's slot, is not ended while the walk cannot read
 // whether the issue's plan defines the checker: that read decides whether the start waits on the

@@ -5856,8 +5856,9 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // judged by the role runtime.JudgedRole answers (livePodLacking), as the pod-update walk judges
 // each wait it reads (podPlanRoles.judged) and the Sandbox runtime a launch into a kept pod. A read
 // that fails decides nothing: a start that waits on its pod keeps the text of its wait, by which
-// the walk lists it (record.Store.StartsWaitingForPod), and its next try reads the plan again; a
-// start that does not wait yet fails with the read's error.
+// the walk lists it (record.Store.StartsWaitingForPod), as a wait (wait.ErrWaiting) that is not
+// runtime.ErrAwaitsPodUpdate, which no caller of this start reads, and its next try reads the plan
+// again; a start that does not wait yet fails with the read's error.
 //
 // Its caller finishes, before it asks this, a start that carries no task of an agent the plan in
 // force names at no step (agentLeftItsPlan): no round opens for that agent's slot.

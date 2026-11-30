@@ -4153,13 +4153,13 @@ type podDrift struct {
 // It reads podUnread when the runtime could not be asked at all: an error is never a statement
 // that something drifted, and a round must neither open nor end on one. A plan that cannot be read
 // is not such an error. A failed read of its slots costs this sweep the slots reason alone: the
-// pod's other reasons and whether it is there still decide, so a short outage of the store holds
-// no round. A failed read of a waiting role decides nothing: that role's waits add no reason, are
-// dated nowhere and are told of nowhere, and the reading carries the failure (podDrift.plans), as
-// an unread record is. So a round found open at the boot is not ended on it, and no round over
-// drift that does not break opens at this sweep, since a decline may hold such a round back and
-// the waits it is read against are not all dated (reconcileIssuePodUpdate); a round over drift
-// that breaks opens as on any reading.
+// pod's other reasons and whether it is there still decide, so a failed read of the slots alone
+// holds no round. A failed read of a waiting role decides nothing: that role's waits in a slot of
+// another name (podPlanRoles.judged) add no reason, are dated nowhere and are told of nowhere, and
+// the reading carries the failure (podDrift.plans), as an unread record is. So a round found open
+// at the boot is not ended on it, and no round over drift that does not break opens at this sweep,
+// since a decline may hold such a round back and the waits it is read against are not all dated
+// (reconcileIssuePodUpdate); a round over drift that breaks opens as on any reading.
 //
 // The pod the claims record not being there is the one error of its own (runtime.ErrPodGone),
 // and it reads podGone, which is a statement rather than a failure: nothing more can be read of
@@ -4279,7 +4279,8 @@ func (s *supervision) startsWaitingForPod(ctx context.Context, issue string) (ma
 // its step (runtime.PodLacks, as the outbox's roleWaitsForItsPod reads it): every role the pod was
 // built with keeps working in it. A role the issue's plan defines is judged by the start's slot
 // (plans, runtime.JudgedRole), so its own name, which no pod is built with, opens no round, and a
-// start whose role's read failed adds no reason of this kind (podPlanRoles.judged).
+// start in a slot of another name whose role's read failed adds no reason of this kind
+// (podPlanRoles.judged); a start in its own role's slot needs no read.
 //
 // A reason of runtime.DriftCredentialWait where the start's claim is one the daemon supervises
 // (supervisor.Machine), retired or not, and the pod's launcher of its slot was built before the
@@ -4311,11 +4312,12 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // startWait is what start, a start of waiting, waits on in pod, issue's pod, by waitingStartDrift's
 // two tests: the slot it is read in, lacking, what the pod was built without of that slot and the
 // role of its step (podLacking, of the role plans judges it by: the slot where the issue's plan
-// defines the role), "" for nothing and for a role whose read failed (podPlanRoles.judged), and
-// credential, whether its claim is one the daemon supervises and the pod's launcher of its slot
-// was built before the credential wait. It is the one reading of whether a start waits on the pod,
-// which the walk dates a decline of the pod by too (waitBegan), so a start of either kind is dated
-// as it opens the round. A runtime with no pods, and no pod, answer nothing.
+// defines the role), "" for nothing and for a start in a slot of another name whose role's read
+// failed (podPlanRoles.judged), and credential, whether its claim is one the daemon supervises and
+// the pod's launcher of its slot was built before the credential wait. It is the one reading of
+// whether a start waits on the pod, which the walk dates a decline of the pod by too (waitBegan),
+// so a start of either kind is dated as it opens the round. A runtime with no pods, and no pod,
+// answer nothing.
 func startWait(rt runtime.Runtime, sup *supervisor, issue, pod string, start record.WaitingClaim, plans podPlanRoles) (slot claim.Agent, lacking string, credential bool) {
 	slot = waitSlot(start.Token, start.Role)
 	if judged, read := plans.judged(slot, start.Role); read {

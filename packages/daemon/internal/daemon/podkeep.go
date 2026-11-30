@@ -167,8 +167,8 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 // of what it lacks of the claim's slot and of the role the claim is judged by, as the runtime's
 // refusal of its launch named it (podLacking, of the role plans judges it by: the slot where the
 // issue's plan defines the role); of the claim's role where the runtime answers nothing it lacks.
-// A claim whose role's read failed is told of nowhere this sweep (podPlanRoles.judged): its words
-// are unknown.
+// A claim in a slot of another name whose role's read failed is told of nowhere this sweep
+// (podPlanRoles.judged): its words are unknown. A claim in its own role's slot needs no read.
 func awaitingWaiters(rt runtime.Runtime, issue, pod string, group []supervise.Claim, plans podPlanRoles) []podWaiter {
 	var waiters []podWaiter
 	for _, c := range group {
