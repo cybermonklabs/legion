@@ -3,10 +3,9 @@
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
 // that fails here is logged and the message is still acked, because the reconcile that runs every
-// five minutes catches the delivery timeline up (LEGION-567 asked that a missed event appear by the
-// next five-minute reconcile). A pull request's head row is not caught up that way: the head pass
-// reads only the rows a write left unread (UpsertPullRequestHead lists those writes), so a missed
-// `pull_request` event reaches the row at that pull request's next event
+// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
+// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
+// writes), so a missed `pull_request` event reaches the row at that pull request's next event
 // (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
 // Intake.deliver, headWriteMaxDeliveries). The intake also

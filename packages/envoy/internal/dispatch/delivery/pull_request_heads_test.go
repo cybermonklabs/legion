@@ -279,14 +279,11 @@ func TestTheReconcileReadsAnOpenRowOnlyWhileItIsUnread(t *testing.T) {
 // open or merged row unread (Attributor.LeaveLinkedHeadsUnread): the link is the first source of
 // the pull request's attribution, and no GitHub event reports it, so the next pass reads the row
 // once and credits the issue that now links it. A link is matched as the attribution matches it,
-// without case, and under the canonical name of its repository: a link spelled with the name a
-// repository was renamed away from marks the row keyed by the new name. A link that is no pull
-// request's own URL, a closed row, which no pass reads, and a row no link names are left as they
-// are.
+// without case. A link that is no pull request's own URL, a closed row, which no pass reads, and a
+// row no link names are left as they are.
 //
 // The negative control is the same link with no such write: the row stays read, no pass offers
-// it, and the issue that links it never holds its head. For the renamed link it is an Attributor
-// that holds no rename pair, which leaves the row read.
+// it, and the issue that links it never holds its head.
 func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -342,35 +339,6 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		}
 	}
 
-	// A link under the old name of a renamed repository reaches the row its new name keys.
-	seedRenamedGadgets(t, ctx, pool)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: gadgetsRepo, Number: 81, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: "open",
-		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
-		URL: "https://github.com/" + gadgetsRepo + "/pull/81", EventAt: &eventAt, CheckedAt: &read,
-	}); err != nil {
-		t.Fatalf("store %s#81: %v", gadgetsRepo, err)
-	}
-	oldNameLink := []string{"https://github.com/" + gadgetsOldRepo + "/pull/81"}
-	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
-		t.Fatalf("leave the old-name link's head unread with no rename pair: %v", err)
-	}
-	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt == nil {
-		t.Fatalf("%s#81 is unread after an Attributor with no rename pair marked %s, want it read: the control names another repository", gadgetsRepo, oldNameLink[0])
-	}
-	if err := NewAttributor(renamesOf(t, ctx, pool)).LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
-		t.Fatalf("leave the old-name link's head unread: %v", err)
-	}
-	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt != nil {
-		t.Fatalf("%s#81 is read at %v after its link under the old name changed, want unread", gadgetsRepo, row.CheckedAt)
-	}
-	// The renamed row is read in the passes below as well; its repository answers nothing here,
-	// so the pass stamps it and counts no read of acme/widgets.
-	fake.handle("GET /repos/"+gadgetsRepo+"/pulls/81", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	})
-
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, unrenamed())
 	for range 2 {
 		if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
@@ -388,6 +356,42 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	held, err := unrenamed().HeadAttributedTo(ctx, pool, issue, head)
 	if err != nil || !held {
 		t.Fatalf("HeadAttributedTo(%s) = %v, %v; want true: the link reached the row", issue, held, err)
+	}
+}
+
+// A link spelled with the name a repository was renamed away from marks the row keyed by the new
+// name, the name every row is stored under (refs.Renames.Canonical): LeaveLinkedHeadsUnread reads
+// the link's repository through the Attributor's rename pairs.
+//
+// The negative control is an Attributor that holds no rename pair: the link then names another
+// repository, and the row stays read.
+func TestALinkUnderARenamedRepositorysOldNameLeavesItsRowUnread(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedRenamedGadgets(t, ctx, pool)
+	read := time.Now().Add(-time.Hour)
+	eventAt := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: gadgetsRepo, Number: 81, HeadSHA: "8181818181818181818181818181818181818181", HeadRef: "topic",
+		BaseRef: "main", State: "open", AttributionSource: string(sourceNone), AttributionComplete: true,
+		Title: "the work", URL: "https://github.com/" + gadgetsRepo + "/pull/81", EventAt: &eventAt, CheckedAt: &read,
+	}); err != nil {
+		t.Fatalf("store %s#81: %v", gadgetsRepo, err)
+	}
+	oldNameLink := []string{"https://github.com/" + gadgetsOldRepo + "/pull/81"}
+
+	if err := unrenamed().LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread with no rename pair: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt == nil {
+		t.Fatalf("%s#81 is unread after an Attributor with no rename pair marked %s, want it read: that link names another repository",
+			gadgetsRepo, oldNameLink[0])
+	}
+	if err := NewAttributor(renamesOf(t, ctx, pool)).LeaveLinkedHeadsUnread(ctx, pool, oldNameLink); err != nil {
+		t.Fatalf("leave the old-name link's head unread: %v", err)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 81); row.CheckedAt != nil {
+		t.Fatalf("%s#81 is read at %v after its link under the old name changed, want unread", gadgetsRepo, row.CheckedAt)
 	}
 }
 

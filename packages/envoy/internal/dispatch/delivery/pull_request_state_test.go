@@ -327,9 +327,9 @@ func TestAnEnvelopeWithNoStateStoresWhatItsActionSays(t *testing.T) {
 // the reconcile's next pass, which reads the row once and closes it, and the pass after that does
 // not read it again.
 //
-// The negative control is the rule before this one, under which a complete write that carried no
-// read time kept the row's: the guess then stays stamped with the close's read, and no pass reads
-// it.
+// The negative control is headLaidRules keeping the row's read time over a complete write that
+// carries none (`coalesce(excluded.checked_at, stored.checked_at)` for a complete write): the guess
+// then stays stamped with the close's read, and no pass reads it.
 func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)
@@ -370,8 +370,8 @@ func TestAGuessedStateLeavesTheRowUnreadForTheNextPass(t *testing.T) {
 // stamps it, and later passes read nothing. A copy that repeats the head the row holds is no such
 // conflict and leaves the read time where it was.
 //
-// The negative control is the rule before this one, under which a copy no newer than the row kept
-// the row's read time whatever head it carried: the older head then stays stamped as read.
+// The negative control is headLaidRules without its `moved` term, so a copy no newer than the row
+// keeps the row's read time whatever head it carries: the older head then stays stamped as read.
 func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)
@@ -417,8 +417,10 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 // through, but it cannot be ordered against the close, so it leaves the row unread and the next
 // pass reads the state GitHub holds. A read never un-merges a merged row, whatever its second.
 //
-// The negative control is the rule before this one: the stale read then stands stamped as read,
-// open, and in its issue's checks, and a stale read over a merge stores the row open.
+// The negative controls are headLaidRules without its readConflict term (headReadConflict), under
+// which the stale read stands stamped as read, open, and in its issue's checks; and
+// headWriteKeepsMerge held to an event's copy, under which a stale read over a merge stores the row
+// open.
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	fastPageRetries(t)
 	intake := newStateIntake(t)

@@ -69,10 +69,12 @@ func linkedPullRequestTerms(renames refs.Renames) string {
 
 // pullRequestURLPattern is a pull request's own URL as a link names it,
 // https://github.com/<owner>/<repo>/pull/<n>, with the owner and the name held to GitHub's patterns
-// (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. Both PostgreSQL's
-// and Go's regular expressions read it alike, so linkedPullRequestTerms matches it in SQL and
-// LeaveLinkedHeadsUnread in Go (pullRequestLink), and the two cannot name different pull requests.
-// A name of `.` or `..` matches it and is no repository; each caller refuses those two names.
+// (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. PostgreSQL's and
+// Go's regular expressions read its text alike, so linkedPullRequestTerms matches it in SQL and
+// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. Each caller decides about case:
+// linkedPullRequestTerms matches a link as written, and LeaveLinkedHeadsUnread matches it
+// lowercased, as the attribution compares a link (attributionCandidates). A name of `.` or `..`
+// matches it and is no repository; each caller refuses those two names.
 const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
