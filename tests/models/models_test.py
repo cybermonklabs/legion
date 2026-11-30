@@ -30,6 +30,7 @@ class ManifestTest(unittest.TestCase):
         self.fixture = 'tests/models/fixture'
         directory = self.root / self.fixture
         (directory / 'faults').mkdir(parents=True)
+        (directory / 'README.md').touch()
         (directory / 'fixture.qnt').write_text('module fixture {\n'
                                                '  invariant mutex = true\n'
                                                '  val bothEntered = false\n'
@@ -363,6 +364,19 @@ class ManifestTest(unittest.TestCase):
     def test_missing_directory_names_dir(self):
         self.model['dir'] = 'tests/models/missing'
         self.assert_refused('dir', 'does not exist')
+
+    def test_model_directory_requires_a_regular_readme(self):
+        readme = self.root / self.fixture / 'README.md'
+        readme.unlink()
+        with self.subTest(kind='missing'):
+            self.assert_refused('dir', 'no regular README.md')
+        readme.mkdir()
+        with self.subTest(kind='directory'):
+            self.assert_refused('dir', 'no regular README.md')
+        readme.rmdir()
+        readme.symlink_to('fixture.qnt')
+        with self.subTest(kind='symlink to a regular file'):
+            self.assert_refused('dir', 'no regular README.md')
 
     def test_nonapplying_patch_names_patch(self):
         bad = self.root / self.fixture / 'faults/bad.patch'
@@ -714,6 +728,7 @@ class SearchRunTest(unittest.TestCase):
             root = Path(scratch)
             fixture = root / source
             (fixture / 'faults').mkdir(parents=True)
+            (fixture / 'README.md').touch()
             (fixture / 'fixture.qnt').write_text('module fixture {\n  invariant mutex = true\n}\n')
             prop = {'kind': 'hold', 'name': 'mutex'}
             fault = {'name': 'acquire-without-guard', 'patch': f'{source}/faults/guard.patch', 'violates': 'mutex'}
@@ -936,12 +951,12 @@ class SearchRunTest(unittest.TestCase):
             self.assertTrue(any('simulate (witness' in line and line.endswith('0.0s') for line in summary))
 
 
-def go_events(action='pass'):
+def go_events(action='pass', *, name='TestComparison'):
     package = {'Package': 'example.com/checks'}
-    test = dict(package, Test='TestComparison')
+    test = dict(package, Test=name)
     return [dict(package, Action='start'), dict(test, Action='run'),
             dict(test, Action='output', OutputType='frame',
-                 Output=f'--- {action.upper()}: TestComparison (0.00s)\n'),
+                 Output=f'--- {action.upper()}: {name} (0.00s)\n'),
             dict(test, Action=action), dict(package, Action='fail' if action == 'fail' else 'pass')]
 
 
@@ -1145,6 +1160,7 @@ class LeanRunTest(unittest.TestCase):
         self.root = Path(self.scratch.name) / 'repo'
         directory = self.root / 'lean'
         directory.mkdir(parents=True)
+        (directory / 'README.md').touch()
         (directory / 'lean-toolchain').write_text('leanprover/lean4:test\n')
         (directory / 'axioms.sh').touch()
         self.lean = {
@@ -1258,6 +1274,66 @@ class LeanRunTest(unittest.TestCase):
         self.assertIn('  - build: 1.4s', stdout.getvalue().splitlines())
         self.assertNotIn('PASS airlock T1 build:', stdout.getvalue())
 
+    def test_fuzz_stage_decides_its_go_property(self):
+        test = {'name': 'comparison', 'module': 'lean', 'package': '.', 'run': '^TestComparison$',
+                'fuzz': 'FuzzComparison', 'tags': ['integration', 'lean']}
+        prop = {'name': 'agrees', 'kind': 'hold', 'go_test': 'comparison'}
+        fault = {'name': 'example-fault', 'patch': 'lean/fault.patch', 'violates': 'agrees'}
+        self.lean.update(go_tests=[test], properties=[prop], faults=[fault],
+                         depths={'ci': {'fuzz': '3s', 'seeds': ['0x1', '42'], 'cases': 7}},
+                         inputs=[{'use': 'go-test-data', 'depth': 'ci', 'path': 'lean/input'}])
+        self.lean['lean']['exe_env'] = 'MODEL_EXE'
+        (self.root / 'lean/go.mod').write_text('go 1.27.3\n')
+        (self.root / 'lean/input').touch()
+        cache_dir = Path(self.scratch.name) / 'cache'
+        corpus = cache_dir / 'fuzz/example.com/checks/FuzzComparison'
+        corpus.mkdir(parents=True)
+        (corpus / 'entry').write_bytes(b'abc')
+        args = ['run', 'airlock', '--depth', 'ci', '--stage', 'fuzz', '--report', str(self.report)]
+        pattern = '^FuzzComparison$'
+        tags = ['-tags', 'integration,lean']
+
+        for action, status in (('pass', 0), ('fail', 1)):
+            events = go_events(action, name='FuzzComparison')
+            outputs = iter([models.Output('example.com/checks\n', elapsed=0.25),
+                            models.Output(str(cache_dir) + '\n', elapsed=0.25),
+                            models.Output('\n'.join(map(json.dumps, events)), status, elapsed=3.5)])
+
+            def checker(argv, cwd, env, **kwargs):
+                if argv == ['lake', 'build']:
+                    return self.lake_output(argv, cwd, env, **kwargs)
+                self.assertTrue(Path(env['MODEL_EXE']).is_file())
+                self.assertEqual(env['LEGION_MODEL_INPUTS'], str(cwd / 'input'))
+                self.assertEqual(env['LEGION_MODEL_SEEDS'], '1,42')
+                self.assertEqual(env['LEGION_MODEL_CASES'], '7')
+                return next(outputs)
+
+            with (self.subTest(action=action), patch.object(models, 'install_lake'),
+                  patch.object(models, 'go_test_packages', return_value={}),
+                  patch.object(models, 'capture', side_effect=checker) as capture,
+                  redirect_stdout(io.StringIO()) as stdout):
+                self.assertEqual(self.run_models(args), status)
+            self.assertEqual([call.args[0] for call in capture.call_args_list],
+                             [['lake', 'build'], ['go', 'list', *tags, '-f', '{{.ImportPath}}', '.'],
+                              ['go', 'env', 'GOCACHE'],
+                              ['go', 'test', *tags, '-json', '-count=1', '-run', pattern,
+                               '-fuzz', pattern, '-fuzztime', '3s', '-timeout=0', '.']])
+            self.assertEqual(capture.call_args.kwargs['timeout'], models.CHECK_TIMEOUT + 3)
+            lines = stdout.getvalue().splitlines()
+            self.assertIn(f'Go fuzz corpus: {corpus} (1 entries, 3 bytes)', lines)
+            bounds = f'run={pattern} cases=7 fuzztime=3s'
+            self.assertIn(f'  - fuzz ({bounds}): 4.0s', lines)
+            report = [json.loads(line) for line in self.report.read_text().splitlines()]
+            synthetic = [e for e in report if e.get('Package') == 'models:airlock']
+            row, = [e['Output'] for e in synthetic if 'agrees fuzz:' in e.get('Output', '')]
+            self.assertTrue(row.startswith(f'{action.upper()} airlock agrees fuzz:'), row)
+            self.assertIn(f'bounds={bounds}', row)
+            self.assertIn('time=4.0s]', row)
+            self.assertEqual([(e.get('Test'), e['Elapsed']) for e in synthetic if e['Action'] == action],
+                             [('agrees', 4.0), (None, 5.4)])
+            self.assertEqual([e for e in report if e['Package'] == 'example.com/checks'], events)
+            self.assertEqual('All selected checks passed.' in lines, status == 0)
+
     def test_success_exit_with_proof_error_does_not_catch_lean_fault(self):
         proofs = self.root / 'lean/Proofs.lean'
         proofs.write_text('theorem T1 : True := by\n  trivial\n')
@@ -1308,7 +1384,7 @@ class RunnerTest(unittest.TestCase):
         self.model = {'id': 'fixture', 'kind': 'quint', 'dir': 'model', 'code': ['source/logic.go'],
                       'inputs': [{'use': 'go-test-data', 'depth': 'ci', 'path': 'fixed/data.json'}],
                       'faults': [], 'go_tests': [self.test], 'properties': [self.prop]}
-        for name in ('model/model.qnt', 'source/logic.go', 'fixed/data.json', 'mod/go.mod', 'mod/go.sum',
+        for name in ('model/model.qnt', 'model/README.md', 'source/logic.go', 'fixed/data.json', 'mod/go.mod', 'mod/go.sum',
                      'mod/checks/main_test.go', 'mod/checks/testdata/case', 'mod/library/dep.go',
                      'mod/library/embed/file.txt', 'mod/unrelated/unused.go', models.TOOL_ROWS):
             self.file(name)
@@ -1398,8 +1474,9 @@ class RunnerTest(unittest.TestCase):
                     self.assertEqual(tuple(call.args[2].get(key) for key in env_inputs), (seeds, cases))
 
     def test_go_faults_rebuild_only_with_a_model_patch_and_do_not_keep_go_events(self):
-        self.test['run'] = '^TestComparison$'
+        self.test.update(run='^TestComparison$', fuzz='FuzzComparison')
         model = dict(self.model, kind='lean', lean={'exe': 'test-model', 'exe_env': 'MODEL_EXE', 'proofs': 'Proofs.lean'})
+        model['depths'] = {'ci': {'fuzz': '3s'}}
         exe_path = Path('model/.lake/build/bin/test-model')
         (self.root / 'model/lean-toolchain').write_text('leanprover/lean4:test\n')
         for name, target in (('go-only', 'source/logic.go'), ('lean-model', 'model/Proofs.lean')):
@@ -1429,6 +1506,7 @@ class RunnerTest(unittest.TestCase):
             if argv[:2] == ['go', 'list']:
                 return models.Output('example.com/checks\n', elapsed=0.25)
             self.assertEqual(argv[:2], ['go', 'test'])
+            self.assertNotIn('-fuzz', argv)
             tree = cwd.parent
             proof = (tree / 'model/Proofs.lean').read_text().strip()
             code = (tree / 'source/logic.go').read_text().strip()

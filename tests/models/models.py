@@ -32,7 +32,7 @@ GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py
                 '.github/actions/install-model-tools', '.github/actions/install-elan',
                 '.github/actions/go-test-events-upload', '.github/workflows/ci.yaml')
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
-          'lean': ('build', 'axioms', 'go-tests')}
+          'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 PIPELINE_BACKEND = 'pipeline schema 1'
 DEFAULT_QUINT_TEST_BOUNDS = {'seed': '0x51a7', 'samples': 10000}
 DEFAULT_JOBS = os.cpu_count() or 1
@@ -349,6 +349,11 @@ class Validator:
         other = 'lean' if kind == 'quint' else 'quint'
         self.require(other not in model, other, f'not a field of a {kind} model')
         directory = self.path(model['dir'], 'dir', kind='directory')
+        try:
+            has_readme = stat.S_ISREG((directory / 'README.md').lstat().st_mode)
+        except FileNotFoundError:
+            has_readme = False
+        self.require(has_readme, 'dir', 'the model directory holds no regular README.md')
         location = directory.resolve().relative_to(self.root.resolve()).as_posix()
         products = set()
         for i, path in self.array(model['code'], 'code'):
@@ -1013,7 +1018,7 @@ def selected_properties(model, names):
 
 def deciding_stages(prop):
     if 'go_test' in prop:
-        return ('go-tests',)
+        return ('go-tests', 'fuzz')
     if 'theorem' in prop:
         return ('axioms',)
     return ('exhaustive',) if prop.get('temporal') else SEARCH_STAGES
@@ -1139,6 +1144,20 @@ def expected_names(pattern):
     return set()
 
 
+def go_run_pattern(test, fuzztime):
+    return f"^{test['fuzz']}$" if fuzztime is not None else test['run']
+
+
+def fuzz_corpus(output, import_path, target):
+    cache_dir = Path(output.text.strip())
+    if output.incomplete() or output.code != 0 or not cache_dir.is_absolute():
+        return noresult(output, 'go env did not report GOCACHE')
+    directory = cache_dir / 'fuzz' / import_path / target
+    entries = [path.stat().st_size for path in directory.iterdir() if path.is_file()] if directory.is_dir() else []
+    print(f'Go fuzz corpus: {directory} ({len(entries)} entries, {sum(entries)} bytes)', flush=True)
+    return None
+
+
 def record_result(results, model, prop, check, verdict, backend, bounds='none', seed='none', *, elapsed=None):
     row = Result(model['id'], prop['name'] if prop is not None else None, check, verdict, backend, bounds, seed,
                  elapsed=elapsed)
@@ -1156,11 +1175,14 @@ def emit_result(results, row):
 
 def record_missing(results, model, props, stages, start):
     ran = {(row.property, row.check) for row in results[start:] if not row.fault}
+    fuzz_tests = {test['name'] for test in model.get('go_tests', ()) if 'fuzz' in test}
     for prop in props:
         deciding = deciding_stages(prop)
         if deciding[-1] == 'exhaustive' and any((prop['name'], stage) in ran for stage in SEARCH_STAGES):
             continue  # Search can defer a verdict or skip a check already decided by a trace.
         for stage in deciding:
+            if stage == 'fuzz' and prop.get('go_test') not in fuzz_tests:
+                continue
             if stage in stages and (prop['name'], stage) not in ran:
                 record_result(results, model, prop, stage,
                               Verdict('NORESULT', 'selected check did not produce a result'), PIPELINE_BACKEND)
@@ -1553,34 +1575,39 @@ class Runner:
                   if passed else row(Verdict('NORESULT', 'unpatched property did not pass')))
         return [result]
 
-    def go_tests(self, model, props, exe, warm, tasks):
+    def go_tests(self, model, props, exe, warm, tasks, *, fuzztime=None):
+        stage = 'fuzz' if fuzztime is not None else 'go-tests'
         seeds, cases = self.go_inputs(model)
         for test in model.get('go_tests', []):
             targeted = [p for p in props if p.get('go_test') == test['name']]
-            if not targeted:
+            if not targeted or (fuzztime is not None and 'fuzz' not in test):
                 continue
-            pattern = test['run']
+            pattern = go_run_pattern(test, fuzztime)
             bounds = f'run={pattern}' + (f' cases={cases}' if cases is not None else '')
+            if fuzztime is not None:
+                bounds += f' fuzztime={fuzztime}'
             pinned = re.search(r'^go\s+(\S+)', (self.root / test['module'] / 'go.mod').read_text(), re.M)
             backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
             try:
-                verdict, elapsed = self.go_test(model, test, exe)
+                verdict, elapsed = self.go_test(model, test, exe, fuzztime=fuzztime)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
                 verdict = Verdict('NORESULT', one_line(err))
                 elapsed = None
-            self.time_check(model, 'go-tests', elapsed, bounds)
+            self.time_check(model, stage, elapsed, bounds)
             for prop in targeted:
-                self.record(model, prop, 'go-tests', verdict, backend, bounds, seeds or 'none', elapsed=elapsed)
+                self.record(model, prop, stage, verdict, backend, bounds, seeds or 'none', elapsed=elapsed)
+                if fuzztime is not None:
+                    continue
                 for fault in model['faults']:
                     if fault['violates'] == prop['name']:
                         tasks[fault['name']] = partial(self.go_fault, model, prop, fault, test, exe, warm,
                                                        backend, bounds, seeds or 'none', verdict.status == 'PASS')
 
-    def go_test(self, model, test, exe):
+    def go_test(self, model, test, exe, *, fuzztime=None):
         if model['kind'] == 'lean' and exe is None:
             return Verdict('NORESULT', 'Lean build did not pass'), None
         with self.tree(model, test=test) as tree:
-            verdict, events, elapsed = self.check_go(model, test, exe, tree)
+            verdict, events, elapsed = self.check_go(model, test, exe, tree, fuzztime=fuzztime)
         self.go_events.extend(events)
         return verdict, elapsed
 
@@ -1612,8 +1639,9 @@ class Runner:
         return [self.check_fault(model, fault, check, error=row, test=test, patched=patched,
                                  warm=warm if rebuild else None)]
 
-    def check_go(self, model, test, exe, tree):
-        pattern, package, tags = test['run'], go_package(test['package']), go_tags(test.get('tags'))
+    def check_go(self, model, test, exe, tree, *, fuzztime=None):
+        pattern = go_run_pattern(test, fuzztime)
+        package, tags = go_package(test['package']), go_tags(test.get('tags'))
         mod = tree / test['module']
         env = self.go_env(dict(self.env, GOWORK='off'), model, tree)
         if exe:
@@ -1630,8 +1658,16 @@ class Runner:
             if listing.incomplete() or listing.code != 0:
                 return noresult(listing, 'Go could not list selected tests'), [], elapsed_seconds(*outputs)
             expected = {line for line in listing.text.splitlines() if matches(IDENT, line)}
-        argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern, package]
-        output = capture(argv, mod, env, split_stderr=True)
+        argv = ['go', 'test', *tags, '-json', '-count=1', '-run', pattern]
+        timeout = CHECK_TIMEOUT
+        if fuzztime is not None:
+            cached = capture(['go', 'env', 'GOCACHE'], mod, env)
+            outputs.append(cached)
+            if problem := fuzz_corpus(cached, import_path, test['fuzz']):
+                return problem, [], elapsed_seconds(*outputs)
+            argv += ['-fuzz', pattern, '-fuzztime', fuzztime, '-timeout=0']
+            timeout += duration_nanoseconds(fuzztime) / NS_PER_SECOND
+        output = capture([*argv, package], mod, env, timeout=timeout, split_stderr=True)
         verdict, events = go_verdict(output, expected, import_path)
         return verdict, events, elapsed_seconds(*outputs, output)
 
@@ -1653,7 +1689,11 @@ class Runner:
 
     def model(self, model, props, stages, tools_error=None):
         start = len(self.results)
-        go = 'go-tests' in stages and any('go_test' in p for p in props)
+        go_prop = any('go_test' in p for p in props)
+        go = 'go-tests' in stages and go_prop
+        fuzztime = None
+        if model['kind'] == 'lean' and 'fuzz' in stages and go_prop:
+            fuzztime = run_depth(model, self.args).get('fuzz')
         axioms = 'axioms' in stages and any('theorem' in p for p in props)
         check, backend = 'setup', PIPELINE_BACKEND
         try:
@@ -1669,11 +1709,13 @@ class Runner:
                 if set(SEARCH_STAGES).intersection(stages) and any('go_test' not in p for p in props):
                     with self.tree(model) as tree:
                         tlc_workers = self.quint(model, props, stages, depth, tree, tasks=tasks)
-            lean = model['kind'] == 'lean' and ('build' in stages or axioms or go)
+            lean = model['kind'] == 'lean' and ('build' in stages or axioms or go or fuzztime is not None)
             with self.tree(model, lean=True, axioms=axioms) if lean else nullcontext(None) as tree:
                 exe = self.lean(model, props, stages, tree, tasks) if lean else None
                 if go:
                     self.go_tests(model, props, exe, tree, tasks)
+                if fuzztime is not None:
+                    self.go_tests(model, props, exe, tree, tasks, fuzztime=fuzztime)
                 self.run_faults(model, tasks, tlc_workers=tlc_workers)
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as err:
             self.record(model, None, check, Verdict('NORESULT', one_line(err)), backend)

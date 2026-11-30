@@ -43,9 +43,11 @@ Paths are relative to the repository root unless stated otherwise.
 | `depths.<depth>.fuzz` | Positive Go duration per Go fuzz target. Required at each Lean depth if any `go_tests` entry names a `fuzz` target; not allowed otherwise. |
 | `inputs` | Array of additional test inputs, each with a `path`, a `depth` of `ci` or `deep`, and a `use` of `quint-test` or `go-test-data`. |
 
+`validate` requires `README.md` in each model directory as a regular file, not a symlink or directory.
+
 The validator checks the shape of `limit`. `run` does not enforce this limit.
 
-The `go-tests` stage sets `LEGION_MODEL_INPUTS` for each Go command it runs in the scratch tree.
+The `go-tests` and `fuzz` stages set `LEGION_MODEL_INPUTS` for each Go command they run in the scratch tree.
 The value lists the absolute paths of the selected `go-test-data` inputs in that tree, one path per line.
 The value is empty if no such inputs are selected.
 If the depth specifies `seeds`, each Go command gets `LEGION_MODEL_SEEDS` as comma-separated decimal integers.
@@ -98,7 +100,7 @@ It does not run the model checkers.
 ### Run checks
 
 Use `run <model>...` to check named models or `run --all` to check every model.
-Put `go` on `PATH` for the `go-tests` stage.
+Put `go` on `PATH` for the `go-tests` and `fuzz` stages.
 `--changed-since` also needs `go` when a changed path is under a Go test's module.
 
 If `lake` is not on `PATH`, `run` uses elan from `$ELAN_HOME` or, if unset, `MODELS_TOOLS_DIR/elan`.
@@ -123,16 +125,18 @@ A stage or property name must belong to at least one of the requested models.
 | Lean | `build` | The selected Lean theorems and the build of the model executable. |
 | Lean | `axioms` | Whether each selected theorem depends only on axioms Lean's kernel admits. |
 | Both | `go-tests` | The properties that name a `go_test` entry. |
+| Lean | `fuzz` | The properties whose Go tests name a fuzz target, for the selected depth's `fuzz` duration. |
 
 Quint `typecheck` and `test` give results for the model, not for its properties.
 At `ci`, `quint run` uses the manifest's `simulate.seed`. At `sim`, it uses `--seed`.
 Quint `test` uses the `simulate` sample count, or 10,000 if the depth has no `simulate` entry.
 At `ci`, `test` also uses `simulate.seed`, or `0x51a7` if there is no `simulate` entry.
 At `deep`, every call to `quint run` or `quint test` draws a new seed and includes it in each result row.
-Lean `axioms` and Lean Go tests first need a successful build, even if you omit the `build` stage.
+Lean `axioms`, `go-tests` and `fuzz` first need a successful build, even if you omit the `build` stage.
 A successful `build` alone does not decide a theorem because Lean can build a proof that uses `sorry`.
 The `axioms` stage checks for `sorryAx` and other unapproved axioms before a theorem can pass.
 Go tests use the entry's build tags when resolving packages, listing tests and running them.
+The `fuzz` stage reports the saved corpus for each target in Go's build cache.
 
 ### Quint search
 
@@ -155,6 +159,7 @@ A planted fault is a patch that must break one named property.
 The runner applies each patch with `-p1` in its own scratch tree.
 The fault counts as caught only if the checker refutes its named property.
 A Lean fault must fail the named theorem's build or axioms check, or the named Go comparison.
+For a Lean property checked by Go, the planted-fault run uses `go-tests` with the seed corpus and does not fuzz.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
 
 Faults run concurrently. `--jobs N` limits the number running at once and defaults to the machine's CPU count.
