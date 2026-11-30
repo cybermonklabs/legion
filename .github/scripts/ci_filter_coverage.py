@@ -2667,9 +2667,10 @@ def quoted_names(named: str) -> set:
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
-# which reports no verdict to itself and judges the jobs its needs: names, and the other
-# REQUIRED_CHECKS job, whose own check run is a required check of its own: the queue reads it
-# rather than the verdict, so it carries no report step and the verdict waits for nothing of it.
+# which reports no verdict to itself and judges the jobs its needs: names, and every other
+# REQUIRED_CHECKS job (pr-title, and private-names, which runs on a merge group alone), whose own
+# check run is a required check of its own: the queue reads it rather than the verdict, so it
+# carries no report step and the verdict waits for nothing of it.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above and ci-ok-report.sh's yq read write the same keys again.
 
@@ -2683,7 +2684,8 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls
     a workflow must hand that workflow `ci-ok-changes` for its job's report step. Each
-    REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, no
+    REQUIRED_CHECKS name is a job of this file that carries the name dispatch_name gives it, or for
+    a MERGE_GROUP_CHECKS name the one merge_group_check_name gives it, no
     other job carries it or a name expression that can evaluate to it, VERDICT_JOB's reconcile
     step (RECONCILE_STEP) carries RECONCILE_IF, and VERDICT_JOB must need every job of the file
     but itself and

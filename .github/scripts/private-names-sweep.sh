@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Starts .github/workflows/private-names.yaml on every open pull request into main that no Legion
-# daemon tracks and whose head carries no `private-names` check run, so none is held out of the
-# merge queue once main's ruleset requires that check. Only a pull_request_target event posts the
-# check on a head (opened, synchronize, reopened, ready_for_review, edited), so a pull request that
-# saw none of those since the workflow merged has no `private-names` row, and a required check with
-# no row never passes.
+# daemon tracks, or that is approved, and whose head carries no `private-names` check run, so none
+# is held out of the merge queue once main's ruleset requires that check. Only a pull_request_target
+# event posts the check on a head (opened, synchronize, reopened, ready_for_review, edited), so a
+# pull request that saw none of those since the workflow merged has no `private-names` row, and a
+# required check with no row never passes.
 #
 # The start is a body edit, the cheapest event the workflow takes: an `edited` event runs that
 # workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), three check suites, and not
@@ -17,12 +17,16 @@
 # It passes over a pull request from a fork, whose head the workflow skips (it posts no
 # `private-names` there), a draft, which `ready_for_review` starts the workflow for, and one on a
 # `legion/<KEY>` branch, the one shape of branch a Legion daemon tracks
-# (`packages/daemon/internal/claim/branch.go#BranchIssue`): a new check run on such a head wakes or
-# messages that issue's Legion roles, so it takes the check at its next push or edit instead. A head
-# that carries a `private-names` check run of any state is passed over too: a failed one is a
-# finding, not a missing row. The check runs read are those of the head's GitHub Actions check
-# suites (app 15368), at most SUITES of them; a head with more whose first SUITES hold none is
-# edited, which at worst starts one more run.
+# (`packages/daemon/internal/claim/branch.go#BranchIssue`), whose review decision is not APPROVED: a
+# new check run on such a head wakes or messages that issue's Legion roles, and the pull request
+# takes the check at the push or edit that answers its review. An approved one is edited all the
+# same: its merger pushes and edits nothing, so nothing else would start the check before the merge,
+# and the roles the edit wakes are the ones about to act on it. A tracked pull request approved
+# after a sweep, with no push since the workflow merged, takes the check from the next run of the
+# sweep, which edits only heads still without one. A head that carries a
+# `private-names` check run of any state is passed over too: a failed one is a finding, not a
+# missing row. The check runs read are those of the head's first SUITES GitHub Actions check suites
+# (app 15368).
 #
 # The listing is GraphQL, PAGE (10) pull requests a call, so a sweep of 480 open pull requests reads
 # them in 48 calls. A larger page is refused live: 50 pull requests with 50 check suites each failed
@@ -100,7 +104,7 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
       totalCount
       pageInfo { hasNextPage endCursor }
       nodes {
-        number isDraft isCrossRepository headRefName headRefOid
+        number isDraft isCrossRepository headRefName headRefOid reviewDecision
         commits(last: 1) { nodes { commit { oid
           checkSuites(first: $SUITES, filterBy: {appId: $ACTIONS_APP}) { nodes { checkRuns(filterBy: {checkName: "$CHECK"}, first: 1) { totalCount } } }
         } } }
@@ -111,8 +115,8 @@ query(\$owner: String!, \$repo: String!, \$after: String) {
 GRAPHQL
 
 # One line a pull request: its number, its head sha, `same` or `fork`, `draft` or `ready`, its head
-# branch, the sha its last commit holds, and how many of the check runs of its first SUITES Actions
-# check suites are named CHECK.
+# branch, its review decision (`none` for none), the sha its last commit holds, and how many of the
+# check runs of its first SUITES Actions check suites are named CHECK.
 : > "$work/pulls"
 after=() total=''
 while :; do
@@ -134,7 +138,7 @@ while :; do
   fi
   jq -r '.data.repository.pullRequests.nodes[] | [.number, .headRefOid,
     (if .isCrossRepository then "fork" else "same" end), (if .isDraft then "draft" else "ready" end),
-    .headRefName, (.commits.nodes[0].commit.oid // ""),
+    .headRefName, (.reviewDecision // "none"), (.commits.nodes[0].commit.oid // ""),
     ([.commits.nodes[0].commit.checkSuites.nodes[]?.checkRuns.totalCount] | add // 0)] | @tsv' \
     "$work/page.json" >> "$work/pulls"
   total=$(jq -r '.data.repository.pullRequests.totalCount' "$work/page.json")
@@ -144,9 +148,9 @@ while :; do
   after=(-f after="$cursor")
 done
 
-listed=0 forks=0 drafts=0 tracked=0 carried=0 edited=0
+listed=0 forks=0 drafts=0 tracked=0 carried=0 edited=0 approved=0
 failed=()
-while IFS=$'\t' read -r number sha origin state branch oid runs; do
+while IFS=$'\t' read -r number sha origin state branch decision oid runs; do
   listed=$((listed + 1))
   if [ "$origin" = fork ]; then
     forks=$((forks + 1))
@@ -156,9 +160,13 @@ while IFS=$'\t' read -r number sha origin state branch oid runs; do
     drafts=$((drafts + 1))
     continue
   fi
+  on_tracked=no
   if [[ $branch =~ $TRACKED ]]; then
-    tracked=$((tracked + 1))
-    continue
+    if [ "$decision" != APPROVED ]; then
+      tracked=$((tracked + 1))
+      continue
+    fi
+    on_tracked=yes
   fi
   if [ "$runs" -gt 0 ]; then
     carried=$((carried + 1))
@@ -168,6 +176,7 @@ while IFS=$'\t' read -r number sha origin state branch oid runs; do
   if [ "$dry_run" = yes ]; then
     echo "private-names-sweep: would edit #$number (head $sha carries no $CHECK check run)"
     edited=$((edited + 1))
+    [ "$on_tracked" = no ] || approved=$((approved + 1))
     continue
   fi
   if gh api "repos/$repo/pulls/$number" > "$work/pull.json" 2> "$work/error" &&
@@ -180,6 +189,7 @@ while IFS=$'\t' read -r number sha origin state branch oid runs; do
       > "$work/answer" 2> "$work/error"; then
     echo "private-names-sweep: edited #$number's body, which starts $CHECK on head $sha"
     edited=$((edited + 1))
+    [ "$on_tracked" = no ] || approved=$((approved + 1))
     tr -d '\r' < "$work/answer" > "$work/headers"
     remaining=$(awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { print $2; exit }' "$work/headers")
     limit=$(awk -F': *' 'tolower($1) == "x-ratelimit-limit" { print $2; exit }' "$work/headers")
@@ -201,9 +211,9 @@ while IFS=$'\t' read -r number sha origin state branch oid runs; do
 done < "$work/pulls"
 
 if [ "$dry_run" = yes ]; then did="would edit"; else did="edited"; fi
-summary="$listed open pull requests into main listed: $forks from forks, $drafts drafts and $tracked on a"
-summary+=" legion/<KEY> branch a Legion daemon tracks passed over, $carried already carry a $CHECK check run,"
-summary+=" $edited $did"
+summary="$listed open pull requests into main listed: $forks from forks, $drafts drafts and $tracked not yet"
+summary+=" approved on a legion/<KEY> branch a Legion daemon tracks passed over, $carried already carry a $CHECK"
+summary+=" check run, $edited $did, $approved of them approved on a tracked branch"
 status=0
 if [ ${#failed[@]} -gt 0 ]; then
   summary+=", ${#failed[@]} could not be edited (${failed[*]})"

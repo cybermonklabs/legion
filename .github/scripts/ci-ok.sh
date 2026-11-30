@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ci-ok is one of the two checks main's ruleset requires of ci.yaml's router, and this script is
+# ci-ok is one of the checks main's ruleset requires of ci.yaml's router, and this script is
 # its verdict. `.github/workflows/ci.yaml#ci-ok` job runs it over `toJSON(needs)`, needing every job of the file
 # but itself and those CI_OK_EXEMPT names, and fails when this script does, so the job's own
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a

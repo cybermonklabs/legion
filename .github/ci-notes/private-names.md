@@ -59,10 +59,14 @@ number is the whole key.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `private-names`, and no other job may carry that name: rule 9 of
-.github/scripts/check-workflow-files.sh refuses every job but this one and ci.yaml's merge-group
-job that can carry it (a job of a workflow that runs only when another calls it posts its check
-under the caller job's name, so it carries none), and that check fails a pull request's ci-ok.
+The job's check run is named `private-names`, and rule 9 of
+.github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
+or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
+runs only when another calls it posts its check under the caller job's name, so it carries none),
+and that check fails a pull request's ci-ok. The rule holds in a pull request that leaves rule 9
+as main has it: a pull request runs its own copy of the rule, and a name built another way (a
+`format()` call, a matrix value) is not read, so the review of a pull request's workflow files
+holds back a hostile one.
 ci.yaml's job of that name runs on a merge group alone, and on every other run GitHub skips it and
 its check run carries its name expression's text
 (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). So once main's ruleset requires
@@ -83,9 +87,11 @@ same-repository head carries no `private-names` check run and edits each body on
 comment appended, or removed where the body ends with it). That `edited` event runs this
 workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), not ci.yaml, so no suite runs
 again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
-branch, the one a Legion daemon tracks: a new check run there wakes or messages that issue's
-Legion roles, so it takes the check at its next push or edit instead. Its header says what it
-reads and when it stops.
+branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
+messages that issue's Legion roles, and such a pull request takes the check at the push or edit
+that answers its review. An approved one is edited all the same, since its merger pushes and edits
+nothing; a tracked pull request approved after the sweep with no push since this workflow merged
+takes the check from a second run of the sweep. Its header says what it reads and when it stops.
 
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
@@ -94,10 +100,11 @@ a fork's author probe the list one guess at a time. The name is an expression wh
 the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
 head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
 fork's pull request therefore waits out of the queue until its branch is taken into this
-repository, unless a job of its own workflow files carries the name, which rule 9 refuses in its
-ci-ok. Until the ruleset requires the name, a fork's change gets the public rules alone before it
-merges (its own pull-request jobs and the merge group's), and no term of the list is checked
-against it.
+repository, unless a job of its own workflow files carries the name: rule 9 refuses that in its
+ci-ok while the pull request leaves the rule as main has it, and the review of its workflow files
+holds back one that does not. Until the ruleset requires the name, a fork's change gets the public
+rules alone before it merges (its own pull-request jobs and the merge group's), and no term of the
+list is checked against it.
 
 ## What is checked when
 
@@ -128,6 +135,5 @@ main's runs read the Environment copies.
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
 No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
-.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step (its
-trusted_gap, which names the first requirement a changed job does not meet), so a change that would run the head's code, or read the list in another job,
-is refused before it can merge.
+.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step, so a change
+that would run the head's code, or read the list in another job, is refused before it can merge.

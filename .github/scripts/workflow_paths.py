@@ -31,21 +31,17 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
 # sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
 # pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# The required checks ci.yaml posts on a merge group alone, since another workflow posts each on a
-# pull request's head (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's
-# ci.yaml job runs on a group's first attempt only, MERGE_GROUP_CHECK_IF, and carries the name
-# merge_group_check_name gives it, whose condition is that `if:`: GitHub evaluates no name for a job
-# it skips, so every other run posts the expression's text and never the check's name, and a skip
-# hands no event a passing required check.
-MERGE_GROUP_CHECKS = ("private-names",)
+# The required checks ci.yaml posts on a merge group alone, each mapped to the workflow whose job of
+# the check's own id posts it on a pull request's head
+# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs on a
+# group's first attempt only, MERGE_GROUP_CHECK_IF, and carries the name merge_group_check_name
+# gives it, whose condition is that `if:`: GitHub evaluates no name for a job it skips, so every
+# other run posts the expression's text and never the check's name, and a skip hands no event a
+# passing required check. Those two jobs are the only ones that may carry the check's name
+# (check-workflow-files.sh, rule 9), and check-workflow-secrets.py reads the head's workflow from
+# here.
+MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
-# The jobs, as (workflow path, job id), that may carry each MERGE_GROUP_CHECKS name: the workflow
-# that posts it on a pull request's head and ci.yaml's merge-group job. A job of any other workflow
-# a pull request runs that carried it would post a passing check of a required name.
-CHECK_POSTERS = {
-    "private-names": ((".github/workflows/private-names.yaml", "private-names"),
-                      (".github/workflows/ci.yaml", "private-names")),
-}
 
 
 def merge_group_check_name(check: str) -> str:

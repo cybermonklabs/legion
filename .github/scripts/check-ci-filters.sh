@@ -236,11 +236,13 @@
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
-#      the queue has thrown away. Each job needs the one term and never both, and the two jobs
-#      named for a check main's ruleset requires, `ci-ok` and `pr-title`, must hold neither: a
-#      skipped job's check run is a passing required check, so a term that held one of them back
-#      on such an attempt would hand the group that check concluded by nothing. Each of the two
-#      runs on every attempt and refuses one above the first in a step.
+#      the queue has thrown away. Each job needs the one term and never both, and the jobs named
+#      for a check main's ruleset requires that run on every event, `ci-ok` and `pr-title`, must
+#      hold neither: a skipped job's check run is a passing required check, so a term that held one
+#      of them back on such an attempt would hand the group that check concluded by nothing. Each
+#      of the two runs on every attempt and refuses one above the first in a step. `private-names`,
+#      named for a required check only on a merge group's first attempt (its name's condition is
+#      its `if:`), holds the attempt term, as a merge-group-only job does.
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a
 #      WORKSPACES entry the root manifest does not list, naming the workspace. A frozen
 #      `bun install` reads every workspace manifest, so the table declares each of them a read of

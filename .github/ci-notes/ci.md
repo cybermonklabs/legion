@@ -4004,8 +4004,11 @@ passing required check, so either term would leave the head a ci-ok nothing judg
 group would merge on it, and a draft would carry it as a pass. An `if:` can only take the job
 away, while what both cases must get is a verdict, so the job runs on both and a step of it
 concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
-attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
-holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
+attempt above the first. `pr-title`, another job named for a check that ruleset requires,
+holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
+`private-names` runs on a merge group's first attempt alone, under a name whose condition is its
+`if:`, so a skipped run of it posts no check of that name
+(#the-private-names-job-on-a-merge-group).
 
 On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
 carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests

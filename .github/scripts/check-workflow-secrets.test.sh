@@ -217,24 +217,41 @@ refuses() {
 }
 tree_env=$'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n'
 text_env=$'          GH_TOKEN: ${{ github.token }}\n'
-refuses "the tree scan runs the head's copy of the script" "step 3, the scan of candidate/ run " \
+refuses "the tree scan runs the head's copy of the script" \
+  "step 3, the scan of candidate/ runs .*candidate/.github/scripts/check-private-names.sh.*, not .*trusted/.github/scripts/check-private-names.sh" \
   '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
-refuses "the text scan runs the head's copy of its script" "step 4, the check of the pull request.s text run " \
+refuses "the text scan runs the head's copy of its script" \
+  "step 4, the check of the pull request.s text runs .*candidate/.github/scripts/check-pr-text.sh.*, not .*trusted/.github/scripts/check-pr-text.sh" \
   '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-pr-text.sh"'
-refuses "the scripts' checkout takes the head" "step 1, the checkout of main.s commit at trusted/ carries another with:" \
+refuses "the scripts' checkout takes the head" \
+  "step 1, the checkout of main.s commit at trusted/ carries another with: than its fixed one: ref is not in it; its fixed with: is .path: trusted., .persist-credentials: false." \
   $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
 refuses "the scripts' checkout carries a key of its own" "step 1, the checkout of main.s commit at trusted/ carries env, which" \
   $'          path: trusted\n' $'          path: trusted\n        env:\n          BASH_ENV: x\n'
-refuses "the head's checkout keeps its credential" "step 2, the checkout of the head at candidate/ carries another with:" \
+refuses "the scripts' checkout takes a tag, not a commit" \
+  "step 1, the checkout of main.s commit at trusted/ uses .actions/checkout@v4., not actions/checkout pinned to a commit" \
+  $'whose scripts run\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' \
+  $'whose scripts run\n        uses: actions/checkout@v4'
+refuses "the head's checkout uses another action" \
+  "step 2, the checkout of the head at candidate/ uses .some-org/x@3d3c42e5aac5ba805825da76410c181273ba90b1., not actions/checkout pinned to a commit" \
+  $'read and never run\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' \
+  $'read and never run\n        uses: some-org/x@3d3c42e5aac5ba805825da76410c181273ba90b1'
+refuses "the head's checkout carries env" "step 2, the checkout of the head at candidate/ carries env, which can change what it runs" \
+  $'          path: candidate\n          persist-credentials: false\n' \
+  $'          path: candidate\n          persist-credentials: false\n        env:\n          BASH_ENV: candidate/x\n'
+refuses "the head's checkout keeps its credential" \
+  "step 2, the checkout of the head at candidate/ carries another with: than its fixed one: persist-credentials is true, not false" \
   $'          path: candidate\n          persist-credentials: false\n' $'          path: candidate\n          persist-credentials: true\n'
+refuses "a job beside the scanner" "its workflow holds jobs beside private-names .build., which" \
+  $'jobs:\n' $'jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n      - run: bun install\n'
 refuses "a step of its own beside the four" "it does not run exactly its 4 steps" $'    steps:\n' $'    steps:\n      - run: bun install\n'
 refuses "the tree scan's working-directory" "step 3, the scan of candidate/ carries working-directory, which" \
   "$tree_env" "$tree_env"$'        working-directory: candidate\n'
 refuses "the text check's shell" "step 4, the check of the pull request.s text carries shell, which" \
   $'        if: ${{ !cancelled() }}\n' $'        if: ${{ !cancelled() }}\n        shell: sh\n'
-refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carries another env:" \
+refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carries another env: than its fixed one: BASH_ENV is not in it; its fixed env: is " \
   "$tree_env" "$tree_env"$'          BASH_ENV: candidate/x\n'
-refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env:" \
+refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it" \
   "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
 refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
   $'      JOB_TIMEOUT_MINUTES: 10' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 10'

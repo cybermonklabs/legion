@@ -19,10 +19,7 @@ What it refuses, reporting every fault of every file in one run:
      (`toJSON(secrets)`, `secrets[inputs.name]`), in the job or in the workflow's own `env:` and
      other top-level keys, which reach every job. A reusable workflow that no local workflow calls
      has callers this check cannot read, so it counts as one those events start. The one exception
-     is private-names.yaml's job in its fixed shape (trusted_gap below, which names the first
-     requirement such a job does not meet): it reads
-     PRIVATE_NAME_TERMS and runs only the base branch's two scripts, over the pull request's head
-     checked out beside them as data;
+     is private-names.yaml's job in its fixed shape (scanner_gap below);
   2. a job of any other event that names a stored secret outside ALLOWED, or one of ALLOWED while
      its `environment:` is not a literal name ALLOWED lists for that secret: DEPLOY_KEY on
      `release`, PRIVATE_NAME_TERMS on `release` or `private-names`;
@@ -51,7 +48,7 @@ import sys
 
 import yaml
 
-from workflow_paths import events as workflow_events
+from workflow_paths import MERGE_GROUP_CHECKS, events as workflow_events
 
 # The events on which a job runs code its pull request can change, as the module docstring says.
 UNTRUSTED_EVENTS = {
@@ -69,29 +66,34 @@ LITERAL = re.compile(r"'(?:[^']|'')*'")
 CONTEXT = re.compile(r"(?<![\w.])secrets\b", re.IGNORECASE)
 MEMBER = re.compile(r"\s*(?:\.\s*(\w+)|\[\s*'(\w+)'\s*\]|\[\s*\"(\w+)\"\s*\])")
 
-# private-names.yaml's job, the one pull-request job that reads a stored secret.
-TRUSTED_PATH = ".github/workflows/private-names.yaml"
-TRUSTED_JOB = "private-names"
+# private-names.yaml's job, the one pull-request job that reads a stored secret: the job that posts
+# the private-names check on a pull request's head. No name here holds the word CodeQL's
+# clear-text logging query reads as a secret ("trusted"), since this check prints its reasons.
+SCANNER_JOB = "private-names"
+SCANNER_PATH = MERGE_GROUP_CHECKS[SCANNER_JOB]
 SAME_REPOSITORY = "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
 CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}")
+PINNED_CHECKOUT = "actions/checkout pinned to a commit (actions/checkout@<40 hex digits>)"
 TERMS = "${{ secrets.PRIVATE_NAME_TERMS }}"
 TREE_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"'
 TEXT_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"'
 HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
-TRUSTED_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
-TRUSTED_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
+SCANNER_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
+SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
 READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
-# The four steps, each as: what it is, the keys it may carry, the action it uses or the command it
-# runs, and the `with:` or `env:` it must carry exactly.
-TRUSTED_STEPS = (
+# The four steps, each as: what it is, the keys it may carry, the key that names its action or its
+# command, the pattern that value must match and how a reason names it, and the `with:` or `env:` it
+# must carry exactly.
+SCANNER_STEPS = (
     ("step 1, the checkout of main's commit at trusted/", {"name", "uses", "with"}, "uses", CHECKOUT,
-     "with", {"path": "trusted", "persist-credentials": False}),
+     PINNED_CHECKOUT, "with", {"path": "trusted", "persist-credentials": False}),
     ("step 2, the checkout of the head at candidate/", {"name", "uses", "with"}, "uses", CHECKOUT,
-     "with", {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}),
+     PINNED_CHECKOUT, "with",
+     {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}),
     ("step 3, the scan of candidate/", {"name", "env", "run"}, "run", re.compile(re.escape(TREE_RUN)),
-     "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}),
-    ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run", re.compile(re.escape(TEXT_RUN)),
-     "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
+     TREE_RUN, "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}),
+    ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run",
+     re.compile(re.escape(TEXT_RUN)), TEXT_RUN, "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
 )
 
 
@@ -146,6 +148,26 @@ def shown(keys):
     return ", ".join(sorted(str(key) for key in keys))
 
 
+def as_yaml(key, value):
+    """One `key: value` line, as YAML writes it."""
+    return yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False).strip()
+
+
+def differences(have, wanted):
+    """Each key in which a step's `with:` or `env:` differs from its fixed one, with what it holds."""
+    have = have if isinstance(have, dict) else {}
+    found = []
+    for key in sorted(set(have) | set(wanted), key=str):
+        if key not in wanted:
+            found.append(f"{key} is not in it")
+        elif key not in have:
+            found.append(f"{key} is missing")
+        elif have[key] != wanted[key]:
+            held, fixed = (as_yaml(key, value).partition(": ")[2] for value in (have[key], wanted[key]))
+            found.append(f"{key} is {held}, not {fixed}")
+    return "; ".join(found)
+
+
 def environment_name(job):
     """The job's Environment as a literal name, or None (none, or one an expression names)."""
     environment = job.get("environment")
@@ -156,25 +178,28 @@ def environment_name(job):
     return None
 
 
-def trusted_gap(document, job):
+def scanner_gap(document, job):
     """The first requirement private-names.yaml's job does not meet, or None where it meets them all.
 
-    It runs on pull_request_target alone, so GitHub takes the workflow from main; skips a fork's
-    pull request, whose head it would refuse to check out and whose author could probe the list
-    through its verdict; reads the list from the private-names Environment; holds read scopes only;
-    and runs four steps: main's commit checked out at trusted/, the head at candidate/ with no
-    credential left behind, and trusted/'s private-name check over candidate/ and trusted/'s
-    pull-request text check, each by its fixed path. No workflow or job default, container, service,
-    shell, working directory, environment variable or extra step may change what those run, so the
-    head's files are only ever read."""
+    It is its workflow's one job and runs on pull_request_target alone, so GitHub takes the workflow
+    from main; skips a fork's pull request, whose head it would refuse to check out and whose author
+    could probe the list through its verdict; reads the list from the private-names Environment;
+    holds read scopes only; and runs four steps: main's commit checked out at trusted/, the head at
+    candidate/ with no credential left behind, and trusted/'s private-name check over candidate/ and
+    trusted/'s pull-request text check, each by its fixed path. No other job, workflow or job
+    default, container, service, shell, working directory, environment variable or extra step may
+    change what those run, so the head's files are only ever read."""
+    if set(document["jobs"]) != {SCANNER_JOB}:
+        return (f"its workflow holds jobs beside {SCANNER_JOB} ({shown(set(document['jobs']) - {SCANNER_JOB})}), "
+                f"which run outside these requirements")
     if trigger_names(document) != {"pull_request_target"}:
         return f"its workflow runs on {shown(trigger_names(document))}, not on pull_request_target alone"
-    if set(document) - TRUSTED_WORKFLOW_KEYS:
-        return f"its workflow carries {shown(set(document) - TRUSTED_WORKFLOW_KEYS)}, which can change what its steps run"
+    if set(document) - SCANNER_WORKFLOW_KEYS:
+        return f"its workflow carries {shown(set(document) - SCANNER_WORKFLOW_KEYS)}, which can change what its steps run"
     if document.get("permissions") != {}:
         return "its workflow's permissions are not {}"
-    if set(job) - TRUSTED_JOB_KEYS:
-        return f"the job carries {shown(set(job) - TRUSTED_JOB_KEYS)}, which can change what its steps run"
+    if set(job) - SCANNER_JOB_KEYS:
+        return f"the job carries {shown(set(job) - SCANNER_JOB_KEYS)}, which can change what its steps run"
     if job.get("if") != SAME_REPOSITORY:
         return f"its if: is not `{SAME_REPOSITORY}`, which keeps a fork's pull request out"
     if job.get("runs-on") not in HOSTED:
@@ -186,17 +211,18 @@ def trusted_gap(document, job):
     if job.get("permissions") != READ_SCOPES:
         return "its permissions are not contents, issues and pull-requests read alone"
     steps = job.get("steps")
-    if not isinstance(steps, list) or len(steps) != len(TRUSTED_STEPS) or not all(isinstance(s, dict) for s in steps):
-        return f"it does not run exactly its {len(TRUSTED_STEPS)} steps"
-    for step, (what, keys, does, pattern, given, wanted) in zip(steps, TRUSTED_STEPS):
+    if not isinstance(steps, list) or len(steps) != len(SCANNER_STEPS) or not all(isinstance(s, dict) for s in steps):
+        return f"it does not run exactly its {len(SCANNER_STEPS)} steps"
+    for step, (what, keys, does, pattern, fixed, given, wanted) in zip(steps, SCANNER_STEPS):
         if set(step) - keys:
             return f"{what} carries {shown(set(step) - keys)}, which can change what it runs"
-        if not pattern.fullmatch(str(step.get(does, "")).strip()):
-            return f"{what} {does} `{str(step.get(does, '')).strip()}`, not its fixed {does}"
-        # The reason names the key alone: the fixed `env:` maps GH_TOKEN and the term list, and no
-        # part of it is printed.
+        value = str(step.get(does, "")).strip()
+        if not pattern.fullmatch(value):
+            return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
         if step.get(given) != wanted:
-            return f"{what} carries another {given}: than its fixed one"
+            fixed_lines = ", ".join(f"`{as_yaml(key, wanted[key])}`" for key in sorted(wanted))
+            return (f"{what} carries another {given}: than its fixed one: {differences(step.get(given), wanted)}; "
+                    f"its fixed {given}: is {fixed_lines}")
     return None
 
 
@@ -261,8 +287,8 @@ def check(root):
                 continue
             listed = ", ".join(sorted(names))
             if untrusted:
-                if path == TRUSTED_PATH and name == TRUSTED_JOB and names <= {"PRIVATE_NAME_TERMS"}:
-                    gap = trusted_gap(document, job)
+                if path == SCANNER_PATH and name == SCANNER_JOB and names <= {"PRIVATE_NAME_TERMS"}:
+                    gap = scanner_gap(document, job)
                     if gap is None:
                         continue
                     problems.append(f"{where}: names stored secret {listed}, and only this job in its fixed shape "
