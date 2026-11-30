@@ -70,6 +70,7 @@ import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { nextFrames } from "./frames";
+import { handTo as handCardTo } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -2945,10 +2946,16 @@ const asker = {
   as: "agent" as const,
 };
 
-/** The ask card's hand-on control, wherever that card is drawn: a native `<select>` scoped to the
- *  card's own ask. */
+/** The hand-on control of the focused ask's facts in the new page's Details: a native `<select>`
+ *  scoped to the ask (`ask-body/AskHandOn.tsx`, which only the facts draw now). */
 function handOnControl(scope: Locator | Page, askId: string): Locator {
   return scope.locator(`select[data-ask-hand-on="${askId}"]`);
+}
+
+/** An ask card's split button, whose menu holds Hand this question to… (INFRA-3231's R7): the
+ *  card draws it wherever it draws an open ask - the Inbox, a margin, a decision block. */
+function cardHandOn(card: Locator): Locator {
+  return card.locator("[data-ask-menu-button]");
 }
 
 /** Hands the ask the control belongs to over to `login`, as a reader does: the people it offers
@@ -3067,14 +3074,14 @@ test("a person hands an ask to another person and it moves between the two Inbox
     ).toBeVisible();
 
     // 2. Alice hands it to bob with the control on the question's card, in the view her row
-    // opens. The hand-on is her own write, so the view then reads her next question, as the
-    // column does, and she goes back to the list from there.
+    // opens, which names nobody's turn while it waits on her (INFRA-3231's R7). The hand-on is
+    // her own write, so the view then reads her next question, as the column does, and she goes
+    // back to the list from there.
     await selectRow(alicePage, moved.id);
-    const rowControl = handOnControl(inboxPane(alicePage), moved.id);
-    await expect(rowControl).toHaveCount(1);
-    await expect(rowControl).toHaveValue("alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
-    await handTo(rowControl, "bob");
+    const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(rowCard)).toHaveCount(1);
+    await expect(rowCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
+    await handCardTo(rowCard, "bob");
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
@@ -3131,21 +3138,21 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // below the column's width (pressed above), on the reading column's card, in the facts of the
     // focused ask, on a document's margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
-    const paneControl = handOnControl(inboxPane(bobPage), moved.id);
-    await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveValue("bob");
+    const paneCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
+    await expect(cardHandOn(paneCard)).toHaveCount(1);
+    await expect(paneCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const marginCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
     await expect(marginCard).toBeVisible();
-    await expect(handOnControl(marginCard, docAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(marginCard)).toHaveCount(1);
     await docPage.goto(`/issues/${blocked.key}`);
     const block = documentEditor(docPage).locator('[data-dispatch-ask-block="rollout-decision"]');
     const blockCard = block.locator(`article[data-testid="ask-${blockAsk.id}"]`);
     await expect(blockCard).toBeVisible();
-    await expect(handOnControl(blockCard, blockAsk.id)).toHaveCount(1);
+    await expect(cardHandOn(blockCard)).toHaveCount(1);
     await docPage.close();
 
     // 6. Each person's Replies list follows the same expression.
@@ -3167,7 +3174,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
 
     // 7. The same control on the reading column hands it back to the issue's assignee, and the
     // row returns to her list, each Replies list following with no reload.
-    await handTo(paneControl, "alice");
+    await handCardTo(paneCard, "alice");
     await handsOff(bobPage);
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
@@ -5985,11 +5992,13 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(facts.getByText("Which store holds the drafts?", { exact: true })).toBeVisible();
       await expect(facts.getByText(/^Reworded by /)).toBeVisible();
 
+      // The list stands open in the facts under its `Reaches N` heading (`AskRecipients`, which
+      // the card's asker popover draws too, INFRA-3231's R7).
       const recipients = facts.getByRole("region", { name: "Recipients" });
-      await expect(recipients, "the question's recipients are not in its facts").toContainText(
-        "Reaches 2"
-      );
-      await recipients.getByRole("button", { name: /^Reaches/ }).click();
+      await expect(
+        recipients.getByRole("heading", { name: "Reaches 2" }),
+        "the question's recipients are not in its facts"
+      ).toBeVisible();
       const followers = recipients.getByRole("list", { name: "Followers" });
       await expect(followers).toContainText(factsAsker.actor.origin.session_title);
       await expect(followers).toContainText("Facts follower (e2e)");

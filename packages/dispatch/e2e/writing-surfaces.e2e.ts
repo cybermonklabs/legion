@@ -16,6 +16,7 @@ import {
   publishAgentStreamFrame,
   requestApproval,
 } from "./api";
+import { pressMenuItem, startAskBack } from "./ask-card";
 import {
   barAction,
   composer,
@@ -273,8 +274,10 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
+      // Ask back from the split button's menu keeps the text, and its action then sends it.
+      await startAskBack(card);
       await expectSend("ask-answer", "ask-back", body, () =>
-        card.getByRole("button", { exact: true, name: "Ask back" }).click()
+        card.locator("[data-ask-action]").click()
       );
     },
   },
@@ -282,7 +285,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     drive: async (page, world) => {
       await page.goto("/");
       const card = await askCard(page, world.ask);
-      await card.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+      await pressMenuItem(card, "decline");
       const dialog = page.getByRole("dialog", { name: "Decline to answer" });
       const field = dialog.getByRole("textbox", { name: "Note (optional)" });
       await expect(field).toBeVisible();

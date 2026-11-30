@@ -485,3 +485,38 @@ export function rewriteEditOf(events: readonly unknown[], askId: string): Rewrit
 export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[] {
   return events.filter(isRewriteEdit).filter((event) => event.payload.id === askId);
 }
+
+/** The items of the menu the card's split button opens by its chevron (`AskBody`'s
+ *  `menuGroups`), by their `data-ask-menu-item`. */
+export type MenuItemId = "ask-back" | "decline" | "define" | "hand-on" | "rewrite";
+
+/** Presses the item `item` of the menu the split button on `card` opens by its chevron, as a
+ *  reader does with the pointer. */
+export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<void> {
+  await card.locator("[data-ask-menu-button]").click();
+  await card.page().locator(`[data-ask-menu] [data-ask-menu-item="${item}"]`).click();
+}
+
+/** Starts Ask back on the question `card` draws: the item of the menu its split button's chevron
+ *  opens. The box keeps any text it holds, and the split button's action then reads Ask back. */
+export async function startAskBack(card: Locator): Promise<void> {
+  await pressMenuItem(card, "ask-back");
+  await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "true");
+  await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
+}
+
+/** Asks the question `card` draws back with `text`: Ask back from the menu, the text in the box,
+ *  and the split button's action, which sends it as a comment in the ask's thread. */
+export async function askBack(card: Locator, text: string): Promise<void> {
+  await startAskBack(card);
+  await card.locator("[data-ask-answer]").fill(text);
+  await card.locator("[data-ask-action]").click();
+}
+
+/** Opens the popover the asker's name opens on `card` (`PanelTrigger`, its chevron beside the
+ *  name), which holds the session's copy handles and the Reaches list, and answers that list: the
+ *  card itself carries no line of it (INFRA-3231's R7). */
+export async function openAskRecipients(card: Locator): Promise<Locator> {
+  await card.locator('[data-control="panel-trigger"]').click();
+  return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
+}

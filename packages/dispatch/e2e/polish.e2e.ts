@@ -1,5 +1,6 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -70,11 +71,12 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = card.getByRole("region", { name: "Recipients" });
+    // The author line carries the label, and so does the follower chip in the popover the
+    // chevron beside the author's name opens (INFRA-3231's R7) - the same text in both places.
+    await expect(card.getByText(label, { exact: true })).toHaveCount(1);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
-    await recipients.getByRole("button", { name: /^Reaches/ }).click();
-    // The author line and the follower chip both carry the label — the same text twice.
-    await expect(card.getByText(label, { exact: true })).toHaveCount(2);
+    await expect(recipients.getByText(label, { exact: true })).toHaveCount(1);
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });
