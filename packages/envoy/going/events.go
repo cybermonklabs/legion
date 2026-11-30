@@ -30,7 +30,7 @@ func (e Event) Terminal() bool {
 // constructs, so nothing a renderer is given can become a link, an image, a tag or a code span,
 // by itself or by two frames meeting; and a word GFM would link on its own, which no escape
 // closes, is dropped rather than sent. The links of an answer are its ItemData frames and
-// nothing else.
+// nothing else. A replace frame voids every text frame before it (Replace).
 type TextData struct {
 	Text string `json:"text"`
 }
@@ -61,6 +61,11 @@ type ChangedData struct {
 // NoneData says the model produced no answer text at all. It carries no field, and is a type of
 // its own so a none frame is written the same way as every other.
 type NoneData struct{}
+
+// ReplaceData says the server's check refused the answer the frames before it carried. It
+// carries no field, and is a type of its own so a replace frame is written the same way as every
+// other.
+type ReplaceData struct{}
 
 // EndData ends a stream that answered, with what the answer came to.
 type EndData struct {
@@ -106,6 +111,13 @@ func Changed(dropped int) Event {
 // read that filled it.
 func None() Event {
 	return Event{Name: contracts.GoingEventNone, Data: NoneData{}}
+}
+
+// Replace says the server's check refused the answer some of whose words had already streamed:
+// every text, item, cut, changed and none frame before it is void, and the frames after it are
+// the answer the model was asked for again, from its first word. A run sends it once at most.
+func Replace() Event {
+	return Event{Name: contracts.GoingEventReplace, Data: ReplaceData{}}
 }
 
 // End ends a stream that answered.

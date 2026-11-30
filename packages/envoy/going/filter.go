@@ -145,6 +145,15 @@ func newAnswerFilter(citations map[string]Hit, emit func(Event) error) *answerFi
 	return &answerFilter{citations: citations, emit: emit, named: make(map[string]bool), opened: -1}
 }
 
+// reset drops the answer the filter has been given and all it holds of it - the span and the
+// word not yet decided, the items not yet released, the cut, and the counts Settle and Close
+// report - so the next Write starts an answer of its own, as a filter just built does. The run
+// calls it where the server's check refused an answer that had begun to stream, as it sends the
+// frame that voids what streamed (answerRun.replace).
+func (f *answerFilter) reset() {
+	*f = *newAnswerFilter(f.citations, f.emit)
+}
+
 // Write takes one content delta, of any size and on any boundary, and emits the text of it that
 // is cleared. The word the delta ends in is held until the next whitespace completes it, which
 // is what lets every word be judged before a reader sees it; the words before it go out at once,

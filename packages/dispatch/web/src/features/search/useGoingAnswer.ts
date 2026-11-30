@@ -7,6 +7,7 @@ import {
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
   GOING_REQUEST_TTL_MS,
@@ -37,10 +38,11 @@ export function answerSettled(answer: GoingAnswer): boolean {
 }
 
 /** Whether the answer has come to something of its own for the panel to draw: its first words,
- *  the model writing none, or its end - an `end` or an `error` frame, or a request that never
- *  reached the stream. Until then the panel keeps the answer to the words before (`earlier`). */
+ *  the model writing none, the server replacing a first answer it refused, or its end - an `end`
+ *  or an `error` frame, or a request that never reached the stream. Until then the panel keeps the
+ *  answer to the words before (`earlier`). */
 function answerArrived(answer: GoingAnswer): boolean {
-  return answer.text !== "" || answer.none || answerSettled(answer);
+  return answer.text !== "" || answer.none || answer.replaced || answerSettled(answer);
 }
 
 /** What the panel keeps once the person types past `before`, the answer to the words they typed
@@ -109,6 +111,10 @@ export interface GoingAnswer {
   readonly changed: number | undefined;
   /** Whether the model wrote no answer text at all. */
   readonly none: boolean;
+  /** Whether the server's check refused an answer some of whose words had already streamed: its
+   *  `replace` frame voided the text, items, cut, changed and none of the frames before it, and
+   *  what this holds of them now is the answer that took its place. */
+  readonly replaced: boolean;
   /** What the answer came to, once it ended. */
   readonly end: GoingEndEvent["data"] | undefined;
   /** The `GOING_ERROR_*` code of a run that failed. */
@@ -160,6 +166,7 @@ function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAns
     items: [],
     line: undefined,
     none: false,
+    replaced: false,
     replayed,
     roster: undefined,
     runId,
@@ -185,6 +192,16 @@ function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
       return { ...answer, changed: frame.data.dropped };
     case GOING_EVENT_NONE:
       return { ...answer, none: true };
+    case GOING_EVENT_REPLACE:
+      return {
+        ...answer,
+        changed: undefined,
+        cut: undefined,
+        items: [],
+        none: false,
+        replaced: true,
+        text: "",
+      };
     case GOING_EVENT_DECISION:
       return { ...answer, line: frame.data.line };
     case GOING_EVENT_BLOCK:

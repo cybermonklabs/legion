@@ -29,6 +29,7 @@ func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 		{going.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
 		{going.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
 		{going.None(), contracts.GoingEventNone, `{}`, false},
+		{going.Replace(), contracts.GoingEventReplace, `{}`, false},
 		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
 			going.Fault(contracts.GoingErrorAnswerFailed),

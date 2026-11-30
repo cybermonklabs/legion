@@ -295,6 +295,11 @@ function AnswerBody({
               {changedText(answer.changed)}
             </p>
           )}
+          {answer.replaced ? (
+            <p className={noteClassName} data-testid="going-answer-replaced">
+              Dispatch checked the first answer and replaced it.
+            </p>
+          ) : null}
           {restsOnNothing ? (
             <p className={noteClassName} data-testid="going-answer-no-source">
               This answer rests on no source.

@@ -10,12 +10,18 @@ body: |-
   not made that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or
   a progress block, one that gives no count, is asked to make it first, and so is an answer that
   says Dispatch holds no answer beside no block the server draws, to words that ask for a block,
-  before the run made any read that fills one. Where the words ask for a chart, a metric or a
-  progress block, an answer that gives counts none of which a read the run made returned is
-  refused, whatever block it draws; where they ask for a chart or a table, so is an answer that
-  names a chart, a graph, a plot or a table beside no block the server draws. Each of these two is
-  asked to make a read that returns the counts the words ask for where the run can still make one,
-  and otherwise to answer without such counts and without naming a chart or a table. A refused
-  reply reaches no reader, and the model is asked for the answer once more. So the short answer to
-  words that ask for a chart or a table reaches the reader whole once its reply is checked, and the
-  short answer to words that ask for counts once it gives a count a read the run made returned.
+  before the run made any read that fills one. Where the words ask for a chart, a table, a metric
+  or a progress block, or for a count, an answer that writes a whole number that is none of the
+  counts and totals the reads the run made returned is refused, whatever block it draws: a number
+  no read returned, or one worked out from them, such as a difference of two counts. A number
+  inside an issue key, a date or a time is no such number. Where the words ask for a chart or a
+  table, so is an answer that names a chart, a graph, a plot or a table beside no block the server
+  draws. Each of these two is asked to make a read that returns the counts the words ask for where
+  the run can still make one, and otherwise to answer without such a number and without naming a
+  chart or a table. The model is asked for a refused answer once more. The short answer to words
+  that ask for a chart, a table, a metric, a progress block or a count reaches the reader whole once
+  its reply is checked, so a refused reply of such words reaches no reader. Every other short
+  answer streams as the model writes it; where the check refuses one some of whose words had
+  already streamed, the stream carries a `replace` frame before the answer the model is asked for
+  again, which voids every text, item, cut, changed and none frame before it, and the bar's card
+  then shows that answer alone with the line "Dispatch checked the first answer and replaced it."

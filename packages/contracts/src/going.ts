@@ -26,7 +26,7 @@
  *  whose target is `dispatch-time:` and an RFC 3339 time: it names no place to go, and the page
  *  draws it as its words with the full date on hover. The server passes it on whole, its words
  *  escaped, and no frame carries its `[` without its closing markup; the `item` frame is where
- *  the links of an answer to items live.
+ *  the links of an answer to items live. A `replace` frame voids every `text` frame before it.
  *  Generated into Go as `contracts.GoingEventText`. */
 export const GOING_EVENT_TEXT = "text";
 
@@ -53,6 +53,14 @@ export const GOING_EVENT_CHANGED = "changed";
  *  unless it draws a block, which rests on the read that filled it.
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
+
+/** The frame saying the server's check refused the answer the frames before it carried, after
+ *  some of its words had streamed: every `text`, `item`, `cut`, `changed` and `none` frame of the
+ *  run before it is void, and the answer that follows, from its first word, is the one the
+ *  server's check accepted or asked the model again for. A run sends it once at most, and a run
+ *  whose refused answer had not begun to stream sends none.
+ *  Generated into Go as `contracts.GoingEventReplace`. */
+export const GOING_EVENT_REPLACE = "replace";
 
 /** The frame ending a stream that answered, with what the answer came to.
  *  Generated into Go as `contracts.GoingEventEnd`. */
@@ -184,6 +192,13 @@ export interface GoingNoneEvent {
   readonly data: Record<string, never>;
 }
 
+/** The server's check refused the answer the frames before this one carried; the answer that
+ *  follows replaces it (`GOING_EVENT_REPLACE`). */
+export interface GoingReplaceEvent {
+  readonly event: typeof GOING_EVENT_REPLACE;
+  readonly data: Record<string, never>;
+}
+
 /** The stream ended with an answer, of `words` words citing `items` things. */
 export interface GoingEndEvent {
   readonly event: typeof GOING_EVENT_END;
@@ -309,6 +324,7 @@ export type GoingEvent =
   | GoingCutEvent
   | GoingChangedEvent
   | GoingNoneEvent
+  | GoingReplaceEvent
   | GoingDecisionEvent
   | GoingBlockEvent
   | GoingRosterEvent
