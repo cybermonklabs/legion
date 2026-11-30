@@ -170,3 +170,12 @@ func ownTransport(t testing.TB) *http.Transport {
 	t.Cleanup(transport.CloseIdleConnections)
 	return transport
 }
+
+// ownHTTPClient is HTTPClient, the client every caller of this package uses unless it has one of
+// its own, its timeout and all, on a transport of the calling test's own (ownTransport) in place of
+// http.DefaultTransport.
+func ownHTTPClient(t testing.TB) *http.Client {
+	client := HTTPClient()
+	client.Transport = ownTransport(t)
+	return client
+}

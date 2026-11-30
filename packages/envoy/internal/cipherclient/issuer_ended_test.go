@@ -115,6 +115,7 @@ func personClient(t *testing.T, rig *signInRig, record SignInRecord, after func(
 // traded for is still live; with the issuer then down as well, Token answers that failure rather
 // than the old token. A failure a later trade can cure answers the token in hand.
 func TestASignInTheIssuerEndedIsNotServedFromTheTokenInHand(t *testing.T) {
+	t.Parallel()
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {
 			rig, record, renew := newRenewalRig(t, f)
@@ -154,6 +155,7 @@ func TestASignInTheIssuerEndedIsNotServedFromTheTokenInHand(t *testing.T) {
 // fresh. A failure a later trade can cure is waited out from defaultRetryWait, the loop ending
 // with no error when its context does, and the token in hand stays the one Token answers.
 func TestASignInTheIssuerEndedStopsTheRenewalLoop(t *testing.T) {
+	t.Parallel()
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {
 			rig, record, _ := newRenewalRig(t, f)
@@ -212,6 +214,7 @@ func TestASignInTheIssuerEndedStopsTheRenewalLoop(t *testing.T) {
 // issuer granting again proves, since the broker sees no trade after it; and it is logged once.
 // A failure a later trade can cure keeps the person's credential, logging no refusal.
 func TestAnIssuerEndingASignInWhoseTokenIsStillLiveFallsBackToTheMachine(t *testing.T) {
+	t.Parallel()
 	const refusedLine = "this machine's sign-in was refused; sessions enrol under this machine's own authority"
 	for _, f := range renewalFailures {
 		t.Run(f.name, func(t *testing.T) {

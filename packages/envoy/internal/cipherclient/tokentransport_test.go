@@ -23,6 +23,7 @@ import (
 // otherwise present until its renewal came due. The refusal reaches the caller as the server
 // wrote it, body and all.
 func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
 	})
@@ -42,11 +43,11 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	caller := &http.Client{Transport: NewTokenTransport(client, http.DefaultTransport)}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 
 	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
 		t.Fatalf("the first request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
@@ -67,12 +68,13 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 // TestAFailedTradeSendsNothing: a request whose token the broker will not trade for answers the
 // broker's refusal and never reaches the server, so no request goes out without a token.
 func TestAFailedTradeSendsNothing(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
 	})
 	var sent atomic.Int64
 	server := newRawServer(t, func(http.ResponseWriter, *http.Request) { sent.Add(1) })
-	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), nil)}
+	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), ownTransport(t))}
 
 	response, err := caller.Get(server + "/api/v1/whoami")
 	if err == nil {
