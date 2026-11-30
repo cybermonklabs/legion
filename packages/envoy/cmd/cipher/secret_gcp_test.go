@@ -393,7 +393,7 @@ func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
 // armed is at exactly gcp.DefaultGcloudSettingsDeadline and the form has not returned; the row
 // moves the clock to that bound only then, and the form returns with nothing left armed.
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it signals the test process or changes its signal handling (main.runSecretIn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretIn, (*testStores).env, main.runChild, which sets runningChildren).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, which sets runningChildren).
 	start := time.Date(2026, time.November, 30, 9, 0, 0, 0, time.UTC)
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
@@ -406,7 +406,7 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 	var code int
 	done := make(chan struct{})
 	go func() {
-		stdout, stderr, code = runSecretIn(stores.env(), "list")
+		stdout, stderr, code = runSecretOn(t, stores, "list")
 		close(done)
 	}()
 	// A row that ends before the form returned moves the clock to every bound armed on it, which

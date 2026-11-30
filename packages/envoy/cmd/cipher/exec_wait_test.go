@@ -395,8 +395,10 @@ func init() {
 // backoffOverlay is the go build overlay that adds backoffHook to agent-secrets' package, and the
 // directory it and the hook are written into: once writes them one time for the test process
 // (writeBackoffOverlay), and err is why that failed. Every test hands cmdtest that one path in the
-// same flags, so cmdtest's build key, which holds the flags, is the same for each, and the process
-// builds the hooked binary once. TestMain removes dir once the tests have ended
+// same flags. cmdtest's build key holds the flags and, with Command.Env nil, the process's
+// environment at the call, so it is the same for each hooked test while none has changed that
+// environment (a test that calls t.Setenv before it builds the hooked binary gets a second link),
+// and the process builds the hooked binary once. TestMain removes dir once the tests have ended
 // (removeBackoffOverlay).
 var backoffOverlay struct {
 	once      sync.Once
