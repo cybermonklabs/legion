@@ -8,16 +8,19 @@
 # Times: throwaway runs 46045787549 (main 45c293ad, ubuntu-24.04-arm, job 140664593832: `go test -json -race` of the package beside delivery, 630 s) and 46045787166 (the package in two groups, each a leg of its own, jobs 140664592757 and 140664592533).
 # A time marked (pod) is a test changed or added after those runs, timed in a pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
 # A time marked (87671021) is a test added after those runs, timed by CI's runner in run 46247661664 of CI's own job files at 87671021's tree (envoy-go-race legs 5 and 6, jobs 141298380305 and 141298380124), the greatest Elapsed of the test and its subtests.
+# A test with no time is one main added after 87671021, named in the group go_legs.py's rule (`placed`) already ran it in, so no test moves; the next run of go_legs_groups.py times it.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at 87671021: group 1 191 s, group 2 231 s.
 1:
   - TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool  # 0.1 s
   - TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout  # 0.3 s (87671021)
+  - TestACheckResultTakesNoRoleOnlyAfter20261128161114
   - TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow  # 4.4 s
   - TestAConcurrentWorkerKeepsAMarkOfItsOwn  # 0.0 s
   - TestADeletedProjectTakesItsSessionRowsWithIt  # 4.5 s
   - TestAFailedBuildEndsThePartAtItsStatement  # 0.0 s
   - TestALadderAskWaitsForNoBuildItDoesNotStartFrom  # 0.6 s (87671021)
   - TestAMultiVersionInsertReVectorsItsIssueOnce  # 4.7 s
+  - TestARequestsLineCountsEveryStatementItRanAndTheirTime
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
   - TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations  # 0.4 s (87671021)
   - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
@@ -39,6 +42,7 @@
   - TestCensusCountsAComponentWhoseProjectHasNoSource  # 2.8 s
   - TestCensusExemptsAMigrationOfOnlyCatalogStatementsFromTheTableLimit  # 1.0 s
   - TestCensusExemptsATriggerMigrationFromTheTableLimit  # 4.2 s
+  - TestCensusExemptsTheAnyRoleMigrationAtAnyTableSize
   - TestCensusExemptsTheIssuesSearchTriggerFromTheTableLimit  # 1.6 s
   - TestCensusExemptsTheQueuedStateMigrationAtAnyTableSize  # 3.1 s
   - TestCensusNeverPrintsARowValueAnInputFunctionQuotes  # 1.5 s
@@ -121,6 +125,7 @@
   - TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented  # 14.9 s
   - TestTextVersionsAtRefusesACutPastTheReach  # 10.7 s
   - TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension  # 0.0 s
+  - TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar
   - TestTheAskBlockMigrationsOweEveryStoredAsk  # 11.2 s
   - TestTheBlockEmbeddingMigrationsLockOneTableEach  # 0.5 s
   - TestTheBlockGrammarSeedOwesOlderText  # 13.1 s
@@ -185,6 +190,7 @@
   - TestARenamePassLineThatFailsLeavesTheOthersWritten  # 4.4 s
   - TestARenamePassOutOfTimeStillCountsWhatItLeft  # 11.6 s
   - TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown  # 11.6 s
+  - TestARequestsLineCountsItsWaitForAPooledConnection
   - TestARowWhoseOwnerIsGoneIsInsertedWithNoProject  # 10.5 s
   - TestARunWrittenAfterTheMigrationStartsIncomplete  # 2.9 s
   - TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild  # 9.8 s
@@ -232,6 +238,7 @@
   - TestDocumentEditNotices  # 14.8 s
   - TestEveryMigrationFileIsEmbedded  # 0.0 s
   - TestEveryProjectHasAnOwner  # 5.7 s
+  - TestEverySessionDispatchOpensRunsWithJITOff
   - TestEveryShippedCensusAnswersAtTheSchemaBeforeItsMigration  # 120.6 s
   - TestEveryShippedCensusNamesTheNewMigrationsItReads  # 9.6 s
   - TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues  # 13.3 s
@@ -300,6 +307,7 @@
   - TestTheMarkExpiresWhileWritersOfBothModesAreInFlight  # 8.5 s
   - TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt  # 23.3 s
   - TestTheNewestEventFillNeverWaitsOnAHeldIssueRow  # 0.9 s
+  - TestTheOpenUnreadMigrationLeavesEveryOpenRowUnread
   - TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet  # 4.7 s
   - TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild  # 23.4 s
   - TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed  # 5.4 s
