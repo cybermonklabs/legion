@@ -71,7 +71,7 @@ import type { ConnectionState, DocumentConnection } from "./connection";
 import { colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
-import type { EditorHandle, EditorOptions } from "./editor";
+import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
 import type { Highlight } from "./highlight";
 import {
@@ -297,6 +297,9 @@ export function ProofDocument({
 }: ProofDocumentProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
+  // The editor effect's construction, for the close below: the editor from its construction on,
+  // built or still building.
+  const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   // The handle this document's references are drawn through, beside the ref the callbacks reach
   // it by: the titles are a render of their own, so the surface that draws them re-renders with
   // the editor it draws into.
@@ -720,6 +723,13 @@ export function ProofDocument({
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
+    // The editor as it is constructed, before its build draws a block, until its teardown: the
+    // handle arrives only after the build's last batch, and the editor is on the screen and takes
+    // edits from its first, so the teardown and an admission reach the editor being built through
+    // this. Its `destroy` and `setAccess` are the bound handle's own.
+    let construction: EditorConstruction | undefined;
+    // Whether the host has this effect's editor: its view as it was constructed, or its handle.
+    let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
@@ -747,10 +757,15 @@ export function ProofDocument({
     const teardown = () => {
       const tornDown = editor;
       disposeEditorBindings?.();
-      tornDown?.destroy();
+      // The construction is the editor, built or still building: destroying it tears a bound
+      // editor down and stops a build still running alike.
+      void construction?.destroy();
       document?.destroy();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
+      }
+      if (constructionRef.current === construction) {
+        constructionRef.current = undefined;
       }
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
@@ -763,8 +778,10 @@ export function ProofDocument({
       }
       // Capture `tornDown` before clearing `editor` below, since React invokes the updater later.
       setEditorHandle((current) => (current === tornDown ? undefined : current));
-      if (tornDown !== undefined) onEditorHandleRef.current?.(undefined);
+      if (handedOver) onEditorHandleRef.current?.(undefined);
+      handedOver = false;
       disposeEditorBindings = undefined;
+      construction = undefined;
       editor = undefined;
       document = undefined;
     };
@@ -931,7 +948,7 @@ export function ProofDocument({
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
-              editor?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
+              construction?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => {
               if (!mounted) {
@@ -1043,11 +1060,27 @@ export function ProofDocument({
                 // pointer's attribute does not allow.
                 documentRef,
                 // The host takes the editor as it is constructed, for this connection alone
-                // while mounted, as the handle below is.
+                // while mounted, as the construction and the handle below are.
                 beforeBuild: (view) => {
                   if (mounted && document === connection) {
+                    handedOver = true;
                     onEditorConstructedRef.current?.({ view });
                   }
+                },
+                // A construction handed over for a connection a refusal has since torn down, or
+                // for an unmounted page, belongs to nothing, and its build stops here.
+                onConstructed: (built) => {
+                  if (!mounted || document !== connection) {
+                    void built.destroy();
+                    return;
+                  }
+                  construction = built;
+                  constructionRef.current = built;
+                  // An admission or a close that landed since `createEditor` was called, so the
+                  // editor has the access from its first batch.
+                  built.setAccess(
+                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
+                  );
                 },
                 ydoc: connection.doc,
               })
@@ -1060,14 +1093,11 @@ export function ProofDocument({
                   }
                   editor = handle;
                   editorRef.current = handle;
-                  // An admission or a close that landed while the build ran reaches the editor here.
-                  handle.setAccess(
-                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
-                  );
                   // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
                   // an empty document stays hidden until the host reveals it.
                   handle.reveal();
                   setEditorHandle(handle);
+                  handedOver = true;
                   onEditorHandleRef.current?.(handle);
                   disposeEditorBindings = bindEditor(handle, connection);
                 })
@@ -1120,7 +1150,7 @@ export function ProofDocument({
   // read-only admission it was given.
   useEffect(() => {
     setQuoteRefusal(undefined);
-    editorRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
+    constructionRef.current?.setAccess(editorAccess(page, isClosed, schemaReadOnlyRef.current));
     if (wasClosedRef.current && !isClosed) {
       readmit();
     }
@@ -1305,9 +1335,7 @@ export function ProofDocument({
       <article
         aria-label="Document"
         className="dispatch-doc relative"
-        // `DOCUMENT_DRAWN_ATTRIBUTE`, written out because a JSX attribute cannot be named by a
-        // constant: the document holds every one of its blocks from here, and not before.
-        data-document-drawn={editorHandle !== undefined || undefined}
+        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
         onClick={followReference}

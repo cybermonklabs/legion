@@ -118,12 +118,13 @@ interface Construct {
 }
 
 /** The two editors that host the picker in their own way: a document's body through
- *  `createProofEditor`, an agent's live conversation through assistant-ui's composer input. A box
- *  made of one picks its row beside the mount rather than on it (the document body's picker, the
- *  live conversation's triggers). Only a call is a mount, so `createProofEditor`'s own
- *  declaration in the editor package is none. */
+ *  `createProofEditor`, or `constructProofEditor` where the host binds the construction itself,
+ *  and an agent's live conversation through assistant-ui's composer input. A box made of one
+ *  picks its row beside the mount rather than on it (the document body's picker, the live
+ *  conversation's triggers). Only a call is a mount, so the declarations of `createProofEditor`
+ *  and `constructProofEditor` in the editor package are none. */
 const EDITOR_MOUNT: Construct = {
-  calls: ["createProofEditor"],
+  calls: ["createProofEditor", "constructProofEditor"],
   elements: ["ComposerPrimitive.Input"],
   name: "an editor mount",
 };
@@ -631,7 +632,17 @@ interface Site {
  *  (`SHARED_FIELD`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
   .filter((tree) => tree.fileName !== SHARED_FIELD)
-  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
+  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS))
+  // `createProofEditor` delegates to `constructProofEditor`; only a host supplies a writing box.
+  .filter(
+    (site) =>
+      !(
+        site.construct === EDITOR_MOUNT.name &&
+        site.file === "packages/proof-editor/src/lib.ts" &&
+        LINES_BY_FILE.get(site.file)?.[Number(site.at.slice(site.file.length + 1)) - 1]?.trim() ===
+          "const construction = await constructProofEditor(root, opts);"
+      )
+  );
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
 

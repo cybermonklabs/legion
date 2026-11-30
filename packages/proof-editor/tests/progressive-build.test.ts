@@ -451,18 +451,22 @@ describe("a document built in batches", () => {
 // when the room's answer has been applied, so what the construction must never do is put an empty
 // editor on the screen before the first batch lands.
 describe("an editor constructed before its document arrives", () => {
-  /** The editor built over a Y.Doc holding `markdown`, with nothing bound to it yet; its view
-   *  comes from `beforeBuild`, which the construction calls over the empty document. */
+  /** The editor built over a Y.Doc holding `markdown`, with nothing bound to it yet, in `into`
+   *  where it is given and in a fresh element of the page where it is not; its view comes from
+   *  `beforeBuild`, which the construction calls over the empty document. */
   async function construct(
     window: HappyWindow,
-    markdown: string
+    markdown: string,
+    into?: HTMLElement
   ): Promise<{ construction: ProofEditorConstruction; root: HTMLElement; view: EditorView }> {
     const { parseMarkdown } = await createHeadlessProof({});
     const ydoc = new Y.Doc();
     prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
-    const root = window.document.body.appendChild(
-      window.document.createElement("div")
-    ) as unknown as HTMLElement;
+    const root =
+      into ??
+      (window.document.body.appendChild(
+        window.document.createElement("div")
+      ) as unknown as HTMLElement);
     let view: EditorView | undefined;
     const construction = await constructProofEditor(root, {
       beforeBuild: (built) => {
@@ -589,6 +593,28 @@ describe("an editor constructed before its document arrives", () => {
         expect(first.root.style.display).toBe("");
       } finally {
         await Promise.all([handle.destroy(), first.construction.destroy()]);
+      }
+    });
+  });
+
+  // The same re-run, the other way round: the host can tear the first construction down only
+  // once it holds it, a promise after the construction began, and by then the second may have
+  // taken the root and bound, its first batch marking the root live. The root is the second
+  // editor's then, and the first one's teardown leaves it as the second's build set it.
+  test("leaves the root to a construction that took it before it was destroyed", async () => {
+    await withDomWindow(async (window) => {
+      const first = await construct(window, paragraphs(8));
+      const second = await construct(window, paragraphs(8), first.root);
+      const handle = await second.construction.bind();
+      try {
+        expect(first.root.dataset.writePath).toBe("live");
+
+        await first.construction.destroy();
+        expect(first.root.dataset.writePath).toBe("live");
+        expect(first.root.style.display).toBe("");
+        expect(blocksBuilt(first.root)).toBe(8);
+      } finally {
+        await handle.destroy();
       }
     });
   });

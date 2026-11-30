@@ -17,6 +17,7 @@ import type {
 } from "../features/doc/connection";
 import {
   type CreateEditor,
+  type EditorConstruction,
   type EditorHandle,
   type EditorOptions,
   editorAttributes,
@@ -78,6 +79,11 @@ export interface FakeDocumentRuntime {
   callbacks: ConnectionCallbacks[];
   connections: FakeConnection[];
   editors: FakeEditor[];
+  /** Holds each build `createEditor` starts until the answer is called: it hands its
+   *  construction over (`onConstructed`) and is in `editors` from then, as the real editor is
+   *  on the screen from its first batch, and it answers its handle once let go, as the real one
+   *  answers after its last batch. */
+  holdBuilds(): () => void;
   pending(state: PendingState): void;
   /** The server refuses the current socket because the stored document is outside the Proof
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
@@ -110,6 +116,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
+  // What the builds `createEditor` starts wait for before they answer, while a test holds them.
+  let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
     if (seed.text !== undefined) {
@@ -259,6 +267,18 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       options.anchoredBlock
     );
     editors.push(editor);
+    // The real `createEditor` hands its caller the construction before its build, which answers
+    // the handle only after the last batch; the construction's calls are the handle's.
+    const construction: EditorConstruction = {
+      bind: async () => handle,
+      destroy: async () => {
+        await handle.destroy();
+      },
+      setAccess: (access) => handle.setAccess(access),
+      view: handle.view,
+    };
+    options.onConstructed?.(construction);
+    if (held !== undefined) await held;
     return handle;
   };
 
@@ -271,6 +291,14 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     callbacks,
     connections,
     editors,
+    holdBuilds() {
+      const hold = Promise.withResolvers<void>();
+      held = hold.promise;
+      return () => {
+        if (held === hold.promise) held = undefined;
+        hold.resolve();
+      };
+    },
     pending(state) {
       for (const callback of callbacks) {
         callback.onPending(state);

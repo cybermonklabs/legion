@@ -490,8 +490,10 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
  * construction cost 415 ms of the main thread for an 81,294-character document and 493 ms for a
  * 406,319-character one, on a phone at 4x CPU throttling, so such a host can construct while the
  * room's answer is still arriving and bind once it has been applied.
- * `createProofEditor` runs the two back to back, which is how Dispatch's `createEditor`
- * (`features/doc/editor.ts`) and this package's own tests build.
+ * `createProofEditor` runs the two back to back, which is how this package's own tests build.
+ * Dispatch's `createEditor` (`features/doc/editor.ts`) runs them back to back itself, and hands
+ * its caller the construction in between, so a host that tears the editor down or changes its
+ * access while the batches run reaches the editor being built.
  *
  * The root is hidden for the whole of the construction, so a host that draws the document itself
  * while the editor builds puts no empty editor on the screen in front of its reader; the first
@@ -506,10 +508,11 @@ export interface ProofEditorConstruction {
    *  that lands while the socket is still syncing. The handle's `setAccess` is this same
    *  call. */
   setAccess(access: ProofEditorAccess): void;
-  /** Tears down a construction that will never be bound, and shows the root again. The handle's
-   *  `destroy` is this same call, and answers what that one answers: the editor's own teardown,
-   *  which runs after the view's. A caller that must know the view is gone before it draws
-   *  again awaits it; one that is only letting go need not. */
+  /** Tears down a construction that will never be bound, or one whose binding is still
+   *  building, whose build then stops; and shows the root again, unless a later construction
+   *  has taken it. The handle's `destroy` is this same call, and answers what that one answers:
+   *  the editor's own teardown, which runs after the view's. A caller that must know the view
+   *  is gone before it draws again awaits it; one that is only letting go need not. */
   destroy(): Promise<void>;
   /** The editor's view, standing before the binding: a host that holds the editor's own edits
    *  puts its plugin on it here, so that plugin stands from the first batch the binding builds,
@@ -541,13 +544,33 @@ export async function constructProofEditor(
   // the stylesheet instead, so every path out - revealed, built, destroyed, or thrown - leaves it
   // visible.
   hide(root);
+  const claim = {};
+  rootsEditors.set(root, claim);
   try {
-    return await theConstruction(root, opts);
+    return await theConstruction(root, opts, claim);
   } catch (error) {
-    // A root no editor ever stood in is the host's again.
-    show(root);
+    // A root no editor ever stood in is the host's again, unless a later construction has taken
+    // it.
+    if (holdsRoot(root, claim)) {
+      rootsEditors.delete(root);
+      show(root);
+    }
     throw error;
   }
+}
+
+/**
+ * The construction each root is the editor of, from the moment `constructProofEditor` hides it
+ * until that editor is destroyed. A host builds its next editor in the same element, and the one
+ * before it can be torn down after the next has taken the root: a host can destroy a
+ * construction only once it holds it, a promise after the construction began. Only the root's
+ * own editor shows the root or takes its `data-write-path` away.
+ */
+const rootsEditors = new WeakMap<HTMLElement, object>();
+
+/** Whether the construction `claim` stands for is still `root`'s editor. */
+function holdsRoot(root: HTMLElement, claim: object): boolean {
+  return rootsEditors.get(root) === claim;
 }
 
 /** Takes the editor's root off the screen, for as long as it holds no document to read. */
@@ -560,10 +583,12 @@ function show(root: HTMLElement): void {
   root.style.removeProperty('display');
 }
 
-/** The whole of a construction, under the root `constructProofEditor` has hidden. */
+/** The whole of a construction, under the root `constructProofEditor` has hidden and holds for
+ *  it as `claim`. */
 async function theConstruction(
   root: HTMLElement,
   opts: CreateProofEditorOptions,
+  claim: object,
 ): Promise<ProofEditorConstruction> {
   setCurrentActor(`human:${opts.user.name}`);
   let alive = true;
@@ -856,16 +881,22 @@ async function theConstruction(
       return null;
     },
     reveal(): void {
-      show(root);
+      // A root a later construction has taken is hidden until that one has a document to show.
+      if (holdsRoot(root, claim)) show(root);
     },
     destroy(): Promise<void> {
       // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
       if (!alive) return torndown;
       alive = false;
       // A root this editor never revealed is still hidden, and the host builds its next editor
-      // in the same element, which no longer takes this editor's edits.
-      show(root);
-      delete root.dataset.writePath;
+      // in the same element, which no longer takes this editor's edits. A root a later
+      // construction has taken is left to it: that one hid the root itself, and its own build
+      // shows it and marks its write path.
+      if (holdsRoot(root, claim)) {
+        rootsEditors.delete(root);
+        show(root);
+        delete root.dataset.writePath;
+      }
       unregisterPopoverHook();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
@@ -928,10 +959,16 @@ async function theConstruction(
       // A build that throws answers no handle, so nothing else would tear the editor down: its
       // view, its popover-hook registration (`registerPopoverHookInstance`, which construction
       // makes before the build), and its `data-write-path` attribute. `destroy()` is idempotent,
-      // deletes `data-write-path`, and shows the root again.
+      // and while the root is still this editor's it deletes `data-write-path` and shows the
+      // root again.
       void handle.destroy();
       throw error;
     }
+    // A construction its host destroyed while it built - a teardown, or one let go before its
+    // last batch - stops here, and so does one destroyed in the task below. Its build placed no
+    // batch after the destroy and adopted nothing, and the awareness and the cursors below are
+    // of a connection its host has closed.
+    if (!alive) return handle;
     // The third task: the peer cursors. Installing them reconfigures the editor's whole plugin
     // set a second time, over a document that by now holds every block
     // (`installCollabCursorsWhenReady`), and measured at a desktop width on a 986-block
@@ -940,6 +977,7 @@ async function theConstruction(
     // the build's last second, the longest task of the whole build - so the task boundary below
     // is what keeps each of them its own.
     await endOfTask();
+    if (!alive) return handle;
 
     if (opts.awareness) {
       // Mirrors CollabClient#setLocalUser: yCursorPlugin's cursor builder reads
@@ -965,11 +1003,11 @@ async function theConstruction(
 /**
  * The two phases in one call, for a caller whose document is already in hand.
  *
- * Dispatch's `createEditor` (`features/doc/editor.ts`) and this package's own tests are those
- * callers. The two phases are available apart for a host whose document is still arriving over a
- * socket: it can construct as the socket opens and bind when the room's answer has been applied,
- * so the construction runs beside the sync rather than after it. Like `bind`, this shows no root
- * that no batch showed: for a document of no blocks the host calls `reveal()`.
+ * This package's own tests are those callers. The two phases are available apart for a host
+ * whose document is still arriving over a socket: it can construct as the socket opens and bind
+ * when the room's answer has been applied, so the construction runs beside the sync rather than
+ * after it. Like `bind`, this shows no root that no batch showed: for a document of no blocks the
+ * host calls `reveal()`.
  */
 export async function createProofEditor(
   root: HTMLElement,
