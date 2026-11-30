@@ -50,7 +50,7 @@ Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <r
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--filter-step | --generate-step | --concurrency | --step-env <step name>
    | --steps <job> [--changes-result <result>]]
-       ci_router_outputs.py <workflow> --label-readers
+       ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
 the changes job's filters, which it computes when it runs (.github/scripts/ci-filters-generate.sh)
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
@@ -72,9 +72,9 @@ name, evaluated when it starts, and refuses a step that is skipped; --concurrenc
 `cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
 calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
 changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --label-readers prints, one per line, each output whose expression reads the
-pull request's labels, found in the text rather than by evaluating it, so a broken term cannot
-drop an output from that list.
+(default success). --held-back prints, one per line, the outputs a pull request holds back without
+a label, the slow suites'. It finds each by the label read in its expression's text rather than by
+evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -104,8 +104,8 @@ class Refused(Exception):
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused, so an output can read the labels only through the path
-# --label-readers finds in its text.
+# as a whole among them, is refused, so an output can read the labels only through that explicit
+# path, the one held_back looks for in its text.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
                       r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
                       r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
@@ -446,11 +446,18 @@ def steps_of(workflow, document, job_id, outputs, context, result):
     return out
 
 
-def label_readers(outputs):
-    """The outputs of the changes job whose expression reads the pull request's labels, found in
-    the text rather than by evaluating it, so a broken term cannot drop an output from the list.
-    --label-readers prints them, and lane-verdicts.py reads them."""
-    return [name for name, expression in outputs.items() if "github.event.pull_request.labels" in str(expression)]
+def held_back(document):
+    """The outputs of the changes job that a pull request holds back without a label: the slow
+    suites'. Each reads the pull request's labels, found in its text rather than by evaluating it,
+    so a broken label term cannot drop it from the list. The output of a job that
+    CI_OK_PULL_REQUEST_ONLY names is left out: dispatch_browser_pr reads the labels too, to give way
+    to the full browser lane, but holds nothing back. --held-back prints them, and lane-verdicts.py
+    reads them."""
+    outputs = document["jobs"]["changes"]["outputs"]
+    selected_by = json.loads(document["env"]["CI_OK_SELECTED_BY"])
+    pr_only = {selected_by[job] for job in json.loads(document["env"]["CI_OK_PULL_REQUEST_ONLY"])}
+    return [name for name, expression in outputs.items()
+            if name not in pr_only and "github.event.pull_request.labels" in str(expression)]
 
 
 def main():
@@ -463,7 +470,7 @@ def main():
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--input", action="append", default=[])
-    parser.add_argument("--label-readers", action="store_true")
+    parser.add_argument("--held-back", action="store_true")
     parser.add_argument("--filter-step", action="store_true")
     parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
@@ -477,12 +484,12 @@ def main():
     args = parser.parse_args()
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
-    if args.label_readers:
-        for name in label_readers(outputs):
+    if args.held_back:
+        for name in held_back(document):
             print(name)
         return 0
     if not args.event or not args.filters:
-        parser.error("--event and --filters are required unless --label-readers is given")
+        parser.error("--event and --filters are required unless --held-back is given")
     filters = yaml.safe_load(Path(args.filters).read_text())
     verdicts = {name: args.verdicts for name in filters}
     for pair in args.verdict:

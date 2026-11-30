@@ -289,10 +289,20 @@ github never 404
 drive JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 check "exits as gh does" "$(is "$status" 1)"
 check "gh's words reach stderr" "$(contains "$err" '^gh: Not Found (HTTP 404)$')"
-check "the body gh prints reaches stdout, as with a bare gh" "$(contains "$out" '"message":"Not Found"')"
+check "withholds the error body from stdout" "$(is "$out" '')"
 check "reads no rate limit" "$(is "$(calls /rate_limit)" 0)"
 check "calls once" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 check "logs nothing of its own" "$(is "$(warnings)|$(errors)" '0|0')"
+
+echo "case: a failed gh read whose partial stdout looks like an empty list"
+mkdir "$work/fail-bin"
+printf '#!/usr/bin/env bash\nprintf "[]\\n"\nexit 42\n' > "$work/fail-bin/gh"
+chmod +x "$work/fail-bin/gh"
+drive PATH="$work/fail-bin:$PATH" -- 'gh_wait_reset gh api --paginate repos/o/r/pulls'
+check "exits as gh does and withholds the partial list (got $status|$out)" "$(is "$status|$out" '42|')"
+check "names the command that could not provide a complete response" \
+  "$(contains "$err" 'gh-read.sh: gh exited 42 without writing to stderr')"
+rm "$work/fail-bin/gh"
 
 echo "case: a call that succeeds passes through untouched"
 github never
@@ -301,6 +311,15 @@ check "exits 0" "$(is "$status" 0)"
 check "prints gh's stdout" "$(is "$out" '{"title":"t"}')"
 check "and no stderr" "$(is "$err" '')"
 check "reads no rate limit" "$(is "$(calls /rate_limit)" 0)"
+
+echo "case: a successful GitHub response whose saved output cannot be read"
+printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in */out) exit 42 ;; esac' \
+  "exec $(type -P cat) \"\$@\"" > "$work/fail-bin/cat"
+chmod +x "$work/fail-bin/cat"
+github never
+drive PATH="$work/fail-bin:$PATH" -- 'if response=$(gh_wait_reset gh api repos/o/r/pulls/1); then rc=0; else rc=$?; fi; printf "%s|%s" "$rc" "$response"'
+check "the conditional caller gets a failure, not a clean empty read (got $out)" "$(is "$out" '42|')"
+check "names the saved GitHub response" "$(contains "$err" 'gh-read.sh: could not read the saved output of gh (exit 42)')"
 
 echo "case: the caller's stdin reaches gh, as with a bare gh (gh api --input -)"
 github never

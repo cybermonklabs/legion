@@ -406,7 +406,7 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 func TestCensusDoesNotReportAnIdleSessionShowingAStaleTransactionStart(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	dbURL := testdb.DatabaseOn(t, fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's database tests"), "pgmigrate_idle_xact")
+	dbURL := testdb.DatabaseOn(t, fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's database tests"), "", "pgmigrate_idle_xact")
 
 	censusConn := connect(t, ctx, dbURL)
 	if _, err := censusConn.Exec(ctx, "create table schema_migrations (version integer primary key); insert into schema_migrations values (1)"); err != nil {
