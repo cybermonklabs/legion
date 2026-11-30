@@ -1,4 +1,5 @@
 import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
+import { WAY_OUT_LABELS } from "../web/src/features/issue/parent-status/ParentStatusDialog";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/features/project/board-model";
 import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
@@ -12,9 +13,9 @@ import {
 } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { stopOfflineWrite } from "./offline-writes";
-import { stopTrying } from "./pick-writes";
+import { holdIssuePatches, listRead, logReads, readAnsweredSince, stopTrying } from "./pick-writes";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -141,6 +142,51 @@ async function expectQuestion(
     answers[option] = changed;
   }
   return answers;
+}
+
+/** Holds each status change of `key` the page makes that is no dry run - a chosen change - at the
+ *  route, until the row lets it through to Dispatch (`land`) or answers it with a refusal whose
+ *  message is `message` (`refuse`). */
+async function holdChosenChange(
+  page: Page,
+  key: string
+): Promise<{ readonly land: () => void; readonly refuse: (message: string) => void }> {
+  const answer = Promise.withResolvers<string | undefined>();
+  await page.route(`**/api/v1/issues/${key}/status-change`, async (route) => {
+    const request = route.request();
+    if (request.method() !== "POST" || (request.postDataJSON() as StatusChangeInput).dry_run) {
+      return route.fallback();
+    }
+    const refusal = await answer.promise;
+    return refusal === undefined
+      ? route.fallback()
+      : route.fulfill({ json: { error: refusal }, status: 403 });
+  });
+  return { land: () => answer.resolve(undefined), refuse: (message) => answer.resolve(message) };
+}
+
+/** Watches the PATCHes of `key` the page has out, and answers a wait for a quiet window of two
+ *  seconds with none out: a card's late place goes within a moment of its change's landing, so a
+ *  row that waits for the window reads Dispatch as that place left it, whether it wrote or not. */
+function patchesQuiet(page: Page, key: string): () => Promise<void> {
+  let out = 0;
+  let movedAt = Date.now();
+  const isPatch = (request: Request) =>
+    request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`;
+  const ended = (request: Request) => {
+    if (!isPatch(request)) return;
+    out -= 1;
+    movedAt = Date.now();
+  };
+  page.on("request", (request) => {
+    if (!isPatch(request)) return;
+    out += 1;
+    movedAt = Date.now();
+  });
+  page.on("requestfinished", ended);
+  page.on("requestfailed", ended);
+  return () =>
+    expect.poll(() => out === 0 && Date.now() - movedAt > 2_000, { timeout: 15_000 }).toBe(true);
 }
 
 // R24 (INFRA-4731, k40): a status write that Dispatch's rule would refuse asks first, on the issue
@@ -511,14 +557,7 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 900 });
     // The chosen change, which is no dry run, waits at the route until the row lets it through.
-    const held = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${parent}/status-change`, async (route) => {
-      const request = route.request();
-      if (request.method() === "POST" && !(request.postDataJSON() as StatusChangeInput).dry_run) {
-        await held.promise;
-      }
-      return route.fallback();
-    });
+    const change = await holdChosenChange(page, parent);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await page.getByRole("button", { name: "Show lanes" }).click();
@@ -536,7 +575,7 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
     // Escape closes the question while the change is out, and the change goes on and lands.
     await page.keyboard.press("Escape");
     await expect(shelving).toHaveCount(0);
-    held.resolve();
+    change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
 
     // The card takes the lane it was dropped in, as it does from the question left open.
@@ -576,32 +615,8 @@ test("parent-status-choice: a priority set on the card while its closed question
     const page = await context.newPage();
     await page.setViewportSize({ width: 1920, height: 900 });
     // The chosen change, which is no dry run, waits at the route until the row lets it through.
-    const held = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${parent}/status-change`, async (route) => {
-      const request = route.request();
-      if (request.method() === "POST" && !(request.postDataJSON() as StatusChangeInput).dry_run) {
-        await held.promise;
-      }
-      return route.fallback();
-    });
-    // The PATCHes of the card the page has out, and when the last one went or ended.
-    let patchesOut = 0;
-    let patchedAt = Date.now();
-    const isPatch = (request: Request) =>
-      request.method() === "PATCH" &&
-      new URL(request.url()).pathname === `/api/v1/issues/${parent}`;
-    const patchEnded = (request: Request) => {
-      if (!isPatch(request)) return;
-      patchesOut -= 1;
-      patchedAt = Date.now();
-    };
-    page.on("request", (request) => {
-      if (!isPatch(request)) return;
-      patchesOut += 1;
-      patchedAt = Date.now();
-    });
-    page.on("requestfinished", patchEnded);
-    page.on("requestfailed", patchEnded);
+    const change = await holdChosenChange(page, parent);
+    const quiet = patchesQuiet(page, parent);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await page.getByRole("button", { name: "Show lanes" }).click();
@@ -624,15 +639,13 @@ test("parent-status-choice: a priority set on the card while its closed question
 
     // The reader sets the card's priority after the drop, while the change is still out.
     await card.getByLabel(`Priority of ${parent}`).selectOption("2");
-    held.resolve();
+    change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
     await expect.poll(async () => (await getIssue(parent)).priority).toBe(2);
 
     // The card's late place goes within a moment of the landing: a quiet window of two seconds
     // with no PATCH of the card out covers it, and the reader's P2 stands after it.
-    await expect
-      .poll(() => patchesOut === 0 && Date.now() - patchedAt > 2_000, { timeout: 15_000 })
-      .toBe(true);
+    await quiet();
     expect(
       (await getIssue(parent)).priority,
       "the drop's late place wrote its lane over the priority the reader set after it"
@@ -717,6 +730,257 @@ test("parent-status-choice: a board card whose PATCH the rule refuses while the 
       [lone.key]: { parent: null, status: "todo" },
       [child.key]: { parent: lone.key, status: "in_progress" },
     });
+  } finally {
+    await context.close();
+  }
+});
+
+// While a chosen change is out, closing the question leaves that change going, so the question
+// offers one Close in place of Keep as it is and Cancel, as the Decline dialog does, and Close
+// closes it with the change still out. The assertion on Close fails where the question still
+// offers Keep as it is and Cancel while the change is out.
+// SLOW(>=2s): a seeded tree of four issues, the question's dry runs, and the held change's landing.
+test("parent-status-choice: while a chosen change is out, the question offers Close in place of Keep as it is and Cancel, and the change lands once it closes", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Closing");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await page.goto(`/issues/${parent}`);
+    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
+    await page.getByRole("button", { name: "Close issue", exact: true }).click();
+    const closing = question(page, parent, "done");
+    const wayOut = (name: string) => closing.getByRole("button", { exact: true, name });
+    // Before a choice, the question offers Keep as it is and Cancel, and no Close.
+    await expect(wayOut(WAY_OUT_LABELS.keep)).toBeVisible();
+    await expect(wayOut(WAY_OUT_LABELS.cancel)).toBeVisible();
+    await expect(wayOut(WAY_OUT_LABELS.close)).toHaveCount(0);
+
+    await closing.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await expect(
+      wayOut(WAY_OUT_LABELS.close),
+      "the question offers no Close while the chosen change is out"
+    ).toBeVisible();
+    await expect(wayOut(WAY_OUT_LABELS.keep)).toHaveCount(0);
+    await expect(wayOut(WAY_OUT_LABELS.cancel)).toHaveCount(0);
+
+    await wayOut(WAY_OUT_LABELS.close).click();
+    await expect(closing).toHaveCount(0);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("done");
+  } finally {
+    await context.close();
+  }
+});
+
+// The board says why a move did not land on a line of its own, which only the reader's next press
+// clears. A chosen change refused after its question closed is said there alone: the board is
+// drawn, so the write store keeps no row of it for Pending changes. Here the reader closes the
+// question with the change out, then moves another card, whose PATCH is held; the change is
+// refused, and then that PATCH lands. The assertion on the board's line after that landing fails
+// where the landing of a move clears the line whatever came after its press.
+// SLOW(>=2s): the other card's PATCH is held at the route for at least three seconds.
+test("parent-status-choice: a chosen change refused after its question closed is still said on the board once another card's move, pressed before the refusal, lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Refused");
+  const parent = tree.parent.key;
+  const lone = await createIssue({ project: "CORE", title: "Lone card" });
+  await patchIssue(lone.key, { status: "todo" });
+  const refusal = "The status change was refused.";
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    const loneSaves = await holdIssuePatches(page, lone.key);
+    const listReads = logReads(page, listRead("project", "CORE"));
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const inProgress = page.getByRole("region", { name: "In progress", exact: true });
+    await mouseDrag(
+      page,
+      inProgress.getByRole("article", { name: `${parent} ${tree.parent.title}` }),
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
+
+    // The reader moves the lone card into In progress, and its PATCH is held at the route.
+    await mouseDrag(
+      page,
+      page
+        .getByRole("region", { name: "Todo", exact: true })
+        .getByRole("article", { name: `${lone.key} ${lone.title}` }),
+      inProgress
+    );
+    await expect.poll(() => loneSaves.holding()).toBe(1);
+
+    // The parent's change is refused after that press, and the board says so.
+    change.refuse(refusal);
+    const line = page.getByRole("region", { name: "Project board" }).getByRole("alert");
+    await expect(line).toHaveText(refusal);
+
+    // The lone card's move lands, and a read of the list made after it has answered: every read
+    // of the board's list waits for its moves.
+    loneSaves.release();
+    await expect
+      .poll(
+        () => {
+          const passed = loneSaves.sent[0]?.endedAt;
+          return passed !== undefined && readAnsweredSince(listReads, passed);
+        },
+        { timeout: 15_000 }
+      )
+      .toBe(true);
+    await expect(
+      line,
+      "the landing of a move pressed before the refusal took the refusal off the board"
+    ).toHaveText(refusal);
+  } finally {
+    await context.close();
+  }
+});
+
+// Once a lane drop's question has closed with its chosen change out, the reader can set the
+// card's status from the issue page before that change lands. That write goes on the issue's line
+// after the change, so the issue stands at the reader's status once both land, and the drop's rank
+// and its lane's priority, placed for the drop's column, are left unwritten. The assertion on the
+// card's PATCHes fails where the card's late place reads no status and writes them both.
+// SLOW(>=2s): a lane drop, a page change, the change's landing and a quiet window of two seconds
+// for the late place.
+test("parent-status-choice: a status set on the issue page while a closed question's change is out stands once the change lands, and the drop writes no rank or priority", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  // The P0 lane is drawn for the issue in it.
+  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+  await patchIssue(anchor.key, { priority: 0, status: "todo" });
+  const tree = await seedTree("Reset");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
+    const quiet = patchesQuiet(page, parent);
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const card = page
+      .getByRole("region", { name: "No priority lane" })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    await mouseDrag(
+      page,
+      card,
+      page.getByRole("region", { name: "P0 lane" }).getByRole("region", {
+        exact: true,
+        name: "Backlog",
+      })
+    );
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
+
+    // The reader opens the issue from its card and sets its status there, while the change is
+    // still out: the write joins the issue's line behind it.
+    await card.locator("[data-issue-link]").click();
+    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
+    const kept = await keptWrites(page);
+    await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("todo");
+    await expect.poll(() => keptWrites(page)).toBeGreaterThan(kept);
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("todo");
+
+    await quiet();
+    expect(
+      patches
+        .map(({ input }) => input)
+        .filter(
+          (input) =>
+            typeof input === "object" && input !== null && ("rank" in input || "priority" in input)
+        ),
+      "the card's late place wrote the drop's rank and priority under the status set after it"
+    ).toEqual([]);
+    const standsAt = await getIssue(parent);
+    expect({ priority: standsAt.priority, status: standsAt.status }).toEqual({
+      priority: null,
+      status: "todo",
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+// A drop that leaves the card where it is moves nothing, and is no move of the card. Once a lane
+// drop's question has closed with its chosen change out, the card is drawn where it stood, and the
+// reader drags it and lets it go over its own cell's head, which puts a card at the cell's foot,
+// where it already stands. The first drop's late place still goes once the change lands, and
+// writes the dropped lane's priority. The priority poll fails where the drop that moved nothing
+// is taken for the card's newest move, which stops that place.
+// SLOW(>=2s): two whole-card drags, the change's landing and the late place after it.
+test("parent-status-choice: a card let go where it stands while its closed question's change is out still takes the dropped lane's priority once the change lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  // The P0 lane is drawn for the issue in it.
+  const anchor = await createIssue({ project: "CORE", title: "P0 anchor" });
+  await patchIssue(anchor.key, { priority: 0, status: "todo" });
+  const tree = await seedTree("Still");
+  // The parent stands last of In progress, so a drop at the foot of its cell leaves it there.
+  await patchIssue(tree.parent.key, { rank: { after: tree.grandchild.key } });
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board", exact: true }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    const cell = page
+      .getByRole("region", { name: "No priority lane" })
+      .getByRole("region", { name: "In progress", exact: true });
+    const card = cell.getByRole("article", { name: `${parent} ${tree.parent.title}` });
+    await expect(cell.getByRole("article").last()).toContainText(tree.parent.title);
+    const p0Backlog = page
+      .getByRole("region", { name: "P0 lane" })
+      .getByRole("region", { name: "Backlog", exact: true });
+    await mouseDrag(page, card, p0Backlog);
+    const shelving = question(page, parent, "backlog");
+    await shelving.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(shelving.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(shelving).toHaveCount(0);
+
+    // The reader drags the card, drawn where it stood, and lets it go over its own cell's head.
+    await mouseDrag(page, card, cell, 20);
+    await expect(cell.getByRole("article").last()).toContainText(tree.parent.title);
+
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
+    await expect
+      .poll(async () => (await getIssue(parent)).priority, {
+        message: "the drop that moved nothing stopped the first drop's place",
+        timeout: 10_000,
+      })
+      .toBe(0);
+    await expect(
+      p0Backlog.getByRole("article", { name: `${parent} ${tree.parent.title}` })
+    ).toBeVisible();
   } finally {
     await context.close();
   }

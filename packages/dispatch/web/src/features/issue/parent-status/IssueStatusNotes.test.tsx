@@ -70,9 +70,10 @@ function renderHeaderNotes() {
 const question = () => screen.getByRole("dialog", { name: "Move ACME-4 to Done?" });
 const choice = (name: string) => within(question()).getByRole("button", { name });
 
+/** The ways out of the question while a chosen write is out: Close stands in place of Keep as it
+ *  is and Cancel then. */
 const closeWays: readonly [string, (user: UserEvent) => Promise<void>][] = [
-  ["Keep as it is", (user) => user.click(choice("Keep as it is"))],
-  ["Cancel", (user) => user.click(choice("Cancel"))],
+  ["Close", (user) => user.click(choice("Close"))],
   ["Escape", (user) => user.keyboard("{Escape}")],
   [
     "backdrop",
@@ -163,7 +164,7 @@ test("writing: a PARENT_STATUS_CONFLICT of a later step after the question close
   try {
     const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
-    await user.click(choice("Keep as it is"));
+    await user.click(choice("Close"));
     expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
 
     await act(async () => {

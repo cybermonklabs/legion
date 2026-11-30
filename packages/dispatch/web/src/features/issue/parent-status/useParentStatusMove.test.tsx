@@ -14,6 +14,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
 import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { SendStoppedError } from "../../writes/keyed-write";
 import { refusedNote } from "../../writes/useKeyedWrite";
 import { ParentStatusDialog } from "./ParentStatusDialog";
 import {
@@ -27,10 +28,12 @@ import {
   requests,
 } from "./status-change-fixtures";
 import {
+  type ChosenLanding,
   issueHasParentOrOpenChild,
   type ParentStatusMove,
   type StatusMove,
   type StatusMoveEnd,
+  stoppedStatusChangeNote,
   useParentStatusMove,
 } from "./useParentStatusMove";
 
@@ -609,11 +612,12 @@ test("asking: a choice confirmed sends the status change with that option", asyn
         keyedAttempt
       )
     );
-    // While it is out, no choice can be pressed again, while Keep as it is and Cancel stay open
-    // so the reader can close the question and reach Stop trying in Pending changes.
+    // While it is out, no choice can be pressed again, and Close stands in place of Keep as it is
+    // and Cancel, so the reader can close the question and reach Stop trying in Pending changes.
     expect(choice("Saving…")).toBeDisabled();
-    expect(choice("Keep as it is")).toBeEnabled();
-    expect(choice("Cancel")).toBeEnabled();
+    expect(choice("Close")).toBeEnabled();
+    expect(within(question()).queryByRole("button", { name: "Keep as it is" })).toBeNull();
+    expect(within(question()).queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(move.patch).not.toHaveBeenCalled();
   } finally {
     surface.unmount();
@@ -716,8 +720,8 @@ test("writing: answered another refusal, the question shows it, writes nothing m
 
 // INFRA-5613 R1: a chosen write the browser cannot send keeps trying under its key, and the shell's
 // Pending changes offers Stop trying for it, behind this question. The question must not keep the
-// reader from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape, Keep as it is and
-// Cancel close the question while the write is out, the write goes on, and a refusal it gets once
+// reader from it, as the Decline dialog does not (`DeclineControl.tsx`): Escape and Close close
+// the question while the write is out, the write goes on, and a refusal it gets once
 // the question has closed is still shown, outside any dialog. At 36ff372f each of them does
 // nothing while the write is out, so the question stays over the Stop trying it hides.
 test("writing: while the chosen write is out, Escape closes the question, the write goes on, and its later refusal is still shown", async () => {
@@ -795,18 +799,34 @@ test("writing: a chosen write refused once the question closed and the surface h
   }
 });
 
-// INFRA-5613 R1: the question closed while its chosen write was out, so the move ended as
-// `writing`, and the write goes on. The end hands on what that write comes to (`landing`), so the
-// surface can still do what the change was for once it lands, as a board places its card:
-// Dispatch's answer where it lands, nothing where it is refused, and never a rejection.
+// The question closed while its chosen write was out, so the move ended as `writing`, and the
+// write goes on. The end hands on what that write comes to (`landing`), so the surface can still do
+// what the change was for once it lands, as a board places its card, or say why it did not, as a
+// board says it on its own line: Dispatch's answer where it lands, the refusal and the question's
+// words for it where it is refused or stopped, and never a rejection.
 const answerOfTheWrite = fixtureAnswer("changed");
+const refusalOfTheWrite = fixtureRefusal("browser-only");
+const stopOfTheWrite = new SendStoppedError();
 const closedOnWrites: readonly (readonly [
   string,
   () => Promise<StatusChangeAnswer>,
-  StatusChangeAnswer | undefined,
+  ChosenLanding,
 ])[] = [
-  ["its answer once it lands", async () => answerOfTheWrite, answerOfTheWrite],
-  ["nothing once it is refused", refuse(fixtureRefusal("browser-only")), undefined],
+  [
+    "its answer once it lands",
+    async () => answerOfTheWrite,
+    { answer: answerOfTheWrite, kind: "landed" },
+  ],
+  [
+    "the refusal and its words once it is refused",
+    refuse(refusalOfTheWrite),
+    { kind: "refused", reason: refusalOfTheWrite.message, refusal: refusalOfTheWrite },
+  ],
+  [
+    "the stop and the stopped note once the reader stops it",
+    refuse(stopOfTheWrite),
+    { kind: "refused", reason: stoppedStatusChangeNote(), refusal: stopOfTheWrite },
+  ],
 ];
 for (const [name, answer, expected] of closedOnWrites) {
   test(`writing: a chosen write the question closed on settles the end's landing with ${name}`, async () => {
@@ -846,7 +866,7 @@ for (const [name, answer, expected] of closedOnWrites) {
   });
 }
 
-test("writing: while the chosen write is out, Keep as it is and Cancel can be pressed and close the question", async () => {
+test("writing: while the chosen write is out, the question offers Close in place of Keep as it is and Cancel, and Close closes it with the write still out", async () => {
   const statusChanges = answerBy({
     "dry run of done with no option": refuse(fixtureRefusal("conflict")),
     "dry run of done with include_children": async () => fixtureAnswer("dry-run"),
@@ -856,15 +876,23 @@ test("writing: while the chosen write is out, Keep as it is and Cancel can be pr
   const user = userEvent.setup();
   const surface = renderSurface();
   try {
-    await surface.start(closeAcme4());
+    const { ended } = await surface.start(closeAcme4());
     await user.click(choice("Move them with it"));
     await waitFor(() =>
       expect(requests(statusChanges)).toContain("write of done with include_children")
     );
-    expect(choice("Keep as it is"), "Keep as it is is held while the write is out").toBeEnabled();
-    expect(choice("Cancel"), "Cancel is held while the write is out").toBeEnabled();
-    await user.click(choice("Cancel"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      within(question()).queryByRole("button", { name: "Keep as it is" }),
+      "Keep as it is is offered while the write is out, which goes on once the question closes"
+    ).toBeNull();
+    expect(
+      within(question()).queryByRole("button", { name: "Cancel" }),
+      "Cancel is offered while the write is out, which goes on once the question closes"
+    ).toBeNull();
+    expect(choice("Close")).toBeEnabled();
+    await user.click(choice("Close"));
+    expect(await ended).toEqual({ kind: "writing", landing: expect.any(Promise) });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     surface.unmount();
   }

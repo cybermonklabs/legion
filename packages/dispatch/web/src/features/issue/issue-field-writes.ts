@@ -191,6 +191,18 @@ function fieldIn(body: unknown, issueKey: string, field: IssueField): IssueField
   return keptPick(pick) ? pick : undefined;
 }
 
+/** The body of the request of `write` where `write` is a write on the line of issue `issueKey`
+ *  (`issue:<KEY>`) whose request carries one, as every write of an issue's fields is: a pick, a
+ *  board move, a status change, a key of the issue page, a List action. Undefined for a write on
+ *  another line, or one with no body. A reader of an issue's line reads each write's change from
+ *  it: the fields a pick shows (`pickIn`), and what a board move's drop watch counts as set after
+ *  its press (`board-drop.ts`). */
+export function issueWriteBody(writes: Writes, write: Write, issueKey: string): object | undefined {
+  if (write.target !== `issue:${issueKey}`) return undefined;
+  const body = writes.requestOf(write.id)?.body;
+  return typeof body === "object" && body !== null ? body : undefined;
+}
+
 /** What the request of `write`, a write on the line of `of`'s issue of any kind - a pick, a board
  *  move to another lane, a key of the issue page - sets `of`'s field to, as a pick of it;
  *  undefined where it sets no such field. */
@@ -199,8 +211,7 @@ function pickIn(
   write: Write,
   of: Pick<IssueFieldPick, "field" | "issueKey">
 ): IssueFieldPick | undefined {
-  if (write.target !== `issue:${of.issueKey}`) return undefined;
-  return fieldIn(writes.requestOf(write.id)?.body, of.issueKey, of.field);
+  return fieldIn(issueWriteBody(writes, write, of.issueKey), of.issueKey, of.field);
 }
 
 /** A move of a card on a project's board (`useBoardMoves`): a mutation of its board's scope,

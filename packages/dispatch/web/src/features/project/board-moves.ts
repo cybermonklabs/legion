@@ -1,4 +1,4 @@
-import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, api, issuePatchRequest } from "../../api/client";
@@ -12,15 +12,17 @@ import {
   type StatusMoveEnd,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { refusedByDispatch, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { writesOf } from "../writes/write-store";
 import {
-  type IssueWritePhase,
-  type Write,
-  type WriteOutcome,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+  boardMovesOf,
+  type Drop,
+  keepingLaterWrites,
+  type MovePlan,
+  moveBodies,
+  watchDrop,
+} from "./board-drop";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 import { projectIssuesQueryKey } from "./issue-filters";
 
@@ -35,204 +37,8 @@ export interface BoardMoveVariables {
   readonly key: string;
 }
 
-/** A move as the board makes it of the list it reads: the list with the card placed, and the
- *  change the PATCH sends; undefined when the card is unknown or would not move. */
-type MovePlan = (
-  issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: UpdateIssueInput } | undefined;
-
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
-
-const newestPlans = new WeakMap<QueryClient, Map<string, MovePlan>>();
-
-/** The plan of each card's newest move, by its issue key, that lives with `client`: one record
- *  per app, as there is one client, so a board left and opened again reads the moves the board
- *  before it made (`placeOnceChanged`). Each call of `moveCard` and `moveCardToLane` makes a plan
- *  of its own, and `commit` records it. */
-function newestPlansOf(client: QueryClient): Map<string, MovePlan> {
-  let plans = newestPlans.get(client);
-  if (plans === undefined) {
-    plans = new Map();
-    newestPlans.set(client, plans);
-  }
-  return plans;
-}
-
-const movesOut = new WeakMap<QueryClient, Map<string, number>>();
-
-/** How many moves of each card are not done yet (`commit`), by its issue key, that live with
- *  `client`: a move's PATCH waits its turn in the board's scope, and a checked move's waits on its
- *  dry run, so the list read at a later press of the card does not hold what those moves write,
- *  and Dispatch holds it once they land (`watchDrop`). */
-function movesOutOf(client: QueryClient): Map<string, number> {
-  let moves = movesOut.get(client);
-  if (moves === undefined) {
-    moves = new Map();
-    movesOut.set(client, moves);
-  }
-  return moves;
-}
-
-/** The bodies of the PATCHes the board's moves send (`place`), which the store keeps by identity
- *  as each one's request (`issuePatchRequest`): a write whose request carries one is a move of its
- *  card, which the board's scope and `newestPlansOf` already order, and no later write of the
- *  reader's (`watchDrop`). */
-const moveBodies = new WeakSet<object>();
-
-/** The fields of its card a place made once a move has waited on its dry run or its question can
- *  write (`keepingLaterWrites`): its `priority`, for a move to another lane, and its `rank`. Its
- *  status is never left out: the move's own PATCH writes it, and a place after a choice leaves it
- *  to the chosen change (`placeAfterChange`). */
-const PLACED_FIELDS = ["priority", "rank"] as const;
-type PlacedField = (typeof PLACED_FIELDS)[number];
-
-/** The fields of the card `key` that `write`'s request carries, where it goes on the issue's line
- *  (`issue:<KEY>`), as every write of an issue's fields does: the board's moves, the card's and the
- *  issue page's pickers, the issue page's header, the List's actions. */
-function fieldsOf(writes: Writes, write: Write, key: string): PlacedField[] {
-  if (write.target !== `issue:${key}`) return [];
-  const body = writes.requestOf(write.id)?.body;
-  if (typeof body !== "object" || body === null) return [];
-  return PLACED_FIELDS.filter((field) => Object.hasOwn(body, field));
-}
-
-/** Whether `write` ended with Dispatch's verdict that it made nothing (`refusedByDispatch`), so it
- *  set none of what its request carries. */
-function madeNothing(write: Write): boolean {
-  return write.status === "refused" && refusedByDispatch(write.refusal);
-}
-
-/** The card's fields that a place made after the press compares with the press, and draws a kept
- *  priority from: as Dispatch answers a read of the issue made at a late landing
- *  (`placeOnceChanged`, `api.getIssue`), else as the list reads them then. */
-type Standing = Pick<IssueSummary, "priority" | "priority_from" | "rank" | "resolved_priority">;
-
-/** What a place made once a move has waited on its dry run or its question reads of the press
- *  that made the move (`watchDrop`). */
-interface Drop {
-  /** The issue the moved card is. */
-  readonly key: string;
-  /** Whether the reader set `field` of the card after the press, `now` being the card as it
-   *  stands when the place is made (`Standing`). */
-  readonly setSince: (now: Standing, field: PlacedField) => boolean;
-  /** Keeps the drop watching the page's writes until the hold given back is the last one. */
-  readonly hold: () => () => void;
-}
-
-/**
- * Watches, from the press of a move of the card `key` (`card`, as the list reads it then), what
- * the reader sets of the fields a place of the move can write (`PlacedField`), from any surface,
- * while the move waits on its dry run, on its question, or on a chosen change that lands after
- * the question closed. Two sources say a field was set after the press:
- * - A write of this page joined to the issue's line since, whose request carries the field, but
- *   for a board move of the card (`moveBodies`): the card's moves are ordered by the board's
- *   scope and `newestPlansOf`, and one pressed before this one can join the line after its press,
- *   at its turn. The store tells the issue's listeners each write that joins its line - a press,
- *   a Retry, a kept write the store takes up again - as it goes out (`onIssueWrite`, every write
- *   of an issue's fields naming its issue in its request's path), and a write held at the press
- *   was told before it. Such a write is noted then, so one that waits behind the chosen change,
- *   is out, or has landed and gone from the store still counts, and is let go where it ends with
- *   Dispatch's verdict that it made nothing (`madeNothing`) or the reader discards it. A refused
- *   write that stays in the store for Pending changes is not told again; its Retry joins anew,
- *   and is.
- * - The issue standing otherwise when the place is made than the list read it at the press, as a
- *   write from elsewhere - another tab, a person, an agent - leaves it. For a late place, that is
- *   Dispatch's answer to a read of the issue made at the landing, whether or not the page has
- *   learned of that write; where that read fails, and for a place made inside the board's scope,
- *   which makes no read, it is the list once a read or a live update has brought it (`Standing`).
- *   A field that a write of this page held at the press may still set is not compared, nor any
- *   while an earlier move of the card is not done (`card` undefined, `movesOutOf`): the issue can
- *   stand otherwise for that write's or that move's sake alone - an earlier move's rank, which
- *   Dispatch holds once that move lands - so only a write joined since says the reader set it.
- */
-function watchDrop(writes: Writes, key: string, card: IssueSummary | undefined): Drop {
-  const held = writes.rows();
-  const atPress = new Map<PlacedField, IssueSummary[PlacedField]>();
-  for (const field of PLACED_FIELDS) {
-    const heldSets = held.some(
-      (write) => !madeNothing(write) && fieldsOf(writes, write, key).includes(field)
-    );
-    if (card !== undefined && !heldSets) atPress.set(field, card[field]);
-  }
-  const noted = new Map<number, readonly PlacedField[]>();
-  const note = (phase: IssueWritePhase, write: Write) => {
-    if (phase !== "out") return;
-    const body = writes.requestOf(write.id)?.body;
-    if (typeof body === "object" && body !== null && moveBodies.has(body)) return;
-    const fields = fieldsOf(writes, write, key);
-    if (fields.length > 0) noted.set(write.id, fields);
-  };
-  const forget = (outcome: WriteOutcome) => {
-    if (outcome.kind === "discarded" || madeNothing(outcome.write)) noted.delete(outcome.write.id);
-  };
-  let holds = 0;
-  let stop = () => {};
-  return {
-    key,
-    setSince: (now, field) =>
-      [...noted.values()].some((fields) => fields.includes(field)) ||
-      (atPress.has(field) && now[field] !== atPress.get(field)),
-    hold: () => {
-      if (holds === 0) {
-        const unsubscribe = writes.onIssueWrite(key, note);
-        const unlisten = writes.onOutcome(forget);
-        stop = () => {
-          unsubscribe();
-          unlisten();
-        };
-      }
-      holds += 1;
-      let given = false;
-      return () => {
-        if (given) return;
-        given = true;
-        holds -= 1;
-        if (holds === 0) stop();
-      };
-    },
-  };
-}
-
-/** `plan` as a place of the move pressed at `drop` makes it, once the move has waited on its dry
- *  run or its question, of the list as it reads then: the drop's place, but for each field of the
- *  card the reader set after the press (`Drop.setSince`), which the PATCH leaves out, so the card
- *  keeps what they set. A kept priority is drawn on the card too, until the read that follows; a
- *  kept rank is only left out of the PATCH, and the card is drawn at the drop's place until then.
- *  The status is left as the plan has it. `fresh` is the issue as Dispatch answered a read of it
- *  made at a late landing; where none is given - that read failed, or none is made - the card in
- *  the list stands for it. */
-function keepingLaterWrites(plan: MovePlan, drop: Drop, fresh?: Standing): MovePlan {
-  const { key } = drop;
-  return (issues) => {
-    const moved = plan(issues);
-    const card = issues.find((issue) => issue.key === key);
-    if (moved === undefined || card === undefined) return moved;
-    const now: Standing = fresh ?? card;
-    const { priority, rank, ...input } = moved.input;
-    const keepsPriority = priority !== undefined && drop.setSince(now, "priority");
-    const keepsRank = rank !== undefined && drop.setSince(now, "rank");
-    return {
-      input: {
-        ...input,
-        ...(priority === undefined || keepsPriority ? {} : { priority }),
-        ...(rank === undefined || keepsRank ? {} : { rank }),
-      },
-      issues: keepsPriority
-        ? moved.issues.map((issue) =>
-            issue.key === key
-              ? {
-                  ...issue,
-                  priority: now.priority,
-                  priority_from: now.priority_from,
-                  resolved_priority: now.resolved_priority,
-                }
-              : issue
-          )
-        : moved.issues,
-    };
-  };
-}
 
 /** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
  *  card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for
@@ -290,7 +96,10 @@ function withStatusChange(
  * (`projectIssuesQuery`, keyed on `boardMoveMutationKey`). Any failure rolls the board back,
  * refetches it, and says so: a stale rank (`RANK_INPUT`, the neighbours moved under the drag)
  * gets `staleBoardMessage`; anything else the server's message. A move refused once the board
- * has gone is said by the shell's Pending changes instead, with Retry and Discard.
+ * has gone is said by the shell's Pending changes instead, with Retry and Discard. What `error`
+ * says stands until the reader's next move is pressed (`commit`), and only a press clears it: a
+ * refusal can come after a press - of a move pressed before it, or of a chosen change whose
+ * question closed - and the landing of the move pressed leaves that refusal on the line.
  *
  * A move of a card's status that Dispatch's rule could refuse - the card has a parent or an open
  * child (`cardHasParentOrOpenChild`) - asks first (`useParentStatusMove`). It takes its turn in
@@ -303,16 +112,17 @@ function withStatusChange(
  * of the card the reader set after the press from any surface - during the dry run, while the
  * question is open, or after it closed: each such field keeps what the reader set, the move's
  * other fields still go, and a PATCH of the move's own still writes its status
- * (`keepingLaterWrites`). Closing the question while a chosen write is out ends the move
- * (`writing`) before the card is placed, so later drops and list reads do not wait on it. The
- * write goes on: once it lands, the card is placed as a choice that lands with the question open
- * places it, from the list as it reads then and in turn with the board's other moves, but with
- * its caller not told and `error` left as the board's other moves left it, and only where no
- * later move of that card was made (`placeOnceChanged`); a refusal or stop is shown in `error`
- * until the next move, or by the shell's Pending changes once the board has gone. A move of a
- * card the board knew no parent or open child of that Dispatch refuses under the rule asks the
- * same question, at once: the read of the list its refusal starts goes on beside it (`commit`). A
- * move tells its caller each time it places the card (`OnPlaced`).
+ * (`keepingLaterWrites`). Where the reader set the card to another status, the move writes
+ * nothing more: its rank and its priority were placed for its column. Closing the question while
+ * a chosen write is out ends the move (`writing`) before the card is placed, so later drops and
+ * list reads do not wait on it. The write goes on: once it lands, the card is placed as a choice
+ * that lands with the question open places it, from the list as it reads then and in turn with
+ * the board's other moves, but with its caller not told, and only where no later move of that card
+ * was made (`placeOnceChanged`); a refusal or stop is shown in `error`, read from the move's end
+ * (`landing`), or by the shell's Pending changes once the board has gone. A move of a card the
+ * board knew no parent or open child of that Dispatch refuses under the rule asks the same
+ * question, at once: the read of the list its refusal starts goes on beside it (`commit`). A move
+ * tells its caller each time it places the card (`OnPlaced`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -346,9 +156,7 @@ export function useBoardMoves(
 } {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
-  const parentStatus = useParentStatusMove({
-    onClosedWriteRefusal: setError,
-  });
+  const parentStatus = useParentStatusMove();
   const { ask, move } = parentStatus;
   /** Whether the board is still drawn, as a move's refusal reads it: the reader may leave the
    *  board while a move is out, and the move goes on past that. */
@@ -397,16 +205,15 @@ export function useBoardMoves(
   );
   /** Places the move `plan` makes of the list as it reads now, tells `onPlaced`, and sends its
    *  change through `send`; on a refusal puts the list back and says why - but for the rule's
-   *  refusal, which the question that follows says. Its landing clears `error`, but for a `late`
-   *  place (`placeOnceChanged`), which is no move of the reader's: that leaves what `error` says
-   *  of another move. Answers whether it landed, and the refusal. */
+   *  refusal, which the question that follows says. Its landing leaves `error` as it stands: the
+   *  press of the move cleared it (`commit`), so what it says now came after that press, and
+   *  stays. Answers whether it landed, and the refusal. */
   const place = useCallback(
     async (
       key: string,
       plan: MovePlan,
       send: MoveWrite,
-      onPlaced?: OnPlaced,
-      late = false
+      onPlaced?: OnPlaced
     ): Promise<{ landed: boolean; refusal?: unknown }> => {
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       const moved = previous === undefined ? undefined : plan(previous);
@@ -422,7 +229,6 @@ export function useBoardMoves(
       moveBodies.add(moved.input);
       try {
         await send({ input: moved.input, key });
-        if (!late) setError(undefined);
         return { landed: true };
       } catch (cause) {
         queryClient.setQueryData(queryKey, previous);
@@ -439,11 +245,11 @@ export function useBoardMoves(
    *  where it is drawn, and `onPlaced` reads the cell with every issue the change moved. Waiting
    *  for that read instead would leave those issues in their old cells until it lands, and place
    *  the card among neighbours that lack them. A place left with no field to write - one whose
-   *  every field the reader set after the press (`keepingLaterWrites`) - sends nothing and places
-   *  nothing. Its refusal leaves the status as Dispatch changed it. A `late` place
-   *  (`placeOnceChanged`) goes through the board's scope (`patchMove`), and one inside the check
-   *  through `placedMove`. No read here is awaited: inside the check the list waits for the
-   *  check, and outside it nothing waits for this. */
+   *  every field the reader set after the press, or whose card the reader set to another status
+   *  (`keepingLaterWrites`) - sends nothing and places nothing. Its refusal leaves the status as
+   *  Dispatch changed it. A `late` place (`placeOnceChanged`) goes through the board's scope
+   *  (`patchMove`), and one inside the check through `placedMove`. No read here is awaited: inside
+   *  the check the list waits for the check, and outside it nothing waits for this. */
   const placeAfterChange = useCallback(
     async (
       key: string,
@@ -461,8 +267,7 @@ export function useBoardMoves(
           return Object.keys(input).length === 0 ? undefined : { ...moved, input };
         },
         late ? patchMove : placedMove,
-        onPlaced,
-        late
+        onPlaced
       );
       void refetch(landed);
     },
@@ -475,28 +280,29 @@ export function useBoardMoves(
    *  reads then (`keepingLaterWrites`): a read of the issue there would hold every later move of
    *  the board for its round trip. Where the question closed while it was out (`writing`), the
    *  check ended without it, so later drops and list reads do not wait on a write the reader
-   *  left: the place goes once the change lands, and none where it was refused
-   *  or stopped (`error` says why, or Pending changes once the board has gone). Made outside the
-   *  check, that place goes through the board's scope (`patchMove`), in turn with the board's
-   *  other moves, from the list as it reads at the landing, so a drop made meanwhile is kept. A
-   *  later move of the same card waits on the issue's line behind the change and goes before this
-   *  place, which would overwrite it, so where the card has been moved since - on this board, or
-   *  on one opened after the reader left it (`newestPlansOf`) - nothing is placed. Nor is any field
-   *  of the card the reader set after the drop, from any surface (`watchDrop`): a write of this
-   *  page joined to the issue's line since carries it - waiting behind the change, out, or landed
-   *  - or the issue stands otherwise than at the drop (`keepingLaterWrites`). How it stands is
-   *  Dispatch's answer to a read of the issue made at the landing (`api.getIssue`, held to the
-   *  silence deadline of every GET), so a write from elsewhere the page has not learned of yet
-   *  counts; where that read fails or is refused, the list as it reads then stands for it. The
-   *  place writes the drop's other fields, and nothing where the reader set every one. The drop is
-   *  held, so it goes on noting the page's writes, until the place has planned its PATCH. A list
-   *  that has left the cache - no board has drawn it for TanStack's `gcTime`, as once the reader
-   *  has left the board - is read first; a read of it that fails places nothing, and the card
-   *  keeps the place the change gave it. A move of the card made while those reads are out is
-   *  newer, and the place yields to it.
+   *  left: the place goes once the change lands, and none where it was refused or stopped: the
+   *  end's `landing` says why, which `error` shows (or Pending changes once the board has gone,
+   *  `inline`). Made outside the check, that place goes through the board's scope (`patchMove`),
+   *  in turn with the board's other moves, from the list as it reads at the landing, so a drop
+   *  made meanwhile is kept. A later move of the same card waits on the issue's line behind the
+   *  change and goes before this place, which would overwrite it, so where the card has been moved
+   *  since - on this board, or on one opened after the reader left it (`boardMovesOf`) - nothing
+   *  is placed. Nor is any field of the card the reader set after the drop, from any surface
+   *  (`watchDrop`): a write of this page joined to the issue's line since carries it - waiting
+   *  behind the change, out, or landed - or the issue stands otherwise than at the drop
+   *  (`keepingLaterWrites`). How it stands is Dispatch's answer to a read of the issue made at the
+   *  landing (`api.getIssue`, held to the silence deadline of every GET), so a write from
+   *  elsewhere the page has not learned of yet counts; where that read fails or is refused, the
+   *  list as it reads then stands for it. The place writes the drop's other fields, and nothing
+   *  where the reader set every one, or set the card to another status than the change's: its
+   *  rank and its priority were placed for the change's column. The drop is held, so it goes on
+   *  noting the page's writes, until the place has planned its PATCH. A list that has left the
+   *  cache - no board has drawn it for TanStack's `gcTime`, as once the reader has left the board
+   *  - is read first; a read of it that fails places nothing, and the card keeps the place the
+   *  change gave it. A move of the card made while those reads are out is newer, and the place
+   *  yields to it.
    *  The late place is no move of the reader's: it tells no `onPlaced`, since the move's press
-   *  ended as its question closed and a press that has ended moves no focus (`focus-place.ts`),
-   *  and its landing leaves `error` as it stands (`place`). */
+   *  ended as its question closed and a press that has ended moves no focus (`focus-place.ts`). */
   const placeOnceChanged = useCallback(
     async (end: StatusMoveEnd, key: string, plan: MovePlan, drop: Drop, onPlaced?: OnPlaced) => {
       if (end.kind === "changed") {
@@ -504,9 +310,13 @@ export function useBoardMoves(
         await placeAfterChange(key, kept, end.answer, false, onPlaced);
       } else if (end.kind === "writing") {
         const release = drop.hold();
-        void end.landing.then(async (answer) => {
+        void end.landing.then(async (landing) => {
           try {
-            if (answer === undefined || newestPlansOf(queryClient).get(key) !== plan) return;
+            if (landing.kind === "refused") {
+              setError(landing.reason);
+              return;
+            }
+            if (!boardMovesOf(queryClient).isNewest(key, plan)) return;
             const read = api.getIssue(key).catch(() => undefined);
             if (queryClient.getQueryData(queryKey) === undefined) {
               try {
@@ -516,11 +326,11 @@ export function useBoardMoves(
               }
             }
             const fresh = await read;
-            if (newestPlansOf(queryClient).get(key) !== plan) return;
+            if (!boardMovesOf(queryClient).isNewest(key, plan)) return;
             // `place` reads the plan, and with it the drop, before its PATCH goes out: the drop
             // is let go then, whatever the PATCH takes.
             const late = keepingLaterWrites(plan, drop, fresh);
-            const placing = placeAfterChange(key, late, answer, true);
+            const placing = placeAfterChange(key, late, landing.answer, true);
             release();
             await placing;
           } finally {
@@ -550,7 +360,8 @@ export function useBoardMoves(
   /** A move of the status of a card with a parent or an open child, inside the board's scope.
    *  Where the dry run answers that the rule asks nothing, the move's PATCH goes with its status
    *  and with no other field of the card the reader set while the dry run was out, from the list
-   *  as it reads then (`keepingLaterWrites`). */
+   *  as it reads then, and goes not at all where the reader set the card to another status
+   *  meanwhile (`keepingLaterWrites`). */
   const checked = useCallback(
     async (key: string, status: string, plan: MovePlan, drop: Drop, onPlaced?: OnPlaced) => {
       const end = await move({
@@ -575,16 +386,17 @@ export function useBoardMoves(
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
    *  one tail `moveCard` and `moveCardToLane` share - and the question at once where the rule
    *  refused the PATCH all the same. Each path tells `onPlaced` once the card is placed, but for a
-   *  card placed after its question closed (`placeOnceChanged`). `plan` is the card's newest move
-   *  from the call on (`newestPlansOf`), and the move counts as not done until the call ends
-   *  (`movesOutOf`). A move of the card's status, the one kind that waits on a dry run or a
-   *  question, watches what the reader sets of the card from its press on (`watchDrop`), held for
-   *  as long as a place of the move may still read it, and by a late place until that place has
-   *  planned its PATCH: each place it makes after waiting leaves out each field the reader set
-   *  since (`keepingLaterWrites`). */
+   *  card placed after its question closed (`placeOnceChanged`). A call that leaves the card where
+   *  it is moves nothing, and is no move of the card: a place still to come of an earlier move
+   *  goes on. A call that moves it clears `error` and begins a move of the card (`boardMovesOf`):
+   *  `plan` is its newest from then on, and the move is not done until the call ends. A move of
+   *  the card's status, the one kind that waits on a dry run or a question, watches what the
+   *  reader sets of the card from its press on (`watchDrop`), held for as long as a place of the
+   *  move may still read it, and by a late place until that place has planned its PATCH: each
+   *  place it makes after waiting leaves out each field the reader set since, and makes nothing
+   *  where the reader set the card to another status (`keepingLaterWrites`). */
   const commit = useCallback(
     async (key: string, plan: MovePlan, onPlaced?: OnPlaced) => {
-      newestPlansOf(queryClient).set(key, plan);
       const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
       const moved = previous === undefined ? undefined : plan(previous);
       if (moved === undefined) {
@@ -592,9 +404,7 @@ export function useBoardMoves(
         return;
       }
       setError(undefined);
-      const out = movesOutOf(queryClient);
-      const earlier = out.has(key);
-      out.set(key, (out.get(key) ?? 0) + 1);
+      const { earlier, end } = boardMovesOf(queryClient).begin(key, plan);
       try {
         // The status the move writes, where it moves the card to another column.
         const status = moved.input.status ?? undefined;
@@ -605,7 +415,7 @@ export function useBoardMoves(
         }
         const card = previous?.find((issue) => issue.key === key);
         // While an earlier move of the card is not done, the list does not hold what it writes.
-        const drop = watchDrop(writesOf(queryClient), key, earlier ? undefined : card);
+        const drop = watchDrop(writesOf(queryClient), key, status, earlier ? undefined : card);
         const release = drop.hold();
         try {
           if (card !== undefined && cardHasParentOrOpenChild(card)) {
@@ -634,9 +444,7 @@ export function useBoardMoves(
           release();
         }
       } finally {
-        const left = (out.get(key) ?? 1) - 1;
-        if (left === 0) out.delete(key);
-        else out.set(key, left);
+        end();
       }
     },
     [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]
