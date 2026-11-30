@@ -687,7 +687,10 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
-    const documents = await screen.findByRole("list", { name: "Documents of this request" });
+    // Approve first: a head that read the spec alone drew none for this request.
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+    const documents = screen.getByRole("list", { name: "Documents of this request" });
     await waitFor(() =>
       expect(
         within(documents)
@@ -695,7 +698,6 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
           .map((item) => item.textContent)
       ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
     );
-    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
   } finally {
     view.unmount();
   }
