@@ -426,7 +426,7 @@ gate_reader_call() {
   [ -n "$to" ] && [ -n "$from" ] || return 1
   # A reader that has ended must not take the shell down with SIGPIPE.
   trap '' PIPE
-  if ! printf '%s\0' "$#" "$@" 2>/dev/null >&"$to"; then
+  if ! printf '%s\0' "$#" "$@" 2>/dev/null 1>&"$to"; then
     trap - PIPE
     return 1
   fi
