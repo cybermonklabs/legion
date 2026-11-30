@@ -246,7 +246,7 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 	t.Cleanup(github.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopIntakes, err := delivery.StartIntakes(ctx, connect, database.Pool, deliveryLeases, testGitHubApp(t, github.URL),
-		events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}))
+		events.NewBroker(), nil, nil, delivery.NewAttributor(refs.Renames{}), nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the delivery intakes: %v", err)
