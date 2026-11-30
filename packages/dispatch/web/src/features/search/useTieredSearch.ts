@@ -74,6 +74,7 @@ export function useTieredSearch({
   // `restedQuery` the pause's.
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [restedQuery, setRestedQuery] = useState("");
+  const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
 
   useEffect(() => {
     // The words in the box have just changed, so the meaning search the keystroke before it was
@@ -81,15 +82,18 @@ export function useTieredSearch({
     // had, dropping its query here leaves that search with no reader, which aborts the request
     // through the signal React Query hands the search below.
     setRestedQuery("");
+    if (!ready) {
+      setDebouncedQuery("");
+      return;
+    }
     const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
     const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);
     };
-  }, [words]);
+  }, [ready, words]);
 
-  const ready = enabled && words.length >= minimumLength && words.length <= SEARCH_QUERY_MAX;
   const asksKeywords = ready && debouncedQuery === words;
   // The words each keyword search was asked for within `holdWithin`: an answer stands in for
   // another query's only when its own was asked in the same stretch of typing. React Query

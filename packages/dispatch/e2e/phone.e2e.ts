@@ -995,13 +995,17 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     const name = roleOption.getByText("legion-implementer", { exact: true });
     const detail = roleOption.getByText(new RegExp(`^${longTitle} · /w/legion · `));
     await expectEllipsis(detail);
-    const nameBox = await name.boundingBox();
-    const detailBox = await detail.boundingBox();
-    if (nameBox === null || detailBox === null) {
-      throw new Error("the role option does not draw its name and detail");
-    }
-    expect.soft(Math.abs(nameBox.x - detailBox.x)).toBeLessThanOrEqual(1);
-    expect.soft(detailBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
+    await expect(name).toBeVisible();
+    const nameBox = await name.evaluate((node) => {
+      const { bottom, left } = node.getBoundingClientRect();
+      return { bottom, left };
+    });
+    const detailBox = await detail.evaluate((node) => {
+      const { left, top } = node.getBoundingClientRect();
+      return { left, top };
+    });
+    expect.soft(Math.abs(nameBox.left - detailBox.left)).toBeLessThanOrEqual(1);
+    expect.soft(detailBox.top).toBeGreaterThanOrEqual(nameBox.bottom - 1);
     await expect.soft(detail).toHaveAttribute("title", (await detail.textContent()) ?? "");
 
     // A label picker row.
