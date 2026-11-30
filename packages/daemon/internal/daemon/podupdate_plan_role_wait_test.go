@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 				t.Fatalf("store the waiting start row of prober: %v", err)
 			}
 			s := &supervision{cfg: config.Config{Project: issue.Project}, plan: plan{project: "legion"}, log: quietLogger(),
-				runtime: sup.deps.Runtime, supervisor: sup}
+				runtime: sup.deps.Runtime, supervisor: sup, planRole: planRoleOf(st)}
 			waiting, err := s.startsWaitingForPod(ctx, issue.Key)
 			if err != nil {
 				t.Fatalf("read the starts that wait for their pod: %v", err)
@@ -89,6 +90,117 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 				if strings.Contains(reason.Text, "without prober") {
 					t.Errorf("the reason %q names prober as what the pod was built without, want only the slot", reason.Text)
 				}
+			}
+		})
+	}
+}
+
+// A keyed agent's claim re-roled to prober, a role the issue's plan defines, waits on its pod in
+// the implementer's slot, launched with no start row. The walk reads the plan once for it
+// (readPodPlanRoles) and judges the claim by its slot: where the pod holds the slot,
+// awaitingRoleDrift adds no reason, though no pod is built with a launcher named prober; where the
+// pod lacks the slot too, the notice of the wait (awaitingWaiters) names the slot alone. The
+// control is the same claim where no plan defines prober, as for a role of the deployment: it adds
+// the reason of its role and names both.
+//
+// The fault it guards: the walk judges the claim by the role of its step, so it opens a round over
+// a fresh pod for a name no pod is built with, and tells the controller the pod lacks prober.
+func TestTheWalkJudgesAClaimOfARoleOfThePlanThatWaitsOnItsPodByItsSlot(t *testing.T) {
+	t.Parallel()
+	token := keyedToken(t, claim.RoleImplementer)
+	locator := awaitedLocator(token, podUpdatePod, 2)
+	group := []supervise.Claim{{Token: token, Issue: podUpdateIssue, Role: "prober", AwaitsPod: &locator}}
+	for _, tc := range []struct {
+		name    string
+		planned bool
+		reasons runtime.DriftReasons
+		made    string
+	}{
+		{"the plan defines prober", true, nil, "without implementer"},
+		{"control: no plan defines prober", false,
+			runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: awaitingClaimReason(token, "prober", podUpdatePod)}},
+			"without implementer, the slot of the claim's agent, and prober, the role of its step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var asked []claim.Role
+			read := func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+				asked = append(asked, role)
+				return record.PlanRole{Issue: issue, Role: string(role)}, tc.planned && role == "prober", nil
+			}
+			plans := readPodPlanRoles(context.Background(), read, podUpdateIssue, group, nil)
+			if !slices.Equal(asked, []claim.Role{"prober"}) || plans.err() != nil {
+				t.Fatalf("the reading asked the plan for %v and failed with %v, want one read of prober that answers", asked, plans.err())
+			}
+			holdsSlot := podRolesRuntime{lacks: map[claim.Role]string{"prober": podUpdatePod}}
+			if got := awaitingRoleDrift(holdsSlot, podUpdateIssue, podUpdatePod, group, plans); !slices.Equal(got, tc.reasons) {
+				t.Errorf("over a pod that holds the slot, awaitingRoleDrift = %+v, want %+v", got, tc.reasons)
+			}
+			lacksSlot := podRolesRuntime{lacks: map[claim.Role]string{"prober": podUpdatePod, claim.RoleImplementer: podUpdatePod}}
+			want := []podWaiter{{key: string(token), role: "prober", made: tc.made}}
+			if got := awaitingWaiters(lacksSlot, podUpdateIssue, podUpdatePod, group, plans); !slices.Equal(got, want) {
+				t.Errorf("over a pod that lacks the slot, awaitingWaiters = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A round found open at the boot over drift that only drains, where a keyed agent's start of the
+// checker waits on the pod in the implementer's slot, is not ended while the walk cannot read
+// whether the issue's plan defines the checker: that read decides whether the start waits on the
+// pod (runtime.JudgedRole), so the reading, by claim or by issue, decides nothing of the round
+// (podDrift.plans, errBootPlanUnread), and the round keeps the reasons it recorded. Once the read
+// answers that no plan defines the checker, the next sweep reads the start's reason and writes the
+// round's reasons again with it.
+//
+// The fault it guards: a failed read is counted as no wait, so the boot's first reading ends the
+// round as one over drift that drains, and the next sweep opens a new round over the same pod
+// that asks every role to push again; by the issue, nothing opens a round again.
+func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
+	image := driftOf(runtime.DriftImage)
+	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles,
+		Text: waitingStartReason(checkerRole, podUpdatePod, "checker, the role of its step")}}.String()
+	for _, tc := range []struct {
+		name   string
+		member podUpdateRole
+		drift  func(*podUpdateRig)
+	}{
+		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
+		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), func(r *podUpdateRig) {
+			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			member := tc.member
+			member.round, member.reasons = podUpdateRound, olderReasons
+			rig := podBuiltBeforeChecker(t, member)
+			tc.drift(rig)
+			rig.startWaitsAs(checkerRole, keyedToken(t, claim.RoleImplementer), checkerWaits)
+			read := rig.s.planRole
+			rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+				return record.PlanRole{}, false, errors.New("the store did not answer")
+			}
+			rig.sweepsSettled(3)
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != olderReasons {
+				t.Fatalf("after sweeps that could not read the plan, the implementer records round %q for %q, want the round %s kept open for %q",
+					c.UpdateRound, c.UpdateReasons, podUpdateRound, olderReasons)
+			}
+			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
+				t.Fatalf("the sweeps wrote %d lines that end the boot round, want none while the plan cannot be read", len(ended))
+			}
+
+			rig.s.planRole = read
+			rig.sweepsSettled(1)
+			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+				t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
+					c.UpdateReasons, want)
+			}
+			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
+				t.Errorf("the sweep wrote %d lines that end the boot round, want none: a start waits on the pod", len(ended))
 			}
 		})
 	}

@@ -26,7 +26,7 @@ type planRoleReader func(ctx context.Context, issue string, role claim.Role) (re
 // of is read's answer for role on issue where a plan can define the role, and no role where none
 // can: a role of Legion's, which no plan takes, a claim of no issue, and a nil read, which reads
 // nothing. It is the one guard of every read of a role of a plan (resolveClaimRole, roleBackends,
-// stallBackstopOf).
+// stallBackstopOf, readPodPlanRoles).
 func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 	if read == nil || issue == "" || stepplan.IsLegionName(string(role)) {
 		return record.PlanRole{}, false, nil
@@ -50,8 +50,12 @@ func planRoleIn(tx pgx.Tx) planRoleReader {
 }
 
 // planRoleOf is planRoleIn in a transaction of its own on st, as the supervisor's predicates read
-// a record (launchVariants).
+// a record (launchVariants). No store, a supervisor a test builds without one, gives the nil
+// reader, which reads no plan (planRoleReader.of).
 func planRoleOf(st *store.Store) planRoleReader {
+	if st == nil {
+		return nil
+	}
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
 		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
