@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
 import { SearchBox } from "../../components/SearchBox";
@@ -37,6 +37,7 @@ import { presetPath } from "./issue-address";
 import { shortDay } from "./node-time";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, EMPTY_STATE_LINES, FILE_WORDS } from "./page-words";
+import { stateString } from "./slots/following";
 
 /** The mark Documents' list draws its box with, by which `t a` finds it (`useIssueKeymap.ts`). */
 export const DOCUMENTS_LIST_ATTRIBUTE = "data-documents-list";
@@ -289,6 +290,14 @@ export function DocumentsList({
   );
 }
 
+/** What a document opened from the list carries in its location's state: the list's own address,
+ *  which it goes back to (`outline`, `document-address.ts`), and the address the list was opened
+ *  from, which the list it goes back to then returns to (`listFrom`). */
+interface ListWayBack {
+  readonly listFrom?: string;
+  readonly outline: string;
+}
+
 /** The rows of the list, 20 at a time, with the control that draws the next 20 under them. */
 function DocumentRows({
   isClosed,
@@ -300,9 +309,10 @@ function DocumentRows({
   listed: readonly Artifact[];
 }): ReactNode {
   const pages = useListPages<HTMLUListElement>();
-  // The list's own address, which a document opened from it goes back to (the location's
-  // `outline`, `document-address.ts`).
-  const back = presetPath(issueKey, "documents");
+  // The address the list was opened from: its own location's `outline`, none on a cold load.
+  const listFrom = stateString(useLocation().state, "outline");
+  const outline = presetPath(issueKey, "documents");
+  const back: ListWayBack = listFrom === undefined ? { outline } : { listFrom, outline };
   if (listed.length === 0) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -335,8 +345,9 @@ function DocumentRow({
   issueKey,
 }: {
   artifact: Artifact;
-  /** The list's address, which the document opened from this row goes back to. */
-  back: string;
+  /** The way back the document opened from this row carries: the list, and where the list goes
+   *  back to. */
+  back: ListWayBack;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
@@ -348,7 +359,7 @@ function DocumentRow({
           spec's reference would open the view and not the spec. */}
       <Link
         className={`min-w-0 self-start text-sm font-medium [overflow-wrap:anywhere] hover:underline ${pageInkText} ${focusVisibleRing}`}
-        state={{ outline: back }}
+        state={back}
         to={buildIssuePath({ key: issueKey, kind: "artifact", slug: artifact.slug })}
         {...{ [DOCUMENT_OPEN_ATTRIBUTE]: "" }}
       >

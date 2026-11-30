@@ -696,10 +696,11 @@ test("pressing Documents opens its list and turns every other control off", asyn
   }
 });
 
-// Part N's R4: Documents is on while its list is drawn and while a document opened from the
-// list is (the location's `outline` is the list's address); the same document opened from
-// anywhere else is the page with no filter on.
-test("Documents stays active while a document opened from its list is drawn", async () => {
+// Part N's R4 (spec version 112): Documents is on while its list is drawn and while a document
+// is drawn in place of the outline that no chip opened: one the list opened (the location's
+// `outline` is the list's address), and one any other address opened (an `outline` that names
+// a view), each the list's to go back through.
+test("Documents stays active while a document is drawn that its list or another address opened", async () => {
   const fromList = drawPageRow(NOTES_ADDRESS, { state: { outline: DOCUMENTS } });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
@@ -711,8 +712,8 @@ test("Documents stays active while a document opened from its list is drawn", as
   const fromView = drawPageRow(NOTES_ADDRESS, { state: { outline: presetPath("CORE-1", "spec") } });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
-    expect(toggle("documents")).toHaveAttribute("aria-pressed", "false");
-    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "true");
+    expect(toggle("documents"), "a document a view opened").toHaveAttribute("aria-pressed", "true");
+    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "false");
   } finally {
     fromView.done();
   }
@@ -744,19 +745,20 @@ test("a cold load of a document's address makes Documents active and draws no Fi
   }
 });
 
-// Part N's R4: a follow inside the page that hands over no `outline` - a chip's, a link in the
-// margin or the history - opens the document at a later location than the page's first, and
-// not from Documents' list: Documents stays off there, and the row draws its Filter.
-test("a document a follow inside the page opened with no outline leaves Documents off", async () => {
+// Part N's R4 (spec version 112): a follow inside the page that hands over no `outline` and is
+// no chip's - a link in Details or the history - opens the document at a later location than the
+// page's first, which is Documents' all the same: Documents is on there, and the row draws no
+// Filter. A chip's document keeps the control that was on (`escape-order.test.tsx`).
+test("a document a follow inside the page opened with no outline makes Documents active and draws no Filter", async () => {
   const followed = drawPageRow(NOTES_ADDRESS, { before: presetPath("CORE-1", "spec") });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
-    expect(toggle("documents")).toHaveAttribute("aria-pressed", "false");
-    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "true");
+    expect(toggle("documents")).toHaveAttribute("aria-pressed", "true");
+    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "false");
     expect(
       followed.container.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
-      "a document a follow inside the page opened draws no Filter"
-    ).not.toBeNull();
+      "a document a follow inside the page opened draws a Filter"
+    ).toBeNull();
   } finally {
     followed.done();
   }

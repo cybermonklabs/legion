@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { CONTROL, controlIn } from "../../components/control-names";
 import type { IssueRoute } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
-import { useChipRecord } from "./chip-return";
+import { useFollowRecord } from "./chip-return";
 import { DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { escapeWayBack, useFollowWayBack, useOutlineAddress } from "./document-address";
 import { WORDS_BOX, WORDS_CONTROL, WORDS_FILTER_ATTRIBUTE } from "./IssuePresets";
@@ -48,15 +48,18 @@ const TYPING = "input, textarea, select";
  *    an opened document's text by the document itself (`OpenedDocument.tsx`);
  * 2. an opened document closes (`document-close`), by its way back (`document-address.ts`'
  *    `escapeWayBack`): a document a chip opened returns to the view and the row that hold the
- *    chip, with the focus on the chip once it is drawn again (`chip-return.ts`); one Documents'
- *    list opened returns to the list, with the focus on its row; one opened by its own address,
- *    to the list, with the focus on its first row;
+ *    chip, with the focus on the chip once it is drawn again (`chip-return.ts`); every other
+ *    document returns to Documents' list - one the list opened with the focus on its row, the
+ *    list then going back where it was opened from, and one any other way opened with the focus
+ *    on the list's first row, the list then going back to the address the way was taken at: a
+ *    link outside every row, where it was pressed, an in-page navigation, the address it left,
+ *    and a cold load, Conversation;
  * 3. on Documents' list, the focus in "Filter files and documents" with words in it clears them,
  *    and a staged upload is cancelled, as Cancel does - each the list's own Escape
  *    (`DocumentsList.tsx`), which this step leaves to it; else the list is left
- *    (`documents-leave`) for the address it was opened from (the location's `outline`, the
- *    control that was active before it), or for Conversation where the list is the first view of
- *    the load;
+ *    (`documents-leave`) for the address it was opened from (the location's `outline`: the
+ *    control that was active before it, or the way back of the document it was reached from), or
+ *    for Conversation where the list is the first view of the load;
  * 4. the focus in the words box leaves it (`words-leave`): for the row it was on before it went
  *    to the box, else - where it was on no row, or that row is no longer drawn - for the box's
  *    Filter control where the box holds no words, which then shuts into it, or for More where
@@ -79,8 +82,8 @@ const TYPING = "input, textarea, select";
  * version control's panel, the Outline sheet and a dialog each take their own Escape before any of
  * these, as on today's page: the keymap answers no press one of them has taken.
  *
- * The way back from a document a chip opened is the page's to keep (`useChipRecord`) while it is
- * drawn, as this is.
+ * The way back from a document a chip opened is the page's to keep (`useFollowRecord`, one record
+ * for the page) while it is drawn, as this is.
  */
 export function useEscapeOrder({
   documents,
@@ -101,7 +104,7 @@ export function useEscapeOrder({
 }): void {
   const navigate = useNavigate();
   const outline = useOutlineAddress(issueKey);
-  const chip = useChipRecord(issueKey);
+  const { record } = useFollowRecord();
   const followWayBack = useFollowWayBack();
   const before = useRowBeforeWords();
   // Clearing the words is the box's own write of none (`view-row-tools.tsx`' `useWriteWords`).
@@ -122,7 +125,7 @@ export function useEscapeOrder({
       palette: false,
       run: () => {
         if (opened !== undefined) {
-          followWayBack(escapeWayBack(issueKey, opened.slug, outline, chip()));
+          followWayBack(escapeWayBack(issueKey, opened.slug, outline, record));
         }
       },
       when: () => opened !== undefined,

@@ -604,9 +604,9 @@ test("Compare shows the change view against the current text", async () => {
     const where = screen.getByTestId("where");
     await waitFor(() => expect(where).toHaveTextContent("/issues/CORE-1/artifacts/spec?v=1"));
     expect(where).toHaveAttribute("data-diffs", SPEC.id);
-    // The spec opened at that version, its change view on, goes back to the outline, at
-    // Conversation's own address (Dashboard's spec).
-    expect(where).toHaveAttribute("data-outline", "/issues/CORE-1/conversation");
+    // The spec opened at that version, its change view on, goes back through Documents' list to
+    // the view it was opened from, at its own address, the version and all (part N's R2).
+    expect(where).toHaveAttribute("data-outline", "/issues/CORE-1/spec?v=1");
     expect(
       within(screen.getByTestId("issue-version-control")).getByRole("button", {
         name: "Show version",

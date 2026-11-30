@@ -589,12 +589,12 @@ test("Documents with a document open, below 1024 px, the version control stands 
 // The plan's preset table: no Contents list is drawn while a document is the stage, whichever way
 // it was opened. From 1024 px the Contents pane is not drawn (g2); below it the row draws no
 // Outline sheet, which holds the list, so the document's small controls stand at the row's end:
-// opened from a view, its version control and Filter, Conversation being on; on a cold load,
-// which is Documents' (part N's R4), its version control alone, last, since Documents draws no
-// Filter.
+// on a cold load, and opened from a view by any way but a chip's, the document is Documents'
+// (part N's R4, spec version 112), so its version control stands alone, last, since Documents
+// draws no Filter.
 test("a document opened by its own address, below 1024 px, draws no Contents list: no Outline sheet, and its small controls at the row's end", async () => {
   for (const width of [1000, PHONE_WIDTH]) {
-    // Its own address on a cold load, and a chip's follow from a view's row.
+    // Its own address on a cold load, and a follow from a view that hands the view over.
     for (const state of [undefined, { outline: "/issues/CORE-1/spec" }]) {
       const where = `${width} px, ${state === undefined ? "a cold load" : "from a view"}`;
       const view = drawPage(NOTES_ADDRESS, { state, width });
@@ -603,17 +603,13 @@ test("a document opened by its own address, below 1024 px, draws no Contents lis
         const row = within(viewRow(view));
         const version = await row.findByRole("button", { name: "Version" });
         expect(version, where).toBeVisible();
-        if (state === undefined) {
-          expect(row.queryByRole("button", { name: "Filter" }), where).toBeNull();
-          const controls = row
-            .getAllByRole("button")
-            .filter((button) => button.textContent !== "Keys");
-          expect(controls.at(-1), `the version control is not at the row's end, ${where}`).toBe(
-            version
-          );
-        } else {
-          expect(row.getByRole("button", { name: "Filter" }), where).toBeVisible();
-        }
+        expect(row.queryByRole("button", { name: "Filter" }), where).toBeNull();
+        const controls = row
+          .getAllByRole("button")
+          .filter((button) => button.textContent !== "Keys");
+        expect(controls.at(-1), `the version control is not at the row's end, ${where}`).toBe(
+          version
+        );
         expect(
           row.queryByRole("button", { name: "Outline" }),
           `an Outline control, ${where}`

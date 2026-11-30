@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { FollowRecordProvider } from "../chip-return";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";
@@ -27,7 +28,9 @@ export function ProvidersSlot({
   //
   // Innermost, what each document's room last admitted the page to, which the body's row editor
   // reports and the outline's rows read, so no row of a document its room admitted read-only
-  // draws the cue that it takes typing (`document-admission.tsx`).
+  // draws the cue that it takes typing (`document-admission.tsx`); and inside it the page's
+  // records of the follows that opened a document of the issue, which the view row and the
+  // stage's Escape read alike, from the page's one listener (`chip-return.ts`).
   return (
     <NoTooltips>
       <OutlineWriterProvider issueKey={issue.key} openAsks={issue.open_asks}>
@@ -37,7 +40,7 @@ export function ProvidersSlot({
             <DocumentToolbarsProvider>
               <DocumentAdmissionProvider>
                 {/* Each slot the root draws. */}
-                {children}
+                <FollowRecordProvider issueKey={issue.key}>{children}</FollowRecordProvider>
               </DocumentAdmissionProvider>
             </DocumentToolbarsProvider>
           </OutlineRequestProvider>

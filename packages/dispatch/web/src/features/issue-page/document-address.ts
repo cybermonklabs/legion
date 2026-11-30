@@ -5,8 +5,14 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath, type IssueRoute } from "../refs/routes";
-import { CHIP_MARKS, type ChipMark, type ChipRecord, markedLinks } from "./chip-return";
+import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/routes";
+import {
+  CHIP_MARKS,
+  type ChipMark,
+  type FollowRecord,
+  markedLinks,
+  useFollowRecord,
+} from "./chip-return";
 import { DOCUMENT_OPEN_ATTRIBUTE, DOCUMENTS_LIST_ATTRIBUTE } from "./DocumentsList";
 import { type IssueAddress, issueAddress, presetPath } from "./issue-address";
 import { NODE_TYPES } from "./page-words";
@@ -81,35 +87,82 @@ export function useOpenedDocument(
     : undefined;
 }
 
-/** The address Documents' list, or a document opened from it, was opened from: what the
- *  navigation hands over (the location's `outline`, `DocumentsList.tsx`' rows hand over the
- *  list's own), and the issue's own, Conversation, otherwise. Escape on the list returns there
- *  (`escape-order.ts`), and each write that keeps the reader's place - the filter by words, a
- *  version picked - hands it on to the location it writes. */
+/** The address Documents' list, or a document, was opened from: what the navigation hands over
+ *  (the location's `outline`: the address Documents was pressed at, for the list; for a document,
+ *  its way back, `useWayBack`), and the issue's own, Conversation, otherwise. Escape on the list
+ *  returns there (`escape-order.ts`), and the filter by words, which keeps the reader's place,
+ *  hands it on to the location it writes. */
 export function useOutlineAddress(key: string): string {
   return stateString(useLocation().state, "outline") ?? presetPath(key, "conversation");
 }
 
-/** The key React Router gives the first location of the page's history, the one a cold load
- *  draws; a reload of that location keeps it, and every later location has a key of its own. */
-const FIRST_ENTRY = "default";
+/** The address Documents' list was opened from, which a document the list opened carries
+ *  (`listFrom`, `DocumentsList.tsx`) so that the way back to the list writes it again, if the
+ *  location carries one. */
+function listFromOf(state: unknown): string | undefined {
+  if (typeof state !== "object" || state === null || !("listFrom" in state)) return undefined;
+  return typeof state.listFrom === "string" ? state.listFrom : undefined;
+}
 
 /**
- * Whether the document the address opens was opened from Documents' list, so its way back is the
- * list and Documents is the control that is on while it is drawn (part N's R2, R4): where the
- * location's own `outline` names the list, as the list's rows hand it over, or where the location
- * carries no `outline` and is the first one the page drew - a cold load of the document's address,
- * by a link from outside or a reload. A follow inside the page that hands over no `outline` - a
- * chip's, a link in the margin or the history, a version picked in an outline row's editor - is a
- * later location and answers no, as does an `outline` that names any other address. It reads the
- * location alone, so it answers for a document only where the address opens one.
+ * The one rule that names the address a document goes back to through Documents' list (part N's
+ * R1, R2): Escape closes the document to the list, and Escape on the list returns there. On a
+ * document's location it is the address a link outside every row was pressed at (the record of
+ * the follow that drew it, `chip-return.ts`, which names no row), else the location's own
+ * `outline`, else Documents' list itself, as for a cold load; on a view or the outline it is the
+ * location's own address, its path, search and fragment. Every in-page navigation that opens a
+ * document hands it over as the `outline` of the location it writes (`useOpenDocument`).
  */
-export function useOpenedFromDocuments(issueKey: string): boolean {
-  const { key, state } = useLocation();
-  const outline = stateString(state, "outline");
-  return outline === undefined
-    ? key === FIRST_ENTRY
-    : outline === presetPath(issueKey, "documents");
+export function useWayBack(issueKey: string): string {
+  const { hash, pathname, search, state } = useLocation();
+  const { record } = useFollowRecord();
+  if (parseIssuePath(pathname, search)?.kind !== "artifact") return `${pathname}${search}${hash}`;
+  if (record !== undefined && record.row === undefined) return record.address;
+  return stateString(state, "outline") ?? presetPath(issueKey, "documents");
+}
+
+/** The state a location keeps where an in-page navigation opens a document in place of what the
+ *  page draws, or writes a document's address again: the address the document goes back to
+ *  through Documents' list (`useWayBack`), and, where a document the list opened is left, the
+ *  address the list was opened from (`listFrom`). */
+export function useDocumentState(issueKey: string): {
+  readonly listFrom?: string;
+  readonly outline: string;
+} {
+  const listFrom = listFromOf(useLocation().state);
+  const outline = useWayBack(issueKey);
+  return listFrom === undefined ? { outline } : { listFrom, outline };
+}
+
+/**
+ * Opens the document at `to`, its own address, in place of what the page draws, as each in-page
+ * navigation that opens one does - a version picked in the version control or the editor of an
+ * opened document, the comparison of a view's version control, a version picked in the document
+ * a row of the outline or of a view is edited in - with the state that keeps its way back
+ * (`useDocumentState`). The record of a chip's follow that drew the location goes with it to the
+ * location it writes (`chip-return.ts`' `carry`), so a version of a document a chip opened goes
+ * back to the chip's row.
+ */
+export function useOpenDocument(issueKey: string): (to: string) => void {
+  const navigate = useNavigate();
+  const state = useDocumentState(issueKey);
+  const { carry } = useFollowRecord();
+  return (to) => {
+    carry(to);
+    navigate(to, { state });
+  };
+}
+
+/**
+ * Whether the document the address opens is Documents', so its way back is the list and
+ * Documents is the control on while it is drawn, with no Filter beside it (part N's R2, R4, spec
+ * version 112): every document drawn in place of the outline but one a chip opened, which goes
+ * back to the chip's row (`chip-return.ts`) - one Documents' list opened, a cold load of its
+ * address, and one a link outside every row or an in-page navigation opened. It reads the
+ * location's record alone, so it answers for a document only where the address opens one.
+ */
+export function useOpenedFromDocuments(): boolean {
+  return useFollowRecord().record?.row === undefined;
 }
 
 /**
@@ -127,14 +180,17 @@ export interface ReturnFocus {
   readonly row?: string;
 }
 
-/** Where an opened document's way back goes, and what takes the focus there. */
+/** Where an opened document's way back goes, what takes the focus there, and, for Documents'
+ *  list, the address the list goes back to in turn (its location's `outline`). */
 export interface WayBack {
   readonly focus: ReturnFocus;
+  readonly outline?: string;
   readonly to: string;
 }
 
 /** "Back to Documents" (part N's R2): Documents' list, with the focus on the document's row,
- *  from wherever the document was opened. */
+ *  from wherever the document was opened. The list goes back where the list a document came
+ *  from was opened from, which the follow writes (`useFollowWayBack`). */
 export function backToDocuments(key: string, slug: string): WayBack {
   return {
     focus: { href: buildIssuePath({ key, kind: "artifact", slug }) },
@@ -143,32 +199,45 @@ export function backToDocuments(key: string, slug: string): WayBack {
 }
 
 /**
- * Escape's way back from the document of `slug` (part N's R1, R2, the plan's ST-2): for a
- * document a chip opened (`chip`, the record of the follow that drew this location), the address
- * the chip was pressed at, the focus on the chip once its row is drawn again; for one Documents'
- * list opened (the location's `outline` is the list's address), the list, the focus on the
- * document's row; and for one opened by its own address - a cold load, a link from elsewhere -
- * the list, the focus on its first row.
+ * Escape's way back from the document of `slug` (part N's R1, R2, the plan's ST-2), by `record`,
+ * the record of the follow that drew the location, and `outline`, the address its location
+ * names (`useOutlineAddress`): for a document a chip opened, the address the chip was pressed at,
+ * the focus on the chip once its row is drawn again; for every other document, Documents' list -
+ * with the focus on the document's row where the list opened it (its way back is the list's
+ * address), and else on the list's first row, the list then going back to the document's way
+ * back: the address a link outside every row was pressed at, else the location's `outline`, the
+ * address an in-page navigation handed over, or Conversation for a cold load.
  */
 export function escapeWayBack(
   key: string,
   slug: string,
   outline: string,
-  chip: ChipRecord | undefined
+  record: FollowRecord | undefined
 ): WayBack {
-  if (chip !== undefined) {
-    const { href, index, mark, row } = chip;
-    return { focus: { href, index, mark, row }, to: chip.address };
+  if (record !== undefined && record.row !== undefined) {
+    const { href, index, mark, row } = record;
+    return { focus: { href, index, mark, row }, to: record.address };
   }
-  if (outline === presetPath(key, "documents")) return backToDocuments(key, slug);
-  return { focus: {}, to: presetPath(key, "documents") };
+  const list = presetPath(key, "documents");
+  const back = record?.address ?? outline;
+  return back === list ? backToDocuments(key, slug) : { focus: {}, outline: back, to: list };
 }
 
 /** Follows a way back: a push, as a link's follow is, so the browser's Back returns to the
- *  document; the address it opens carries what takes the focus there (`chip`). */
+ *  document; the address it opens carries what takes the focus there (`chip`) and, for
+ *  Documents' list, the address the list goes back to (`outline`). */
 export function useFollowWayBack(): (way: WayBack) => void {
   const navigate = useNavigate();
-  return (way) => navigate(way.to, { state: { chip: way.focus } });
+  const listFrom = listFromOf(useLocation().state);
+  return (way) => {
+    // A way to the list that names no address of its own for it - "Back to Documents", Escape
+    // from a document the list opened - hands the list the address it was opened from, which
+    // the document carries.
+    const outline = way.outline ?? (way.focus.row === undefined ? listFrom : undefined);
+    navigate(way.to, {
+      state: outline === undefined ? { chip: way.focus } : { chip: way.focus, outline },
+    });
+  };
 }
 
 /** The location's `chip`, if it carries one (`ReturnFocus`). */

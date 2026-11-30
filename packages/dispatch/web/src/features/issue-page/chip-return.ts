@@ -1,12 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  createContext,
+  createElement,
+  type PropsWithChildren,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { parsePath, useLocation } from "react-router-dom";
 
 import { isPlainClick } from "../refs/picture-lightbox";
 import { parseIssuePath } from "../refs/routes";
-
-/** The new issue page's root (`IssueOutlinePage.tsx`), inside which the page draws every row and
- *  every chip. */
-const PAGE_ROOT = "[data-issue-page]";
+import { DOCUMENT_OPEN_ATTRIBUTE } from "./DocumentsList";
 
 /** A row of the outline or of a view. */
 const ROW = "[data-node-row]";
@@ -62,6 +71,43 @@ export interface ChipRecord {
   readonly row: string;
 }
 
+/**
+ * A follow of a link outside every row to a document of the issue - in Details, in the header,
+ * in an opened document - which hands the location no state of its own (part N's R2): what the
+ * document it opened goes back to through Documents' list, the address the link was pressed at.
+ * It names no row, which tells it from a chip's record.
+ */
+export interface LinkRecord {
+  /** The address the link was pressed at: its path, its search and its fragment. */
+  readonly address: string;
+  readonly row?: undefined;
+}
+
+/** The record of the follow that drew a document's location: a chip's or a link's. */
+export type FollowRecord = ChipRecord | LinkRecord;
+
+/** How many locations of the page's life keep their records: the newest. A document whose record
+ *  was dropped goes back through Documents' list as a cold load does. */
+export const KEPT_RECORDS = 100;
+
+/** The page's records of follows, as a slot reads them (`useFollowRecord`). */
+export interface FollowRecords {
+  /**
+   * Puts the record of the location the router holds under the location the next navigation
+   * writes, where that location's path is `to`'s: a version picked in a document a chip opened,
+   * and a rewrite of such a document's address, are the chip's document still, and go back to its
+   * row. Called before the navigation; a location with no record carries none.
+   */
+  readonly carry: (to: string) => void;
+  /** The record of the follow that drew the location the router holds, if one did. */
+  readonly record: FollowRecord | undefined;
+}
+
+/** No record and nothing to carry, outside the page's provider. */
+const NO_RECORDS: FollowRecords = { carry: () => {}, record: undefined };
+
+const FollowRecordsContext = createContext<FollowRecords>(NO_RECORDS);
+
 /** The path of the document of the issue `issueKey` that `link` opens on this page - its own
  *  address, `/issues/<key>/artifacts/<slug>` - or undefined where it opens anything else: an
  *  address of another issue, of another origin, or no document. */
@@ -72,66 +118,127 @@ function documentPath(link: HTMLAnchorElement, issueKey: string): string | undef
   return route?.kind === "artifact" && route.key === issueKey ? url.pathname : undefined;
 }
 
+/** `held` with `record` under the location `key`, the newest, and the oldest dropped past
+ *  `KEPT_RECORDS`. */
+function keepNewest(
+  held: ReadonlyMap<string, FollowRecord>,
+  key: string,
+  record: FollowRecord
+): ReadonlyMap<string, FollowRecord> {
+  const kept = new Map(held);
+  kept.delete(key);
+  kept.set(key, record);
+  for (const oldest of kept.keys()) {
+    if (kept.size <= KEPT_RECORDS) break;
+    kept.delete(oldest);
+  }
+  return kept;
+}
+
 /**
- * The record of the chip whose follow opened the document the location draws now
- * (`ChipRecord`), kept by the page. A chip that names a document is drawn by part G's
- * `RowText.tsx`, whose follow navigates in place and hands the location no state, and whose
- * follow this part leaves as it is (root R39 loads `RowText.tsx` in Dashboard's chunk), so the
- * page hears the follow itself: a listener on the page's root, in the capture phase - before the
- * row's own follow moves the router - records each plain activation of a link inside a row to a
- * document of this issue, with the address it was pressed at. The record is the location's that
- * the follow then draws, held by that location's key, so it is read again on Back to the
- * document and on no other location: the same document opened from Documents' list, a version of
- * it opened from its own controls, or a link with a key held, which the browser follows
- * elsewhere, reads none. A link outside every row - Documents' list's, the header's - records
- * nothing, and its document's way back is Documents' list (`document-address.ts`).
+ * The page's records of the follows that opened a document of the issue, by the location each
+ * drew. A chip that names a document is drawn by part G's `RowText.tsx`, whose follow navigates
+ * in place and hands the location no state, and whose follow this part leaves as it is (root R39
+ * loads `RowText.tsx` in Dashboard's chunk); so is every link outside a row, in Details - which
+ * the shell draws outside the page's root - in the header and in an opened document, whose parts
+ * draw them. So the page hears each follow itself: one listener on the document, in the capture
+ * phase - before the link's own follow moves the router - records each plain activation of a link
+ * to a document of this issue, with the address it was pressed at: for a link inside a row, the
+ * chip, its row and its place there (`ChipRecord`); for a link outside every row, the address
+ * alone (`LinkRecord`). A press with a key held, a link that downloads or names a window of its
+ * own, which the browser follows elsewhere, records nothing; nor does a row of Documents' list,
+ * which hands its document its way back itself (`DocumentsList.tsx`).
+ *
+ * A record is the location's that the follow then draws, kept by that location's key, so it is
+ * read again on Back to the document and on no other location; a version picked in a document a
+ * chip opened and a rewrite of its address take it with them (`carry`). The records are kept in a
+ * map of the newest `KEPT_RECORDS` locations, so Back to a document a chip opened, after a link
+ * followed out of it, reads the chip's record still. The map is state, set in a layout effect as
+ * the router draws the location, so every slot that reads the record - the view row, which turns
+ * Documents on for every document but a chip's, and the stage's Escape - draws again with it
+ * before the browser paints. The page holds one (`FollowRecordProvider`).
  */
-export function useChipRecord(issueKey: string): () => ChipRecord | undefined {
+function useChipRecord(issueKey: string): FollowRecords {
   const location = useLocation();
   const here = useRef(location);
-  // The chip's follow, recorded as it is pressed, with the path of the document it opens, until
-  // the router draws the next location.
-  const followed = useRef<{ readonly path: string; readonly record: ChipRecord } | undefined>(
+  // The follow, recorded as it is pressed, with the path of the document it opens, until the
+  // router draws the next location.
+  const followed = useRef<{ readonly path: string; readonly record: FollowRecord } | undefined>(
     undefined
   );
-  // The record of the location the follow drew, by that location's key.
-  const opened = useRef<{ readonly key: string; readonly record: ChipRecord } | undefined>(
-    undefined
-  );
+  // A record carried to the next location the router draws whose path is `path`: the key of the
+  // location whose record it is.
+  const carried = useRef<{ readonly from: string; readonly path: string } | undefined>(undefined);
+  const [records, setRecords] = useState<ReadonlyMap<string, FollowRecord>>(() => new Map());
   useLayoutEffect(() => {
     here.current = location;
     const follow = followed.current;
     followed.current = undefined;
     if (follow !== undefined && follow.path === location.pathname) {
-      opened.current = { key: location.key, record: follow.record };
+      setRecords((held) => keepNewest(held, location.key, follow.record));
     }
+    const carry = carried.current;
+    // A carry asked in the commit of the location it carries from waits for the next one.
+    if (carry === undefined || carry.from === location.key) return;
+    carried.current = undefined;
+    if (carry.path !== location.pathname) return;
+    setRecords((held) => {
+      const record = held.get(carry.from);
+      return record === undefined ? held : keepNewest(held, location.key, record);
+    });
   }, [location]);
   useEffect(() => {
-    const root = document.querySelector(PAGE_ROOT);
-    if (root === null) return;
-    const press = (event: Event) => {
-      if (!(event instanceof MouseEvent) || !isPlainClick(event)) return;
+    const press = (event: MouseEvent) => {
+      if (!isPlainClick(event)) return;
       const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(link instanceof HTMLAnchorElement)) return;
       if (link.hasAttribute("download") || link.target !== "") return;
-      const row = link.closest<HTMLElement>(ROW);
-      const key = row?.dataset.rowKey ?? row?.dataset.nodeId;
+      if (link.hasAttribute(DOCUMENT_OPEN_ATTRIBUTE)) return;
       const href = link.getAttribute("href");
       const path = documentPath(link, issueKey);
-      if (row === null || key === undefined || href === null || path === undefined) return;
+      if (href === null || path === undefined) return;
+      const { hash, pathname, search } = here.current;
+      const address = `${pathname}${search}${hash}`;
+      const row = link.closest<HTMLElement>(ROW);
+      if (row === null) {
+        followed.current = { path, record: { address } };
+        return;
+      }
+      const key = row.dataset.rowKey ?? row.dataset.nodeId;
+      if (key === undefined) return;
       const mark = chipMarkOf(link);
       const index = markedLinks(row, href, mark).indexOf(link);
-      const { hash, pathname, search } = here.current;
-      followed.current = {
-        path,
-        record: { address: `${pathname}${search}${hash}`, href, index, mark, row: key },
-      };
+      followed.current = { path, record: { address, href, index, mark, row: key } };
     };
-    root.addEventListener("click", press, true);
-    return () => root.removeEventListener("click", press, true);
+    document.addEventListener("click", press, true);
+    return () => document.removeEventListener("click", press, true);
   }, [issueKey]);
-  return useCallback(() => {
-    const record = opened.current;
-    return record !== undefined && record.key === here.current.key ? record.record : undefined;
-  }, []);
+  const key = location.key;
+  const carry = useCallback(
+    (to: string) => {
+      carried.current = { from: key, path: parsePath(to).pathname ?? "" };
+    },
+    [key]
+  );
+  const record = records.get(key);
+  return useMemo(() => ({ carry, record }), [carry, record]);
+}
+
+/**
+ * Holds the page's records of the follows that opened a document of the issue `issueKey`
+ * (`useChipRecord`), above every slot that reads one: the view row (`view-row-tools.tsx`), the
+ * stage's Escape (`escape-order.ts`) and every in-page navigation that opens a document
+ * (`document-address.ts`' `useOpenDocument`) read the one record of one listener.
+ */
+export function FollowRecordProvider({
+  children,
+  issueKey,
+}: PropsWithChildren<{ readonly issueKey: string }>): ReactNode {
+  return createElement(FollowRecordsContext.Provider, { value: useChipRecord(issueKey) }, children);
+}
+
+/** The record of the follow that drew the location the router holds, and its carry, from the
+ *  nearest `FollowRecordProvider`: no record, and a carry that does nothing, outside one. */
+export function useFollowRecord(): FollowRecords {
+  return useContext(FollowRecordsContext);
 }
