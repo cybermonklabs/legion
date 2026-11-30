@@ -44,13 +44,13 @@ const ON_PAGE = {
 } as const;
 
 /**
- * The one mark a rewrite leaves on an ask's card, beside who asked and when: **Rewriting…** while
- * a person's Rewrite runs, **Rewritten** once a rewrite is in place, and **Rewrite failed** when
- * Dispatch did not apply one. Rewritten shows the original wording in place and reads
- * **Original** until it is pressed again (`toggleKey`, where the surface has one); Rewrite failed
- * tries again (`onRetry`, and `r`), and why it failed is its tooltip alone. `onRetry` is absent
- * where nothing can be rewritten again from the page. A state this release does not know draws
- * nothing.
+ * The one mark a rewrite leaves on an ask's card, under who asked and when (after them in a
+ * decision block's header): **Rewriting…** while a person's Rewrite runs, **Rewritten** once a
+ * rewrite is in place, and **Rewrite failed** when Dispatch did not apply one. Rewritten shows
+ * the original wording in place and reads **Original** until it is pressed again (`toggleKey`,
+ * where the surface has one); Rewrite failed tries again (`onRetry`, and `r`), and why it failed
+ * is its tooltip alone. `onRetry` is absent where nothing can be rewritten again from the page. A
+ * state this release does not know draws nothing.
  *
  * Inside `NoTooltips` the badge draws no `title`: what its tooltip says - why a rewrite failed and
  * that a press tries again, or what a press shows - is its description, read after its name, as a

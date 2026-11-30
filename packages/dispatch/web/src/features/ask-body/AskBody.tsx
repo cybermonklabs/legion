@@ -224,8 +224,9 @@ export interface AskBodyProps {
   /** `block`: the body sits inside its decision block, which draws the question and the kind
    *  (`AskCardProps.frame`). */
   frame: AskFrame;
-  /** What the caller draws at the end of the body's first line, after who asked, when and the
-   *  rewrite's badge: the card's copy of the ask's reference (`AskCard`). */
+  /** What the caller draws at the end of the body's first line, after who asked and when: the
+   *  card's copy of the ask's reference (`AskCard`). In a decision block's header it stands at the
+   *  header's right end. */
   lineEnd?: ReactNode;
   /** The caller's thread read mark, placed on an answered record when its answer is the newest
    *  write the caller shows (`AskCompletionCard`). */
@@ -265,8 +266,9 @@ export interface AskBodyProps {
    *  question and options still quote into the answer box, and the record quotes nowhere. */
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
   /** A decision block's header, where the body draws its first line - who asked, when, the
-   *  rewrite's badge and `lineEnd` - above the document's text (`frame="block"`): null while the
-   *  block has not mounted it yet. A block host that hands none gets the line in the body. */
+   *  rewrite's badge and, at the header's right end, `lineEnd` - above the document's text
+   *  (`frame="block"`): null while the block has not mounted it yet. A block host that hands none
+   *  gets the line in the body. */
   provenanceSlot?: HTMLElement | null;
   /** The caller's renderer of every text of the ask the body draws (R17, `AskText`): the
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
@@ -1072,11 +1074,14 @@ export function AskBody({
   );
   // What stands at the right end of the first line: an approval request's mark and the urgency
   // word a caller asked for beside the kind, the kind in its colour (the new page's tag,
-  // `NodeRow.tsx`'s `RowMargin`), then who asked and when, the rewrite's badge and what the
-  // caller ends the line with (`lineEnd`). In a document's ask block the block's frame draws the
-  // kind, so the line holds the rest alone, in the block's header where it hands one
-  // (`provenanceSlot`): there it stays where it is when the badge swaps the wording in place, so
-  // the badge is pressed back where it was pressed. Outside `NoTooltips` it is
+  // `NodeRow.tsx`'s `RowMargin`), then who asked and when and what the caller ends the line with
+  // (`lineEnd`). The rewrite's badge stands on a line of its own under that line, at its right,
+  // so a badge takes no width from the words and none from the asker's name: a card with one
+  // draws its words as wide as the same card without one. In a document's ask block the block's
+  // frame draws the kind, so the line holds the rest alone, in the block's header where it hands
+  // one (`provenanceSlot`), the badge after the time and `lineEnd` at the header's right end:
+  // there the badge stays where it is when it swaps the wording in place, so it is pressed back
+  // where it was pressed. Outside `NoTooltips` it is
   // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
   // title gives back what an ellipsis cut, and a name and an instant are values, which wrap. In a
   // body narrower than 32rem - the comments margin at its default 384 px, the Inbox's drawer, a
@@ -1094,25 +1099,22 @@ export function AskBody({
   // dot between two parts, carries the mark of the body's words on its own element
   // (`AskBodyProps.marks`); the line itself carries none.
   const dot = ownPart(marks, <Dot />);
-  const provenance = (
-    <>
-      <span className="flex min-w-0 items-center gap-x-1.5">
-        {asker}
-        {dot}
-        <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />
-      </span>
-      {isApproval ? null : (
-        <RewriteBadge
-          onRetry={startRewrite}
-          onToggle={() => setShowingOriginal((shown) => !shown)}
-          rewrite={shownRewrite}
-          running={rewritePending}
-          showingOriginal={original !== undefined}
-          toggleKey="w"
-        />
-      )}
-      {lineEnd}
-    </>
+  const askedBy = (
+    <span className="flex min-w-0 items-center gap-x-1.5">
+      {asker}
+      {dot}
+      <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />
+    </span>
+  );
+  const badge = isApproval ? null : (
+    <RewriteBadge
+      onRetry={startRewrite}
+      onToggle={() => setShowingOriginal((shown) => !shown)}
+      rewrite={shownRewrite}
+      running={rewritePending}
+      showingOriginal={original !== undefined}
+      toggleKey="w"
+    />
   );
   const inHeader = inBlock && provenanceSlot !== undefined;
   const firstLineEnd = inHeader ? (
@@ -1120,44 +1122,57 @@ export function AskBody({
       createPortal(
         <>
           <span aria-hidden="true">·</span>
-          {provenance}
+          {askedBy}
+          {badge}
+          {lineEnd === undefined ? null : (
+            <span className="ml-auto flex items-center">{lineEnd}</span>
+          )}
         </>,
         provenanceSlot
       )
     )
   ) : (
     <div
-      className={`flex min-w-0 max-w-[75%] items-center justify-end gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+      className={`flex min-w-0 max-w-[75%] flex-col items-end text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:items-start ${tooltips ? `shrink-0 ${textMutedOnSurface}` : ON_PAGE.quiet}`}
       // The card's own chrome, between the question and the options in the page's order: a quote
       // of words a drag selects across it leaves it out (`threads/selection-markdown.ts`), and a
       // screen reader reads it as before.
       data-quote-skip=""
     >
-      {inBlock ? null : (
-        <>
-          {isApproval && kindWords ? (
-            <>
-              <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-                {ASK_APPROVAL_WORDS.requested}
-              </span>
-              {dot}
-            </>
-          ) : null}
-          {urgencyText === undefined ? null : (
-            <>
-              <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-                {urgencyText}
-              </span>
-              {dot}
-            </>
-          )}
-          <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
-            {ASK_LINE_WORDS.kind}
-          </span>
-          {dot}
-        </>
-      )}
-      {provenance}
+      <div
+        className={`flex min-w-0 max-w-full items-center justify-end gap-x-1.5 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? "whitespace-nowrap" : "flex-wrap"}`}
+      >
+        {inBlock ? null : (
+          <>
+            {isApproval && kindWords ? (
+              <>
+                <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
+                  {ASK_APPROVAL_WORDS.requested}
+                </span>
+                {dot}
+              </>
+            ) : null}
+            {urgencyText === undefined ? null : (
+              <>
+                <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
+                  {urgencyText}
+                </span>
+                {dot}
+              </>
+            )}
+            <span
+              className={`shrink-0 font-semibold ${pageKindTag.question}`}
+              {...marks?.pageChrome}
+            >
+              {ASK_LINE_WORDS.kind}
+            </span>
+            {dot}
+          </>
+        )}
+        {askedBy}
+        {lineEnd}
+      </div>
+      {badge}
     </div>
   );
   // The question's first paragraph, the decision, in the card's question type, and every

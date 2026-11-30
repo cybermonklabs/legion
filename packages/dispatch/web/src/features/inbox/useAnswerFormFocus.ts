@@ -3,11 +3,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { ApiError } from "../../api/client";
 import { focusIsFreeFor } from "../doc/form-refusals";
 
-/** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
- *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
+/** Moves focus from inside the form to the nearest focusable ancestor outside the ask's card (in
+ *  the Inbox, the row, so j/k/Escape still start from the same place) instead of letting it fall
+ *  to the document body. The card itself - its article, or the ask body where no card stands
+ *  around it - takes the focus of a press on its own text (`tabIndex` -1, the card in hand), and
+ *  the form's leaving can take it off the page too, as an answer that lands swaps the card for its
+ *  record: so the search starts past the card. */
 export function handOffFocus(form: HTMLElement): void {
   if (!form.contains(document.activeElement)) return;
-  form.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+  const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
+  card.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
 }
 
 /** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the

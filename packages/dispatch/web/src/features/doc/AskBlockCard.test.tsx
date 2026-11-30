@@ -284,9 +284,15 @@ test.each([
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in that line, once.
+      // The reference copy control lives in that line, once, as its last part, which stands at
+      // the header's right end.
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
-      expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+      const copy = card.header.getByRole("button", { name: /^Copy reference/ });
+      const lineEnd = card.section.querySelector(
+        "[data-dispatch-ask-provenance]"
+      )?.lastElementChild;
+      expect(lineEnd?.contains(copy)).toBe(true);
+      expect(lineEnd).toHaveClass("ml-auto");
     } finally {
       card.unmount();
     }

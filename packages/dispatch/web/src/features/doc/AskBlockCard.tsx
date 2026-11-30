@@ -89,10 +89,11 @@ export function AskBlockCard({
   // empty login) still shows when it was asked; "asked by" waits for a name.
   const named = ask !== undefined && (ask.author.kind === "session" || ask.author.id !== "");
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
-  // Where an open hosted card draws its first line - who asked, when, the rewrite's badge and
-  // the reference - in this header, above the document's text (`AskCard`'s `provenanceSlot`), so
-  // the badge stays where it was pressed while the card swaps the block's wording in place. The
-  // slot is `display: contents`, so the line's parts sit in the header's own row.
+  // Where an open hosted card draws its first line - who asked, when, the rewrite's badge and,
+  // at the header's right end, the reference - in this header, above the document's text
+  // (`AskCard`'s `provenanceSlot`), so the badge stays where it was pressed while the card swaps
+  // the block's wording in place. The slot is `display: contents`, so the line's parts sit in the
+  // header's own row.
   const [provenanceSlot, setProvenanceSlot] = useState<HTMLElement | null>(null);
   const cardInHeader = hosted && ask.state === "open";
   return (

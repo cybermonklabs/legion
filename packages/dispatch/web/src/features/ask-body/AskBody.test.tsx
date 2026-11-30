@@ -420,8 +420,11 @@ test("the first line draws question, the author and the time at its right end", 
     const kind = within(body).getByText("question", { exact: true });
     const end = kind.parentElement;
     if (end === null) throw new Error("the kind stands in no line");
-    // The words and the line's end share one row, the words first.
-    expect(end.parentElement?.contains(words)).toBe(true);
+    // The line's end heads the first line's right-hand column, and that column shares one row
+    // with the words, the words first.
+    const column = end.parentElement;
+    expect(column?.firstElementChild).toBe(end);
+    expect(column?.parentElement?.contains(words)).toBe(true);
     expect(precedes(words, end)).toBe(true);
     // At the end: the approval's mark beside the kind, then who asked, then when.
     const mark = within(end).getByText("Approval requested");
@@ -451,6 +454,31 @@ test("the first line draws question, the author and the time at its right end", 
     expect(bodyOf(block.container).querySelector("[data-ask-bullet]")).toBe(null);
   } finally {
     block.unmount();
+  }
+});
+
+test("a rewrite's badge stands under the first line's end, outside it, so it takes no width from the words", async () => {
+  const rewritten = openAsk({
+    rewrite: {
+      at: "2026-10-08T00:05:00Z",
+      by: "person",
+      original: { body: "Ship or hold?", options: [{ label: "Ship" }, { label: "Hold" }] },
+      state: "rewritten",
+    },
+  });
+  const card = draw(<Body ask={rewritten} />);
+  try {
+    const body = bodyOf(card.container);
+    const badge = await within(body).findByRole("button", { name: "Rewritten" });
+    const end = within(body).getByText("question", { exact: true }).parentElement;
+    if (end === null) throw new Error("the kind stands in no line");
+    // Not in the line beside the words, whose width it would take, but under it in the line's
+    // own column.
+    expect(end.contains(badge)).toBe(false);
+    expect(end.parentElement?.contains(badge)).toBe(true);
+    expect(precedes(end, badge)).toBe(true);
+  } finally {
+    card.unmount();
   }
 });
 

@@ -3220,9 +3220,13 @@ test("the default shapes keep their recorded class strings", async () => {
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
     const kind = card.getByText("question", { exact: true });
     classAt("AskCard kind", kind);
+    // The line's end heads the column that stands beside the words in their row, under which the
+    // rewrite's badge stands; the column carries the line's type and colour.
     const end = parentOf(kind);
-    expect(parentOf(end)).toBe(parentOf(words));
-    expect(classOf(end)).toEqual(
+    const column = parentOf(end);
+    expect(column.firstElementChild).toBe(end);
+    expect(parentOf(column)).toBe(parentOf(words));
+    expect(classOf(column)).toEqual(
       expect.arrayContaining(["text-xs", "leading-6", "text-slate-500", "dark:text-slate-400"])
     );
     const turn = card.getByTestId("turn-ask-1");
