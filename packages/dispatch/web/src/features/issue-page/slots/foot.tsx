@@ -54,7 +54,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   // can go back to. Until every read the tree is built from holds its answer and its names are
   // held, the tree may lack a row that is there, so the box is handed none and draws no draft as
   // gone meanwhile.
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, reads, readsHeld, root } = useOutlineReads(issue);
   const shown = useComposerShown(place);
   const wrapper = useRef<HTMLDivElement>(null);
   useFootInset(wrapper, shown, "page");
@@ -62,7 +62,15 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
     <>
       {place.viewOn || place.documentOpen ? null : (
         <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
-          <IssueReadMark issueKey={issue.key} />
+          <IssueReadMark
+            headSeq={issue.last_seq}
+            issueKey={issue.key}
+            outlineHeld={
+              reads.asks !== undefined &&
+              reads.comments !== undefined &&
+              reads.messages !== undefined
+            }
+          />
         </div>
       )}
       <div
