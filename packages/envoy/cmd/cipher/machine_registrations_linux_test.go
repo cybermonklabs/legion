@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -55,32 +54,23 @@ func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	}
 
 	const processes = 4
-	type process struct {
-		cmd         *exec.Cmd
-		out, errOut strings.Builder
-		ended       chan struct{}
-		err         error
-	}
-	started := make([]*process, processes)
+	started := make([]*call, processes)
 	for i := range started {
-		p := &process{cmd: r.command(useArgs...), ended: make(chan struct{})}
-		p.cmd.Stdout, p.cmd.Stderr = &p.out, &p.errOut
-		if err := p.cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		go func() { p.err = p.cmd.Wait(); close(p.ended) }()
-		t.Cleanup(func() { _ = p.cmd.Process.Kill(); <-p.ended })
-		started[i] = p
+		started[i] = startCall(t, r.command(useArgs...))
 	}
+	// held is whether each process has been seen holding the lock file: one that has holds it
+	// until the release, waiting at its blocking flock, so holdsOpen does not read it again.
+	held := make([]bool, processes)
 	testwait.Until(t, fmt.Sprintf("all %d use commands to hold the machine cache's lock file open before the test releases the lock (the count that held it)", processes), func() (int, bool) {
 		holding := 0
-		for _, p := range started {
-			select {
-			case <-p.ended:
-				t.Fatalf("a use command ended before it was seen holding the machine cache's lock file, so not all %d held it before the release: %v: stdout %q, stderr %q", processes, p.err, p.out.String(), p.errOut.String())
-			default:
+		for i, c := range started {
+			if c.ended() {
+				t.Fatalf("a use command ended before it was seen holding the machine cache's lock file, so not all %d held it before the release: %v: stdout %q, stderr %q", processes, c.err, c.stdout.String(), c.stderr.String())
 			}
-			if holdsOpen(t, p.cmd.Process.Pid, lock) {
+			if !held[i] {
+				held[i] = holdsOpen(t, c.cmd.Process.Pid, lock)
+			}
+			if held[i] {
 				holding++
 			}
 		}
@@ -88,10 +78,10 @@ func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	})
 	release()
 
-	for _, p := range started {
-		testwait.Receive(t, "a use command to end once the test released the machine cache's lock", p.ended)
-		if p.err != nil || strings.TrimSpace(p.out.String()) != fmt.Sprint(len(chainValue)) {
-			t.Errorf("a use command: %v: stdout %q, stderr %q", p.err, p.out.String(), p.errOut.String())
+	for _, c := range started {
+		testwait.Receive(t, "a use command to end once the test released the machine cache's lock", c.exited)
+		if c.err != nil || strings.TrimSpace(c.stdout.String()) != fmt.Sprint(len(chainValue)) {
+			t.Errorf("a use command: %v: stdout %q, stderr %q", c.err, c.stdout.String(), c.stderr.String())
 		}
 	}
 	if n, e := len(machineExchanges(broker)), broker.enrolled(); n != 1 || e != 1 {

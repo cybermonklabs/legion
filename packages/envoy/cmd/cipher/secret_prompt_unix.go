@@ -273,12 +273,12 @@ type promptTerminal struct {
 	mayBeBackground bool
 	notice          error // why the entry was refused, for onDiscard once the reader holds the terminal; nil for no notice
 	applied         bool  // whether t.current and bracketed paste are already in effect
-	// watched is whether the value deadline is watched: from the main loop's start until the
-	// deadline passes there or the line ends (watchDeadline, unwatchDeadline). Only while it is
-	// does the deadline's wake end a read (read).
-	watched       bool
-	deadlineTimer clock.Timer // the timer that writes the deadline's byte, while the deadline is watched; nil otherwise
-	woke          bool        // whether the deadline's byte has been taken (signal) since read last looked
+	// deadlineTimer is the timer that writes the deadline's byte while the value deadline is
+	// watched, from the main loop's start until the deadline passes there or the line ends
+	// (watchDeadline, unwatchDeadline); nil otherwise. Only while the deadline is watched does its
+	// wake end a read (read).
+	deadlineTimer clock.Timer
+	woke          bool // whether the deadline's byte has been taken (signal) since read last looked
 }
 
 // watchDeadline arms the value deadline's timer on promptClock and watches the deadline. A fake
@@ -287,7 +287,6 @@ type promptTerminal struct {
 // every read polls beside the terminal, and while the deadline is watched the wake that byte
 // records ends the read as a poll's timeout would (read), so the main loop reads the clock then.
 func (t *promptTerminal) watchDeadline() {
-	t.watched = true
 	t.deadlineTimer = promptClock.AfterFunc(t.deadline.Sub(promptClock.Now()), t.watch.deadlinePassed)
 }
 
@@ -296,7 +295,7 @@ func (t *promptTerminal) watchDeadline() {
 // stopped, is an event the next read takes and passes over. The main loop calls it as the
 // deadline passes there and once the line has ended, and the reader again as it returns.
 func (t *promptTerminal) unwatchDeadline() {
-	t.watched, t.woke = false, false
+	t.woke = false
 	if t.deadlineTimer != nil {
 		t.deadlineTimer.Stop()
 		t.deadlineTimer = nil
@@ -615,7 +614,7 @@ func (t *promptTerminal) read(buf []byte) (int, error) {
 		// and the read goes on.
 		if t.woke {
 			t.woke = false
-			if t.watched {
+			if t.deadlineTimer != nil {
 				return 0, nil
 			}
 		}

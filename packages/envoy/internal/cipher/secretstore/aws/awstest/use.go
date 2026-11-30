@@ -3,14 +3,11 @@ package awstest
 import (
 	"context"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
@@ -67,20 +64,6 @@ func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
 // fails before the SDK builds it.
 func UseSDKLoading(o *awsstore.Options) {
 	o.Clients = awsstore.Options{CredentialsEndpointRetryer: endpointRetryer}.WithDefaults().Clients
-}
-
-// endpointRetryer is the retryer the AWS SDK's container-credentials endpoint client builds for
-// itself where it is given none (credentials/endpointcreds/internal/client.New): the standard
-// retryer, its attempts and retryable errors, 429 among them, with no backoff between attempts.
-func endpointRetryer() aws.Retryer {
-	return retry.NewStandard(func(o *retry.StandardOptions) {
-		o.Retryables = append(o.Retryables, retry.RetryableHTTPStatusCode{
-			Codes: map[int]struct{}{
-				http.StatusTooManyRequests: {},
-			},
-		})
-		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
-	})
 }
 
 // Failing are options whose every collaborator fails t on first use, as a test's defaults: a writer

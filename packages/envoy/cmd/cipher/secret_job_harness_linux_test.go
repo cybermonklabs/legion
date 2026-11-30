@@ -476,15 +476,16 @@ func TestPromptJobHelper(t *testing.T) {
 	// window does, and names it so in the timeout's message. AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY
 	// places that deadline inside the entry: the reader's first wait lasts until input comes,
 	// however late, so the entry is under way when the deadline passes. That wait polls the
-	// terminal alone (readWhenInput), so the deadline's byte on the watcher's pipe ends no part of
-	// it, and waits there for the notice of the reader's expired path to take it, as it does for
-	// input that comes just past the deadline. Its first wait after that input lasts until the
-	// deadline has passed, where it has not, and then ends with nothing read, as an entry, typed or
-	// pasted, that falls quiet across the deadline does. The helper decides that by the deadline,
-	// not by the wait's bound. It prints DEADLINE_PASSED then, and READING_ON at the reader's next
-	// wait, if it waits again; where the input itself came after the deadline, the reader is
-	// already reading on, and it prints both at once. With AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE it
-	// prints DEADLINE_REACHED once the deadline has passed, so a test can send its input after it.
+	// terminal alone (read(fd, -1, buf, -1)), so the deadline's byte on the watcher's pipe ends no
+	// part of it, and waits there for the notice of the reader's expired path to take it, as it
+	// does for input that comes just past the deadline. Its first wait after that input lasts until
+	// the deadline has passed, where it has not, and then ends with nothing read, as an entry,
+	// typed or pasted, that falls quiet across the deadline does. The helper decides that by the
+	// deadline, not by the wait's bound. It prints DEADLINE_PASSED then, and READING_ON at the
+	// reader's next wait, if it waits again; where the input itself came after the deadline, the
+	// reader is already reading on, and it prints both at once. With
+	// AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE it prints DEADLINE_REACHED once the deadline has passed,
+	// so a test can send its input after it.
 	var window time.Duration
 	if d := os.Getenv("AGENT_SECRETS_JOB_DEADLINE"); d != "" {
 		var err error
@@ -537,7 +538,10 @@ func TestPromptJobHelper(t *testing.T) {
 			fmt.Println("IGNORED_STOP_HANDLED")
 			stopRead = false
 		}
-		firstWait := midEntry && !readSome
+		if midEntry && !readSome {
+			// Poll passes over a negative fd (revents 0): the deadline's byte ends none of this wait.
+			timeout, wake = -1, -1
+		}
 		if timeout >= 0 && !quiet {
 			quiet = true
 			fmt.Println("QUIET_READY")
@@ -565,13 +569,7 @@ func TestPromptJobHelper(t *testing.T) {
 				fmt.Println("READING_ON")
 			}
 		}
-		var n int
-		var err error
-		if firstWait {
-			n, err = readWhenInput(fd, buf)
-		} else {
-			n, err = read(fd, wake, buf, timeout)
-		}
+		n, err := read(fd, wake, buf, timeout)
 		if announceIgnoredStop && n > 0 && bytes.IndexByte(buf[:n], '\x1a') >= 0 {
 			stopRead = true
 		}
@@ -598,22 +596,6 @@ func TestPromptJobHelper(t *testing.T) {
 	restored, restoreErr := unix.IoctlGetTermios(0, unix.TCGETS)
 	fmt.Printf("RETURNED %v MATCH=%t EMPTY=%t RESTORED=%t LABEL_HELD=%t\n", err, value == "headtail", value == "",
 		restoreErr == nil && termiosKey(restored) == reference, label.shown && label.held)
-}
-
-// readWhenInput is the helper's first wait of an entry under AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY:
-// it polls the terminal fd alone, with no bound, so the watcher's pipe, and the value deadline's
-// byte on it, ends no part of the wait, then reads what came, answering as readTerminal does: -1
-// to retry where the input went before the read, and EINTR, which the reader retries too.
-func readWhenInput(fd int, buf []byte) (int, error) {
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	if _, err := unix.Poll(fds, -1); err != nil {
-		return 0, err
-	}
-	n, err := unix.Read(fd, buf)
-	if errors.Is(err, unix.EAGAIN) || (n == 0 && err == nil && fds[0].Revents&unix.POLLHUP == 0) {
-		return -1, nil
-	}
-	return n, err
 }
 
 // jobStopped waits until bash's job table shows job 1 stopped: fg sends SIGCONT only to a
