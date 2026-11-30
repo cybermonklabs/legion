@@ -299,28 +299,44 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 }
 
 // bootLeaves is each claim of stop that the daemon's next boot leaves as the project release
-// stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line):
-// a claim of an issue the workflow has taken out that the boot's rule does not start
-// (workflow.OutOfWorkflowStartOf), and one of an issue the daemon keeps no record of, whose claims
-// the boot reads nothing of. A claim of no issue (the controller's) and one of an issue in the
-// workflow are not in it: the release reads whether the boot starts those from the claim alone.
-// It reads every claim in one read-only transaction at the outbox's clock.
+// stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line),
+// by the boot's own tests (workflow's startReleaseStopped): a claim of an issue in the workflow
+// whose tree does not run, one that lingers or waits in the line (record.RunningRoots), or whose
+// root the daemon keeps no record of; a claim of an issue the workflow has taken out that the
+// boot's rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps
+// no record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
+// not in it: the release reads whether the boot starts that one from the claim alone. It reads
+// every claim in one read-only transaction at the outbox's clock, and the trees that run once for
+// all of them.
 func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
 	leaves := map[claim.Token]bool{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issues, err := r.records.Issues(ctx, tx)
+		if err != nil {
+			return err
+		}
+		running, err := record.ReadRunningRoots(ctx, tx, r.records, r.dispatchProject, issues, r.gatedSteps)
+		if err != nil {
+			return err
+		}
+		byKey := make(map[string]record.Issue, len(issues))
+		for _, issue := range issues {
+			byKey[issue.Key] = issue
+		}
 		for _, c := range stop {
 			if c.Issue == "" {
 				continue
 			}
-			issue, err := r.records.Issue(ctx, tx, c.Issue)
-			if err != nil {
-				return err
-			}
+			issue, ok := byKey[c.Issue]
 			switch {
-			case issue == nil:
+			case !ok:
 				leaves[c.Token] = true
-			case !record.InWorkflow(*issue):
-				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, *issue, c.Token, c.Role, r.now())
+			case record.InWorkflow(issue):
+				// running holds only recorded roots, so a root the records do not hold is left too.
+				_, runs := running[issue.Tree]
+				leaves[c.Token] = !runs
+			default:
+				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
 				if err != nil {
 					return err
 				}

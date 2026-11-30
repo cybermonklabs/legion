@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -43,25 +44,52 @@ func (s stoppedRecord) ProjectReleaseStopSet(context.Context, string) ([]store.P
 }
 
 // A project release's line of each claim it stopped says that the next boot starts it only where
-// that boot does (writeClaims, outbox.bootLeaves). Of an issue in the workflow that is every claim
-// the release stopped `project_release`, as before. Of an issue that has left the workflow it is
-// only a claim that issue still runs (workflow.OutOfWorkflowStartOf): here the agent of a closed
-// child's open retro after its close, which the boot starts again on that retro. Another closed
-// child's implementer, whose close owed no retro, is stopped as well, and its line says that the
-// next boot does not start it: the boot leaves it to that close. The dry run reads the same rule
-// for the claims a release would stop, and says the same of each.
-func TestAProjectReleaseSaysTheNextBootStartsAClaimOfAClosedIssueOnlyWhereTheBootDoes(t *testing.T) {
+// that boot does (writeClaims, outbox.bootLeaves, workflow's startReleaseStopped). Of an issue in
+// the workflow that is a claim of a tree that runs (record.RunningRoots): here the implementer of
+// a root whose tree the workflow opened. A claim of a tree that does not run is stopped as well,
+// and its line says that the next boot does not start it, so the command prints no `(the next boot
+// starts it)` for it: here the implementer of a root that waits in the line, re-admitted inside
+// its linger while its tree's lifecycle still stands open, which its promotion starts; of a member
+// of a root that lingers, which its re-admission starts; and of a member of a root the daemon
+// keeps no record of. Of an issue that has left the workflow it is only a claim that issue still
+// runs (workflow.OutOfWorkflowStartOf): here the agent of a closed child's open retro after its
+// close, which the boot starts again on that retro. Another closed child's implementer, whose
+// close owed no retro, is stopped as well, and its line says that the next boot does not start
+// it: the boot leaves it to that close. The dry run reads the same rule for the claims a release
+// would stop, and says the same of each.
+func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root, retro, closed := retroRunningTree(), retroClosedChild(), retroClosedChild()
 	closed.Key, closed.Title = "LEGION-210", "another child"
+	until := time.Now().Add(time.Hour)
+	queued := record.Issue{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-211", Title: "a root re-admitted inside its linger", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W",
+		HandedOver: true}
+	lingering := record.Issue{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-212", Title: "a closed root that lingers", Phase: phase.Done, Generation: 1, Status: "done", Rank: "X",
+		LingerUntil: &until}
+	member := record.Issue{Key: "LEGION-213", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: lingering.Key, Parent: record.ParentOf(lingering.Key), Title: "a member of the root that lingers", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "Y"}
+	orphan := record.Issue{Key: "LEGION-215", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-214", Parent: record.ParentOf("LEGION-214"), Title: "a member of a root the daemon keeps no record of",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "Z"}
+	putOutboxIssue(t, pool, records, lingering)
+	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree} {
+		openTree(t, pool, "LEGION", tree)
+	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{pool: pool, records: records, project: "legion", now: time.Now, log: quietLogger()}
+	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", now: time.Now, log: quietLogger()}
 	var stop []store.ProjectReleaseClaim
-	starts := map[claim.Token]bool{}
-	for _, issue := range []record.Issue{root, retro, closed} {
+	starts, of := map[claim.Token]bool{}, map[claim.Token]string{}
+	for _, stopped := range []struct {
+		issue  record.Issue
+		starts bool
+	}{{root, true}, {retro, true}, {closed, false}, {queued, false}, {member, false}, {orphan, false}} {
+		issue := stopped.issue
 		putOutboxIssue(t, pool, records, issue)
 		token, session := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key
 		if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -71,10 +99,19 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOfAClosedIssueOnlyWhereTheBoo
 		}
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			Session: session, State: supervise.StateWorking})
-		starts[token] = issue.Key != closed.Key
+		starts[token], of[token] = stopped.starts, issue.Title
 	}
 	retroRecordsOf(t, pool, records).openRetroAfterClose(retro, mustClaimToken(t, retro.Key, claim.RoleImplementer))
 
+	leaves, err := runner.bootLeaves(ctx, stop)
+	if err != nil {
+		t.Fatalf("read which claims the next boot leaves: %v", err)
+	}
+	for _, c := range stop {
+		if leaves[c.Token] == starts[c.Token] {
+			t.Errorf("bootLeaves leaves the claim of %s (%s): %t, want %t", c.Token, of[c.Token], leaves[c.Token], !starts[c.Token])
+		}
+	}
 	saysEach := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
 		if len(lines) != len(stop) {
@@ -82,7 +119,8 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOfAClosedIssueOnlyWhereTheBoo
 		}
 		for _, line := range lines {
 			if line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || line.BootStarts != starts[line.Token] {
-				t.Errorf("the line of %s is %+v, want it ended project_release, which the next boot starts: %t", line.Token, line, starts[line.Token])
+				t.Errorf("the line of %s (%s) is %+v, want it ended project_release, which the next boot starts: %t", line.Token, of[line.Token], line,
+					starts[line.Token])
 			}
 		}
 	}

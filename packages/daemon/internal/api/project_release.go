@@ -222,12 +222,13 @@ func releasedClaimEnds() []ReleasedClaimEnd {
 // ReleasedClaim is one claim of the release's stop set: its token, issue, role and session, and how
 // it ended as its own record holds it at the end — `project_release` for a claim the release
 // stopped, which the daemon's next boot starts where BootStarts says so (it leaves a claim of an
-// issue out of the workflow that issue no longer runs), or the source or state of a claim the
-// release did not hold, such as `operator`, `daemon`, `exit`, `failed` or `retired`, or
-// ReleasedClaimUnrecorded for a claim the store holds no record of; absent while the release has
-// not ended it, and when the release could not read the claims, or which of them the next boot
-// starts, at its end. Detail is why a claim the release stopped, or held for an operator, was not
-// stored suspended in time, or that its record could not be read at the end.
+// issue out of the workflow that issue no longer runs, and one of a tree that lingers or waits in
+// the line), or the source or state of a claim the release did not hold, such as `operator`,
+// `daemon`, `exit`, `failed` or `retired`, or ReleasedClaimUnrecorded for a claim the store holds
+// no record of; absent while the release has not ended it, and when the release could not read the
+// claims, or which of them the next boot starts, at its end. Detail is why a claim the release
+// stopped, or held for an operator, was not stored suspended in time, or that its record could not
+// be read at the end.
 type ReleasedClaim struct {
 	Token      claim.Token      `json:"token"`
 	Issue      string           `json:"issue,omitempty"`

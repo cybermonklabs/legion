@@ -1748,7 +1748,8 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // claim of an issue in the workflow but a phase owner behind its entry, and adds a phase owner's
 // phase and resume task to it where that owner stands level with its entry (workflow's
 // startStoppedClaim); a claim of an issue out of the workflow that the boot starts gets the start
-// of the look, the retro or the retro's wake it was in (workflow.OutOfWorkflowStartOf) instead.
+// of the look, the retro or the retro's wake it was in (workflow.OutOfWorkflowStartOf) instead, and
+// one that is both the look's role and the retro's agent gets both starts.
 // The boot writes no start for a phase owner a queued start already covers (workflow's
 // startReleaseStopped), so a queued start may be that claim's one start, and ended unrun it would
 // leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). So

@@ -526,7 +526,7 @@ func (r *idleWakeRig) refuseWrites(name, on, when, message, errcode string) {
 // refuseReleaseStops has the store refuse every write of token's claim as the project release's
 // suspension, as a database that does not take that write refuses it, for the rest of the test:
 // with a serialization failure (SQLSTATE 40001), which the claim's machine owes as it owes any
-// write the database did not take (supervise's writeOwed), its claim suspended in memory.
+// write the database did not take (supervise.SortClaimWriteFailure), its claim suspended in memory.
 func (r *idleWakeRig) refuseReleaseStops(token claim.Token) {
 	r.t.Helper()
 	r.refuseWrites("idle_rig_refuse_release_stop", "before insert or update on claims",
