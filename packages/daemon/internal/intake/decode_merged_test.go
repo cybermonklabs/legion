@@ -20,8 +20,8 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 		{name: "none"},
 		{name: "one that does not parse", extra: map[string]any{"merged_at": "yesterday"}},
 	} {
-		fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2",
-			"base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
+		fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
+			"head_sha": "head-2", "base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
 		for key, value := range tc.extra {
 			fields[key] = value
 		}
