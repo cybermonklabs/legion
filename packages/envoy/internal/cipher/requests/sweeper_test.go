@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type wakeCall struct {
@@ -32,6 +33,7 @@ type wakeCall struct {
 // gets its own 'expired' event, and spent OAuth state is deleted (oauthstore's own tests pin
 // which rows count as spent).
 func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 
@@ -81,7 +83,6 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 		Machine:       m,
 		MachineLogins: machineLogins,
 		OAuth:         oauthstore.New(m.Store.Pool),
-		Interval:      time.Hour,
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -140,17 +141,21 @@ func TestSweeperTickExpiresPendingRequestsAndMachineLogins(t *testing.T) {
 // TestSweeperTickDeletesExpiredBrowserSessions pins that one Tick deletes a browser session whose
 // expiry has passed and keeps a live one signed in.
 func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	expired, live := sha256.Sum256([]byte("expired "+t.Name())), sha256.Sum256([]byte("live "+t.Name()))
-	if err := m.Store.CreateBrowserSession(ctx, expired, "ada@example.com", time.Now().Add(-time.Minute)); err != nil {
-		t.Fatalf("create the expired session: %v", err)
-	}
-	if err := m.Store.CreateBrowserSession(ctx, live, "ada@example.com", time.Now().Add(time.Hour)); err != nil {
-		t.Fatalf("create the live session: %v", err)
+	account := store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-ada@example.com"}
+	for _, s := range []store.BrowserSignIn{
+		{Hash: expired, Login: "ada@example.com", Account: account, Expires: time.Now().Add(-time.Minute)},
+		{Hash: live, Login: "ada@example.com", Account: account, Expires: time.Now().Add(time.Hour)},
+	} {
+		if err := m.Store.CreateBrowserSession(ctx, s); err != nil {
+			t.Fatalf("create the session expiring at %v: %v", s.Expires, err)
+		}
 	}
 
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour}
+	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
 	sweeper.Tick(ctx)
 
 	rowOf := func(hash [sha256.Size]byte) bool {
@@ -211,6 +216,7 @@ func sweepLines(records []slog.Record) []string {
 // fails at its first statement as against a database that stopped answering; the store that
 // answers is the fixture's own, set on the same Sweeper, which is what holds each sweep's state.
 func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	m, _, _, _ := newFixture(t)
 	ctx := context.Background()
 	closed, err := pgxpool.NewWithConfig(ctx, m.Store.Pool.Config())
@@ -256,6 +262,7 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 // Tick ends lapsed enrollments before it expires requests. An enrollment still within its lease
 // keeps its grant and its pending request, and a second Tick changes nothing.
 func TestSweeperEndsLapsedEnrollments(t *testing.T) {
+	t.Parallel()
 	m, gone, goneKey, approver := newFixture(t)
 	ctx := context.Background()
 	live, liveKey := newEnrollment(t, m.Store, "session", "box-live-"+t.Name(), new(fixtureOperator), nil)
@@ -282,7 +289,7 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	}
 
 	var woken []wakeCall
-	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour,
+	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool),
 		Wake: func(_ context.Context, enrollmentID, requestID, state string) {
 			woken = append(woken, wakeCall{enrollmentID, requestID, state})
 		}}
@@ -362,11 +369,12 @@ func endedState(t *testing.T, m *Machine, enrollmentID string) (ended bool, pend
 // approval and for an automatic grant alike, and the ended enrollment holds no pending request
 // and no live grant.
 func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"DEEL_API_KEY", "AUTO_TOKEN"} {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			ctx := context.Background()
-			sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool), Interval: time.Hour}
+			sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
 			replay := m.Replay
 			// Create calls Replay after it reads the enrollment and before it writes.
 			m.Replay = func(ctx context.Context, jti string, expires time.Time) (bool, error) {
@@ -393,6 +401,7 @@ func TestCreateWritesNothingOnAnEnrollmentTheSweepEnded(t *testing.T) {
 // enrollment while the sweep holds it. Create waits for the sweep and, once the sweep commits,
 // refuses as not live rather than committing a pending request on the enrollment the sweep ended.
 func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx := context.Background()
 	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "a grant the sweep revokes", "AUTO_TOKEN"), "")
@@ -421,11 +430,6 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	if err := lockPendingNames(ctx, holdAdvisory, enr, []string{"DEEL_API_KEY"}); err != nil {
 		t.Fatalf("hold the advisory locks: %v", err)
 	}
-	var lease time.Time
-	if err := m.Store.Pool.QueryRow(ctx, `update enrollments set lease_expires_at = now() + interval '1500 milliseconds' where id=$1
-		returning lease_expires_at`, enr).Scan(&lease); err != nil {
-		t.Fatalf("shorten the lease: %v", err)
-	}
 	signed := signRequest(t, m, key, "racing the sweep", "DEEL_API_KEY")
 	createDone := make(chan struct{})
 	var created Request
@@ -436,12 +440,13 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	}()
 	createPID := storetest.AwaitLockWaiters(t, watch, holdAdvisory, 1)[0]
 
-	// The lease lapses; the sweep locks the enrollment, marks it ended, and waits on the grant row
-	// held here.
-	for lapsed := false; !lapsed; time.Sleep(10 * time.Millisecond) {
-		if err := watch.QueryRow(ctx, `select $1 <= now()`, lease).Scan(&lapsed); err != nil {
-			t.Fatalf("read the clock: %v", err)
-		}
+	// The lease lapses between the two transactions' now(), the clock enrollment_lease_live reads:
+	// after the start of Create's, which still reads it live and so waits for the sweep below
+	// rather than refusing at once, and before the start of the sweep's, which begins after this
+	// update and reads it lapsed. pg_stat_activity names when Create's transaction began.
+	if tag, err := watch.Exec(ctx, `update enrollments set lease_expires_at = started + (clock_timestamp() - started) / 2
+		from (select xact_start as started from pg_stat_activity where pid = $2) create_tx where id = $1`, enr, int32(createPID)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lapse the lease between Create's transaction and the sweep's = %v, %v; want one enrollment updated", tag, err)
 	}
 	grantHolder := connect()
 	holdGrant, err := grantHolder.Begin(ctx)
@@ -470,8 +475,8 @@ func TestCreateWaitsOutTheSweepItRaces(t *testing.T) {
 	if err := holdGrant.Rollback(ctx); err != nil {
 		t.Fatalf("release the grant row: %v", err)
 	}
-	<-sweepDone
-	<-createDone
+	testwait.Receive(t, "the sweep to return once the grant row is let go", sweepDone)
+	testwait.Receive(t, "Create to return behind the sweep", createDone)
 
 	if sweepErr != nil || len(ended) != 1 || ended[0].ID != enr {
 		t.Fatalf("EndLapsed = %+v, %v; want it to end %s", ended, sweepErr, enr)

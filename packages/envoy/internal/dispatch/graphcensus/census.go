@@ -82,6 +82,12 @@ type Difference struct{ Cause, At string }
 // reads a difference has done its job, and the deployment reading it decides.
 type StoreReport struct {
 	Kinds []KindReport
+	// Projects is the project census (ProjectCensus): for each kind whose nodes carry a project
+	// or parties, its rows with no node, with a node naming neither, and with a node naming
+	// another than the row's. Every count of it refuses the census. ProjectIncomplete names the
+	// first of those rows (ProjectComplete), as many as the census names differences of a kind.
+	Projects          []ProjectKindReport
+	ProjectIncomplete []string
 	// Absent is true where the database holds no store at all: graph_nodes is created by the
 	// first migration of this branch (20261109013400), so a database it has not reached has no
 	// kind to read, and the census reads none.
@@ -96,6 +102,15 @@ type StoreReport struct {
 	// any other snapshot, it could name a tuple a write committed after the census's snapshot was
 	// taken, which none of the census's counts saw.
 	ReadSeq int64
+}
+
+// ProjectFindings is how many rows and nodes the project census found incomplete over every kind.
+func (r *StoreReport) ProjectFindings() int64 {
+	var found int64
+	for _, kind := range r.Projects {
+		found += kind.Findings()
+	}
+	return found
 }
 
 // Rows is how many projection rows the census checked over every kind.
@@ -141,7 +156,7 @@ func (r *StoreReport) Refused() bool {
 	if r.Absent {
 		return r.Sizing == nil
 	}
-	return len(r.Unpopulated()) > 0 || r.Differences() > 0
+	return len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0
 }
 
 // The kinds the census holds the store to. The first three are the kinds a table projects, each
@@ -569,8 +584,9 @@ func readNames(ctx context.Context, tx pgx.Tx, kind, names string) ([]string, er
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
-// transaction is read only, and every statement it runs is a select, but for the savepoint the
-// growth pass reads the store's type nodes in (installStoreBlockSchema).
+// transaction is read only, and every statement it runs is a select, but for the `set local jit =
+// off` it opens with and the savepoint the growth pass reads the store's type nodes in
+// (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -606,6 +622,12 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 		return nil, fmt.Errorf("open the census snapshot: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
+	// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
+	// as a table's statistics count its rows.
+	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
+		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database the store does not exist in
 	// answers that rather than failing at the first statement that names graph_nodes.
@@ -621,6 +643,15 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
 			return nil, err
+		}
+		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
+			return nil, err
+		}
+		if report.ProjectFindings() > 0 {
+			limit := reportedDifferences
+			if report.ProjectIncomplete, err = projectIncomplete(ctx, tx, &limit); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if sizing {
@@ -744,16 +775,30 @@ func rowDifferences(held projection) string {
 
 // nodeDifferences reads the store against the row side: every node of the kind not gone that no
 // row projects, named with the state it is at, so a live one reads as `a live node no row
-// projects`.
+// projects`. The two sides meet in one sorted pass, never in a join. Postgres plans a join of
+// them from each side's estimated rows. Where the statistics count no row of a side that holds
+// thousands (a table a bulk write has just filled, before autovacuum reads it again), the planner
+// reads one side once for each row of the other. The census of a document of 2,002 blocks took
+// 3.9 s that way in a build Job and 0.08 s in one pass; on CI's runner a test that takes that
+// census stalled for 20 minutes.
 func nodeDifferences(held projection) string {
 	return `
 		select case when node.state ~ '^[aeiou]' then 'an ' else 'a ' end || node.state
 		       || ' node no row projects',
 		       '` + held.nodeKind + ` ' || node.id
-		from (` + presentNodes(held) + `) node (id, digest, state)
-		where not exists (
-			select 1 from (` + held.rows + `) row (row_label, node_kind, node_address, digest)
-			where row.node_kind = '` + held.nodeKind + `' and row.node_address = node.id)
+		from (
+			select side.row_side, side.id, side.state,
+			       bool_or(side.row_side) over (partition by side.id) as projected
+			from (
+				select false, id, state
+				from (` + presentNodes(held) + `) present (id, digest, state)
+				union all
+				select true, node_address, null
+				from (` + held.rows + `) row (row_label, node_kind, node_address, digest)
+				where row.node_kind = '` + held.nodeKind + `'
+			) side (row_side, id, state)
+		) node
+		where not node.row_side and not node.projected
 		order by 2`
 }
 
@@ -794,6 +839,10 @@ func (r *StoreReport) Write(w io.Writer) {
 		writeDifferences(w, kind.Kind, kind.RowDifferences, kind.ReportedRows)
 		writeDifferences(w, kind.Kind, kind.NodeDifferences, kind.ReportedNodes)
 	}
+	writeProjectCensus(w, r.Projects)
+	for _, row := range r.ProjectIncomplete {
+		fmt.Fprintf(w, "census: project incomplete %s\n", row)
+	}
 	if !r.Absent {
 		// read_seq is printed whole, without Thousands' separators: it is no count but a position
 		// in graph_tuples, and a reader holds it against graph_tuples.seq as a statement writes it.
@@ -811,6 +860,12 @@ func (r *StoreReport) Write(w io.Writer) {
 		fmt.Fprintln(w, "census: store absent, sizing ok")
 	case r.Differences() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s difference(s))\n", pgmigrate.Thousands(r.Differences()))
+	case r.ProjectFindings() > 0:
+		fmt.Fprintf(w, "census: store REFUSED (%s row(s) whose node names no project or the wrong one, or node(s) no row stands behind;"+
+			" run envoy-dispatch backfill-graph-store for the missing, gone and unscoped ones but those naming a party the store"+
+			" refuses, and compare each differs row with its node; an orphaned node has no in-band cure, unless an older build's removal made it during a two-build roll,"+
+			" which this build's block-index tick then states gone)\n",
+			pgmigrate.Thousands(r.ProjectFindings()))
 	case len(empty) > 0:
 		fmt.Fprintf(w, "census: store REFUSED (kind(s) %s checked no row, so the census proves nothing of them)\n",
 			strings.Join(empty, ", "))

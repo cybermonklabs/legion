@@ -50,17 +50,17 @@ func FootnoteLabelsOf(tree *Node) []string {
 }
 
 // referredLabels is each of labels, the labels defined outside markdown, that markdown writes a
-// reference to, compared as the parser compares labels (footnoteLabelKey), and does not define
+// reference to, compared as the parser compares labels (FootnoteLabelKey), and does not define
 // itself.
 func referredLabels(markdown string, labels []string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
 	}
 	own := DefinedFootnoteLabels(markdown)
-	key := footnoteLabelKey(markdown)
+	key := FootnoteLabelKey(markdown)
 	var referred []string
 	for _, label := range labels {
-		if slices.Contains(own, label) || !strings.Contains(key, footnoteLabelKey("[^"+label+"]")) {
+		if slices.Contains(own, label) || !strings.Contains(key, FootnoteLabelKey("[^"+label+"]")) {
 			continue
 		}
 		referred = append(referred, label)

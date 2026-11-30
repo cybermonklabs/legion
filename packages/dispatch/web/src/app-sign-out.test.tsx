@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -12,11 +12,12 @@ import userEvent from "@testing-library/user-event";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import { aliceWrite, keptWrites, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
+import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
@@ -28,6 +29,13 @@ import { writesOf } from "./features/writes/write-store";
 // suspended resource outside `act`. So the module is loaded here, with the test file, and no row
 // starts or waits for it.
 import "./features/margin/Margin";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** A message the tabs of this browser post to each other, naming `login`, from whichever tab. */
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });
@@ -179,7 +187,7 @@ test("another person signed in from another tab finds none of the drafts the per
   const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
   const tab = new BroadcastChannel("dispatch-sign-in");
   const unsent = unsentDraftsOf(app.queryClient);
-  const draft = { body: "Alice's unsent reply", mentions: [], replacement: "" };
+  const draft = { body: "Alice's unsent reply", replacement: "" };
   const reply = renderHook(() => useReplyDraft("ask-1"));
   try {
     await screen.findByText(wholeText("Signed in as alice"));
@@ -231,7 +239,7 @@ test("after another person's sign-in, a reload of the same tab brings back none 
   const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
   let app = renderApp({ whoAmI });
   const tab = new BroadcastChannel("dispatch-sign-in");
-  const draft = { body: "Alice's unsent reply", mentions: [], replacement: "" };
+  const draft = { body: "Alice's unsent reply", replacement: "" };
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     const unsent = unsentDraftsOf(app.queryClient);
@@ -566,13 +574,32 @@ test("the sign-out question names every tab's unsent changes, and says when a ta
       );
       await user.click(screen.getByRole("button", { name: "Sign out" }));
       // The question waits out the window for the tab that does not answer: 50 ms before the
-      // window ends it is not asked, whatever the other tab answered on the real turns since,
-      // and once the window has passed it is.
+      // window ends it is not asked, though the other tab's answer has reached this tab by then,
+      // and once the window has passed it is. That answer is read through a marker the other tab
+      // sends behind it, a hello, which this tab answers only once it has read what that tab said
+      // before it: a question asked on the answering tab's answer alone is asked as that answer is
+      // read (`app.tsx`'s `onSignOut`), so it would be asked by the time the hello is answered.
+      // Real turns carry both, and move no clock.
       await tick(OTHER_TABS_ANSWER_MS - 50);
-      await onRealTurns(() => app.asked.length > 1);
+      await onRealTurns(
+        () =>
+          second.told.filter((told) => Reflect.get(Object(told), "unsentOf") === "alice").length ===
+          2,
+        "the other tab to be asked the second question"
+      );
+      const beforeHello = second.told.length;
+      second.say({ hello: true });
+      await onRealTurns(
+        () =>
+          second.told.slice(beforeHello).some((told) => Reflect.get(Object(told), "here") === true),
+        "this tab to answer the hello the other tab sent behind its answer"
+      );
       expect(app.asked).toHaveLength(1);
       await tick(50);
-      await onRealTurns(() => app.asked.length > 1);
+      await onRealTurns(
+        () => app.asked.length > 1,
+        "the question, asked once the window has passed"
+      );
       expect(app.asked).toHaveLength(2);
       expect(app.asked[1]).toBe(
         "Sign out and discard 3 unsent changes, and any unsent changes in your other Dispatch tabs?\n\n• CORE-1 set to done\n• CORE-4 set to backlog\n• Labels of CORE-4"
@@ -629,7 +656,10 @@ test("the sign-out question names a duplicated tab's copies once, and forgets a 
     expect(app.asked[0]).toBe(`Sign out and discard ${named}${elsewhere}?${listed}`);
 
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await onRealTurns(() => app.asked.length > 1);
+    await onRealTurns(
+      () => app.asked.length > 1,
+      "the second question, asked on the two answering tabs' answers"
+    );
     expect(app.asked).toHaveLength(2);
     expect(app.asked[1]).toBe(`Sign out and discard ${named}?${listed}`);
 

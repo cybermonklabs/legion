@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 // slowAccess answers each question takes later, or gives up when its context ends first, as a
@@ -68,6 +68,7 @@ func (s slowAccess) States(ctx context.Context, projects []string) (map[string]p
 // deadline. The control is a Dispatch that answers at once: the approval is granted, writing its
 // own row, and the second row is the one written after it.
 func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
+	// Not parallel: it holds the judge's row to JudgeRowReserve, the one second of a run no read of Dispatch may spend, a product latency the load of the package's parallel tests could push past (LogJudged on the run's two-second context); the bound is a context's deadline, not a measured time.
 	for _, c := range []struct {
 		name    string
 		takes   time.Duration
@@ -175,10 +176,9 @@ const teamJudgeReason = "TEAM-7: rotate the deploy key"
 // the judge holds takes its approval.
 func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Request) {
 	t.Helper()
-	rules := proxyrules.Rules{Secrets: []proxyrules.SecretRule{{Name: "TEAM_HUMAN", Hosts: []string{"team.example"}, Judge: new(uint32(900))}}}
+	rules := bound(rule("TEAM_HUMAN", "example"))
 	m, enrollmentID, key, _ := newProjectFixture(t, rules, publicTeam)
-	retag(t, m, taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"))
-	m.Chain = NewChainVerifier(m.Store, testAudience, time.Minute, m.Airlock)
+	retag(t, m, policytest.Judged(taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"), 900, ""))
 	m.Judge = func(PendingRequest) {}
 	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
 }
@@ -192,6 +192,7 @@ func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Re
 // issue. The test lists each question, and a method that asked Dispatch nothing at all is a
 // failure too, since a list without it cannot say whether its reads are bounded.
 func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
+	t.Parallel()
 	m, enr, req := judgeHeldTeamRequest(t)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
@@ -233,6 +234,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 // projectaccess.CacheTTL old when the decision is made; and for the model judge every read of its
 // approval shares one JudgeDispatch bound, the same deadline, never one bound after another.
 func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T) {
+	t.Parallel()
 	m, _, req := judgeHeldTeamRequest(t)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log

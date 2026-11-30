@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // opIndex is the batch position of the operation an error came from. The API renders these
@@ -259,34 +260,41 @@ func oneCellAdvice(field string, cells []string) string {
 
 func (e *ErrQuoteSpansBlocks) Unwrap() error { return pmdoc.ErrTargetSpansBlocks }
 
-// ErrInsertDoesNotFit names an insert whose markdown the typed block holding its anchor cannot
-// hold where the anchor puts it. An insert anchored on a block inside a typed block, by the
-// block's id or by a quote of its text, lands inside that typed block, beside the block it names
-// (pmdoc.ValidDocument.BlockBoundary), so the typed block's content rule decides what it may write
-// there: a requirement holds paragraphs alone, and an ask no paragraph after its options. Such an
-// insert was written after the typed block, at the document's own level, and refused nothing
-// (dispatch://INFRA-3142, INFRA-4345 R13). The fix is to write what the rule holds there, or to
-// anchor the insert on the typed block itself, which writes the markdown beside it.
+// ErrInsertDoesNotFit names an insert whose markdown, or a move whose block, the typed block
+// holding its anchor cannot hold where the anchor puts it. An insert or a move anchored on a block
+// inside a typed block, by the block's id or by a quote of its text, lands inside that typed
+// block, beside the block it names (pmdoc.ValidDocument.BlockBoundary), so the typed block's
+// content rule decides what may land there: a requirement holds paragraphs alone, and an ask no
+// paragraph after its options. Such an insert was written after the typed block, at the
+// document's own level, and refused nothing (dispatch://INFRA-3142, INFRA-4345 R13). The fix is
+// to write what the rule holds there, or to anchor the operation on the typed block itself, which
+// lands the markdown or the block beside it.
 type ErrInsertDoesNotFit struct {
 	opIndex
-	// Field is the anchor's field, "after" or "before", and Anchor the anchor it names.
-	Field, Anchor string
+	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
+	// Anchor the anchor it names.
+	Op, Field, Anchor string
 	// HolderType and HolderID are the typed block's type and id, Rule its content rule, and
-	// Broken what of the markdown breaks that rule there (pmdoc.TypedContentBreak).
+	// Broken what of the markdown or the moved block breaks that rule there
+	// (pmdoc.TypedContentBreak).
 	HolderType, HolderID string
 	Rule                 pmdoc.BlockContentRule
 	Broken               string
 }
 
 func (e *ErrInsertDoesNotFit) Error() string {
-	holder := strings.ReplaceAll(e.HolderType, "_", " ")
-	beside := "anchor the insert on the " + holder + " block itself"
+	holder := strings.ReplaceAll(e.HolderType, "_", " ") + " block"
+	beside := "anchor the " + e.Op + " on the " + holder + " itself"
 	if e.HolderID != "" {
 		beside += fmt.Sprintf(" (%s: %q)", e.Field, "block:"+e.HolderID)
 	}
+	fix := "write what that rule holds there, or " + beside + " to write the markdown beside it"
+	if e.Op == "move" {
+		fix = beside + " to land the block beside it"
+	}
 	return fmt.Sprintf(
-		"%sinsert %s %q lands inside the %s block %q, whose content rule, %s, cannot hold %s there; write what that rule holds there, or %s to write the markdown beside it",
-		e.prefix(), e.Field, e.Anchor, holder, e.HolderID, e.Rule, e.Broken, beside,
+		"%s%s %s %q lands inside the %s %q, whose content rule, %s, cannot hold %s there; %s",
+		e.prefix(), e.Op, e.Field, e.Anchor, holder, e.HolderID, e.Rule, e.Broken, fix,
 	)
 }
 
@@ -312,7 +320,7 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 		return nil
 	}
 	return &ErrInsertDoesNotFit{
-		Field: field, Anchor: anchor, HolderType: holder.Type, HolderID: blockID(holder), Rule: rule, Broken: broken,
+		Op: "insert", Field: field, Anchor: anchor, HolderType: holder.Type, HolderID: blockID(holder), Rule: rule, Broken: broken,
 	}
 }
 
@@ -862,9 +870,10 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 	}, valid, nil
 }
 
-// editReadBackBound is how many bytes of UTF-8 an edit's read-back may hold. The bound is the
-// server's, so every caller of the edits route reads a bounded field, rather than each command
-// bounding what it prints for itself.
+// editReadBackBound is how many characters an edit's read-back may hold, each Unicode code point
+// one whatever its script and however many bytes of UTF-8 it takes: the unit the line naming a
+// cut counts in (ReadBackCutLine). The bound is the server's, so every caller of the edits route
+// reads a bounded field, rather than each command bounding what it prints for itself.
 const editReadBackBound = 2000
 
 // readBack is what the batch wrote, for the person or agent who reads the edit's answer: the
@@ -1096,44 +1105,41 @@ func longestRunInOrder(places []int) map[int]bool {
 	return run
 }
 
-// boundedReadBack joins entries, one blank line between them, within editReadBackBound bytes: it
-// writes them in document order until the bound, cuts the entry the bound falls in at a rune
-// boundary, and ends with the line naming what it left out. The room the closing line needs is
+// boundedReadBack joins entries, one blank line between them, within editReadBackBound characters:
+// it writes them in document order until the bound, cuts the entry the bound falls in between two
+// characters, and ends with the line naming what it left out. The room the closing line needs is
 // taken off the bound first, measured at the largest counts it could name, so the whole field
 // holds the bound whatever the cut turns out to be.
 func boundedReadBack(entries []string) string {
-	bytes, characters := 0, 0
-	for index, entry := range entries {
-		if index > 0 {
-			bytes += 2
-		}
-		bytes += len(entry)
+	// characters counts what the field would hold, and then, as entries are kept, what is left
+	// for the closing line to name.
+	characters := 0
+	for _, entry := range entries {
 		characters += utf8.RuneCountInString(entry)
 	}
-	if bytes <= editReadBackBound {
+	if characters+2*(len(entries)-1) <= editReadBackBound {
 		return strings.Join(entries, "\n\n")
 	}
-	budget := editReadBackBound - 2 - len(ReadBackCutLine(characters, len(entries)))
+	budget := editReadBackBound - 2 - utf8.RuneCountInString(ReadBackCutLine(characters, len(entries)))
 	kept, used, cut := make([]string, 0, len(entries)), 0, len(entries)
 	for index, entry := range entries {
 		separator := 0
 		if index > 0 {
 			separator = 2
 		}
-		if used+separator+len(entry) <= budget {
+		count := utf8.RuneCountInString(entry)
+		if used+separator+count <= budget {
 			kept = append(kept, entry)
-			used += separator + len(entry)
+			used += separator + count
+			characters -= count
 			continue
 		}
-		if room := runeBoundaryBelow(entry, budget-used-separator); room > 0 {
-			kept = append(kept, entry[:room])
-			characters -= utf8.RuneCountInString(entry[:room])
+		if room := budget - used - separator; room > 0 {
+			kept = append(kept, text.HeadRunes(entry, room))
+			characters -= room
 		}
 		cut = index
 		break
-	}
-	for _, entry := range entries[:cut] {
-		characters -= utf8.RuneCountInString(entry)
 	}
 	return strings.Join(append(kept, ReadBackCutLine(characters, len(entries)-cut)), "\n\n")
 }
@@ -1142,21 +1148,6 @@ func boundedReadBack(entries []string) string {
 // test reads the line this package writes rather than a copy of its wording.
 func ReadBackCutLine(characters, blocks int) string {
 	return fmt.Sprintf("cut %d characters in %d blocks", characters, blocks)
-}
-
-// runeBoundaryBelow is the largest offset into text at or below bound that opens a rune, so a cut
-// there never splits one.
-func runeBoundaryBelow(text string, bound int) int {
-	if bound >= len(text) {
-		return len(text)
-	}
-	for bound > 0 && !utf8.RuneStart(text[bound]) {
-		bound--
-	}
-	if bound < 0 {
-		return 0
-	}
-	return bound
 }
 
 // batchTree is a tree an edit batch works on, beside the one validation it pays for: the first
@@ -1811,6 +1802,15 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 			out, err = valid.MoveBlock(op.Block, target, after)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
+		// A moved block the typed block's content rule cannot hold there is refused as an insert
+		// of it there is (insertDoesNotFit).
+		var doesNotFit *pmdoc.MoveDoesNotFitError
+		if errors.As(err, &doesNotFit) {
+			return nil, &ErrInsertDoesNotFit{
+				Op: "move", Field: field, Anchor: anchor, HolderType: doesNotFit.HolderType, HolderID: doesNotFit.HolderID,
+				Rule: doesNotFit.Rule, Broken: doesNotFit.Broken,
+			}
+		}
 		if errors.Is(err, pmdoc.ErrMoveInsideItself) {
 			return nil, &ErrInvalidOp{Field: field, Reason: err.Error()}
 		}

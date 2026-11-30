@@ -28,6 +28,7 @@ import (
 // claim, appends nothing, and the role keeps the holder the later event resolved. A session's
 // part_of the role it claimed is a claim of the same shape and is held to the same rule.
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
+	t.Parallel()
 	const (
 		role    = "claim-retry-role"
 		before  = "claim-retry-before"
@@ -40,7 +41,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	record := func(event int64, holder, parent string, at time.Time) {
 		t.Helper()
 		claims := graphWrite{claims: []graphstore.Claim{
@@ -93,6 +94,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 // reads that holder back (claimedARole), so a reverted one would change how the next mention is
 // recorded too.
 func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
+	t.Parallel()
 	const (
 		role    = "claim-older-role"
 		first   = "019a1c0a-5555-7000-8000-000000000001"
@@ -104,7 +106,7 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	statedAt, retriedAt, newerAt := resolved, resolved.Add(time.Second), resolved.Add(2*time.Second)
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
@@ -148,6 +150,7 @@ func TestARetriedEventLeavesTheHolderANewerEventStated(t *testing.T) {
 // retraction of s1 is dated after the retry's resolution. The retry appends nothing, and the role
 // stays unheld, as the newer resolution left it.
 func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
+	t.Parallel()
 	const (
 		role    = "claim-unclaimed-role"
 		first   = "019a1c0a-6666-7000-8000-000000000001"
@@ -158,7 +161,7 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	resolved := time.Now()
+	resolved := fixtureTime
 	statedAt, retriedAt, newerAt := resolved, resolved.Add(time.Second), resolved.Add(2*time.Second)
 	recordResolution(t, deps, role, stated, first, statedAt)
 	recordResolution(t, deps, role, retried, first, retriedAt)
@@ -192,6 +195,7 @@ func TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld(t *testing.T) {
 // the assertion of s2, both under event 10, although event 11's row names a later event
 // (graphstore's claimArms).
 func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "claim-later-resolution-role"
 		first  = "019a1c0a-7777-7000-8000-000000000001"
@@ -202,7 +206,7 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 	database := storetest.Open(t)
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	firstAt := time.Now()
+	firstAt := fixtureTime
 	secondAt := firstAt.Add(time.Second)
 	recordResolution(t, deps, role, newer, first, firstAt)
 	recordResolution(t, deps, role, older, second, secondAt)
@@ -248,7 +252,7 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
-	return deliveredGraph([]*batchEvent{routed}, nil, time.Now())
+	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)
 }
 
 // tuplesUnder is how many rows of the log name event as their cause, whatever they are about.
@@ -301,6 +305,7 @@ func claimTuplesUnder(t *testing.T, database *store.Store, role string, event in
 // after it. Both are held, each in a transaction of its own, and the record must queue behind the
 // node before the tuple (lockstep.RequireTheStoreLockOrder).
 func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
+	t.Parallel()
 	const (
 		comment = "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f30"
 		reached = "019a1c0a-4444-7000-8000-000000000001"
@@ -310,7 +315,7 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	single := storetest.SingleConnection(t, database)
-	at := time.Now()
+	at := fixtureTime
 	node := graphstore.SessionNode(reached, graphWriter, at, created)
 	tuple := deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, reached, at, created)
 

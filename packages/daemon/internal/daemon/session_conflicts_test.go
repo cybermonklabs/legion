@@ -44,6 +44,7 @@ func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds 
 		c := earlierBootClaim(project, row.token, row.issue, row.session, row.state, i+1)
 		c.SessionFile = row.file
 		if row.state == supervise.StateQueued {
+			c.Generation = 0 // This claim has not launched, rather than having been released for relaunch.
 			c.Locator = nil
 		}
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -574,6 +575,6 @@ func earlierBootClaim(project string, token claim.Token, issue, session string, 
 		State:          state,
 		BootTokenHash:  supervise.HashBootToken("boot-" + string(token)),
 		CapabilityHash: []byte{byte(n)},
-		PluginContract: api.DaemonAPIVersion,
+		PluginContract: api.DaemonAPIVersion(),
 	}
 }

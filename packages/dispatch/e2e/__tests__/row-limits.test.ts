@@ -183,7 +183,7 @@ test("the scan reads every spelling of a test file the lane collects", () => {
 });
 
 // The lane is `bun run test:harness e2e/__tests__`, and package.json's `test:harness` script is
-// `bun test --parallel --timeout 60000`. `bun test <directory>` collects a `*.test.ts` at any
+// `bun test --parallel=8 --timeout 60000`. `bun test <directory>` collects a `*.test.ts` at any
 // depth below it, so a row written one directory down runs on the lane like any other. This row
 // plants the same bare `90_000` at the top of a scratch `__tests__`, one directory below it, and
 // under its `fixtures/`, and proves the rule reads all three files and refuses the limit in each.
@@ -579,6 +579,7 @@ test("the rows of the listing files are read as waiting for their listings", () 
   );
   expect(rows.map((limit) => limit.file)).toEqual([
     "__tests__/no-browser-rows.test.ts",
+    "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/row-configurations.test.ts",

@@ -28,6 +28,9 @@ import {
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
   selectedCardBg,
   selectedCardBorder,
   surfaceMutedBg,
@@ -42,11 +45,14 @@ import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { DeletedBody, EditedMark } from "../refs/PostBody";
+import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
+import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -110,13 +116,19 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
  *  `Reasoning` is: a component minted per render would remount every part. */
+// No `source` here or on the reasoning below: why a session's own turn is no record is the
+// reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" />
+  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-    <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" />
+    <MarkdownBody
+      markdown={useFrameCoalesced(text)}
+      softBreaks="line"
+      surface="agent-turn-reasoning"
+    />
   </div>
 );
 
@@ -510,6 +522,9 @@ export function AgentThread({
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
   const hintId = useId();
+  // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
+  // to them before the composer reads the key.
+  const referenceKeys = useRef<ReferenceKeys | null>(null);
   // The composer sits at the foot of a page that fills the screen, in its flow, above the rows
   // under it, and `Jump to latest` floats just above it while the reader is back in the
   // transcript: both are in the foot's page layer (`hooks/useFootInset.ts` lists the foot's
@@ -521,6 +536,14 @@ export function AgentThread({
   useFootInset(composerRef, front, "page");
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, front && !follow.atEnd, "page");
+  // A phone's on-screen keyboard takes half the screen. The control beside Send and a tap on the
+  // transcript put it away: they blur the box, which keeps what it holds. A tap on the box brings
+  // it back, and so does the control while the box holds a draft. Only below `md`, where the box
+  // is a phone's.
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [typing, setTyping] = useState(false);
+  const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       <ErrorBoundary region="this conversation" resetKey={resetKey}>
@@ -560,7 +583,12 @@ export function AgentThread({
           <ThreadPrimitive.Viewport
             autoScroll={false}
             className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+            // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
+            data-live-thread=""
             data-testid="agent-thread"
+            // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
+            // the keyboard up until the tap blurs it.
+            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
             ref={setViewport}
             scrollToBottomOnInitialize={false}
             scrollToBottomOnRunStart={false}
@@ -598,8 +626,8 @@ export function AgentThread({
       </ErrorBoundary>
       {/* The trigger root always wraps the composer, so commands arriving or going never
           remounts the input under the person's caret. The form stays the composer's one box,
-          `relative`, so the command list is anchored to it and the whole composer, hint line
-          included, is what a layout measures. */}
+          `relative`, so the command list is anchored to it and the whole composer is what a
+          layout measures. */}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root
           className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
@@ -609,23 +637,52 @@ export function AgentThread({
           {commands === undefined || commands.length === 0 ? null : (
             <SlashCommands commands={commands} />
           )}
+          {/* The three reference doors, beside the `/` above: one input, four triggers. */}
+          <ReferenceTriggers keys={referenceKeys} />
           <div className="flex items-end gap-2">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
                 phone's width, then a desktop's, left it 636px tall), and the composer then lay
-                over the row under it, so a press at Send reached that row. */}
+                over the row under it, so a press at Send reached that row. With a phone's
+                keyboard up, the screen is the part above the keyboard, and the box stops at
+                96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${inputClasses(false)}`}
+              className={`max-h-[40dvh] min-h-11 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+              // The one handle a browser row reaches this box by, since its accessible name is
+              // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
+              data-agent-message=""
+              onBlur={() => setTyping(false)}
+              onFocus={() => setTyping(true)}
+              onKeyDown={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
+              ref={inputRef}
               rows={1}
               submitMode="enter"
             />
+            {/* The phone's keyboard, put away while the box has focus and brought back while it
+                holds a draft. A focus the script gives a textarea puts its selection back. A press
+                here keeps the box's focus until the click decides. */}
+            {phone && (typing || !boxEmpty) ? (
+              <button
+                aria-label={keyboardLabel}
+                className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                onMouseDown={(event) => event.preventDefault()}
+                title={keyboardLabel}
+                type="button"
+              >
+                <ChevronIcon expanded={!typing} />
+              </button>
+            ) : null}
             {/* A submit button, so a click and Enter both reach the form's submit, which the
-                composer root turns into assistant-ui's own send: one way out for a message. */}
+                composer root turns into assistant-ui's own send: one way out for a message. On a
+                phone a press keeps the box's focus: Chrome focuses a tapped button, and the
+                keyboard would go down under the finger before the click lands. */}
             <RefusableButton
               busy={held ? "Send" : undefined}
               className="min-h-11"
               describedBy={held ? hintId : undefined}
+              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
               onRefusedPress={() => setRefusedPress(true)}
               refusal={refusal}
               refusalShownBy={shownRefusal === null ? undefined : hintId}

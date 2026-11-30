@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ci.yaml's `changes` job selects each job through a dorny/paths-filter filter, and a change to a
+# `.github/workflows/ci.yaml#changes` job selects each job through a dorny/paths-filter filter, and a change to a
 # file a job reads but its filter misses skips that job, on the pull request and again on the
 # merge group that lands it, after which nothing runs it. The changes job computes every filter
 # from what ci_job_reads.py says its job reads (`check-ci-filters.sh generate`); for a Go job that
@@ -8,13 +8,20 @@
 #
 # This check derives the TypeScript half of them. For each pair of a changes filter and the tsc
 # project the job that filter gates typechecks (.github/scripts/ci_ts_programs.py, PROGRAMS), it
-# runs `bunx tsc -p <project> --noEmit --listFilesOnly`, keeps the files inside the repository
-# and outside node_modules, makes each path relative to the repository root, and holds every one
-# of them to that filter, failing with the filter, the file and the program it came from. The
-# pairs are hand-kept and few; the file list is derived, which is the point: an import that
-# reaches a new package fails this check on the pull request that writes it, with nobody
+# runs `bunx --no-install tsc -p <project> --noEmit --listFilesOnly`, keeps the files inside the
+# repository and outside node_modules, makes each path relative to the repository root, and holds
+# every one of them to that filter, failing with the filter, the file and the program it came
+# from. The pairs are hand-kept and few; the file list is derived, which is the point: an import
+# that reaches a new package fails this check on the pull request that writes it, with nobody
 # remembering to widen a list. --listFilesOnly lists the program and stops without checking a
 # type, so this is no second typecheck: the job's own step is what compiles it.
+#
+# This check lists with tsc, the compiler every typecheck job runs, where the changes job's
+# generation lists with tsgo, so it also cross-checks the generation's listing: a listed block the
+# generation wrote from tsgo's answer that is not exactly the files tsc lists fails here, on the
+# pull request whose tree makes the two differ, naming the file.
+# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says why the generation
+# lists with tsgo, with the numbers.
 #
 # The pairs cover every gate whose job runs a typecheck, each read from that job's own steps:
 # contracts, envoy_client (packages/envoy-client and packages/cipher-client), pi_shared,
@@ -96,7 +103,7 @@
 # load. dispatch_browser and dispatch_browser_pr take the union of dispatch_ui's set and
 # dispatch_two_builds_go's, the bundle of the dispatch command: their rows run the SPA and the e2e
 # helpers that dispatch_ui's
-# programs compile, and they spawn that command (packages/dispatch/e2e/dispatch-cli.ts:8,39).
+# programs compile, and they spawn that command (`packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry`).
 # dispatch_two_builds takes the same union, for its browser half and for the command its Go step
 # runs. LISTED says why for each. check-ci-filters.sh's rule 15 reads a block's files as what the
 # tag step its filter gates loads: it holds the filter of the job that runs that package's

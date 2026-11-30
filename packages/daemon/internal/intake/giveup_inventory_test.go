@@ -54,13 +54,15 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 // counts the table, not decode.go, so a fact type decode.go returns later is added to the table,
 // and to the count, by hand.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	recordPullRequest(t, pool, "LEGION-208", 42)
 	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), wakeConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
-		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2", "base_ref": "main"}
+		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
+			"head_sha": "head-2", "base_ref": "main"}
 		for key, value := range extra {
 			fields[key] = value
 		}
@@ -93,6 +95,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "closed", pr("closed", map[string]any{"merged": "false"})), "intake.PullRequestClosed"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
+		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
 		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
 			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
 			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
@@ -156,7 +159,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 18 {
-		t.Fatalf("the inventory holds %d fact types, want the 18 decodeMessage returns", len(types))
+	if len(types) != 19 {
+		t.Fatalf("the inventory holds %d fact types, want the 19 decodeMessage returns", len(types))
 	}
 }

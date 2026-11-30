@@ -647,9 +647,9 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 // (INFRA-4345 R13). A list item is relocated inside the list holding target instead, the boundary
 // an insert of list content takes there (ListBoundary, moveListItem). An empty target at the
 // document start or end selects that edge. A target inside the moved block is
-// ErrMoveInsideItself; a block that cannot stand where the boundary is, or that the typed block
-// there cannot hold by its content rule, is ErrSchema, naming why. It validates doc first
-// (ValidateDocument).
+// ErrMoveInsideItself; a moved block the typed block there cannot hold by its content rule is a
+// *MoveDoesNotFitError; a block that cannot stand where the boundary is is ErrSchema, naming why.
+// It validates doc first (ValidateDocument).
 func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
 	valid, err := ValidateDocument(doc, "MoveBlock")
 	if err != nil {
@@ -720,8 +720,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	children = append(children, holder.Children[insertIndex:]...)
 	if holder != out {
 		if rule, broken := TypedContentBreak(holder, children); broken != "" {
-			return nil, fmt.Errorf("%w: block %q would land inside the %s block %q, whose content rule, %s, cannot hold %s there; move it beside the %s block instead",
-				ErrSchema, blockID, blockNoun(holder.Type), blockIDOf(holder), rule, broken, blockNoun(holder.Type))
+			return nil, &MoveDoesNotFitError{HolderType: holder.Type, HolderID: blockIDOf(holder), Rule: rule, Broken: broken}
 		}
 	}
 	holder.Children = children
@@ -730,6 +729,21 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	}
 	return out, nil
 }
+
+// MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: Rule
+// is that parent's content rule (TypedContentBreak) and Broken what of its children breaks it, and
+// HolderType and HolderID are the parent's type and id. It is ErrSchema.
+type MoveDoesNotFitError struct {
+	HolderType, HolderID string
+	Rule                 BlockContentRule
+	Broken               string
+}
+
+func (e *MoveDoesNotFitError) Error() string {
+	return fmt.Sprintf("%v: the moved block lands inside the %s %q, whose content rule, %s, cannot hold %s there", ErrSchema, blockNoun(e.HolderType), e.HolderID, e.Rule, e.Broken)
+}
+
+func (e *MoveDoesNotFitError) Unwrap() error { return ErrSchema }
 
 // moveListItem relocates a list item to the boundary inside the list holding target, the boundary
 // an insert of list content takes there (ListBoundary): the item becomes a sibling of the item

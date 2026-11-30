@@ -51,20 +51,28 @@
 //     down the text the gate reviewed under `comment` and `message`), `doc-edit`,
 //     `request-approval` (its `summary` is what the person approves), `issue` with `--spec` or
 //     `--spec-file`, or
-//     `artifact` unless its literal `--name` and literal `--path` both show it is no markdown
+//     `artifact` unless its literal `--name` and literal `--path` together show it is no markdown
 //     document (`uploadMayBeDocument`): its dry run then decides, from the name and path it
 //     prints, and an upload that is no markdown document runs with no entry. The gate learns
 //     the exact arguments by running that command with `--dry-run` after the command name, in the
 //     call's working directory (then its `cd`, as the call will) and environment, its
 //     here-document still on stdin and without its `2>&1` and its pipe stage, and reviews the
-//     JSON it prints. The reads (the dry run, and the `cd`'s `pwd -P` probe) take at most half
+//     JSON it prints. The reads (the dry run, and the `cd`'s `pwd -P` probe) run with
+//     DISPATCH_DRY_RUN_LOCAL=1 added to that environment (`spawnDryRun`), which the probe
+//     ignores: the CLI's dry run then checks the arguments alone and contacts no Dispatch server,
+//     where `dispatch artifact --dry-run` otherwise asks Dispatch to check the text as the call
+//     does: how it would store text given inline, read from --content-file or from stdin, or what
+//     it refuses of a Markdown `--path` file's bytes. The call runs without the variable and
+//     itself refuses a text Dispatch would store
+//     under another spelling or refuses for the text alone, so the gate's read needs no round
+//     trip. The reads take at most half
 //     the call's deadline: the first run of each is cut at 20 s, or sooner when that half ends
 //     sooner, and a run cut there is run once more with what is left of that half, when at
 //     least 2 s of it is left (`DRY_RUN_TIMEOUT_MS`). A dry-run that fails, times out again or
 //     prints no JSON object is recorded as `error` and the call runs (the CLI refuses arguments
 //     it cannot parse, before it sends anything); a dry run that timed out tells the agent it
 //     contacts no Dispatch server, so the likely cause is a busy machine, and to read back what
-//     the write posted. A `dispatch` command with `--dry-run` or `--help` sends nothing and is
+//     the write posted. A `dispatch` command with `--dry-run` or `--help` stores nothing and is
 //     not reviewed. An upload given with `--path` prints the path, not the text. Every file whose
 //     text the write posts, that path and each `--<field>-file`, is read in place before the
 //     model is asked, and the call runs as written. The model reviews those bytes (an upload's
@@ -328,23 +336,25 @@ const SPEC_FLAGS = ["--spec", "--spec-file"];
 /**
  * `dispatch artifact` is reviewed only as an upload of a markdown document. Dispatch stores an
  * upload as one when the CLI sends it as text/markdown: inline text (`--content`, `--content-file`),
- * which the CLI takes only under a name ending in `.md` or `.markdown` or with no extension, or a
- * `--path` file whose own name ends in `.md` or `.markdown`, since Bun takes a file's type from its
- * path. The gate also reviews an upload whose `--name` ends in `.md`.
+ * which the CLI takes only under a name whose extension is `.md` or `.markdown` or with none, or a
+ * `--path` file its name makes Markdown (`uploadTypeFrom`): under a name whose extension is `.md`
+ * or `.markdown`, whatever the path, or under a name with no extension and a path that, resolved
+ * as the CLI resolves it, ends in `.md` or `.markdown` (`uploadIsDocument`).
  */
 const UPLOAD_COMMAND = "artifact";
 /** The upload flags whose text is the document itself. */
 const INLINE_FLAGS = ["--content", "--content-file"];
 /** The upload flags that read the name or the path from a file, which only the dry run resolves. */
 const INDIRECT_FLAGS = ["--name-file", "--path-file"];
-/** Flags under which a `dispatch` command sends nothing. */
-const NO_SEND_FLAGS = ["--dry-run", "--help"];
+/** Flags under which a `dispatch` command stores nothing, so it is no write to review. */
+const NO_STORE_FLAGS = ["--dry-run", "--help"];
 const REBUTTAL_KEY = "advisor_rebuttal";
 const REBUTTAL_FLAG = "--advisor-rebuttal";
-// A read script (the dry run, and the `cd`'s `pwd -P` probe) contacts no Dispatch server, so a
-// slow one most likely means a busy machine. Its first run is cut at DRY_RUN_TIMEOUT_MS, above
-// every dry run the gate saw finish on a shared dev box in the week of 2026-10-27 (p99 7.2 s,
-// longest 12.3 s; that box ran at about six runnable processes per core while it was measured).
+// A read script (the dry run, and the `cd`'s `pwd -P` probe) runs with DISPATCH_DRY_RUN_LOCAL=1
+// (`spawnDryRun`) and contacts no Dispatch server, so a slow one most likely means a busy
+// machine. Its first run is cut at DRY_RUN_TIMEOUT_MS, above every dry run the gate saw finish on
+// a shared dev box in the week of 2026-10-27 (p99 7.2 s, longest 12.3 s; that box ran at about
+// six runnable processes per core while it was measured).
 // A run cut there is run once more with what is left of the reads' share of the call's deadline
 // (READ_SHARE), when that is at least MIN_RETRY_MS; the review keeps the rest, which at the 90 s
 // default is 45 s, above the p95 of a reviewed call's whole gate time (42 s, its dry run included).
@@ -1363,12 +1373,12 @@ type Word = { raw: string; value: string; start?: number; end?: number };
 
 /**
  * Whether `name` with `flags` is a write the gate reviews: a scoped command, with no flag under
- * which it sends nothing, an `issue` only with a spec, and an `artifact` unless its words show it
+ * which it stores nothing, an `issue` only with a spec, and an `artifact` unless its words show it
  * is no markdown document (`uploadMayBeDocument`).
  */
 function reviewedWrite(name: string, flags: readonly Word[]): boolean {
   if (!(SCOPED_COMMANDS as readonly string[]).includes(name)) return false;
-  if (flags.some((flag) => NO_SEND_FLAGS.includes(flag.value))) return false;
+  if (flags.some((flag) => NO_STORE_FLAGS.includes(flag.value))) return false;
   if (name === SPEC_ONLY_COMMAND) return flags.some((flag) => SPEC_FLAGS.includes(flagName(flag)));
   if (name === UPLOAD_COMMAND) return uploadMayBeDocument(flags);
   return true;
@@ -1378,12 +1388,27 @@ const flagName = (flag: Word) => flag.value.split("=", 1)[0];
 
 /**
  * Whether an upload's words leave it possibly a markdown document: inline text, a name or path read
- * from a file, or a name or path that is not literal (an expansion, a glob), or whose literal value
- * makes one by the CLI's own predicate (`uploadIsDocument`, which trims the name as Dispatch does).
- * Only an upload whose literal name and literal path are both no markdown's is not one. An upload
- * with no `--name` or no `--path` and no inline text is one the CLI refuses before it sends.
+ * from a file, or a name or path that is not literal (an expansion, a glob), or a literal name and
+ * path that make one by the CLI's own predicate (`uploadIsDocument`, which reads the name as
+ * `uploadTypeFrom` does, trimmed as Dispatch trims it with Go's `strings.TrimSpace`,
+ * `goTrimSpace`, and the path as the CLI resolves it). Only literal words that predicate answers
+ * no to are not one: a name with an extension other than .md or .markdown, whatever the path
+ * (`--name cases.txt --path cases.md`), or a name with no extension and a path that, resolved,
+ * does not end in .md or .markdown (`notes.md/` resolves to notes.md, and is one). An upload with
+ * no `--name` is one the CLI refuses before it sends, and one with a name but no `--path` and no
+ * inline text makes an empty document, which writes no text and which the CLI's predicate does
+ * not gate either.
+ *
+ * The CLI resolves the path against the directory the command runs in, which the gate learns only
+ * as it reads the files, before the dry run whose arguments decide (`readArgs`, which gives that
+ * directory to `gatedWrite`). Resolved anywhere, a path ends in the same last part, so the root
+ * stands in for the directory here. The exception is a path that names the directory itself
+ * or one above it (`.`, `..`, `x/..`), whose last part is that directory's own name: it may be a
+ * document, and the read decides.
+ *
+ * Exported for its table test in askgate.test.ts, which holds it to `uploadIsDocument`.
  */
-function uploadMayBeDocument(flags: readonly Word[]): boolean {
+export function uploadMayBeDocument(flags: readonly Word[]): boolean {
   if (flags.some((flag) => [...INLINE_FLAGS, ...INDIRECT_FLAGS].includes(flagName(flag))))
     return true;
   const flagValue = (name: string): { value: string; literal: boolean } | undefined => {
@@ -1401,9 +1426,9 @@ function uploadMayBeDocument(flags: readonly Word[]): boolean {
   const named = flagValue("--name");
   const file = flagValue("--path");
   if (named === undefined || file === undefined) return false;
-  return (
-    !named.literal || !file.literal || uploadIsDocument({ name: named.value, path: file.value })
-  );
+  if (!named.literal || !file.literal) return true;
+  if (!path.isAbsolute(file.value) && path.resolve("/", file.value) === "/") return true;
+  return uploadIsDocument({ name: named.value, path: file.value }, "/");
 }
 
 type UnsafeFile = { flag: string; path: string; reason: string };
@@ -1812,17 +1837,31 @@ export interface UnreadableCommand {
   file: { flag: string; path: string; reason: string; inMessage?: true };
 }
 
-/** Runs `script` under bash in a process group of its own, which is killed at the limit, on the
- *  signal and once the script's own shell exits, and which ends with this process however it ends
- *  (`spawnWatched`): a helper the script left running neither outlives the dry run nor holds its
- *  pipes, and so its answer, open until the limit. */
+/**
+ * Runs `script` under bash in a process group of its own, which is killed at the limit, on the
+ * signal and once the script's own shell exits, and which ends with this process however it ends
+ * (`spawnWatched`): a helper the script left running neither outlives the dry run nor holds its
+ * pipes, and so its answer, open until the limit. The script gets `env` with
+ * DISPATCH_DRY_RUN_LOCAL=1 added: under it the CLI's dry run of an upload
+ * (`dispatch artifact --dry-run`) checks the arguments alone and asks Dispatch nothing, where it
+ * otherwise asks Dispatch to check the text as the call does: how it would store text given
+ * inline, read from --content-file or from stdin (POST /api/v1/markdown/round-trip), or what it
+ * refuses of a Markdown `--path` file's bytes
+ * (POST /api/v1/markdown/file-round-trip). The variable leaves a `dispatch result` record's dry
+ * run asking Dispatch, as it did before, and the gate reviews no `result`. The gate reads
+ * arguments, and the call makes those round trips itself and refuses a text Dispatch would store
+ * under another spelling or refuses for the text alone, so the read needs none. The
+ * `cd`'s `pwd -P` probe, the other script the gate runs here, ignores the variable. The call
+ * never gets it: Oh My Pi runs the call in its own environment, and `env` is copied here, not
+ * changed. A `dispatch` older than the variable ignores it and asks nothing either way.
+ */
 export async function spawnDryRun(
   script: string,
   { cwd, env, timeoutMs, signal }: DryRunOptions
 ): Promise<DryRunResult> {
   const { child, endGroup } = spawnWatched(["bash", "-c", script], {
     cwd,
-    env,
+    env: { ...env, DISPATCH_DRY_RUN_LOCAL: "1" },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -2148,17 +2187,17 @@ const NO_VERDICT_REFUSAL: Record<"abandoned" | "shutdown", string> = {
     "AskGate did not send this call: the session shut down before a verdict came back. Send it again from a live session if it is still wanted.",
 };
 /** The refusal for a call in a session where no model role the gate asks resolves. */
-const NO_MODEL_ROLE_REFUSAL = `AskGate did not send this call: it reviews each Dispatch write before it posts, and this session has no model for it. Set modelRoles.askgate or modelRoles.default in the Oh My Pi settings, then send the call again. To turn AskGate off for this session, set askgate.enabled to false in the session's envoy.json.`;
+const NO_MODEL_ROLE_REFUSAL = `AskGate did not send this call: it reviews each gated Dispatch write before it posts, and this session has no model for it. Set modelRoles.askgate or modelRoles.default in the Oh My Pi settings, then send the call again. To turn AskGate off for this session, set askgate.enabled to false in the session's envoy.json.`;
 /**
  * The refusal for a write that no review stands behind and whose record could not be written.
- * Every such write is recorded, so that a reader of the session knows what went out unreviewed;
- * with no record the write does not go.
+ * Every such write of a gated command is recorded, so that a reader of the session knows what
+ * went out unreviewed; with no record the write does not go.
  */
 const recordFailureRefusal = (message: string, configFile: string) =>
-  `AskGate did not send this call: no review stands behind it, and AskGate could not record that in the session (${message}). Every Dispatch write that posts unreviewed is recorded, so AskGate holds this one back. Send it again once the session takes its entries. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
+  `AskGate did not send this call: no review stands behind it, and AskGate could not record that in the session (${message}). Every gated Dispatch write that posts unreviewed is recorded, so AskGate holds this one back. Send it again once the session takes its entries. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
 /** The refusal for a call whose marker could not be minted: the CLI would refuse it with none. */
 const mintFailureRefusal = (message: string, configFile: string) =>
-  `AskGate did not send this call: the dispatch CLI posts a Dispatch write in this session only with a marker AskGate mints for it, and AskGate could not mint one (${message}). Send the call again once the CLI's state directory takes files. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
+  `AskGate did not send this call: the dispatch CLI posts a gated Dispatch write in this session only with a marker AskGate mints for it, and AskGate could not mint one (${message}). Send the call again once the CLI's state directory takes files. To turn AskGate off for this session, set askgate.enabled to false in ${configFile}.`;
 /**
  * The refusal, in block mode, of a literal call whose final command gives the gate no argument
  * vector to key a marker by: the CLI would refuse it with no marker, naming a form it already has.
@@ -2288,11 +2327,11 @@ const renderUnreviewed = (outcome: GateEntry["outcome"], reason: string | undefi
 };
 /**
  * The note of a write whose dry run did not finish in time, run again once where the deadline
- * left room. The dry run contacts no Dispatch server, so the cause is the machine, and the one
- * thing the agent can do is check what the write posted.
+ * left room. The gate's dry run contacts no Dispatch server (`spawnDryRun`), so the cause is the
+ * machine, and the one thing the agent can do is check what the write posted.
  */
 const renderSlowDryRun = (reason: string) =>
-  `<advisor-gate advisor="AskGate" outcome="error">\nAskGate did not review this Dispatch write: ${agentFacing(reason)}. A dry run only checks the arguments on this machine and contacts no Dispatch server, so the likely cause is a busy machine, not Dispatch. The call ran unreviewed: read back what it posted, and correct it if it is wrong.\n</advisor-gate>`;
+  `<advisor-gate advisor="AskGate" outcome="error">\nAskGate did not review this Dispatch write: ${agentFacing(reason)}. AskGate's dry run only checks the arguments on this machine and contacts no Dispatch server, so the likely cause is a busy machine, not Dispatch. The call ran unreviewed: read back what it posted, and correct it if it is wrong.\n</advisor-gate>`;
 /**
  * The flags a refused file's text can go through instead: a `--<field>-file` reads `-` as stdin and
  * any other path as a file. An upload's `--path` (and `--path-file`, which names it) is a path the
@@ -2348,7 +2387,7 @@ export function loadFailureGate(
   pi: Pick<Pi, "appendEntry">
 ): (event: ToolCallEvent, ctx: GateCtx) => ToolCallResult {
   const message = messageOf(error);
-  const reason = `AskGate did not send this call: it reviews each Dispatch write before it posts, and it did not load: ${message}. Send the call again once AskGate loads. To turn AskGate off for this session, set askgate.enabled to false in ${deps.configFile}.`;
+  const reason = `AskGate did not send this call: it reviews each gated Dispatch write before it posts, and it did not load: ${message}. Send the call again once AskGate loads. To turn AskGate off for this session, set askgate.enabled to false in ${deps.configFile}.`;
   const envMode = parseMode(deps.env.OMP_ASKGATE);
   return (event, ctx) => {
     if (ctx.agent.kind !== "main") return undefined;
@@ -3344,11 +3383,13 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
 
       // Each file the argv names, read here in place, as the CLI will open it: the model reviews
       // these bytes, and the marker binds their digests, which the CLI checks before it posts.
+      // `base` is the directory a relative operand resolves against, as the CLI resolves it; the
+      // CLI's predicate reads an upload's path against it too, below.
       const files: FileDigest[] = [];
       let uploadText: string | undefined;
+      let base = cwd;
       if (scoped.fileInputs.length > 0) {
         const relativeFile = scoped.fileInputs.find((file) => !path.isAbsolute(file.operand));
-        let base = cwd;
         if (relativeFile !== undefined) {
           try {
             // A child shell's process.cwd() is physical even when the tool's cwd used a symlink.
@@ -3459,9 +3500,10 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         const printed = clipBytes((dry.stdout || dry.stderr).trim(), GATE_PRINTED_MAX_BYTES);
         return { failure: `${scoped.label} --dry-run printed no JSON object: ${printed}` };
       }
-      // The CLI's own predicate, over the arguments it will parse: an upload that is no markdown
-      // document is no gated write, and needs neither a review nor a marker.
-      if (!gatedWrite(scoped.tool, args)) return { unscoped: true };
+      // The CLI's own predicate, over the arguments it will parse and an upload's path resolved
+      // where the gate read it: an upload that is no markdown document is no gated write, and
+      // needs neither a review nor a marker.
+      if (!gatedWrite(scoped.tool, args, base)) return { unscoped: true };
       // An upload's dry run prints its `--path`, not its text: the model reviews the bytes the
       // gate read from that path, which the marker binds and the CLI uploads.
       if (!scoped.upload || typeof args.path !== "string" || args.content !== undefined)

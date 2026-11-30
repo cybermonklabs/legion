@@ -78,6 +78,7 @@ func (f *slowFront) first(key string) bool {
 // refused. With every question answered at once, TEAM still public, the release proceeds as
 // before (R9).
 func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
+	t.Parallel()
 	others := []string{"ZZAA", "ZZBB", "ZZCC", "ZZDD"}
 	for _, c := range []struct {
 		name    string
@@ -92,7 +93,7 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule(slackToken, "")}}, publicTeam)
+			m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 			nameProjects(t, m, enr, others...)
 			for _, p := range others {
 				row := projectaccesstest.Row{Visibility: "public", Owner: fixtureOperator}
@@ -195,6 +196,7 @@ func (f *agedFront) States(ctx context.Context, projects []string) (map[string]p
 // The last row is a TEAM still public: its aged answer is asked again and stands, so the bound
 // refuses nothing Dispatch still allows.
 func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
+	t.Parallel()
 	const reason = "TEAM-7: rotate the shared key"
 	// pendingShared is a request for SHARED_KEY, which anyone may decide, whose reason names
 	// TEAM-7, made while TEAM was public by a pod that names no person, so every signed-in
@@ -260,7 +262,7 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		handedAged(t, front)
 	})
 	t.Run("the airlock's channel limit", func(t *testing.T) {
-		m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{Secrets: []proxyrules.SecretRule{rule(slackToken, "")}}, publicTeam)
+		m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 		nameProjects(t, m, enr, teamProject)
 		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
 		checked, err := m.checkRelease(t.Context(), grantID, "", "")

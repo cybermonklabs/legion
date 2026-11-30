@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -191,6 +195,45 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	}
 }
 
+// A tree stored at display parser version 4, which read an address written after `](` on past its
+// `)` and so held an email typed straight after that `)` as text, is not served at this build's
+// version: the text is read again, and the email is the link this build's reading makes of it
+// (text.DispatchSpans ends such an address at its `)`).
+func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
+	ctx := context.Background()
+	table := texttrees.New(storetest.Open(t).Pool)
+	const text = `Mail \[w](dispatch://ACME-1)me@example.com now.`
+	sum := pmdoc.TextSum(text)
+	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
+		`{"type":"text","text":"Mail [w](dispatch://ACME-1)me@example.com now."}]}]}`)
+	restore := pmdoc.SetDisplayTreeVersionForTest(4)
+	err := table.StoreTrees(ctx, pmdoc.DisplayLatest, []texttrees.Tree{{Sum: sum, Tree: old}})
+	restore()
+	if err != nil {
+		t.Fatalf("store the tree version 4 read: %v", err)
+	}
+	stored, err := table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{sum})
+	if err != nil {
+		t.Fatalf("read at version %d: %v", pmdoc.DisplayTreeVersion, err)
+	}
+	if len(stored) != 0 {
+		t.Fatalf("the read at version %d answered the tree stored at version 4: %s", pmdoc.DisplayTreeVersion, stored[sum])
+	}
+	reading := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+	if !bytes.Contains(reading, []byte(`"href":"mailto:me@example.com"`)) {
+		t.Fatalf("this build reads %q as\n\t%s\nwhich links no email", text, reading)
+	}
+	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("store at version %d: %v", pmdoc.DisplayTreeVersion, err)
+	}
+	if stored, err = table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{sum}); err != nil {
+		t.Fatalf("read this version's row: %v", err)
+	}
+	if got := stored[sum]; !bytes.Equal(got, reading) {
+		t.Errorf("the tree stored at version %d is\n\t%s\nwant\n\t%s", pmdoc.DisplayTreeVersion, got, reading)
+	}
+}
+
 // An empty text has no tree and no row: a write that stored nothing leaves the table as it was.
 func TestAnEmptyTextStoresNothing(t *testing.T) {
 	ctx := context.Background()
@@ -222,5 +265,49 @@ func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 	}
 	if _, err := table.Read(ctx, pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum("A text.")}); err == nil {
 		t.Error("the read on a table with no pool answered no error")
+	}
+}
+
+// Two stores naming the same new texts in opposite orders both land, whichever starts first: the
+// insert takes the texts' sums in their own order (StoreTrees), so neither waits on the other in
+// a cycle, which Postgres ends by killing one of them (40P01). They are a read's store of the trees
+// it read beside a write's store of what it committed, each its own statement outside any
+// transaction. Every round stores fresh texts, since only a sum not yet stored is one two inserts
+// wait on each other for, and each store is bounded, so one held waiting fails the round rather
+// than the run.
+func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
+	table := texttrees.New(storetest.Open(t).Pool)
+	const rounds, size = 100, 64
+	for round := range rounds {
+		trees := make([]texttrees.Tree, size)
+		for index := range trees {
+			text := fmt.Sprintf("Round %d, text %d: the *store* lands.", round, index)
+			trees[index] = texttrees.Tree{Sum: pmdoc.TextSum(text), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
+		}
+		reversed := slices.Clone(trees)
+		slices.Reverse(reversed)
+		batches := [][]texttrees.Tree{trees, reversed}
+		if round%2 == 1 {
+			batches[0], batches[1] = batches[1], batches[0]
+		}
+		start := make(chan struct{})
+		failed := make(chan error, len(batches))
+		var stores sync.WaitGroup
+		for _, batch := range batches {
+			stores.Go(func() {
+				<-start
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				failed <- table.StoreTrees(ctx, pmdoc.DisplayLatest, batch)
+			})
+		}
+		close(start)
+		stores.Wait()
+		close(failed)
+		for err := range failed {
+			if err != nil {
+				t.Fatalf("round %d: a store of %d texts beside one of the same texts in the opposite order failed: %v", round, size, err)
+			}
+		}
 	}
 }

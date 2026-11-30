@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -10,6 +11,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
+import { precompressAssets } from "./src/precompressed-assets";
 
 /**
  * `decode-named-character-reference`'s DOM-free implementation, which micromark decodes every
@@ -35,13 +37,15 @@ const characterReferenceDecoder = createRequire(
 const vite = packageRoot("vite", fileURLToPath(new URL(".", import.meta.url)));
 /**
  * The code the build emits from no source file it records: Vite's own helpers (module preload,
- * and the CommonJS interop of the @rollup/plugin-commonjs build Vite 5 carries inside it), and
- * the wrappers that interop puts around a CommonJS module, whose own file the build records.
+ * and the CommonJS interop of the @rollup/plugin-commonjs build Vite 5 carries inside it), the
+ * wrappers that interop puts around a CommonJS module, whose own file the build records, and the
+ * source map a `--sourcemap` build writes beside each chunk, of modules the chunk holds.
  */
 const GENERATED_CODE: GeneratedCode[] = [
   viteRuntimeGeneratedCode(vite),
   { id: /^\0(commonjsHelpers\.js|commonjs-dynamic-modules)$/, packages: [vite] },
   { id: /^\0\/.*\?commonjs-(module|exports)$/, packages: [] },
+  { id: /\.js\.map$/, packages: [] },
 ];
 
 /**
@@ -93,9 +97,27 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
 
 const notices = thirdPartyNoticesFile();
 
+/**
+ * Writes a brotli and a gzip copy beside each JavaScript, CSS and SVG file of the build worth
+ * compressing (src/precompressed-assets.ts), which Dispatch sends to a browser that takes that
+ * encoding. It is in the page's plugin list alone: the page's build writes each worker bundle into
+ * the same assets directory as files of its own bundle, so one pass once it has written them
+ * covers every file.
+ */
+const precompressedAssets: Plugin = {
+  name: "precompressed-assets",
+  apply: "build",
+  async writeBundle(options) {
+    if (options.dir === undefined) {
+      throw new Error("precompressed-assets: the build names no output directory");
+    }
+    await precompressAssets(join(options.dir, "assets"));
+  },
+};
+
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page],
+  plugins: [react(), tailwindcss(), notices.page, precompressedAssets],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },
@@ -119,6 +141,9 @@ export default defineConfig({
       ),
       "@legion/contracts/dispatch-tools": fileURLToPath(
         new URL("../../contracts/src/dispatch-tools.ts", import.meta.url)
+      ),
+      "@legion/contracts/http-status": fileURLToPath(
+        new URL("../../contracts/src/http-status.ts", import.meta.url)
       ),
       "@legion/contracts": fileURLToPath(new URL("../../contracts/src/index.ts", import.meta.url)),
       "@legion/proof-editor/document-json": fileURLToPath(

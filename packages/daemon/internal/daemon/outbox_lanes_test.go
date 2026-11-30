@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -136,7 +137,7 @@ type gatedPublisher struct {
 	gate *gate
 }
 
-func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) error {
+func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
 	g.gate.enter()
 	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
 }
@@ -209,6 +210,9 @@ func (d *postingDispatch) PutStep(context.Context, string, string, dispatch.Step
 	return nil
 }
 func (d *postingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
+	return nil
+}
+func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
 	return nil
 }
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
@@ -287,6 +291,9 @@ func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite)
 func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
 }
+func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
+	return nil
+}
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
 func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
 	return nil
@@ -339,7 +346,7 @@ func microClock() *heldClock {
 // outboxIDs is every row's id, in id order.
 func outboxIDs(t *testing.T, pool *store.Pool) []int64 {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "select id from outbox order by id")
+	rows, err := pool.Query(context.Background(), "select id from outbox where "+notStateRows+" order by id")
 	if err != nil {
 		t.Fatalf("list outbox rows: %v", err)
 	}
@@ -929,7 +936,8 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var released sync.Once
 	client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, entered: entered, release: release}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
+	logs := &testlog.Buffer{}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil))}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
 	runLanes(t, runner, clock, func() { released.Do(func() { close(release) }) })
 	<-entered
@@ -967,6 +975,11 @@ func TestALaneRenewsItsRunningRowsLeaseAndNoSweepClaimsItAgain(t *testing.T) {
 	})
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one", got)
+	}
+	// The run ended 60 s after its claim, past the claim's own lease, but within the lease its last
+	// renewal committed: the lane logs no line of a run past its lease.
+	if lines := loggedMessages(t, logs.String(), ranPastItsLeaseLine); len(lines) != 0 {
+		t.Fatalf("the lane logged %d lines of a run past its lease for a row whose renewals kept its lease live: %v", len(lines), lines)
 	}
 }
 

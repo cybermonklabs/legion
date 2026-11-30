@@ -14,7 +14,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -28,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
@@ -71,22 +74,32 @@ func WithTokenMinter(mint TokenMinter) Option {
 	}
 }
 
-// Open opens the pool databaseURL names, configured by opts, and pings it.
+// DSNSetting names the setting the broker's DSN comes from, as Open's refusals name it (pgdsn).
+const DSNSetting = "BROKER_DATABASE_URL"
+
+// Open opens the pool databaseURL names, configured by opts, and pings it. A URL holding an "@"
+// after its user part, where a password holding an "@" or a "/" leaves part of itself, is refused
+// by DSNSetting alone before anything connects (pgdsn.Refusal), and every failure to parse, open
+// or reach the database is named without the URL's password (pgdsn.ConnectError), since cipherd
+// logs it.
 func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, error) {
+	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+		return nil, err
+	}
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("open Postgres pool: %w", err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	for _, opt := range opts {
 		opt(config)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("open Postgres pool: %w", err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("ping Postgres: %w", err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	return &Store{Pool: pool}, nil
 }
@@ -184,6 +197,30 @@ func (s *Store) Close() {
 
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
+}
+
+// MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
+// bytes, in path order: the same set Migrate applies digests the same, and any edit to it moves
+// the digest. storetest names the database it migrates once and clones for each test by it, so a
+// tree with other migrations never clones a database migrated by a different set.
+func MigrationsDigest() (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := migrationFiles.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", path, len(data))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("digest the embedded migrations: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // versionTable is the table this runner records each applied migration in.

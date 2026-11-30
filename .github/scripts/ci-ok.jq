@@ -19,15 +19,27 @@
 # reading never fires. The verdict itself does not move: such a job was not selected, and ci-ok
 # accepts its skip exactly as before. `gated` marks it, so ci-ok.sh can name it apart from the
 # jobs that ran: its paths chose it and it did not run at this head.
+#
+# One other output reads `false` while its filter matched: dispatch_browser_pr, on a pull request
+# whose run selects the full dispatch-browser lane, which runs the subset's rows on the same head.
+# `selection` reads that case first, from `$out.dispatch_browser`, so the subset's skip is not
+# marked `gated` and its `why` names the full lane's coverage, not the merge queue.
+
+# `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
+# why and ci-ok.sh's not-run line both give it.
+def queue_runs:
+  "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
 def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
   | ($pr | any(. == $job)) as $pr_only
   | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
   | if $value != "true" then
-      if $event == "pull_request" and $verdicts[$output] == "true" then
+      if $event == "pull_request" and $job == "dispatch-browser-pr" and $out.dispatch_browser == "true" then
+        {selected: false, why: "the full dispatch-browser lane covers its rows on this head"}
+      elif $event == "pull_request" and $verdicts[$output] == "true" then
         {selected: false, gated: true,
-         why: "selected by paths, held back on a pull request without full-ci or lane:\($output): runs in the merge queue"}
+         why: "selected by paths, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end
     elif $pr_only and $event != "pull_request" then

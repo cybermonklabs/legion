@@ -22,10 +22,11 @@
 # It takes the directory `actions/download-artifact` filled, the directory to write, and the id
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
 #   .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
-# Every artifact name of the workflow starts with that id, so the blob artifacts of ci.yaml's two
-# callers, which a pull request labelled full-ci runs in one run, are told apart by it
-# (`dispatch-browser-blob-shard-1-1` and `dispatch-browser-pr-blob-shard-1-1`); the download
-# step's pattern already takes only this caller's.
+# Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
+# callers that share a run, such as dispatch-references beside dispatch-browser-pr on a pull
+# request that changes the reference rows' inputs, read only their own blobs. The `-blob-` is what
+# keeps apart two callers whose ids share a prefix: dispatch-browser's pattern,
+# `dispatch-browser-blob-*`, does not match `dispatch-browser-pr-blob-shard-1-1`.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list
@@ -47,6 +48,8 @@
 # either of those at the top is this layout, and any other entry beside them is a failure. One
 # artifact is one leg at one attempt, so there is nothing to choose and it is taken whole; its
 # name, which holds the attempt, is not on disk, so the line this prints names the files it took.
+# This layout reads no prefix: the merge job's download pattern is its own caller's
+# (`<job>-blob-*`), so the one artifact it matched is that caller's.
 #
 # It writes <out-dir>/blob-report and <out-dir>/rows, holding each leg's selected attempt's files
 # and no other's. Where several artifacts matched it prints one line per leg saying which attempt
@@ -75,9 +78,18 @@ download_dir=$1
 out_dir=$2
 prefix=$3-blob-
 
+list_failed() {
+  echo "::error::dispatch-browser-latest-blobs.sh: could not list $1" >&2
+  exit 1
+}
+
 mkdir -p "$out_dir/blob-report" "$out_dir/rows"
 
-if [ ! -d "$download_dir" ] || [ -z "$(ls -A "$download_dir" 2>/dev/null)" ]; then
+entries=
+if [ -d "$download_dir" ]; then
+  entries=$(ls -A -- "$download_dir") || list_failed "$download_dir"
+fi
+if [ -z "$entries" ]; then
   echo "No leg's blob artifact was downloaded into $download_dir, so $out_dir/blob-report and" \
     "$out_dir/rows are empty."
   exit 0
@@ -93,6 +105,7 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
       *) strays+=("$name") ;;
     esac
   done < <(find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+  wait "$!" || list_failed "$download_dir"
   if [ "${#strays[@]}" -gt 0 ]; then
     for name in "${strays[@]}"; do
       echo "::error::$download_dir/$name is not part of a leg's blob report: $download_dir" \
@@ -113,6 +126,7 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   while IFS= read -r -d '' file; do
     list="$list${list:+, }$file"
   done < <(cd "$out_dir" && find blob-report rows -type f -print0 | LC_ALL=C sort -z)
+  wait "$!" || list_failed "$out_dir"
   echo "$download_dir holds $held at its top, which is how actions/download-artifact extracts" \
     "an artifact when exactly one matched, rather than into a directory named for it. One" \
     "artifact is one leg at one attempt, so it is taken whole: ${list:-no file}."
@@ -127,7 +141,7 @@ declare -A passed_over=()  # leg -> the other attempts, in the order they were r
 unreadable=()
 while IFS= read -r -d '' path; do
   name=${path##*/}
-  # <attempt> is the trailing run of digits: `${name##*[!0-9]}` drops everything up to the last
+  # <attempt> is the trailing run of digits: the expansion below drops everything up to the last
   # character that is not one. A greedy `(.+)-([0-9]+)$` would read
   # dispatch-browser-blob-shard-1-10 as leg `shard-1-1` at attempt 0.
   attempt=${name##*[!0-9]}
@@ -151,6 +165,7 @@ while IFS= read -r -d '' path; do
     passed_over[$leg]="${passed_over[$leg]:-}${passed_over[$leg]:+, }$number"
   fi
 done < <(find "$download_dir" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
+wait "$!" || list_failed "$download_dir"
 
 if [ "${#unreadable[@]}" -gt 0 ]; then
   for name in "${unreadable[@]}"; do

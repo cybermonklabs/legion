@@ -30,6 +30,7 @@ import (
 // A fact that writes the issue — the member's rank, the person's park of the root or of the
 // member — writes no record of the run that was not open.
 func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) {
+	t.Parallel()
 	t.Run("a member of a lingering tree", func(t *testing.T) {
 		for _, lingers := range []bool{true, false} {
 			pool := migratedPool(t)
@@ -165,11 +166,12 @@ func countStepStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // uncounted — gets an open row at the daemon's boot (OpenUncountedRuns): at the count its end
 // would have taken, with the agent and the moment its start would have named, and with no record
 // queued. A second boot opens nothing. A child in accepting, whose step's start no entry records,
-// gets the architect that owns it (acceptingAgent: here the tree's, since the child's own has no
-// claim) and no moment. An issue in a phase that runs no step, and one in a tree
+// gets the owner of its acceptance, its own architect (record.OwnerClaim), though that architect
+// has no claim, and no moment. An issue in a phase that runs no step, and one in a tree
 // the operator holds, get no row. The run's end is then the settle's end of an open run, written
 // once, under that count's id.
 func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// uncounted marks the tester's counted row uncounted, as the roll forward of a rollback
@@ -211,7 +213,7 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 				t.Fatalf("the tester's row after the boot = %+v, want %+v", opened, want)
 			}
 			accepting5 := placeOf("step", 5)
-			acceptance := stepStartRow{starts: 0, agent: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), run: record.RunOpen,
+			acceptance := stepStartRow{starts: 0, agent: treeRoleToken(t, "LEGION-209", claim.RoleArchitect), run: record.RunOpen,
 				id: StepID("LEGION-209", 3, accepting5, 0), generation: 3}
 			if got := readStepStartRow(t, pool, "LEGION-209", accepting5); got != acceptance {
 				t.Fatalf("the acceptance's row after the boot = %+v, want %+v, with no moment", got, acceptance)

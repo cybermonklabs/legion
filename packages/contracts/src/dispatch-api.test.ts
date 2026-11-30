@@ -59,6 +59,7 @@ import {
   type MyRepliesResponse,
   NO_ROUTE_RETRY_DELAYS_MS,
   ProjectAccessChangedEventPayloadSchema,
+  parseAsOfAbsent,
   type ReferenceChangesPayload,
   type ReplyBlock,
   ReplyBlockSchema,
@@ -67,6 +68,7 @@ import {
   SEARCH_MEMBERS_EVERY_BUILD_READS,
   type Sleep,
   serviceSubjectLabel,
+  signInScopes,
   sleep,
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
@@ -108,12 +110,10 @@ test("a project.access_changed payload names the project and the change, and no 
 
 test("delivery modes are exactly the closed capability list", () => {
   expect([...DELIVERY_CAPABILITIES]).toEqual(["aside", "btw", "steer"]);
-  // The event payload's delivery mode admits every capability and nothing else.
   for (const mode of DELIVERY_CAPABILITIES) {
     expect(MessageDeliveryEventPayloadSchema.parse({ delivery: mode }).delivery).toBe(mode);
   }
   expect(MessageDeliveryEventPayloadSchema.safeParse({ delivery: "shout" }).success).toBe(false);
-  // A delivery mode is a capability and vice versa (compile-time).
   const asCapability: DeliveryCapability = "steer" satisfies MessageDeliveryMode;
   const asMode: MessageDeliveryMode = asCapability satisfies DeliveryCapability;
   expect(asMode).toBe("steer");
@@ -175,6 +175,24 @@ describe("answerNotKept", () => {
       IDEMPOTENCY_ANSWER_NOT_KEPT,
     ];
     expect(landed).toEqual(["KEY_COMMITTED", "ANSWER_NOT_KEPT"]);
+  });
+});
+
+// A client names each member a past-time answer omits from this header, so a space or a stray
+// comma must not become a pointer of its own, and a header the answer did not send names none.
+describe("parseAsOfAbsent", () => {
+  test("names no pointer for a missing header, an empty one or one of spaces and commas", () => {
+    for (const header of [null, undefined, "", "   ", " , ,"]) {
+      expect(parseAsOfAbsent(header)).toEqual([]);
+    }
+  });
+
+  test("names each pointer trimmed, in the order of the header", () => {
+    expect(parseAsOfAbsent("/route_status")).toEqual(["/route_status"]);
+    expect(
+      parseAsOfAbsent(" /route_status , /open_asks/*/referenced_by_count,/*/snoozed_until ")
+    ).toEqual(["/route_status", "/open_asks/*/referenced_by_count", "/*/snoozed_until"]);
+    expect(parseAsOfAbsent("/route_status,")).toEqual(["/route_status"]);
   });
 });
 
@@ -614,6 +632,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/issues/CORE-1/comments/comment-1",
         issue: { key: "CORE-1", title: "Release" },
         priority: 1,
+        resolved_priority: 1,
+        priority_from: null,
         project: "CORE",
         subject: "Ship it on Friday?",
         reply: {
@@ -634,6 +654,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/issues/CORE-1/asks/ask-1",
         issue: { key: "CORE-1", title: "Release" },
         project: "CORE",
+        resolved_priority: null,
+        priority_from: null,
         subject: "Which region?",
         reply: {
           id: "ask-1",
@@ -653,6 +675,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/projects/CORE/documents/runbook?comment=comment-3",
         document: { project: "CORE", slug: "runbook", name: "Runbook" },
         project: "CORE",
+        resolved_priority: null,
+        priority_from: null,
         subject: "Is step one current?",
         reply: {
           id: "comment-4",
@@ -679,6 +703,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         kind: "agent",
         ref: "/agents/session-1/live",
         subject: "Where is the dashboard?",
+        resolved_priority: null,
+        priority_from: null,
         reply: {
           id: "message-2",
           kind: "reply",
@@ -735,6 +761,26 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
   ]);
 });
 
+// One rule tells a Dispatch sign-in's credential row from a machine login's, wherever a surface
+// reads one: the Inbox page and the credential pages, and `dispatch inbox`. A row whose
+// `dispatch_scopes` is a list is a sign-in, holding no scope where the list is empty; a machine
+// login's and a secret request's is null, and a row from a broker older than sign-ins carries
+// none at all. The rows that are no sign-in are the control: a rule reading the member's
+// presence, or its truth, would read one of them as a sign-in, since an empty list is a sign-in
+// holding no scope and a member that is no list at all is no sign-in.
+test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes is a list", () => {
+  expect([
+    signInScopes({ dispatch_scopes: ["person", "p0"] }),
+    signInScopes({ dispatch_scopes: [] }),
+    signInScopes({ dispatch_scopes: null }),
+    signInScopes({ dispatch_scopes: undefined }),
+    signInScopes({}),
+    signInScopes({ dispatch_scopes: "person" } as unknown as {
+      dispatch_scopes?: readonly string[];
+    }),
+  ]).toEqual([["person", "p0"], [], null, null, null, null]);
+});
+
 test("models a snooze's state event and a document named in references_changed", () => {
   // A snooze's event reaches every signed-in feed, so it carries the writer and the field alone.
   const snoozed = {
@@ -762,7 +808,6 @@ test("models a snooze's state event and a document named in references_changed",
   ] satisfies ChangedReference[];
 
   expect(DispatchEventSchema.safeParse(event)).toMatchObject({ success: true });
-  // A reader that declares no references_changed still reads the comment around a document entry.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", references_changed })).toMatchObject({
     id: "comment-1",
   });
@@ -778,7 +823,6 @@ test("a truncated write names the kinds it cut beside the targets of the others"
     references_changed_truncated: true,
     references_changed_truncated_kinds: ["artifact"],
   } satisfies ReferenceChangesPayload;
-  // A reader validating a comment's payload still sees which kinds were cut and what was named.
   expect(CommentEventPayloadSchema.parse({ id: "comment-1", ...changes })).toMatchObject(changes);
 });
 
@@ -1264,7 +1308,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     replyInput.in_reply_to_block,
   ]).toEqual(["b2", "b2", "b2", "b2"]);
 
-  // A quote of a post its author edited carries the edit; a quote of an unedited one, none.
   const block: ReplyBlock = {
     block_id: "b2",
     edited_at: "2026-09-10T00:00:00.5Z",
@@ -1326,7 +1369,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
   expect(MessageEventPayloadSchema.parse(reply).reply_block).toEqual(directBlock);
   expect(MessageEventPayloadSchema.parse({ ...reply, reply_block: null }).reply_block).toBeNull();
 
-  // An event recorded before replies named blocks carries no reply_block at all.
   const before = { id: "comment-3", author: actor, body: "Older.", reply_to: "comment-1" };
   expect(CommentEventPayloadSchema.parse(before).reply_block).toBeUndefined();
   expect(
@@ -1473,7 +1515,8 @@ test("models per-block anchor reference counts", () => {
 
 test("keeps document read tokens optional for older Dispatch servers", () => {
   // The route table states `token` on both reads, so the contract's own shapes always carry one;
-  // an older Dispatch answers without it, which is that answer minus the field.
+  // an older Dispatch answers without it, which is that answer minus the field. Such a text read
+  // carries no `unsettled` either, which a newer Dispatch answers beside the version.
   const block: Omit<ArtifactBlock, "token"> = {
     from: 0,
     id: "legacy-block",
@@ -1481,7 +1524,7 @@ test("keeps document read tokens optional for older Dispatch servers", () => {
     to: 6,
     type: "paragraph",
   };
-  const text: Omit<ArtifactText, "token"> = { markdown: "legacy", version: null };
+  const text: Omit<ArtifactText, "token" | "unsettled"> = { markdown: "legacy", version: null };
 
   expect("token" in block).toBe(false);
   expect("token" in text).toBe(false);
@@ -1536,7 +1579,6 @@ test("models a comment's and a direct message's blocks", () => {
       { id: "b1", type: "paragraph", text: "Where?", from: 0, to: 6, embedding: "embedded" },
     ],
   };
-  // An item owed an index lists no block.
   const owed: ItemBlocks = { ...commentBlocks, indexed: false, blocks: [] };
 
   expect(commentBlocks.blocks?.[0]?.to).toBe(9);
@@ -1593,7 +1635,6 @@ test("a client's wait for a request already aborted rejects at once", async () =
  *  each client has its own error class, and `retryNoRoute` knows none of them. */
 class NoRouteAnswer extends Error {}
 
-/** A wait that returns at once, recording each wait it was asked for and the signal it was given. */
 function recordedWait(): {
   wait: Sleep;
   waits: number[];
@@ -1634,7 +1675,6 @@ test("a no-route answer is attempted again, and the next answer resolves the cal
 
   expect(answer).toBe("the page");
   expect(attempts).toBe(3);
-  // Waits of 1 s and 2 s, each jittered by a quarter either way, each given the caller's signal.
   expect(recorded.waits).toHaveLength(2);
   for (const [index, base] of [1_000, 2_000].entries()) {
     expect(recorded.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -1677,7 +1717,6 @@ test("every attempt answered with no route throws what the caller builds", async
       { exhausted: () => rollingRelease, sleep: recorded.wait }
     )
   ).rejects.toBe(rollingRelease);
-  // One attempt more than the waits between them: waits of 1 s, 2 s and 4 s, each jittered.
   expect(attempts).toBe(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
   expect([...NO_ROUTE_RETRY_DELAYS_MS]).toEqual([1_000, 2_000, 4_000]);
   expect(recorded.waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
@@ -1702,7 +1741,6 @@ test("a request aborted during a wait rejects at once with the abort, and is not
       {
         exhausted: () => new Error("the attempts were not exhausted"),
         signal: controller.signal,
-        // The shared wait, with the caller's abort arriving once the wait has begun.
         sleep: (ms, signal) => {
           const waiting = sleep(ms, signal);
           controller.abort(reason);

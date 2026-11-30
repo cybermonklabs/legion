@@ -35,6 +35,7 @@ func (ts *testServer) registerPodSession(t *testing.T, bearer, podToken, session
 // lists for the routes Dispatch's server calls — and an expired one are each refused, and each
 // refusal names the list rather than the token.
 func TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	podToken := ts.accountToken(t, ciphertest.ExchangeAccount, "pod-uid-registrar", time.Hour)
 	for _, c := range []struct {
@@ -78,13 +79,14 @@ func TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin(t *testing.T) {
 }
 
 // TestThePodSessionRouteRefusesWhatNeedsNoRegistration: what a registrar may register is the pod
-// of an account BROKER_EXCHANGE_ACCOUNTS lists with no fixed session, and nothing else. A pod
-// token that does not verify or has expired is refused as such; a token bound to no pod proves
-// only that the account exists; an account no exchange entry lists exchanges nothing to register
-// for; and an account whose entry fixes a session writes under the configuration's name, so
-// registering one of its pods would say something no exchange reads — the one refusal that names
-// the fixed name, so an operator reads why there is nothing to do.
+// of an account BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS lists with no fixed
+// session, and nothing else. A pod token that does not verify or has expired is refused as such;
+// a token bound to no pod proves only that the account exists; an account no exchange entry lists
+// exchanges nothing to register for; and an account whose entry fixes a session writes under the
+// configuration's name, so registering one of its pods would say something no exchange reads —
+// the one refusal that names the fixed name, so an operator reads why there is nothing to do.
 func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t)
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	for _, c := range []struct {
@@ -119,7 +121,7 @@ func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
 			podToken: ts.accountToken(t, unlistedAccount, "pod-uid-unlisted", time.Hour), session: "implementer-g1",
 			status: http.StatusForbidden, code: "POD_ACCOUNT_NOT_LISTED",
 			says:   unlistedAccount,
-			proves: "a pod of an account BROKER_EXCHANGE_ACCOUNTS does not list exchanges nothing, so there is no name to register it for, and the refusal names the account",
+			proves: "a pod of an account no exchange entry lists exchanges nothing, so there is no name to register it for, and the refusal names the account",
 		},
 		{
 			name:     "an entry that fixes a session",
@@ -144,6 +146,50 @@ func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
 	}
 }
 
+// TestThePodSessionRouteRegistersAJobAccountsPod: a BROKER_EXCHANGE_JOB_ACCOUNTS entry that fixes
+// no session has its pods registered as a person's account entry does, since its pods write under
+// the names their registrar gives them, and the registration is stored; one that fixes a session
+// is refused 409 SESSION_FIXED naming that session, and nothing is written for its pod.
+func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
+	t.Parallel()
+	job := func(text string) exchange.JobProjects {
+		t.Helper()
+		list, err := exchange.ParseJobProjects(text)
+		if err != nil {
+			t.Fatalf("exchange.ParseJobProjects(%q): %v", text, err)
+		}
+		return list
+	}
+	const fixed = "example-sweeper"
+	policy, err := exchange.NewSet([]exchange.AccountEntry{
+		{Account: workerAccount, Job: job(ciphertest.ExchangeProject)},
+		{Account: otherAccount, Job: job("public,PRIVA"), Session: fixed},
+	}, nil, nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("exchange.NewSet: %v", err)
+	}
+	ts := newTestServerWith(t, withProvider(t, func(config *oauth.Config) {
+		config.Exchange = oauth.ExchangeConfig{Policy: policy}
+	}))
+	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
+
+	status, body := ts.registerPodSession(t, registrar, ts.accountToken(t, workerAccount, "pod-uid-job", time.Hour), "example-job-1")
+	if got := decode[wirePodSession](t, body); status != http.StatusOK || got.PodUID != "pod-uid-job" || got.Session != "example-job-1" {
+		t.Fatalf("registering a pod of the job account that fixes no session = %d %s, want 200 answering pod-uid-job under example-job-1", status, body)
+	}
+	if rows := ts.column(t, `select session from oauth_pod_sessions where pod_uid = 'pod-uid-job'`); !slices.Equal(rows, []string{"example-job-1"}) {
+		t.Fatalf("the job pod's registration stored %v, want [example-job-1]", rows)
+	}
+
+	status, body = ts.registerPodSession(t, registrar, ts.accountToken(t, otherAccount, "pod-uid-sweeper", time.Hour), fixed)
+	if code := decode[wireError](t, body).Code; status != http.StatusConflict || code != "SESSION_FIXED" || !strings.Contains(string(body), fixed) {
+		t.Fatalf("registering a pod of the job account that fixes %s = %d %s, want 409 SESSION_FIXED naming %s: its pods write under that name with no registration", fixed, status, body, fixed)
+	}
+	if rows := ts.column(t, `select session from oauth_pod_sessions where pod_uid = 'pod-uid-sweeper'`); len(rows) != 0 {
+		t.Fatalf("the refused registration wrote %v", rows)
+	}
+}
+
 // withExchangeAccounts is withProvider with a token exchange that lists accounts, none of them
 // fixing a session, as withOAuth is withProvider with the machine-login routes' device login.
 // The rig's own entry fixes a session (ciphertest.ExchangeSession), and a registration is
@@ -155,7 +201,7 @@ func withExchangeAccounts(t *testing.T, accounts ...string) func(*api.Deps) {
 	for _, account := range accounts {
 		entries = append(entries, exchange.AccountEntry{Account: account, Project: ciphertest.ExchangeProject, Person: ciphertest.ExchangePerson})
 	}
-	policy, err := exchange.NewSet(entries, nil, nil, nil, "")
+	policy, err := exchange.NewSet(entries, nil, nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -180,6 +226,7 @@ type wirePodSession struct {
 // TestARegistrationNamingNoKeyAndNoGenerationIsAnsweredAsBefore holds the whole answer); and a
 // negative generation is 400 GENERATION_INVALID and writes nothing.
 func TestTheRegistrationRouteAnswersTheStoredGeneration(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	podToken := ts.accountToken(t, workerAccount, "pod-uid-issue", time.Hour)
@@ -219,6 +266,7 @@ func TestTheRegistrationRouteAnswersTheStoredGeneration(t *testing.T) {
 // SHA-256 thumbprint, 43 base64url characters, or the route refuses it 400 THUMBPRINT_INVALID
 // and writes nothing; one of that shape is stored and answered back.
 func TestTheRegistrationRouteHoldsTheThumbprintsShape(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
 	registrar := ts.accountToken(t, daemonAccount, "", time.Hour)
 	podToken := ts.accountToken(t, workerAccount, "pod-uid-issue", time.Hour)
@@ -323,6 +371,7 @@ func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]
 // as registered, naming the registrar and the thumbprint and generation it sent beside those
 // stored, and no key replaced, since there was none to replace.
 func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const kA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	rig := newRegistrationRig(t, "pod-uid-fresh")
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
@@ -340,6 +389,7 @@ func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
 // neither, and is still logged naming the registrar beside the thumbprint it replaced, since the
 // line of a takeover is the one record of it.
 func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	rig := newRegistrationRig(t, "pod-uid-relaunched")
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
@@ -375,6 +425,7 @@ func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 // own naming the registrar and the thumbprint and generation it sent beside the row's, which it
 // left as it was.
 func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	rig := newRegistrationRig(t, "pod-uid-late")
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kB, "generation": 2})
@@ -396,6 +447,7 @@ func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 // it starts, and a daemon of one account registering a sibling pod of that account across a
 // rollout — is unchanged, as is a registrar whose own token names no pod at all.
 func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
+	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
 	// The daemon's own token, which it presents as its login and which names the pod it runs in:
 	// an account BROKER_SERVICE_LOGINS and BROKER_EXCHANGE_ACCOUNTS both list.

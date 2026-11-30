@@ -15,7 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.Main.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
 
 // seedFileVersion writes an issue, a file artifact and one version holding body in its row, as
 // an upload did before the store existed, and returns the version's id. Each call's row is
@@ -110,6 +115,7 @@ func (a altering) Get(ctx context.Context, sha string) (*files.Object, error) {
 }
 
 func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	firstBody, secondBody, thirdBody := bytes.Repeat([]byte("a"), 1000), bytes.Repeat([]byte("b"), 2000), bytes.Repeat([]byte("c"), 3000)
@@ -173,6 +179,7 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 // A row whose bytes do not hash to its recorded hash is named and passed over, and keeps its bytes:
 // moving it would store the bytes under a hash that is not theirs.
 func TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	corrupt := seedFileVersion(t, database, "corrupt", []byte("stored bytes"))
@@ -196,6 +203,7 @@ func TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash(t *testing.T) {
 // The schema lets a version's sha256 and mime be null. A row with no type is moved under the
 // upload route's default; a row with no hash is named and keeps its bytes.
 func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	untyped := seedFileVersion(t, database, "untyped", []byte("untyped bytes"))
@@ -225,6 +233,7 @@ func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
 // A row's bytes are its only copy until the store reads them back under their hash, so a store that
 // acknowledged a write it did not keep must leave the row as it was.
 func TestBackfillKeepsARowsBytesUntilTheStoreReadsThemBack(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	id := seedFileVersion(t, database, "kept", []byte("the only copy"))
@@ -239,6 +248,7 @@ func TestBackfillKeepsARowsBytesUntilTheStoreReadsThemBack(t *testing.T) {
 }
 
 func TestVerifyNamesARowWhoseObjectIsMissingOrWrong(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedFileVersion(t, database, "kept", []byte("kept bytes"))
@@ -270,6 +280,7 @@ func TestVerifyNamesARowWhoseObjectIsMissingOrWrong(t *testing.T) {
 // server with no store serves them from the row again; a row whose object is gone is named and
 // left empty; the objects stay, and a later backfill moves the rows out once more.
 func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	kept := seedFileVersion(t, database, "kept", []byte("kept bytes"))
@@ -304,8 +315,46 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	}
 }
 
+// A document an upload made of a file (the api package's storeArtifact) keeps the file's versions
+// before its first document version: version 1 stores bytes and no markdown under an artifact of
+// kind doc. The passes select a version by what it stores, so they move, verify and restore that
+// version's bytes as any file's, and pass over the document version beside it.
+func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	body := []byte("The plan, typed in an editor and saved as plan.txt.\n")
+	file := seedFileVersion(t, database, "plan-md", body)
+	if _, err := database.Pool.Exec(ctx, `
+		with converted as (
+			update artifacts set kind = 'doc', role = 'plan' where issue_key = 'FILES-1' and slug = 'plan-md' returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 2, '# Plan', '[]' from converted
+	`); err != nil {
+		t.Fatalf("make plan-md a document: %v", err)
+	}
+	memory := filestest.NewMemory()
+
+	moved, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{})
+	if err != nil || moved.Done != 1 || len(moved.Failed) != 0 || rowBytes(t, database, file) != nil {
+		t.Fatalf("BackfillRows: %+v, %v; want the converted document's file version moved out of its row", moved, err)
+	}
+	if got := storedBytes(t, memory, files.SHA256(body)); !bytes.Equal(got, body) {
+		t.Fatalf("the store holds %q for the file version, want %q", got, body)
+	}
+	verified, err := files.VerifyRows(ctx, database.Pool, memory, &strings.Builder{})
+	if err != nil || verified.Done != 1 || len(verified.Failed) != 0 {
+		t.Fatalf("VerifyRows: %+v, %v; want the converted document's file version checked", verified, err)
+	}
+	restored, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{})
+	if err != nil || restored.Done != 1 || !bytes.Equal(rowBytes(t, database, file), body) {
+		t.Fatalf("RestoreRows: %+v, %v; want the converted document's file version's bytes back in its row", restored, err)
+	}
+}
+
 // Two passes started together do not work the same rows in lockstep: the second is refused while
 func TestASecondPassIsRefusedWhileOneHoldsTheLock(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedFileVersion(t, database, "one", []byte("one"))

@@ -2,7 +2,7 @@
 // The GitHub stand-in a Service answers as: the App endpoints a github-app profile's release is
 // made and given back over, the repository read one of its tokens is spent at, and the three
 // routes that answer by the permissions a token holds. It is a value holding what it answers and
-// what it was asked, as the seven stand-ins of stands.go are, and it installs its Answer on a
+// what it was asked, as the stand-ins of stands.go are, and it installs its Answer on a
 // Service (Service.AnswerWith), so it may play a host of its own in the command and it may play
 // the bound host of a row that already has a service. It is in a file of its own because it is
 // the longest of the stand-ins by far — seven routes, and a record of what each token it minted
@@ -22,11 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 )
 
-// GitHubOptions is what a GitHubStand answers with.
 type GitHubOptions struct {
-	// Installations is the installation id the App has on each owner, by owner. A mint for an
-	// owner no entry names finds no installation, which is what the minter's own refusal is
-	// about.
 	Installations map[string]int64
 	// Token is the installation token every answer carries, and "" is a token of each owner's
 	// own, ghs_standin_<owner>, so a row that mints for two owners can tell the two apart. A
@@ -60,7 +56,6 @@ type GitHubOptions struct {
 // part of a request and mint every other, and the part they refuse has to be named. Its zero
 // value is the ordinary mint.
 type GitHubAnswer struct {
-	// Mode is which of the answers below each token request gets, and "" is GitHubTokensOrdinary.
 	Mode GitHubTokenAnswer
 	// Repository is the repository GitHubTokensRefusedRepository refuses, read without regard to
 	// case, as GitHub reads a repository name. Every other mode reads none.
@@ -108,10 +103,6 @@ const (
 	GitHubTokensFailOnce GitHubTokenAnswer = "fail-once"
 )
 
-// refuses reports whether this answer refuses the token request that asked: every one of them
-// for GitHubTokensRefused; one whose repositories name the answer's Repository for
-// GitHubTokensRefusedRepository; and one whose body names any permissions for
-// GitHubTokensRefusedPermissions. Every other answer refuses nothing and mints below.
 func (a GitHubAnswer) refuses(asked githubAccessTokens) bool {
 	switch a.Mode {
 	case GitHubTokensRefused:
@@ -169,7 +160,6 @@ type GitHubStand struct {
 	mu     sync.Mutex
 	answer GitHubAnswer
 	scopes map[string]githubScope
-	// minted counts the token requests minted, for DistinctTokens.
 	minted int
 }
 
@@ -194,8 +184,6 @@ func (s githubScope) reaches(owner, repository string) bool {
 		slices.ContainsFunc(s.repositories, func(name string) bool { return strings.EqualFold(name, repository) })
 }
 
-// NewGitHubStand builds one, answering as its options say to begin with, where the zero Answer
-// is the ordinary mint. Install it with Service.AnswerWith(stand.Answer).
 func NewGitHubStand(o GitHubOptions) *GitHubStand {
 	answer := o.Answer
 	if answer.Mode == "" {
@@ -204,8 +192,6 @@ func NewGitHubStand(o GitHubOptions) *GitHubStand {
 	return &GitHubStand{options: o, answer: answer, scopes: map[string]githubScope{}}
 }
 
-// held is what the App's installation on owner holds: its entry of GitHubOptions.Permissions, or
-// standInGitHubPermissions where there is none.
 func (g *GitHubStand) held(owner string) map[string]string {
 	if held, set := g.options.Permissions[owner]; set {
 		return held
@@ -245,8 +231,6 @@ func (g *GitHubStand) Answers(answer GitHubAnswer) {
 	g.answer = answer
 }
 
-// answering is what the token route answers the request it is asked for now. GitHubTokensFailOnce
-// is spent by the one request it answers, and the stand answers GitHubTokensOrdinary from then on.
 func (g *GitHubStand) answering() GitHubAnswer {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -291,15 +275,12 @@ func (g *GitHubStand) token(owner string, repositories []string) string {
 	return token
 }
 
-// remember records what the token this stand-in has just minted reaches and holds, which is what
-// the repository route and the three routes that read what a token holds answer from.
 func (g *GitHubStand) remember(token, owner string, repositories []string, permissions map[string]string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.scopes[token] = githubScope{owner: owner, repositories: slices.Clone(repositories), permissions: maps.Clone(permissions)}
 }
 
-// scopeOf is what token reaches and holds, and false for a credential this stand-in never minted.
 func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -307,9 +288,6 @@ func (g *GitHubStand) scopeOf(token string) (githubScope, bool) {
 	return scope, minted
 }
 
-// forget drops what token reaches, for the revoke route, and reports whether this stand-in had
-// minted it. A token it forgot is a credential of nobody's again, so the repository route reads
-// it as it reads one this stand-in never minted.
 func (g *GitHubStand) forget(token string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -394,8 +372,6 @@ func (g *GitHubStand) answerToken(w http.ResponseWriter, seen Request, owner str
 		permissions[githubname.MetadataPermission] = "read"
 	}
 	if answering.Mode == GitHubTokensWider {
-		// Wider on both of the rules a token is checked by: every repository of the account, and
-		// a grant the body did not ask for.
 		selection, repositories = "all", nil
 		wider := maps.Clone(permissions)
 		wider[widerPermission] = widerPermissionLevel
@@ -518,15 +494,11 @@ func (g *GitHubStand) answerRevoke(w http.ResponseWriter, credential string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// githubAccessTokens is the access_tokens body a token request sent, the fields the minter writes
-// into one (secrets' githubAccessTokensBody).
 type githubAccessTokens struct {
 	Repositories []string          `json:"repositories"`
 	Permissions  map[string]string `json:"permissions"`
 }
 
-// githubTokenRequest is that body as the request sent it, and both fields empty for a request
-// that sent no body, which names nothing, and for a body that is no such object.
 func githubTokenRequest(seen Request) githubAccessTokens {
 	var asked githubAccessTokens
 	if strings.TrimSpace(seen.Body) == "" {
@@ -551,11 +523,6 @@ func githubCredential(seen Request) string {
 	return ""
 }
 
-// githubRoute is which of the seven routes a request is, by name, "" for none, with what its path
-// names: the owner whose installation a token request names, or the account a repository read or
-// a route that reads what a token holds names; the repository, where the path names one; and the
-// commit a status is for. Permission and level are what a token needs to be answered at a route
-// that reads what it holds, and "" at the other four.
 type githubRoute struct {
 	name                   string
 	owner, repository, sha string

@@ -12,9 +12,9 @@ import (
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
 // defaultStaleBound is how long a copy that stopped following its bucket is still served. It is
-// under half the 5-minute record lifetime of the session bucket, so a copy past it would mostly
-// list sessions that already ended; within it the reconnect hook and the listener's 30 s
-// self-health rebuild normally complete a read.
+// under half the 5-minute live window of a session record (session.LiveWindow), so a copy within
+// it still reads a session that registers on time as live. Within it, the reconnect hook and the
+// listener's 30 s self-health rebuild normally complete a read.
 const defaultStaleBound = 2 * time.Minute
 
 // boundFor is the stale bound of a stream whose MaxAge is maxAge: staleBound, or half the MaxAge
@@ -27,8 +27,9 @@ func (w *Watcher) boundFor(maxAge time.Duration) time.Duration {
 }
 
 // Servable reports whether the copy can be served: nil once a read has completed and the copy
-// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes,
-// or half the stream's MaxAge when that is shorter), and ErrRefilling otherwise. It reads the
+// either follows its bucket or stopped following it no longer ago than the stale bound (2 minutes
+// unless WithStaleBound set another, or half the stream's MaxAge when that is shorter), and
+// ErrRefilling otherwise. It reads the
 // watcher's state only, never the cache, so a caller may ask it under the cache's mutex.
 func (w *Watcher) Servable() error {
 	w.mu.RLock()
@@ -59,14 +60,33 @@ func (w *Watcher) servable() error {
 // refuses every read. Callers bound ctx, whose error it returns when ctx ends first: a bucket can
 // be unreachable.
 func (w *Watcher) WaitComplete(ctx context.Context) error {
+	return w.waitFor(ctx, func() bool { return w.servable() == nil })
+}
+
+// WaitFollowing blocks until the copy follows its bucket (Following), and then returns nil: a caller
+// that must answer from a copy a read has confirmed since the copy last stopped following, not from
+// one served through a stale episode, waits on this rather than on WaitComplete
+// (cistore.VerifyWatch's listing, right after a repair or a re-read began a read). It returns early,
+// as WaitComplete does, on the current watcher's terminal error (Err) and on a stop, and with ctx's
+// error when ctx ends first.
+func (w *Watcher) WaitFollowing(ctx context.Context) error {
+	return w.waitFor(ctx, func() bool { return w.following })
+}
+
+// waitFor is WaitComplete's and WaitFollowing's wait: it blocks until ready, read under mu, holds,
+// and then returns nil. Each reading takes ready together with the current watcher's terminal error
+// (Err), the stop and the channel wakeComplete closes, under mu, so no wake-up between the reading
+// and the wait is lost. The error is read first, then ready, then the stop, after which the watcher
+// arms nothing; ctx's error is returned when ctx ends first.
+func (w *Watcher) waitFor(ctx context.Context, ready func() bool) error {
 	for {
 		w.mu.RLock()
-		err, stopped, servable, changed := w.err, w.stopped, w.servable(), w.completeChanged
+		err, stopped, done, changed := w.err, w.stopped, ready(), w.completeChanged
 		w.mu.RUnlock()
 		switch {
 		case err != nil:
 			return err
-		case servable == nil:
+		case done:
 			return nil
 		case stopped:
 			return fmt.Errorf("%s watcher stopped before a read of its bucket completed", w.name)
@@ -79,10 +99,10 @@ func (w *Watcher) WaitComplete(ctx context.Context) error {
 	}
 }
 
-// wakeComplete wakes every WaitComplete waiter, which then reads the state the caller changed.
-// The caller holds mu for writing, so a waiter that took the channel before this reading of the
-// state is woken, and one that takes it after reads the new state with the channel that replaces
-// the closed one.
+// wakeComplete wakes every waiter of WaitComplete and WaitFollowing (waitFor), which then reads the
+// state the caller changed. The caller holds mu for writing, so a waiter that took the channel
+// before this reading of the state is woken, and one that takes it after reads the new state with
+// the channel that replaces the closed one.
 func (w *Watcher) wakeComplete() {
 	close(w.completeChanged)
 	w.completeChanged = make(chan struct{})
@@ -121,12 +141,22 @@ func (w *Watcher) Disconnected() {
 // it: the current generation's scan has ended or never began, and no re-read (of a timed-out scan,
 // or of a recreated bucket a read of its stream found) is armed. Such a copy is repaired by nothing
 // but a Rewatch, for instance when the reconnect hook's Rewatch failed while the old watcher
-// survived, so the listener's self-health check reads it as a watcher to rebuild. A stopped watcher
-// needs nothing.
+// survived, so the listener's self-health check reads it as a watcher to rebuild. A watcher with a
+// re-read backoff that retired its read while the re-read waits (retire) needs one too once its
+// connection is closed: nats.go never opens a closed connection again, so the re-read would only
+// meet it, and no subscription is left whose end would record the close. Only such a watcher has no
+// subscription and no error while a re-read is armed, so a watcher with no backoff, the listener's
+// caches among them, needs a read only in the first case. A stopped watcher needs nothing.
 func (w *Watcher) NeedsRead() bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	return !w.stopped && !w.following && !w.reading && w.rereadTimer == nil
+	if w.stopped || w.following {
+		return false
+	}
+	if !w.reading && w.rereadTimer == nil {
+		return true
+	}
+	return w.err == nil && w.watcher == nil && w.rereadTimer != nil && connectionClosed(w.kv, nil)
 }
 
 // stopFollowing records that the copy no longer follows its bucket, under mu: the read under way,

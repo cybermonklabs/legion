@@ -69,10 +69,48 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 }
 
 // batchNode is one pull request as the by-number query answers it: open on main at head, with
-// GitHub's `mergeable` and `mergeStateStatus` in GraphQL's capitals.
+// GitHub's `mergeable` and `mergeStateStatus` in GraphQL's capitals, no review request open, and
+// the head's rollup SUCCESS, as GitHub answers a pull request whose checks are done and that asks
+// nobody for a review. A test that needs another count or rollup sets it on the node.
 func batchNode(number int, head, mergeable, state string) map[string]any {
 	return map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": fmt.Sprintf("legion/CAPTURE-%d", number-85),
-		"baseRefName": "main", "mergeable": mergeable, "mergeStateStatus": state}
+		"baseRefName": "main", "mergeable": mergeable, "mergeStateStatus": state,
+		"reviewRequests": map[string]any{"totalCount": 0}, "commits": rollupOf(head, "SUCCESS")}
+}
+
+// rollupOf is the `commits(last: 1)` of a pull request whose head commit is head and whose
+// `statusCheckRollup` state is state, or null when state is "", with the counts GitHub gives such
+// a rollup: one check run in state, IN_PROGRESS for a PENDING rollup, and no commit status.
+func rollupOf(head, state string) map[string]any {
+	if state == "" {
+		return rollupCounted(head, "", nil, nil)
+	}
+	run := state
+	if state == "PENDING" {
+		run = "IN_PROGRESS"
+	}
+	return rollupCounted(head, state, map[string]int{run: 1}, nil)
+}
+
+// rollupCounted is the `commits(last: 1)` of a pull request whose head commit is head, whose
+// rollup state is state, null when state is "", and whose check runs and commit statuses GitHub
+// counts by state as runs and statuses say, every other state counted 0, as GitHub lists each.
+func rollupCounted(head, state string, runs, statuses map[string]int) map[string]any {
+	var rollup any
+	if state != "" {
+		counted := func(states []string, by map[string]int) []any {
+			out := make([]any, 0, len(states))
+			for _, s := range states {
+				out = append(out, map[string]any{"state": s, "count": by[s]})
+			}
+			return out
+		}
+		rollup = map[string]any{"state": state, "contexts": map[string]any{
+			"checkRunCountsByState": counted([]string{"ACTION_REQUIRED", "CANCELLED", "COMPLETED", "FAILURE", "IN_PROGRESS", "NEUTRAL",
+				"PENDING", "QUEUED", "SKIPPED", "STALE", "STARTUP_FAILURE", "SUCCESS", "TIMED_OUT", "WAITING"}, runs),
+			"statusContextCountsByState": counted([]string{"EXPECTED", "ERROR", "FAILURE", "PENDING", "SUCCESS"}, statuses)}}
+	}
+	return map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": head, "statusCheckRollup": rollup}}}}
 }
 
 // batchAnswer is the by-number query's answer to asked: each of nodes under its alias, and for
@@ -131,8 +169,11 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	if pull.State != "open" {
 		state = "CLOSED"
 	}
-	node := map[string]any{"number": pull.Number, "state": state, "headRefOid": pull.Head.SHA, "headRefName": pull.Head.Ref,
-		"baseRefName": pull.Base.Ref, "mergeable": mergeable, "mergeStateStatus": strings.ToUpper(pull.MergeableState)}
+	node := batchNode(pull.Number, pull.Head.SHA, mergeable, strings.ToUpper(pull.MergeableState))
+	node["state"], node["headRefName"], node["baseRefName"] = state, pull.Head.Ref, pull.Base.Ref
+	if count := pull.reviewsRequested(); count != nil {
+		node["reviewRequests"] = map[string]any{"totalCount": *count}
+	}
 	return http.StatusOK, batchAnswer(t, asked, node)
 }
 
@@ -242,12 +283,11 @@ func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after stri
 }
 
 // A push to a base owes a read of the merge state of every open pull request on it whose issue
-// stands past implementing (classify.MergeStateReadOwed), and the daemon reads them in GraphQL
+// is still in the workflow. The daemon reads them in GraphQL
 // queries that ask for those pull requests alone, by number, baseReadChunk to a query (two here):
 // no listing of the base's open pull requests, which on a busy repository GitHub cannot answer
 // within its 10 s, and no GET /pulls/{number} of each. Each owed pull request's answer is applied
-// as that GET's would be - the record holds GitHub's state - and a pull request the push owes no
-// read, one in implementing, is never asked for.
+// as that GET's would be. A backlog issue's pull request on the same base is not read.
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -255,7 +295,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
 	seedOnMain(t, pool, "CAPTURE-3", 88, phase.Testing, "testing", "W")
 	seedOnMain(t, pool, "CAPTURE-4", 89, phase.Implementing, "in_progress", "X")
-	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "DIRTY"}
+	seedOnMain(t, pool, "CAPTURE-5", 90, phase.Implementing, "backlog", "Y")
+	states := map[int]string{86: "BLOCKED", 87: "BEHIND", 88: "UNSTABLE", 89: "BEHIND", 90: "DIRTY"}
 	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
 		var nodes []map[string]any
 		for _, number := range asked {
@@ -266,7 +307,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	rig.w.baseChunk = 2
 
 	pushOntoMain(t, pool, rig.w, "main-2")
-	want := map[string]record.MergeState{"CAPTURE-1": record.MergeStateBlocked, "CAPTURE-2": record.MergeStateBehind, "CAPTURE-3": record.MergeStateUnstable}
+	want := map[string]record.MergeState{"CAPTURE-1": record.MergeStateBlocked, "CAPTURE-2": record.MergeStateBehind,
+		"CAPTURE-3": record.MergeStateUnstable, "CAPTURE-4": record.MergeStateBehind}
 	testwait.Eventually(t, "the owed pull requests to hold GitHub's answers and the batch to end", func() bool {
 		for issue, state := range want {
 			if recordedPull(t, pool, issue).MergeState != state {
@@ -275,18 +317,17 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 		}
 		return rig.ended()
 	})
-	if asked := rig.askedOf(); len(asked) != 2 || !slices.Equal(asked[0], []int{86, 87}) || !slices.Equal(asked[1], []int{88}) {
-		t.Fatalf("the push asked GitHub for %v, want two queries, [86 87] and [88]: the owed pull requests by number, two to a query", asked)
+	if asked := rig.askedOf(); len(asked) != 2 || !slices.Equal(asked[0], []int{86, 87}) || !slices.Equal(asked[1], []int{88, 89}) {
+		t.Fatalf("the push asked GitHub for %v, want two queries, [86 87] and [88 89]", asked)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-5"); pr.MergeState != record.MergeStateClean || pr.Mergeability != record.MergeabilityMergeable || pr.ConflictRead != nil {
+		t.Fatalf("the backlog pull request holds %s/%s and conflict read %+v, want no new read", pr.Mergeability, pr.MergeState, pr.ConflictRead)
 	}
 	if got := rig.rest.Load(); got != 0 {
 		t.Fatalf("the push made %d REST reads, want none", got)
 	}
-	if pr := recordedPull(t, pool, "CAPTURE-4"); pr.MergeState != record.MergeStateClean || pr.Mergeability != record.MergeabilityMergeable || pr.ConflictRead != nil {
-		t.Fatalf("the pull request of the issue in implementing holds %s/%s, first read %+v; want it left as it was: the push owes it no read",
-			pr.Mergeability, pr.MergeState, pr.ConflictRead)
-	}
 	read := loggedMessages(t, rig.logs.String(), "github: read the merge state of pull requests on a base by number")
-	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(1) || read[0]["base"] != "main" {
+	if len(read) != 2 || read[0]["asked"] != float64(2) || read[1]["asked"] != float64(2) || read[0]["base"] != "main" {
 		t.Fatalf("the batch logged %v, want one line for each of its two queries on main", read)
 	}
 }

@@ -102,7 +102,9 @@ type ConsumerSpec struct {
 	Renames ghrepo.Renames
 	AckWait time.Duration
 	// NakDelay is the wait before a failed message's second delivery; each later failure doubles
-	// it, up to NakDelayCap (nakDelay), and a longer RetryLater wait takes its place, uncapped.
+	// it, up to NakDelayCap (nakDelay), and a longer RetryLater wait takes its place, uncapped. A
+	// RetryLater that is Waiting is no failure, and waits its own After, or NakDelay when that is
+	// longer, at every delivery (retryDelay).
 	NakDelay time.Duration
 	// NakDelayCap is the longest the doubled NakDelay grows to; none is defaultNakDelayCap.
 	NakDelayCap time.Duration
@@ -230,13 +232,23 @@ type ConsumerSpec struct {
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
 }
 
-// RetryLater is an error ConsumerSpec.ReviewPermission returns when its read must not be made again
-// sooner than After, which GitHub names when it answers with its rate limit: the delivery is nacked
-// with a delay of After, whole, or of the nak delay its delivery count earns (nakDelay) when that
-// is longer.
+// RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or
+// of the nak delay its delivery count earns (nakDelay) when that is longer (retryDelay). The
+// daemon's preparations return one when a fact must wait for something outside the daemon, such
+// as GitHub's rate limit, a review App token GitHub has not yet accepted, or a repository mapping
+// that is being read again (internal/daemon's repositories.go, review_body.go and
+// review_permission.go). The workflow returns one, with Waiting set, when a listener's wake report
+// finds its claim in a release that has not ended (workflow's listenerWakeInRelease).
+//
+// Waiting marks a retry that is expected rather than a failure: nakResolve logs it at INFO, and
+// every other retry at WARN. A wait that lasts minutes would otherwise write a WARN line each
+// delay, and those lines would hide the one WARN that says a wake was dropped. Its delay does
+// not grow with the delivery count: it is After, or NakDelay when that is longer, at every
+// delivery, so the fact is applied again as soon as the wait it names is over.
 type RetryLater struct {
-	After time.Duration
-	Err   error
+	After   time.Duration
+	Waiting bool
+	Err     error
 }
 
 func (r *RetryLater) Error() string { return r.Err.Error() }
@@ -263,9 +275,11 @@ type Consumers struct {
 	// wake is the durable on the Envoy listener's wake reports (legionWakeSubject): a message
 	// published to a role topic of a released pod, a message sent to the agent subject of a
 	// released session, and the listener's own `listener_ready`. It is a durable of its own
-	// because every daemon consumes the subject: the listener does
-	// not know which daemon owns a session, so each reads every report and acts only on a
-	// released claim of its own.
+	// because every daemon consumes the subject: the listener does not know which daemon owns a
+	// session, so each reads every report and acts only on a claim of its own. A role report of
+	// another project decodes to no fact (decodeListenerWake). A report that finds its own claim
+	// live in a release that has not ended is sent back and applied again after its delay
+	// (RetryLater, Waiting), and one that finds its claim released wakes it.
 	wake jetstream.Consumer
 
 	progress struct{ dispatch, github, wake *consumerProgress }
@@ -287,6 +301,14 @@ type Consumers struct {
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
 // facts are applied and positions kept.
+//
+// Once the three are open, it deletes the consumers its earlier releases made for this project and
+// this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
+// which a daemon whose NATS user lacks the grant for it meets at every start, is logged and does
+// not stop the start. The deletes come after the opens, not before them: NATS keeps a refused
+// delete as the connection's last error, and boot names that error as the cause of a failure of
+// this call (natsauth.WithLastError), so a refusal sent before an open that then failed would be
+// named as the open's cause. Nothing here fails after the deletes.
 //
 // A NATS server that can skip a message on a consumer filtering on a wildcard and a literal at the
 // same token is refused before any consumer is opened, naming its version and the fixed releases
@@ -341,7 +363,56 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
 	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
+}
+
+// previousConsumerDeleteBound bounds the delete of one earlier release's consumer
+// (deletePreviousConsumers). NATS answers a publish it refuses with an asynchronous -ERR alone, so
+// the delete of a daemon whose user lacks its grant never answers. Without this bound such a
+// delete would hold every start to the end of the boot attempt's 30 s bootTimeout, the bound
+// OpenConsumers runs in; with it, the refusal costs each start this much.
+const previousConsumerDeleteBound = 2 * time.Second
+
+// deletePreviousConsumers deletes from stream each consumer an earlier release of the daemon made
+// for spec.Project that this release no longer opens (previousConsumerNames). Each delete is one
+// CONSUMER.DELETE request of that name and nothing before it: no list or info call, which a
+// daemon's user may be refused while it holds the delete of exactly these names. A delete JetStream
+// answers with 10014, consumer not found, is done: the consumer is gone already, as it is at every
+// start after the one that deleted it. A delete cut by a cancel of ctx logs nothing and ends the
+// deletes: the daemon stops, and its next start sends them again. A delete not answered in time,
+// within previousConsumerDeleteBound or before ctx's own deadline, whichever comes first, is
+// logged at warn with the consumer, the delete's subject, the bound and the error, saying that a
+// NATS that is only slow may still delete the consumer: every delete the user's grant lacks is
+// one, since NATS refuses it without an answer. Any other failure is logged at warn with the
+// consumer, the subject and the error. Either way the start goes on: the consumer holds nothing
+// this release reads, and the next start sends the delete again.
+func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec ConsumerSpec) {
+	for _, name := range previousConsumerNames(spec.Project) {
+		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
+		err := stream.DeleteConsumer(deleting, name)
+		cancel()
+		switch {
+		case err == nil:
+			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
+		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case errors.Is(ctx.Err(), context.Canceled):
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
+				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
+		default:
+			spec.Logger.Warn("intake: an earlier release's durable consumer could not be deleted, and the daemon starts; the next start sends the delete again",
+				"consumer", name, "subject", consumerDeleteSubject(name), "error", err)
+		}
+	}
+}
+
+// consumerDeleteSubject is the JetStream API subject of the delete of the notification stream's
+// consumer name: the one request deletePreviousConsumers sends for it, and the subject a NATS
+// user's grant names to allow that delete.
+func consumerDeleteSubject(name string) string {
+	return "$JS.API.CONSUMER.DELETE." + notificationStream + "." + name
 }
 
 func githubConsumerConfig(spec ConsumerSpec, repositories []ghrepo.Repository) jetstream.ConsumerConfig {
@@ -1011,6 +1082,18 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		attributes := append([]any{"event_id", decoded.EventID, "reason", decoded.Refused.reason}, decoded.Refused.settlement.attributes()...)
 		logMessage(spec.Logger, slog.LevelWarn, "intake: a checks settlement was dropped: the decoder refused it", message, attributes...)
 	}
+	// A pull request on an issue's branch whose head is not in the event's repository decodes to no
+	// fact and is acknowledged below, so this line is all that is left of it: at INFO when it names
+	// another repository, a fork; at WARN when it names none, which is a deleted fork or a listener
+	// before legion-envoy-v29.1.0, whose every pull-request event the daemon drops.
+	if foreign := decoded.ForeignHead; foreign != nil {
+		level := slog.LevelInfo
+		if foreign.headRepo == "" {
+			level = slog.LevelWarn
+		}
+		logMessage(spec.Logger, level, "intake: a pull request on an issue's branch was dropped: its head is not in the event's repository", message,
+			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
+	}
 	if decoded.LegacyName {
 		if count, due := run.names.legacyRead(spec.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
@@ -1153,6 +1236,8 @@ func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDupl
 
 // nakOutcome asks for the nak nakResolve makes: what failed, which it logs at warn, nakWhat, which
 // it logs at error if the nak itself fails, and the failure, whose RetryLater can widen the delay.
+// A RetryLater that is Waiting is no failure: nakResolve logs it at info, with a line that says
+// the fact waits, in place of what.
 // The event both lines name is the caller's own, which holds the decoded message.
 func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
@@ -1397,10 +1482,15 @@ func resolveReviewBody(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that
 // delivery earns (retryDelay: the doubled nak delay, or a longer RetryLater wait in outcome.err),
 // logging outcome.what, the delay and the delivery count at warn, and outcome.nakWhat at error if
-// the nak itself fails.
+// the nak itself fails. A RetryLater that is Waiting is no failure: its line is at info and says
+// the fact waits.
 func nakResolve(spec ConsumerSpec, message jetstream.Msg, delivered uint64, eventID string, outcome messageOutcome) {
-	delay := retryDelay(delivered, spec, outcome.err)
-	logMessage(spec.Logger, slog.LevelWarn, outcome.what, message, "event_id", eventID, "retry_in", delay, "delivered", delivered, "error", outcome.err)
+	delay, waiting := retryDelay(delivered, spec, outcome.err)
+	level, what := slog.LevelWarn, outcome.what
+	if waiting {
+		level, what = slog.LevelInfo, "an intake fact waits and is applied again after its delay"
+	}
+	logMessage(spec.Logger, level, what, message, "event_id", eventID, "retry_in", delay, "delivered", delivered, "error", outcome.err)
 	if nakErr := message.NakWithDelay(delay); nakErr != nil {
 		logMessage(spec.Logger, slog.LevelError, outcome.nakWhat, message, "event_id", eventID, "error", nakErr)
 	}
@@ -1503,4 +1593,19 @@ func githubConsumerName(project string) string {
 
 func wakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
+}
+
+// previousConsumerNames are the durable consumers of the notification stream that earlier releases
+// of the daemon made for project and that this release no longer opens, each spelled as the release
+// that made it spelled it. OpenConsumers deletes each at every start (deletePreviousConsumers), and
+// deletes no other consumer. legion-go-<project>-dispatch-server is the durable on Dispatch's
+// server.started announcement, which releases v13.19.0 to v19.29.3 opened and v19.30.0 stopped
+// opening.
+//
+// A release that renames one of the consumers this one opens adds the old name here. The delete of
+// each name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the
+// daemon's NATS user before a release that lists the name reaches the daemon: otherwise NATS refuses
+// the delete at every start, and the consumer stays on the stream.
+func previousConsumerNames(project string) []string {
+	return []string{"legion-go-" + project + "-dispatch-server"}
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The rig of .github/workflows/ci.yaml's `tool-fallback` and `tool-fallback-arm` jobs, the live
+# The rig of `.github/workflows/ci.yaml#tool-fallback` and `.github/workflows/ci.yaml#tool-fallback-arm` jobs, the live
 # proof that every tool install of this repository reads the second source .github/ci-tools.yaml
 # names when the first source does not serve the bytes, and that no unverified byte is ever
 # installed (dispatch://INFRA-1873).
@@ -189,9 +189,9 @@
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's control over its eight installs with nowhere to go reads it through this verb, so
-#       the bound the rig holds the eighteen corrupted cases to and the bound that step holds
-#       those eight installs to cannot drift apart.
+#       job's control over its nine installs with nowhere to go reads it through this verb, so
+#       the bound the rig holds the twenty corrupted cases to and the bound that step holds
+#       those nine installs to cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-untried <name>]
@@ -277,7 +277,7 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
+STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
@@ -296,7 +296,7 @@ STAGED_ROWS="crane changie mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cl
 # row, which is what a primary that answered after all leaves behind.
 FAULT_HOSTS="github.com,release-assets.githubusercontent.com,objects.githubusercontent.com,get.helm.sh"
 
-# The address .github/workflows/ci.yaml's `tool-fallback` job writes at every seam and every
+# The address `.github/workflows/ci.yaml#tool-fallback` job writes at every seam and every
 # dead proxy that stands for a second source that cannot be reached: the CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE of its controls, and the http_proxy and https_proxy
 # of its base-pulumi control, each of them `http://127.0.0.1:1`.
@@ -327,13 +327,12 @@ LADDER_CEILING=150
 
 # How many fetches of one run may carry CI_TOOLS_PROOF_FULL_LADDER, read by `ladder-report`
 # over the log the stand-in wrote.
-# That variable is set at exactly one step's `env:` in
-# .github/workflows/ci-job-tool-fallback.yaml, the head's install-crane step, so one install
+# That variable is set at exactly one step, `.github/workflows/ci-job-tool-fallback.yaml#CI_TOOLS_PROOF_FULL_LADDER: crane-head`, the head's install-crane step, so one install
 # keeps the pinned ladder. That one install makes four fetches through the stand-in: the
 # release asset behind the fault, which ci_tools__fetch_release reads
-# (.github/scripts/ci-tools.sh:1155), and then the pull token, the blob request to the package
+# (`.github/scripts/ci-tools.sh#ci_tools__fetch_release`), and then the pull token, the blob request to the package
 # and the read of the store that request's redirect points at, which ci_tools__fetch_ghcr makes
-# one after the other (.github/scripts/ci-tools.sh:761, 925-926, 943). ghcr.io answers a blob's GET
+# one after the other (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`). ghcr.io answers a blob's GET
 # with a 307 to pkg-containers.githubusercontent.com (measured 2026-11-17), and a request that
 # carries the bearer follows no redirect, so that store is read in a curl call of its own.
 # Merge_group run 42975857631, job 130374882879 (`tool-fallback`, success, head 9300f28b1c), read
@@ -365,7 +364,7 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# twenty-six installs whose control accepts a failure are the timed ones; the head's own nine,
+# twenty-nine installs whose control accepts a failure are the timed ones; the head's own ten,
 # which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
@@ -379,7 +378,7 @@ PROBE_BOUND=15
 # It is the one wall-clock bound `report` and the control step judge an install by, and this line
 # is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which the
 # runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its eight
+# bounds the probe's two requests. The `tool-fallback` job holds its nine
 # installs with nowhere to go to the same seconds, and its control step reads them from here
 # through the `install-bound` verb rather than writing a second number that nothing keeps equal
 # to this one.
@@ -955,7 +954,7 @@ esac
 [ -n "$host" ] || host=none
 
 # faulted <host>: the fault proxy's own rule for a host it holds, which is exact or dot-suffix
-# (.github/scripts/ci-fault-proxy.py lines 64 to 67 hold that same rule): github.com holds
+# (`.github/scripts/ci-fault-proxy.py#faults` holds that same rule): github.com holds
 # github.com and x.github.com, and it does not hold github.com.invalid, the reserved control
 # name the probe verb asks for.
 faulted() {
@@ -1201,8 +1200,7 @@ probe() {
 # that pins it. The job runs it once per installed tool, before the corrupted cases and again
 # after them.
 # A fork's binary prints the version upstream released, where the row's version is the fork's
-# own tag with a suffix on it (docs/solutions/daemon/omp-pin-bump-behavioral-proof.md:79
-# measures that for the Oh My Pi fork this repository pins the same way), so a reading is held
+# own tag with a suffix on it (`docs/solutions/daemon/omp-pin-bump-behavioral-proof.md#the -sami suffix is the tag` measures that for the Oh My Pi fork this repository pins the same way), so a reading is held
 # to the row's version or to the part of it before that suffix.
 version_answers() {
   [ "$#" -eq 2 ] ||
@@ -1530,7 +1528,7 @@ seed_mise_jj() {
 # ---------------------------------------------------------------- install-bound
 
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the step of the `tool-fallback` job that holds the eight installs with nowhere to go
+# script: the step of the `tool-fallback` job that holds the nine installs with nowhere to go
 # to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"
