@@ -16,9 +16,10 @@
 -- naming of a reviewer session for a pull request at a head. verdicts records each verdict,
 -- approve or changes, with the session that gave it; issue is the Legion issue whose head it is,
 -- empty for a pull request no Legion issue owns. verdict_writes records each check run (kind
--- check_run) and commit status (kind status) the daemon wrote on a head: GitHub's id of it, its
--- conclusion, the id of the run or status of another writer it went over (foreign_id, 0 for none)
--- and when it was written.
+-- check_run) and commit status (kind status) the daemon wrote on a head: GitHub's id of it, the
+-- global node id GitHub gives a status (node_id, empty for a check run), which is all GitHub's
+-- GraphQL API names a status by, its conclusion, the id of the run or status of another writer it
+-- went over (foreign_id, 0 for none) and when it was written.
 --
 -- A row is a record that nothing changes after its insert, and a read of the newest row of a key
 -- takes the highest id, of the newest updated_at first for outside_pull_requests. So no table has a
@@ -85,6 +86,7 @@ create table verdict_writes (
   head text not null default '',
   kind text not null default '',
   github_id bigint not null default 0,
+  node_id text not null default '',
   conclusion text not null default '',
   foreign_id bigint not null default 0,
   written_at timestamptz not null default now());

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -58,16 +59,21 @@ func latestOpinionated(reviews []sweptReview) []sweptReview {
 }
 
 // sweepGitHub is verdictGitHub with what the writers' sweep reads besides: the open pull requests of
-// acme/widgets through the GraphQL API, one pull request to a page so the sweep must follow the
-// pages, with each author's last opinionated review where the query asks for them; the open pull
-// requests at a commit, from the same list (GET /commits/{sha}/pulls); and the merge queue's
-// gh-readonly-queue/ refs, each naming the commit of its group. lists counts the GraphQL pages
-// read.
+// acme/widgets through the GraphQL API, perPage pull requests to a page (one where it is 0, so the
+// sweep must follow the pages), with each author's last opinionated review where the query asks for
+// them and each head's legion-verdict runs of the App and its newest legion-verdict status, from the
+// runs and statuses verdictGitHub holds; the open pull requests at a commit, from the same list (GET
+// /commits/{sha}/pulls); and the merge queue's gh-readonly-queue/ refs, each naming the commit of its
+// group. lists counts the GraphQL pages read. refuse names a field of each head commit,
+// checkSuites or status, that GitHub answers null, with an error naming each, as GitHub answers a
+// field a token may not read.
 type sweepGitHub struct {
 	*verdictGitHub
-	open   []sweptPull
-	groups map[string]string
-	lists  int
+	open    []sweptPull
+	groups  map[string]string
+	lists   int
+	perPage int
+	refuse  string
 }
 
 // serve answers what the sweep reads, and hands every other request to verdicts, the rig's own
@@ -81,7 +87,10 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 			commit := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/pulls")
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.requests++
+			g.served1(r)
+			if g.limited(w, r) {
+				return
+			}
 			var pulls []fakePull
 			for _, pull := range g.open {
 				pulls = append(pulls, fakePull{number: pull.number, ref: pull.ref, head: pull.head})
@@ -95,7 +104,10 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.requests++
+			g.served1(r)
+			if g.limited(w, r) {
+				return
+			}
 			refs := []map[string]any{}
 			for ref, group := range g.groups {
 				refs = append(refs, map[string]any{"ref": ref, "object": map[string]any{"sha": group, "type": "commit"}})
@@ -109,9 +121,10 @@ func (g *sweepGitHub) serve(t *testing.T, verdicts http.HandlerFunc) http.Handle
 	}
 }
 
-// listOpen answers the sweep's GraphQL read of the open pull requests of acme/widgets, one to a
-// page from the cursor after, as GitHub answers it: a bot's login without its [bot], and each
-// author's last opinionated review only where the query's reviews variable asks for them.
+// listOpen answers the sweep's GraphQL read of the open pull requests of acme/widgets, perPage to a
+// page from the cursor after, as GitHub answers it: a bot's login without its [bot], each author's
+// last opinionated review only where the query's reviews variable asks for them, and the head
+// commit's checks (headChecks), with the points GitHub charges the query (sweepCost).
 func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var sent struct {
 		Query     string         `json:"query"`
@@ -125,18 +138,33 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 		t.Errorf("the GraphQL read = %q with %v under %q, want the open pull requests of acme/widgets with the read token",
 			sent.Query, sent.Variables, r.Header.Get("Authorization"))
 	}
+	if sent.Variables["app"] != float64(verdictAppNumber) || sent.Variables["check"] != verdict.CheckName {
+		t.Errorf("the GraphQL read asks for the runs of App %v named %v, want the implement App's %d named %s",
+			sent.Variables["app"], sent.Variables["check"], verdictAppNumber, verdict.CheckName)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.requests++
+	g.served1(r)
+	if g.limited(w, r) {
+		return
+	}
 	g.lists++
+	perPage := max(g.perPage, 1)
 	at := 0
 	if after, _ := sent.Variables["after"].(string); after != "" {
 		at, _ = strconv.Atoi(after)
 	}
 	nodes := []map[string]any{}
-	if at < len(g.open) {
-		pull := g.open[at]
-		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC)}
+	var refusals []map[string]any
+	for i, pull := range g.open[min(at, len(g.open)):min(at+perPage, len(g.open))] {
+		commit := g.headChecks(pull.head)
+		if g.refuse != "" {
+			commit[g.refuse] = nil
+			refusals = append(refusals, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration",
+				"path": []any{"repository", "pullRequests", "nodes", i, "commits", "nodes", 0, "commit", g.refuse}})
+		}
+		node := map[string]any{"number": pull.number, "headRefName": pull.ref, "headRefOid": pull.head, "updatedAt": time.Date(2026, 11, 21, 7, 0, 0, 0, time.UTC),
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": commit}}}}
 		if sent.Variables["reviews"] == true {
 			reviews := []map[string]any{}
 			for _, review := range latestOpinionated(pull.reviews) {
@@ -151,11 +179,66 @@ func (g *sweepGitHub) listOpen(t *testing.T, w http.ResponseWriter, r *http.Requ
 		}
 		nodes = append(nodes, node)
 	}
-	answer := map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequests": map[string]any{
-		"pageInfo": map[string]any{"hasNextPage": at+1 < len(g.open), "endCursor": strconv.Itoa(at + 1)}, "nodes": nodes}}}}
+	next := at + perPage
+	answer := map[string]any{"data": map[string]any{"rateLimit": map[string]any{"cost": sweepCost(sent.Variables["reviews"] == true)},
+		"repository": map[string]any{"pullRequests": map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": next < len(g.open), "endCursor": strconv.Itoa(next)}, "nodes": nodes}}}}
+	if len(refusals) > 0 {
+		answer["errors"] = refusals
+	}
 	if err := json.NewEncoder(w).Encode(answer); err != nil {
 		t.Errorf("encode the GraphQL answer: %v", err)
 	}
+}
+
+// headChecks is head's commit as the sweep's query asks GitHub for it, from what the fake holds:
+// its one check suite of the implement App, holding the App's legion-verdict runs there (GitHub
+// answers none where the App made no run), and its combined status's legion-verdict context, the
+// newest status of that name, with the id of its creator where a bot created it (the query asks for
+// a Bot's databaseId alone). A commit no status was posted to has no status at all. g.mu is held.
+func (g *sweepGitHub) headChecks(head string) map[string]any {
+	runs := []map[string]any{}
+	for _, run := range g.runs {
+		if run.Head == head && run.Name == verdict.CheckName && run.appID() == verdictAppNumber {
+			runs = append(runs, map[string]any{"databaseId": run.ID, "conclusion": strings.ToUpper(run.Conclusion), "title": run.Title, "summary": run.Summary})
+		}
+	}
+	suites := []map[string]any{}
+	if len(runs) > 0 {
+		suites = append(suites, map[string]any{"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": runs}})
+	}
+	commit := map[string]any{"oid": head, "checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": suites}, "status": nil}
+	var newest *fakeStatus
+	for i := range g.statuses {
+		if status := g.statuses[i]; status.Head == head {
+			commit["status"] = map[string]any{"context": nil}
+			if status.Context == verdict.CheckName {
+				newest = &g.statuses[i]
+			}
+		}
+	}
+	if newest != nil {
+		creator := map[string]any{}
+		if newest.creatorID() != 0 {
+			creator["databaseId"] = newest.creatorID()
+		}
+		commit["status"] = map[string]any{"context": map[string]any{"id": newest.nodeID(), "state": strings.ToUpper(newest.State), "creator": creator}}
+	}
+	return commit
+}
+
+// sweepCost is the points GitHub charges one query of openPullRequestsQuery, by its documented
+// rule ("Calculating a rate limit score", https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api):
+// each connection counts one request for each node its parents' first or last arguments could
+// answer, and the sum, divided by 100 and rounded, is the cost, one at least. The pull requests are
+// one request; each of them asks for its last commit, and its reviews where reviews is set; each
+// commit for its check suites; and each suite for its runs.
+func sweepCost(reviews bool) int {
+	requests := 1 + sweptPullsPerPage + sweptPullsPerPage + sweptPullsPerPage*sweptSuitesPerHead
+	if reviews {
+		requests += sweptPullsPerPage
+	}
+	return max(1, int(math.Round(float64(requests)/100)))
 }
 
 // sweepRig is a verdictRig whose runtime reads and writes through a sweepGitHub listing open.
@@ -697,5 +780,279 @@ func TestLegionVerdictSweepInTokenModeReadsNothing(t *testing.T) {
 	}
 	if lines := loggedMessages(t, rig.logs.String(), tokenModeLine); len(lines) != 1 {
 		t.Fatalf("token-mode lines = %v, want one", lines)
+	}
+}
+
+// settledHeads is n open outside pull requests of acme/widgets, each on a branch of its own at a
+// head of its own, with the seed and the runs that leave nothing owed at any of them: every other
+// one carries the CI reviewer's approval at its head, recorded, and the daemon's own success run
+// there, recorded and shown at the head with a success's output; the rest carry no verdict and no
+// run or status of the App.
+func settledHeads(n int) ([]sweptPull, func(*testing.T, *store.Pool), []fakeRun) {
+	pulls := make([]sweptPull, 0, n)
+	var runs []fakeRun
+	output := verdictOutput(headOutside, verdict.Success)
+	for i := range n {
+		pulls = append(pulls, sweptPull{number: 1000 + i, ref: fmt.Sprintf("feature/settled-%d", i), head: fmt.Sprintf("settled-%d", i)})
+		if i%2 == 0 {
+			runs = append(runs, fakeRun{ID: int64(50000 + i), Head: pulls[i].head, Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug,
+				Title: output["title"], Summary: output["summary"]})
+		}
+	}
+	seed := func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		inStore(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+			for i, pull := range pulls {
+				if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: widgets, Number: pull.number, Head: pull.head,
+					RecordedAt: recordedAt}); err != nil {
+					return err
+				}
+				if i%2 != 0 {
+					continue
+				}
+				if _, err := store.RecordVerdictReviewTx(ctx, tx, store.VerdictReview{Repository: widgets, Number: pull.number, GitHubID: int64(i + 1),
+					Head: pull.head, Author: ciReviewer, State: verdict.StateApproved, SubmittedAt: recordedAt, RecordedAt: recordedAt}); err != nil {
+					return err
+				}
+				if _, err := store.RecordVerdictWriteTx(ctx, tx, store.VerdictWrite{Repository: widgets, Head: pull.head, Kind: store.VerdictWriteCheckRun,
+					GitHubID: int64(50000 + i), Conclusion: store.VerdictConclusionSuccess, WrittenAt: recordedAt}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	return pulls, seed, runs
+}
+
+// restCalls is each of calls that is no GraphQL query, sorted.
+func restCalls(calls []string) []string {
+	rest := slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return call == "POST /graphql" })
+	slices.Sort(rest)
+	return rest
+}
+
+// queueRefsRead is the sweep's one REST call of a pass that writes nothing: the read of the merge
+// queue's group branches.
+const queueRefsRead = "GET /repos/acme/widgets/git/matching-refs/heads/gh-readonly-queue/"
+
+// sweptLine is what the sweep logs of each pass over a verdict repository.
+const sweptLine = "verdict: the writers' sweep read a verdict repository"
+
+// R19 and "The writers' sweep": the sweep reads each open head's legion-verdict runs of the App and
+// its newest legion-verdict status in the GraphQL query that lists the open pull requests, and calls
+// GitHub's REST API for a head only where that listing shows something to write. A pass over 10 and
+// over 200 open pull requests where nothing is owed - half of them at the daemon's own success, which
+// the record holds, half with no verdict and nothing of the App's - makes one query for each hundred
+// and one REST call, the read of the merge queue's group branches, writes nothing, and logs one line
+// naming the pull requests it read, its queries, the points GitHub charged them and the writes it
+// queued.
+func TestTheSweepMakesNoCallForAHeadWhereNothingIsOwed(t *testing.T) {
+	t.Parallel()
+	for _, open := range []int{10, 200} {
+		t.Run(fmt.Sprintf("%d open pull requests", open), func(t *testing.T) {
+			t.Parallel()
+			pulls, seed, runs := settledHeads(open)
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seed, pulls...)
+			rig.sweep.perPage = sweptPullsPerPage
+			rig.foreign(runs, nil)
+			rig.swept(t)
+			calls := rig.github.callsFrom(0)
+			rest := restCalls(calls)
+			queries := len(calls) - len(rest)
+			pages := (open + sweptPullsPerPage - 1) / sweptPullsPerPage
+			if queries != pages || !slices.Equal(rest, []string{queueRefsRead}) {
+				t.Fatalf("a pass over %d open pull requests with nothing to write made %d GraphQL queries and %d REST calls %v; want %d queries and the one REST call %s",
+					open, queries, len(rest), rest, pages, queueRefsRead)
+			}
+			if writes := rig.github.recorded(); len(writes) != 0 {
+				t.Fatalf("writes = %+v, want none where nothing is owed", writes)
+			}
+			points := pages * sweepCost(true)
+			lines := loggedMessages(t, rig.logs.String(), sweptLine)
+			if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || lines[0]["pull_requests"] != float64(open) || lines[0]["queries"] != float64(pages) ||
+				lines[0]["graphql_points"] != float64(points) || lines[0]["queued"] != float64(0) {
+				t.Fatalf("%q lines = %v, want one naming acme/widgets, %d pull requests, %d queries, %d points and no write queued", sweptLine, lines, open, pages, points)
+			}
+			t.Logf("one pass over %d open pull requests with nothing to write: %d REST call (%s), %d GraphQL queries, %d GraphQL points (rateLimit.cost)",
+				open, len(rest), rest[0], queries, points)
+		})
+	}
+}
+
+// R19 among many heads: of 200 open heads where nothing is owed, one shows a legion-verdict run of
+// the App that the record does not hold, and another a legion-verdict status of the App's bot that
+// the record does not hold. The pass reads and writes those two heads over REST and no other: the run
+// turns to failure, since no verdict stands there, and the status gets a newer status of the
+// daemon's own at failure, each written over the foreign id. The next pass finds both in the record,
+// the status by the node id GitHub gave it, and makes no REST call for any head.
+func TestTheSweepWritesOverTheForeignVerdictsAmongHeadsWhereNothingIsOwed(t *testing.T) {
+	t.Parallel()
+	pulls, seed, runs := settledHeads(200)
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seed, pulls...)
+	rig.sweep.perPage = sweptPullsPerPage
+	rig.foreign(append(runs, fakeRun{ID: 900001, Head: "settled-1", Name: verdict.CheckName, Conclusion: "success", App: verdictAppSlug}),
+		[]fakeStatus{{ID: 900002, Head: "settled-3", Context: verdict.CheckName, State: "success", Creator: verdictAppLogin}})
+	rig.swept(t)
+	want := []string{
+		"GET /repos/acme/widgets/commits/settled-1/check-runs",
+		"GET /repos/acme/widgets/commits/settled-1/statuses",
+		"GET /repos/acme/widgets/commits/settled-3/check-runs",
+		"GET /repos/acme/widgets/commits/settled-3/statuses",
+		queueRefsRead,
+		"PATCH /repos/acme/widgets/check-runs/900001",
+		"POST /repos/acme/widgets/statuses/settled-3",
+	}
+	slices.Sort(want)
+	if rest := restCalls(rig.github.callsFrom(0)); !slices.Equal(rest, want) {
+		t.Fatalf("the pass's REST calls = %v, want those of the two heads that show a foreign verdict and the merge queue's read alone: %v", rest, want)
+	}
+	if runs := rig.github.legionRuns("settled-1"); len(runs) != 1 || runs[0].ID != 900001 || runs[0].Conclusion != "failure" {
+		t.Fatalf("legion-verdict runs on settled-1 = %+v, want the App's run 900001 turned to failure", runs)
+	}
+	if written := verdictWrites(t, rig.pool, "settled-1"); len(written) != 1 || written[0].ForeignID != 900001 {
+		t.Fatalf("the store records %+v on settled-1, want the run written over 900001", written)
+	}
+	rig.github.mu.Lock()
+	statuses := slices.Clone(rig.github.statuses)
+	rig.github.mu.Unlock()
+	if len(statuses) != 2 || statuses[1].Head != "settled-3" || statuses[1].State != "failure" || statuses[1].Creator != verdictAppLogin {
+		t.Fatalf("statuses = %+v, want a newer legion-verdict status of the daemon's own at failure on settled-3", statuses)
+	}
+	if written := verdictWrites(t, rig.pool, "settled-3"); len(written) != 1 || written[0].ForeignID != 900002 || written[0].NodeID != statuses[1].nodeID() {
+		t.Fatalf("the store records %+v on settled-3, want the status %s written over 900002", written, statuses[1].nodeID())
+	}
+	seen := len(rig.github.callsFrom(0))
+	rig.swept(t)
+	if rest := restCalls(rig.github.callsFrom(seen)); !slices.Equal(rest, []string{queueRefsRead}) {
+		t.Fatalf("the next pass's REST calls = %v, want the merge queue's read alone: the record holds both writes", rest)
+	}
+}
+
+// rateLimitHeld is what the writer and the sweep log when GitHub refuses a call for its rate limit.
+const rateLimitHeld = "verdict: GitHub refused a call for its rate limit; legion-verdict calls GitHub for nothing until the wait it asks has passed, then makes that call again"
+
+// GitHub's rate limit stops the writer: GitHub warns that calls made through a limit can get an
+// integration banned, so a write GitHub refuses for its limit holds the limit for the wait GitHub
+// asks (holdRateLimit), goes back to the front of its queue, and the writer calls GitHub for nothing
+// until that wait has passed; then it makes that write, and the next. Here a call of out-1's write is
+// refused with a wait of one second, while writes of out-1 and out-3, each at the CI reviewer's
+// review, are queued: the listing of out-1's check runs, and the read of the pull requests at out-1,
+// whose own failure needs no other pull request's verdict, but whose limit stops the write all the
+// same.
+func TestTheWriterWaitsOutGitHubsRateLimitAndMakesTheWriteAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, limited, state, want string
+	}{
+		{"the listing of its check runs", "GET /repos/acme/widgets/commits/out-1/check-runs", verdict.StateApproved, "success"},
+		{"the read of the pull requests at its head, under its own failure", "GET /repos/acme/widgets/commits/out-1/pulls",
+			verdict.StateChangesRequested, "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newVerdictRig(t, nil, []config.VerdictRepository{widgetsEntry}, func(t *testing.T, pool *store.Pool) {
+				t.Helper()
+				inStore(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+					for number, head := range map[int]string{90: "out-1", 93: "out-3"} {
+						if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: widgets, Number: number, Head: head, RecordedAt: recordedAt}); err != nil {
+							return err
+						}
+						state := verdict.StateApproved
+						if head == "out-1" {
+							state = tc.state
+						}
+						if _, err := store.RecordVerdictReviewTx(ctx, tx, store.VerdictReview{Repository: widgets, Number: number, GitHubID: int64(number), Head: head,
+							Author: ciReviewer, State: state, SubmittedAt: recordedAt, RecordedAt: recordedAt}); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			})
+			rig.github.mu.Lock()
+			rig.github.limitOnce = tc.limited
+			rig.github.mu.Unlock()
+			rig.w.queueVerdictWrite("", "acme/widgets", 90, "out-1")
+			rig.w.queueVerdictWrite("", "acme/widgets", 93, "out-3")
+			rig.written(t)
+			waited, called := rig.github.firstCallAfterLimit()
+			if !called || waited < 950*time.Millisecond {
+				t.Fatalf("GitHub was next asked %s after its rate limit (asked again: %v), want no call before the second it asked to pass", waited, called)
+			}
+			for head, want := range map[string]string{"out-1": tc.want, "out-3": "success"} {
+				if runs := rig.github.legionRuns(head); len(runs) != 1 || runs[0].Conclusion != want {
+					t.Fatalf("legion-verdict runs on %s = %+v, want the daemon's %s: the refused write is made again after the wait", head, runs, want)
+				}
+			}
+			if lines := loggedMessages(t, rig.logs.String(), rateLimitHeld); len(lines) != 1 || lines[0]["retry_after"] != "1s" || lines[0]["head"] != "out-1" {
+				t.Fatalf("%q lines = %v, want one naming out-1 and the wait of 1s", rateLimitHeld, lines)
+			}
+		})
+	}
+}
+
+// GitHub's rate limit stops the sweep as it stops the writer: a query of the open pull requests that
+// GitHub refuses for its limit holds the limit for the wait GitHub asks, the sweep calls GitHub for
+// nothing until it has passed, and then reads the repository again in the same pass, so the head
+// whose verdict stands unwritten gets its run.
+func TestTheSweepWaitsOutGitHubsRateLimitAndReadsTheRepositoryAgain(t *testing.T) {
+	t.Parallel()
+	rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside)
+	rig.github.mu.Lock()
+	rig.github.limitOnce = "POST /graphql"
+	rig.github.mu.Unlock()
+	rig.swept(t)
+	waited, called := rig.github.firstCallAfterLimit()
+	if !called || waited < 950*time.Millisecond {
+		t.Fatalf("GitHub was next asked %s after its rate limit (asked again: %v), want no call before the second it asked to pass", waited, called)
+	}
+	if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+		t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success, written in the pass the limit cut", runs)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), rateLimitHeld); len(lines) != 1 || lines[0]["retry_after"] != "1s" || lines[0]["repository"] != "acme/widgets" {
+		t.Fatalf("%q lines = %v, want one naming acme/widgets and the wait of 1s", rateLimitHeld, lines)
+	}
+}
+
+// sweptPageRefusedLine is what the sweep logs of a page GitHub answered with errors beside its data.
+const sweptPageRefusedLine = "verdict: GitHub answered a page of the open pull requests with errors, so the sweep reads each head on it over REST"
+
+// A page of the open pull requests that GitHub answers with errors beside its data - here each
+// head's check suites, or its status, refused, as GitHub answers a field the token may not read -
+// still lists the pull requests and their heads, so the pass goes on: it says so once, and each head
+// on that page is read and written over REST, as every head was before the listing read the App's
+// runs. A refused status reads as null, as a commit with no status does, so only the errors tell the
+// two apart. Pull request 90's head, whose CI reviewer's approval the record holds, gets its run;
+// pull request 92, with no verdict and nothing of the App's, costs those two reads and no write.
+func TestTheSweepReadsOverRESTEachHeadOfAPageGitHubAnsweredWithErrors(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []string{"checkSuites", "status"} {
+		t.Run(refused, func(t *testing.T) {
+			t.Parallel()
+			rig := newSweepRig(t, nil, []config.VerdictRepository{widgetsEntry}, seedOutside(true), openOutside,
+				sweptPull{number: 92, ref: "feature/faster-tests", head: "out-9"})
+			rig.sweep.perPage = sweptPullsPerPage
+			rig.sweep.refuse = refused
+			rig.swept(t)
+			if runs := rig.github.legionRuns("out-1"); len(runs) != 1 || runs[0].Conclusion != "success" {
+				t.Fatalf("legion-verdict runs on out-1 = %+v, want the daemon's success", runs)
+			}
+			want := []string{
+				"GET /repos/acme/widgets/commits/out-1/check-runs",
+				"GET /repos/acme/widgets/commits/out-1/statuses",
+				"GET /repos/acme/widgets/commits/out-9/check-runs",
+				"GET /repos/acme/widgets/commits/out-9/statuses",
+				queueRefsRead,
+				"POST /repos/acme/widgets/check-runs",
+			}
+			slices.Sort(want)
+			if rest := restCalls(rig.github.callsFrom(0)); !slices.Equal(rest, want) {
+				t.Fatalf("the pass's REST calls = %v, want each head read over REST and out-1 written: %v", rest, want)
+			}
+			if lines := loggedMessages(t, rig.logs.String(), sweptPageRefusedLine); len(lines) != 1 || lines[0]["repository"] != "acme/widgets" {
+				t.Fatalf("%q lines = %v, want one naming acme/widgets", sweptPageRefusedLine, lines)
+			}
+		})
 	}
 }

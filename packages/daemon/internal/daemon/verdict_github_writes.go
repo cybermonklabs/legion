@@ -15,10 +15,12 @@ import (
 )
 
 // verdictWritesAt is what the store records the daemon wrote on one head: the GitHub id of each
-// check run and of each commit status, and the conclusion of the newest write, the last the store
+// check run and of each commit status, the node id of each status, by which GitHub's GraphQL API
+// names it (store.VerdictWrite.NodeID), and the conclusion of the newest write, the last the store
 // records there, verdict.None where it records none.
 type verdictWritesAt struct {
 	runs, statuses map[int64]bool
+	statusNodes    map[string]bool
 	newest         verdict.Conclusion
 }
 
@@ -36,7 +38,7 @@ func (w *workflowRuntime) recordedVerdictWrites(ctx context.Context, target verd
 	if once.read {
 		return once.at, nil
 	}
-	at := verdictWritesAt{runs: map[int64]bool{}, statuses: map[int64]bool{}, newest: verdict.None}
+	at := verdictWritesAt{runs: map[int64]bool{}, statuses: map[int64]bool{}, statusNodes: map[string]bool{}, newest: verdict.None}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		writes, err := store.VerdictWritesTx(ctx, tx, target.repository, target.head)
 		for _, written := range writes {
@@ -44,6 +46,9 @@ func (w *workflowRuntime) recordedVerdictWrites(ctx context.Context, target verd
 				at.runs[written.GitHubID] = true
 			} else {
 				at.statuses[written.GitHubID] = true
+				if written.NodeID != "" {
+					at.statusNodes[written.NodeID] = true
+				}
 			}
 			at.newest = written.Conclusion
 		}
@@ -215,7 +220,7 @@ func (w *workflowRuntime) createVerdictRun(ctx context.Context, client githubres
 		"conclusion": string(decided.conclusion), "output": verdictOutput(decided.kind, decided.conclusion)}, &created); err != nil {
 		return fmt.Errorf("create legion-verdict on %s at %s: %w", target.repository, target.head, err)
 	}
-	return w.recordVerdictWrite(ctx, target, decided.kind, store.VerdictWriteCheckRun, created.ID, decided.conclusion, 0)
+	return w.recordVerdictWrite(ctx, target, decided.kind, store.VerdictWriteCheckRun, created.ID, "", decided.conclusion, 0)
 }
 
 // updateVerdictRun updates check run id on target's head to conclusion (PATCH /check-runs/{id}),
@@ -226,35 +231,38 @@ func (w *workflowRuntime) updateVerdictRun(ctx context.Context, client githubres
 		"conclusion": string(conclusion), "output": verdictOutput(kind, conclusion)}, nil); err != nil {
 		return fmt.Errorf("update legion-verdict run %d on %s at %s: %w", id, target.repository, target.head, err)
 	}
-	return w.recordVerdictWrite(ctx, target, kind, store.VerdictWriteCheckRun, id, conclusion, foreign)
+	return w.recordVerdictWrite(ctx, target, kind, store.VerdictWriteCheckRun, id, "", conclusion, foreign)
 }
 
 // createVerdictStatus sets a legion-verdict commit status of the daemon's own on target's head with
-// conclusion's state (POST /statuses/{sha}) and records it, foreign being the id of the status of
-// another writer it goes over, 0 for one of the daemon's own.
+// conclusion's state (POST /statuses/{sha}) and records it with the node id GitHub answers, foreign
+// being the id of the status of another writer it goes over, 0 for one of the daemon's own.
 func (w *workflowRuntime) createVerdictStatus(ctx context.Context, client githubrest.Client, target verdictTarget, kind string, conclusion verdict.Conclusion, foreign int64) error {
 	var created struct {
-		ID int64 `json:"id"`
+		ID     int64  `json:"id"`
+		NodeID string `json:"node_id"`
 	}
 	if err := client.Post(ctx, "/statuses/"+target.head, map[string]any{"state": string(conclusion), "context": verdict.CheckName,
 		"description": "Written by the Legion daemon from the verdicts it records at this " + kind + " head."}, &created); err != nil {
 		return fmt.Errorf("set the legion-verdict status on %s at %s: %w", target.repository, target.head, err)
 	}
-	return w.recordVerdictWrite(ctx, target, kind, store.VerdictWriteStatus, created.ID, conclusion, foreign)
+	return w.recordVerdictWrite(ctx, target, kind, store.VerdictWriteStatus, created.ID, created.NodeID, conclusion, foreign)
 }
 
 // recordVerdictWrite logs one write GitHub made in one legion_verdict_write line, and records it
-// in the store: the repository, the pull request, the head and its kind, what was written and its
-// GitHub id, the conclusion, and the id of another writer's run or status it went over (0 for
-// none), which is what a read of the App's runs at a head matches each one against (spec R19). The
-// line comes first, so a write the store fails to record is still named; the store's failure is
-// the write's, and the next sweep writes over the run its record does not hold.
-func (w *workflowRuntime) recordVerdictWrite(ctx context.Context, target verdictTarget, kind string, written store.VerdictWriteKind, id int64, conclusion verdict.Conclusion, foreign int64) error {
+// in the store: the repository, the pull request, the head and its kind, what was written, its
+// GitHub id and, for a status, its node id, the conclusion, and the id of another writer's run or
+// status it went over (0 for none), which is what a read of the App's runs at a head matches each
+// one against (spec R19). The line comes first, so a write the store fails to record is still
+// named; the store's failure is the write's, and the next sweep writes over the run its record does
+// not hold.
+func (w *workflowRuntime) recordVerdictWrite(ctx context.Context, target verdictTarget, kind string, written store.VerdictWriteKind, id int64, nodeID string,
+	conclusion verdict.Conclusion, foreign int64) error {
 	w.log.Info("legion_verdict_write", "repository", target.repository.String(), "pull_request", target.number, "head", target.head,
 		"head_kind", kind, "kind", string(written), "id", id, "conclusion", string(conclusion), "foreign_id", foreign)
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := store.RecordVerdictWriteTx(ctx, tx, store.VerdictWrite{Repository: target.repository, Head: target.head, Kind: written,
-			GitHubID: id, Conclusion: conclusion, ForeignID: foreign, WrittenAt: w.clockNow().UTC()})
+			GitHubID: id, NodeID: nodeID, Conclusion: conclusion, ForeignID: foreign, WrittenAt: w.clockNow().UTC()})
 		return err
 	}); err != nil {
 		return fmt.Errorf("record the write of legion-verdict %s %d on %s at %s: %w", written, id, target.repository, target.head, err)

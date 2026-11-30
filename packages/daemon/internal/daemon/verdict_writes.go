@@ -14,20 +14,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/verdict"
 )
 
 // The lines the writer logs, besides each write's own legion_verdict_write: once where it is built
 // on an App id that is no number, once per pull request whose head is another project's issue
 // branch, where no verdict stands, once while the implement App mints no verdict token, each time a
-// merge-state read goes on after waiting its bound on its issue's write, and each write that fails,
-// naming what repairs it.
+// merge-state read goes on after waiting its bound on its issue's write, each write that fails,
+// naming what repairs it, and each call GitHub refuses for its rate limit, the writer's or the
+// writers' sweep's.
 const (
 	verdictAppIDNotANumber = "verdict: github_apps.implement.app_id is no number, so the writer of legion-verdict tells no check run as the App's, its own among them, and writes nothing; set it to the App's id"
 	otherProjectsHead      = "verdict: the head is another project's issue branch, of whose steps this daemon holds none, so no verdict stands there"
 	verdictTokenMode       = "verdict: legion-verdict is not written: the implement App mints no verdict token (token mode)"
 	verdictReadWentOn      = "verdict: a merge-state read went on before its issue's write of legion-verdict ended"
 	verdictWriteFailed     = "verdict: a write of legion-verdict failed; the writers' sweep at boot and every 10 minutes writes it again"
+	verdictRateLimited     = "verdict: GitHub refused a call for its rate limit; legion-verdict calls GitHub for nothing until the wait it asks has passed, then makes that call again"
 )
 
 // verdictTokens mints the token the writer of legion-verdict writes check runs and commit statuses
@@ -190,6 +193,23 @@ func (v *verdictWriter) next() (verdictTarget, bool) {
 	return target, true
 }
 
+// retry puts target, which next took and GitHub's rate limit stopped, back at the front of the
+// queue it came from, unless the same target waits there already, so it is the first write of that
+// queue made once the limit's wait has passed. done still ends the take.
+func (v *verdictWriter) retry(target verdictTarget) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	queue := &v.queue
+	if target.overForeign {
+		queue = &v.swept
+	}
+	if slices.Contains(*queue, target) {
+		return
+	}
+	*queue = slices.Insert(*queue, 0, target)
+	v.pending[target.issue]++
+}
+
 // done ends the write of target that next took, and tells every read waiting on its issue.
 func (v *verdictWriter) done(target verdictTarget) {
 	v.mu.Lock()
@@ -315,12 +335,19 @@ func (w *workflowRuntime) namesVerdictRepository(repo string) bool {
 }
 
 // writeVerdicts makes each write queued, one at a time and oldest first, until ctx ends. A write
-// that fails - GitHub's error, its rate limit, a token that could not be minted - is logged and not
-// made again here: the writers' sweep, at boot and every 10 minutes, writes each open head again.
-// Every GitHub call a write makes counts as callerVerdictWrites' in the rate reading.
+// that fails - GitHub's error, a token that could not be minted - is logged and not made again
+// here: the writers' sweep, at boot and every 10 minutes, writes each open head again. A write
+// GitHub refuses for its rate limit holds the limit for the wait GitHub asks (heldRateLimit) and
+// goes back to the front of its queue (verdictWriter.retry), and before each write the writer waits
+// out any limit the runtime holds (awaitRateLimit): GitHub warns that calls made through a limit
+// can get an integration banned. Every GitHub call a write makes counts as callerVerdictWrites' in
+// the rate reading.
 func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerVerdictWrites)
 	for {
+		if w.awaitRateLimit(ctx) != nil {
+			return
+		}
 		target, ok := w.verdicts.next()
 		if !ok {
 			select {
@@ -336,12 +363,54 @@ func (w *workflowRuntime) writeVerdicts(ctx context.Context) {
 		} else {
 			err = w.writeVerdictOver(ctx, target)
 		}
-		if err != nil && ctx.Err() == nil {
+		switch {
+		case w.heldRateLimit(err, "repository", target.repository.String(), "pull_request", target.number, "head", target.head, "group", target.group):
+			w.verdicts.retry(target)
+		case err != nil && ctx.Err() == nil:
 			w.log.Warn(verdictWriteFailed, "repository", target.repository.String(), "pull_request", target.number, "head", target.head,
 				"group", target.group, "issue", target.issue, "error", err)
 		}
 		w.verdicts.done(target)
 	}
+}
+
+// awaitRateLimit returns once the runtime holds no rate limit of GitHub's (rateLimitLeft), or with
+// ctx's error once ctx ends first. The writer calls it before each write and the writers' sweep
+// before each of its calls, so neither calls GitHub while a limit that any reader of the runtime
+// met stands.
+func (w *workflowRuntime) awaitRateLimit(ctx context.Context) error {
+	for {
+		left := w.rateLimitLeft()
+		if left <= 0 {
+			return nil
+		}
+		wait := time.NewTimer(left)
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return ctx.Err()
+		case <-wait.C:
+		}
+	}
+}
+
+// heldRateLimit says whether err is GitHub's rate limit (githubrest.RetryAfter), and where it is,
+// holds it for the wait GitHub asks (holdRateLimit) and logs it once (verdictRateLimited), with
+// attrs naming what GitHub refused.
+func (w *workflowRuntime) heldRateLimit(err error, attrs ...any) bool {
+	after, budget := githubrest.RetryAfter(err)
+	if after <= 0 {
+		return false
+	}
+	w.holdRateLimit(after)
+	w.log.Warn(verdictRateLimited, append(attrs, "retry_after", after.String(), "budget", string(budget), "error", err)...)
+	return true
+}
+
+// rateLimited says whether err is GitHub's rate limit (githubrest.RetryAfter).
+func rateLimited(err error) bool {
+	after, _ := githubrest.RetryAfter(err)
+	return after > 0
 }
 
 // writeVerdictOver writes legion-verdict on target's head, of target's pull request, from the
@@ -379,9 +448,11 @@ func (w *workflowRuntime) writeVerdictOver(ctx context.Context, target verdictTa
 // none and the daemon wrote a run or status there (wroteAt): a success stands only while the head's
 // verdict does. A failure is made over the others too, for the head's output alone (headOutput): its
 // conclusion needs no other read, so where GitHub does not let the others be read (gitHubReadError)
-// the pull request's own failure stands. A store failure deciding the others is no answer of
-// GitHub's: it fails the write, which the writers' sweep makes again. The write reads the open pull
-// requests at the head once (headPulls), and what the store records there once (writes).
+// the pull request's own failure stands, unless GitHub refused that read for its rate limit, which
+// stops the write so that no call follows it (writeVerdicts). A store failure deciding the others is
+// no answer of GitHub's: it fails the write, which the writers' sweep makes again. The write reads
+// the open pull requests at the head once (headPulls), and what the store records there once
+// (writes).
 func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRepository, target, written verdictTarget, writes *headWrites) (verdictDecision, error) {
 	pulls := &headPulls{}
 	decided, err := w.decideVerdict(ctx, entry, target.repository, target.number, target.head)
@@ -400,7 +471,7 @@ func (w *workflowRuntime) decideHead(ctx context.Context, entry config.VerdictRe
 		switch {
 		case err == nil:
 			decided = combined
-		case !gitHubReadFailed(err) || decided.conclusion != verdict.Failure:
+		case !gitHubReadFailed(err) || decided.conclusion != verdict.Failure || rateLimited(err):
 			return verdictDecision{}, err
 		}
 	}

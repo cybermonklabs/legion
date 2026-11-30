@@ -24,11 +24,11 @@ import (
 
 // This file is the second half of a pair. store_b_rows_test.go's TestRowsForTheBuildBeforeB, at the
 // head of a change of the one-App cutover and the daemon's legion-verdict check (B), makes the
-// pair's database (beforeBDatabase) on the server LEGION_TEST_PG_DSN names, migrates it, writes
-// there through that change's code the rows it writes, and leaves them. This file is then copied,
-// alone, into the internal/store directory of a checkout of a build before B, and run there with
-// the same LEGION_TEST_PG_DSN against the same database: a daemon of that build is what a revert
-// of B's rollout puts back on that database.
+// pair's database (the one LEGION_TEST_B_ROWS_DATABASE names, beforeBDatabase) on the server
+// LEGION_TEST_PG_DSN names, migrates it, writes there through that change's code the rows it
+// writes, and leaves them. This file is then copied, alone, into the internal/store directory of a
+// checkout of a build before B, and run there with the same two variables against the same
+// database: a daemon of that build is what a revert of B's rollout puts back on that database.
 //
 // So this file calls only code that every build before B has, and that 52b3cf5c, the build the
 // daemons ran on 2026-11-17, already had: Open, Store.Migrate, Store.Pool, Pool.BeginTx,
@@ -39,25 +39,39 @@ import (
 // build before B may lack them or spell them otherwise, and every name it declares but the test's
 // own starts with beforeB, which no build declares.
 
+// beforeBDatabaseVariable names the pair's database, on the server LEGION_TEST_PG_DSN names.
+// TestRowsForTheBuildBeforeB makes that database anew, writes it and leaves it; this test reads
+// it, in a checkout of the build before B. The pair runs across builds only when the variable names
+// a database, so no database name is shared by every run on one server: a run that names none, as
+// every run of this package's tests in CI and on a shared server does, writes a database of its own
+// in TestRowsForTheBuildBeforeB, reads it there through beforeBReadsBsStore, drops it, and this
+// test skips.
+const beforeBDatabaseVariable = "LEGION_TEST_B_ROWS_DATABASE"
+
 // beforeBDatabaseName is the shape of the pair's database name: one Postgres identifier that needs
 // no quotes, within Postgres's 63 bytes.
 var beforeBDatabaseName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 
-// beforeBDatabase is the pair's database and its URL: on the server dsn names, the database dsn
-// names with "_b_rows" after its name. TestRowsForTheBuildBeforeB makes it anew, writes it and
-// leaves it; this test reads it, in a checkout of the build before B. It is not the named database
-// itself: CI's daemon-go job boots its Stage 1 daemon on the database LEGION_TEST_PG_DSN names
-// after the package tests, and that proof requires a state that lists no issue, while the state
-// lists the issues of every project the database holds.
+// beforeBDatabase is the database beforeBDatabaseVariable names and its URL on the server dsn
+// names, or two empty strings where the variable names none. It is never the database dsn names
+// itself: CI's daemon-go job boots its Stage 1 daemon on that database after the package tests, and
+// that proof requires a state that lists no issue, while the state lists the issues of every
+// project the database holds.
 func beforeBDatabase(t *testing.T, dsn string) (database, url string) {
 	t.Helper()
+	database = os.Getenv(beforeBDatabaseVariable)
+	if database == "" {
+		return "", ""
+	}
+	if !beforeBDatabaseName.MatchString(database) {
+		t.Fatalf("%s names %q: name a database of lowercase letters, digits and underscores, of at most 63 bytes", beforeBDatabaseVariable, database)
+	}
 	config, err := pgconn.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal("LEGION_TEST_PG_DSN does not parse as a PostgreSQL connection string")
 	}
-	database = config.Database + "_b_rows"
-	if !beforeBDatabaseName.MatchString(database) {
-		t.Fatalf("the pair's database would be named %q, from the database LEGION_TEST_PG_DSN names: name a database of lowercase letters, digits and underscores, of at most 56 bytes", database)
+	if database == config.Database {
+		t.Fatalf("%s names %s, the database LEGION_TEST_PG_DSN names itself: name another, which the pair drops and makes anew", beforeBDatabaseVariable, database)
 	}
 	url, err = testdb.DatabaseURL(dsn, database)
 	if err != nil {
@@ -95,18 +109,30 @@ var beforeBTables = []string{"outside_pull_requests", "verdict_reviews", "side_r
 // The rows this test writes are committed and left in the database, under a fresh ACME issue key
 // each run, as TestRowsForTheBuildBeforeB leaves its own.
 func TestTheBuildBeforeBReadsBsStore(t *testing.T) {
-	// Not parallel: it reads the database of one fixed name that TestRowsForTheBuildBeforeB drops and makes anew before it in the same run.
+	// Not parallel: it reads the database LEGION_TEST_B_ROWS_DATABASE names, which TestRowsForTheBuildBeforeB drops and makes anew before it when both run in one run.
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
 		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
 	}
-	ctx := context.Background()
 	database, url := beforeBDatabase(t, dsn)
+	if database == "" {
+		t.Skip(beforeBDatabaseVariable + " names no database, so there is no pair's database to read: set it to the database TestRowsForTheBuildBeforeB made and left at B's head, with the same LEGION_TEST_PG_DSN. A run that names none reads its own rows in TestRowsForTheBuildBeforeB.")
+	}
+	ctx := context.Background()
 	st, err := Open(ctx, url)
 	if err != nil {
-		t.Fatalf("open %s, the database TestRowsForTheBuildBeforeB makes on the server LEGION_TEST_PG_DSN names (run it at B's head with the same LEGION_TEST_PG_DSN first): %v", database, err)
+		t.Fatalf("open %s, the database %s names on the server LEGION_TEST_PG_DSN names (run TestRowsForTheBuildBeforeB at B's head with the same two variables first): %v", database, beforeBDatabaseVariable, err)
 	}
 	t.Cleanup(st.Close)
+	beforeBReadsBsStore(ctx, t, st, database)
+}
+
+// beforeBReadsBsStore holds on st, a store on database, what TestTheBuildBeforeBReadsBsStore says.
+// TestRowsForTheBuildBeforeB calls it too, on the database of its own that a run naming no pair's
+// database writes, so every run of this package's tests at B's head reads B's rows through this
+// file's checks.
+func beforeBReadsBsStore(ctx context.Context, t *testing.T, st *Store, database string) {
+	t.Helper()
 	records := record.NewStore()
 
 	for _, table := range beforeBTables {
@@ -121,7 +147,7 @@ func TestTheBuildBeforeBReadsBsStore(t *testing.T) {
 			t.Fatalf("read whether the database holds rows of B's table %s: %v", table, err)
 		}
 		if !present || rows == 0 {
-			t.Fatalf("%s holds no row of B's table %s (table there: %t), so it is not a store B migrated and wrote, and nothing here would be read: run TestRowsForTheBuildBeforeB at B's head with the same LEGION_TEST_PG_DSN first", database, table, present)
+			t.Fatalf("%s holds no row of B's table %s (table there: %t), so it is not a store B migrated and wrote, and nothing here would be read: run TestRowsForTheBuildBeforeB at B's head with the same LEGION_TEST_PG_DSN and %s first", database, table, present, beforeBDatabaseVariable)
 		}
 		t.Logf("B's table %s holds %d rows", table, rows)
 	}

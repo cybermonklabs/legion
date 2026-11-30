@@ -127,6 +127,13 @@ func (status fakeStatus) creatorID() int64 {
 	return 0
 }
 
+// nodeID is status's global node id, which REST gives as node_id and GraphQL as a StatusContext's
+// id: one value for one status (read on a public repository on 2026-11-30, where REST's node_id of
+// status 60160222679 and GraphQL's id of the same context were both SC_kwDOAToIks8AAAAOAdQl1w).
+func (status fakeStatus) nodeID() string {
+	return "SC_" + strconv.FormatInt(status.ID, 10)
+}
+
 // fakeWrite is one write of a check run or a commit status the daemon made: the method, the path
 // under the repository, the bearer and the body.
 type fakeWrite struct {
@@ -138,8 +145,11 @@ type fakeWrite struct {
 // check runs and the commit statuses of each head, created and updated by the daemon's writes; the
 // open pull requests at a commit (GET /commits/{sha}/pulls), each of opened at its own head; a pull
 // request read by number (GET /pulls/{number}) where pulls holds its answer; and each account's
-// permission on the repository. Each write is recorded in order, and requests counts every request
-// it served. failCreates is how many of the next creates of a check run GitHub answers 502.
+// permission on the repository. Each write is recorded in order, requests counts every request it
+// served, and calls names each, its method and its path, in the order it served them, with the time
+// it came in callTimes. failCreates is how many of the next creates of a check run GitHub answers
+// 502. limitOnce names, by its method and path, the one request GitHub answers with its rate limit
+// the first time it comes (limited), and limitedAt is when it did.
 type verdictGitHub struct {
 	mu          sync.Mutex
 	nextID      int64
@@ -149,7 +159,11 @@ type verdictGitHub struct {
 	opened      []fakePull
 	pulls       map[int]string
 	requests    int
+	calls       []string
+	callTimes   []time.Time
 	failCreates int
+	limitOnce   string
+	limitedAt   time.Time
 }
 
 func newVerdictGitHub() *verdictGitHub {
@@ -181,7 +195,10 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		g.requests++
+		g.served1(r)
+		if g.limited(w, r) {
+			return
+		}
 		path, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets")
 		if !ok {
 			githubtest.Unexpected(t, w, r)
@@ -244,7 +261,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 			listed := []map[string]any{}
 			for i := len(g.statuses) - 1; i >= 0; i-- {
 				if status := g.statuses[i]; status.Head == parts[1] {
-					listed = append(listed, map[string]any{"id": status.ID, "context": status.Context, "state": status.State,
+					listed = append(listed, map[string]any{"id": status.ID, "node_id": status.nodeID(), "context": status.Context, "state": status.State,
 						"creator": map[string]any{"login": status.Creator, "id": status.creatorID()}})
 				}
 			}
@@ -282,7 +299,7 @@ func (g *verdictGitHub) serve(t *testing.T) http.HandlerFunc {
 			status := fakeStatus{ID: g.nextID, Head: parts[1], Context: fmt.Sprint(sent["context"]), State: fmt.Sprint(sent["state"]), Creator: verdictAppLogin}
 			g.statuses = append(g.statuses, status)
 			w.WriteHeader(http.StatusCreated)
-			answer(map[string]any{"id": status.ID, "state": status.State})
+			answer(map[string]any{"id": status.ID, "node_id": status.nodeID(), "state": status.State})
 		default:
 			githubtest.Unexpected(t, w, r)
 		}
@@ -308,6 +325,47 @@ func (g *verdictGitHub) served() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.requests
+}
+
+// served1 counts r as one request served and names it in calls, at the time it came; g.mu is held.
+func (g *verdictGitHub) served1(r *http.Request) {
+	g.requests++
+	g.calls = append(g.calls, r.Method+" "+r.URL.Path)
+	g.callTimes = append(g.callTimes, time.Now())
+}
+
+// limited answers r with GitHub's rate limit where r is limitOnce's request and none was answered
+// so yet: a 403 with no request left that asks for a wait of one second, as GitHub answers an
+// installation past its budget. It says whether it did; g.mu is held.
+func (g *verdictGitHub) limited(w http.ResponseWriter, r *http.Request) bool {
+	if g.limitOnce == "" || r.Method+" "+r.URL.Path != g.limitOnce || !g.limitedAt.IsZero() {
+		return false
+	}
+	g.limitedAt = time.Now()
+	w.Header().Set("Retry-After", "1")
+	w.Header().Set("X-RateLimit-Remaining", "0")
+	http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
+	return true
+}
+
+// firstCallAfterLimit is how long after the rate-limited answer GitHub was next asked anything,
+// and whether it was.
+func (g *verdictGitHub) firstCallAfterLimit() (time.Duration, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, at := range g.callTimes {
+		if !g.limitedAt.IsZero() && at.After(g.limitedAt) {
+			return at.Sub(g.limitedAt), true
+		}
+	}
+	return 0, false
+}
+
+// callsFrom is each request GitHub served from the from'th on, by its method and path.
+func (g *verdictGitHub) callsFrom(from int) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.calls[min(from, len(g.calls)):])
 }
 
 // verdictRig is a workflow runtime of the project CAPTURE that writes legion-verdict on acme/widgets

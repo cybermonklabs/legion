@@ -23,18 +23,17 @@ import (
 // writes rows a build before B must read: a revert of B's rollout puts each daemon back on its
 // build before B, on the database B migrated and wrote (spec R15), and each part meets that rule
 // on its own when it merges. This test is the first half of the pair that shows the build before B
-// can. It makes the pair's database anew on the server LEGION_TEST_PG_DSN names (beforeBDatabase:
-// the named database's name with "_b_rows" after it), migrates it, writes there through this
-// build's own code each kind of row it writes, and leaves them, committed.
-// store_before_b_test.go's TestTheBuildBeforeBReadsBsStore is the second half: it is copied into
-// a checkout of a build before B and run there with the same LEGION_TEST_PG_DSN, against the same
-// database.
+// can. It migrates a database, writes there through this build's own code each kind of row it
+// writes, and commits them. store_before_b_test.go's TestTheBuildBeforeBReadsBsStore is the second
+// half: it is copied into a checkout of a build before B and run there against the same database.
 //
-// That is why this test, unlike the rest of this package's, leaves its database behind: the second
-// half runs in another checkout, after this process has ended, and finds the database by its name.
-// The name is fixed, so the test drops a database of that name that an earlier run left before it
-// makes its own, and the second half reads one run's rows. Two runs of this test at once on one
-// server would drop each other's database; nothing here guards against that.
+// Which database it writes is LEGION_TEST_B_ROWS_DATABASE's (beforeBDatabaseVariable). Where that
+// names a database on the server LEGION_TEST_PG_DSN names, the test drops a database of that name
+// that an earlier run left, makes it anew and leaves it, rows and all, since the second half runs in
+// another checkout, after this process has ended, and finds the database by that name. Where it
+// names none, as in CI and in any run on a shared server, the test writes a database of its own
+// name, reads it through the second half's checks (beforeBReadsBsStore) in this process, and drops
+// it, so two runs at once on one server never meet.
 //
 // The rows, as this build's code writes them:
 //
@@ -51,39 +50,18 @@ import (
 //     a kind of this build's lanes has no row here, so a kind added to the build is a kind this
 //     pair reads too.
 func TestRowsForTheBuildBeforeB(t *testing.T) {
-	// Not parallel: it drops and makes anew the database of one fixed name (beforeBDatabase), which TestTheBuildBeforeBReadsBsStore reads after it in the same run.
+	// Not parallel: where LEGION_TEST_B_ROWS_DATABASE names the pair's database, it drops and makes that database anew, which TestTheBuildBeforeBReadsBsStore reads after it in the same run.
 	ctx := context.Background()
 	dsn := testDSN(t)
 	database, url := beforeBDatabase(t, dsn)
-	admin, err := testdb.DatabaseURL(dsn, "postgres")
-	if err != nil {
-		t.Fatalf("%v", err)
+	named := database != ""
+	var st *Store
+	if named {
+		st = bRowsNamedStore(ctx, t, dsn, database, url)
+	} else {
+		st = emptyStore(t)
+		database = "this run's own database"
 	}
-	server, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		t.Fatalf("connect to the admin database of the server LEGION_TEST_PG_DSN names: %v", err)
-	}
-	var left bool
-	if err := server.QueryRow(ctx, "select exists (select 1 from pg_database where datname = $1)", database).Scan(&left); err != nil {
-		t.Fatalf("read whether an earlier run left %s: %v", database, err)
-	}
-	if left {
-		if err := testdb.Drop(ctx, server, database); err != nil {
-			t.Fatalf("drop the %s an earlier run left: %v", database, err)
-		}
-	}
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates"), as emptyStore's.
-	if _, err := server.Exec(ctx, "create database "+database+" strategy file_copy"); err != nil {
-		t.Fatalf("create %s: %v", database, err)
-	}
-	if err := server.Close(ctx); err != nil {
-		t.Fatalf("close the admin connection: %v", err)
-	}
-	st, err := Open(ctx, url)
-	if err != nil {
-		t.Fatalf("open %s: %v", database, err)
-	}
-	t.Cleanup(st.Close)
 	applied, err := st.Migrate(ctx)
 	if err != nil {
 		t.Fatalf("migrate %s: %v", database, err)
@@ -92,7 +70,7 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the schema version: %v", err)
 	}
-	t.Logf("made %s anew (an earlier run's dropped: %t) and migrated it: %d migrations applied, schema version %d", database, left, applied, version)
+	t.Logf("migrated %s: %d migrations applied, schema version %d", database, applied, version)
 
 	records := record.NewStore()
 	number, outside := beforeBNumber(t), beforeBNumber(t)
@@ -208,8 +186,8 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 		}
 		for _, write := range []VerdictWrite{
 			{Repository: widgets, Head: head, Kind: VerdictWriteCheckRun, GitHubID: int64(beforeBNumber(t)), Conclusion: VerdictConclusionFailure, WrittenAt: at},
-			{Repository: widgets, Head: outsideHead, Kind: VerdictWriteStatus, GitHubID: int64(beforeBNumber(t)), Conclusion: VerdictConclusionSuccess,
-				ForeignID: int64(beforeBNumber(t)), WrittenAt: at},
+			{Repository: widgets, Head: outsideHead, Kind: VerdictWriteStatus, GitHubID: int64(beforeBNumber(t)), NodeID: "SC_kwDOAToIks8AAAAOAdQl1w",
+				Conclusion: VerdictConclusionSuccess, ForeignID: int64(beforeBNumber(t)), WrittenAt: at},
 			// The merge-group write: the check run on the commit of the queue's group.
 			{Repository: widgets, Head: group, Kind: VerdictWriteCheckRun, GitHubID: int64(beforeBNumber(t)), Conclusion: VerdictConclusionFailure, WrittenAt: at},
 		} {
@@ -275,6 +253,53 @@ func TestRowsForTheBuildBeforeB(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read back B's rows: %v", err)
 	}
-	t.Logf("wrote and left issue %s with pull request %s#%d at %s, a person's refusal there, outside pull request #%d at %s, its side reviewer and verdict, three writes of legion-verdict (the merge group's on %s), and %d outbox rows of %d kinds",
-		key, repo, number, head, outside, outsideHead, group, len(payloads), len(written))
+	t.Logf("wrote issue %s with pull request %s#%d at %s, a person's refusal there, outside pull request #%d at %s, its side reviewer and verdict, three writes of legion-verdict (the merge group's on %s), and %d outbox rows of %d kinds, in %s",
+		key, repo, number, head, outside, outsideHead, group, len(payloads), len(written), database)
+	if named {
+		t.Logf("left %s for TestTheBuildBeforeBReadsBsStore, which reads it with the same LEGION_TEST_PG_DSN and %s", database, beforeBDatabaseVariable)
+		return
+	}
+	beforeBReadsBsStore(ctx, t, st, database)
+}
+
+// bRowsNamedStore makes database, the pair's database that beforeBDatabaseVariable names, anew on
+// the server dsn names, dropping a database of that name an earlier run left, and opens a store on
+// it at url, closed at the test's end. The database stays: the second half of the pair reads it
+// after this process has ended.
+func bRowsNamedStore(ctx context.Context, t *testing.T, dsn, database, url string) *Store {
+	t.Helper()
+	admin, err := testdb.DatabaseURL(dsn, "postgres")
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	server, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatalf("connect to the admin database of the server LEGION_TEST_PG_DSN names: %v", err)
+	}
+	var left bool
+	if err := server.QueryRow(ctx, "select exists (select 1 from pg_database where datname = $1)", database).Scan(&left); err != nil {
+		t.Fatalf("read whether an earlier run left %s: %v", database, err)
+	}
+	if left {
+		if err := testdb.Drop(ctx, server, database); err != nil {
+			t.Fatalf("drop the %s an earlier run left: %v", database, err)
+		}
+	}
+	// A file copy of template1 with JIT off, as emptyStore's (docs/testing.md, "A database a Go test creates").
+	if _, err := server.Exec(ctx, "create database "+database+" strategy file_copy"); err != nil {
+		t.Fatalf("create %s: %v", database, err)
+	}
+	if _, err := server.Exec(ctx, testdb.WithoutJIT(database)); err != nil {
+		t.Fatalf("turn JIT off on %s: %v", database, err)
+	}
+	if err := server.Close(ctx); err != nil {
+		t.Fatalf("close the admin connection: %v", err)
+	}
+	t.Logf("made %s anew (an earlier run's dropped: %t)", database, left)
+	st, err := Open(ctx, url)
+	if err != nil {
+		t.Fatalf("open %s: %v", database, err)
+	}
+	t.Cleanup(st.Close)
+	return st
 }

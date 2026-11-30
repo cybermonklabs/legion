@@ -11,8 +11,15 @@ body: |-
   changes at that head, or the side reviewer's `changes`. This release writes no `success` on a
   Legion issue's head. Each merge-queue group gets the check from its pull request's verdict at
   that pull request's head, and `failure` where none stands. At boot and every 10 minutes a sweep
-  writes the check on each open head and group again, and turns each `legion-verdict` run or
-  status of the App that the daemon did not write to the head's conclusion. The check is written
+  reads each verdict repository's open pull requests in one GraphQL query for each 100, with each
+  head's `legion-verdict` runs of the App and its newest `legion-verdict` status, and calls GitHub's
+  REST API only for a head that shows a run or status of the App the daemon did not write, one at
+  another conclusion than the head's, or a verdict the daemon holds and has not written: there it
+  writes the head's conclusion, and `failure` where none stands, over each. It writes the check on
+  each merge-queue group again. A pass with nothing to write makes one REST call for each verdict
+  repository, its read of the merge queue's group branches, and logs the GraphQL points it spent.
+  When GitHub refuses a call for its rate limit, the writer and the sweep call GitHub for nothing
+  until the wait GitHub asks has passed, then make that call again. The check is written
   with a token of the implement App of its own, asking for checks and commit statuses at write; a
   daemon in token mode writes nothing and says so once. A merge-state read waits for the write a
   fact asked for on its issue's head, up to 30 seconds.

@@ -61,14 +61,21 @@ func (w *workflowRuntime) atHead(ctx context.Context, entry config.VerdictReposi
 		}
 		at = append(at, each)
 	}
-	combined := decided
-	combined.conclusion = headConclusion(at)
-	for _, each := range at {
+	return combinedAtHead(at), nil
+}
+
+// combinedAtHead is decisions, those of the open pull requests at one head, the first being the one
+// asked for, as that head's one decision (atHead): headConclusion's conclusion, of a Legion head
+// where any of them is one.
+func combinedAtHead(decisions []verdictDecision) verdictDecision {
+	combined := decisions[0]
+	combined.conclusion = headConclusion(decisions)
+	for _, each := range decisions {
 		if each.kind == headLegion {
 			combined.kind = headLegion
 		}
 	}
-	return combined, nil
+	return combined
 }
 
 // headConclusion is legion-verdict's conclusion at one head from the decisions of the open pull
@@ -182,6 +189,45 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 	if other := w.verdicts.otherIssue(repository.String(), number); other != "" {
 		return w.otherProjectsHead(repository, number, other, head), nil
 	}
+	decided, known, err := w.decideRecorded(ctx, entry, repository, number, head)
+	if err != nil || known {
+		return decided, err
+	}
+	pull, err := w.readVerdictPullRequest(ctx, repository, number)
+	if err != nil {
+		return verdictDecision{}, err
+	}
+	if head == currentHead {
+		head = pull.Head.SHA
+	}
+	if pull.State != "open" {
+		return verdictDecision{head: head, kind: headOutside}, nil
+	}
+	if key, issueBranch := claim.BranchIssue(pull.Head.Ref); issueBranch {
+		if !claim.KeyOfProject(w.dispatchProject, key) {
+			return w.otherProjectsHead(repository, number, key, head), nil
+		}
+		// A head of this project's issue that no record holds has no verdict here.
+		return verdictDecision{head: head, kind: headLegion}, nil
+	}
+	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: repository, Number: number,
+			Head: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, RecordedAt: w.clockNow().UTC()}); err != nil {
+			return err
+		}
+		in, err := outsideInputs(ctx, tx, entry, repository, number, head)
+		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside}
+		return err
+	})
+	return decided, err
+}
+
+// decideRecorded is decideVerdict's decision of head of pull request number of repository from what
+// the project's records and the verdict tables hold alone, and whether they hold the pull request:
+// a Legion issue's pull request, one on another project's issue that the records hold
+// (otherProjectsHead), or an outside one. A pull request they do not hold is no decision; its caller
+// reads it from GitHub (decideVerdict) or from its own listing (decideListed).
+func (w *workflowRuntime) decideRecorded(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, number int, head string) (verdictDecision, bool, error) {
 	var decided verdictDecision
 	known, other := false, ""
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -217,41 +263,32 @@ func (w *workflowRuntime) decideVerdict(ctx context.Context, entry config.Verdic
 		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside}
 		return err
 	}); err != nil {
+		return decided, false, err
+	}
+	if other != "" {
+		return w.otherProjectsHead(repository, number, other, head), true, nil
+	}
+	return decided, known, nil
+}
+
+// decideListed decides the head the writers' sweep listed pull at, from the record alone: a pull
+// request the record does not hold is one on an issue branch, since the sweep records each listed
+// pull request on a branch that is no issue's before it decides (recordSwept), and an issue branch
+// that no record holds is a Legion head no verdict stands at here, as decideVerdict decides one it
+// reads from GitHub. So the sweep's decisions read nothing of GitHub.
+func (w *workflowRuntime) decideListed(ctx context.Context, entry config.VerdictRepository, repository ghrepo.Repository, pull sweptPullRequest) (verdictDecision, error) {
+	if other := w.verdicts.otherIssue(repository.String(), pull.Number); other != "" {
+		return w.otherProjectsHead(repository, pull.Number, other, pull.HeadRefOid), nil
+	}
+	decided, known, err := w.decideRecorded(ctx, entry, repository, pull.Number, pull.HeadRefOid)
+	if err != nil || known {
 		return decided, err
 	}
-	switch {
-	case other != "":
-		return w.otherProjectsHead(repository, number, other, head), nil
-	case known:
-		return decided, nil
+	kind := headOutside
+	if _, issueBranch := claim.BranchIssue(pull.HeadRefName); issueBranch {
+		kind = headLegion
 	}
-	pull, err := w.readVerdictPullRequest(ctx, repository, number)
-	if err != nil {
-		return verdictDecision{}, err
-	}
-	if head == currentHead {
-		head = pull.Head.SHA
-	}
-	if pull.State != "open" {
-		return verdictDecision{head: head, kind: headOutside}, nil
-	}
-	if key, issueBranch := claim.BranchIssue(pull.Head.Ref); issueBranch {
-		if !claim.KeyOfProject(w.dispatchProject, key) {
-			return w.otherProjectsHead(repository, number, key, head), nil
-		}
-		// A head of this project's issue that no record holds has no verdict here.
-		return verdictDecision{head: head, kind: headLegion}, nil
-	}
-	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := store.RecordOutsidePullRequestTx(ctx, tx, store.OutsidePullRequest{Repository: repository, Number: number,
-			Head: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, RecordedAt: w.clockNow().UTC()}); err != nil {
-			return err
-		}
-		in, err := outsideInputs(ctx, tx, entry, repository, number, head)
-		decided = verdictDecision{head: head, conclusion: verdict.Decide(in), kind: headOutside}
-		return err
-	})
-	return decided, err
+	return verdictDecision{head: pull.HeadRefOid, kind: kind}, nil
 }
 
 // otherProjectsHead is the decision of head of pull request number of repository, whose head branch

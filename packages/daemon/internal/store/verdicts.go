@@ -140,7 +140,12 @@ type VerdictWrite struct {
 	Head       string
 	Kind       VerdictWriteKind
 	// GitHubID is GitHub's id of the check run or status the write made or updated.
-	GitHubID   int64
+	GitHubID int64
+	// NodeID is GitHub's global node id of a status the write made, which REST answers as node_id
+	// and GraphQL as the StatusContext's id, "" for a check run and for a status GitHub gave none:
+	// GraphQL names a status by it alone, so the writers' sweep, reading a head's newest status
+	// there, tells the daemon's own status by it.
+	NodeID     string
 	Conclusion VerdictConclusion
 	// ForeignID is GitHub's id of the run or status of another writer that this write went over,
 	// zero when it went over none.
@@ -350,23 +355,23 @@ func RecordVerdictWriteTx(ctx context.Context, tx pgx.Tx, w VerdictWrite) (int64
 		return 0, fmt.Errorf("%s needs the time it was written", what)
 	}
 	return insertID(ctx, tx, what, `insert into verdict_writes
-		(repository, head, kind, github_id, conclusion, foreign_id, written_at)
-		values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-		w.Repository.String(), w.Head, string(w.Kind), w.GitHubID, string(w.Conclusion), w.ForeignID, w.WrittenAt)
+		(repository, head, kind, github_id, node_id, conclusion, foreign_id, written_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+		w.Repository.String(), w.Head, string(w.Kind), w.GitHubID, w.NodeID, string(w.Conclusion), w.ForeignID, w.WrittenAt)
 }
 
 // VerdictWritesTx is every write of legion-verdict the daemon recorded on a repository's head,
 // oldest first.
 func VerdictWritesTx(ctx context.Context, tx pgx.Tx, repository ghrepo.Repository, head string) ([]VerdictWrite, error) {
 	what := fmt.Sprintf("read the writes of legion-verdict on %s at %s", repository, head)
-	rows, err := tx.Query(ctx, `select id, repository, head, kind, github_id, conclusion, foreign_id, written_at
+	rows, err := tx.Query(ctx, `select id, repository, head, kind, github_id, node_id, conclusion, foreign_id, written_at
 		from verdict_writes where lower(repository) = lower($1) and head = $2 order by id`, repository.String(), head)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (w VerdictWrite, err error) {
 		var stored, kind, conclusion string
-		if err = row.Scan(&w.ID, &stored, &w.Head, &kind, &w.GitHubID, &conclusion, &w.ForeignID, &w.WrittenAt); err != nil {
+		if err = row.Scan(&w.ID, &stored, &w.Head, &kind, &w.GitHubID, &w.NodeID, &conclusion, &w.ForeignID, &w.WrittenAt); err != nil {
 			return VerdictWrite{}, err
 		}
 		w.Kind, w.Conclusion = VerdictWriteKind(kind), VerdictConclusion(conclusion)

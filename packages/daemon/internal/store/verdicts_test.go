@@ -95,7 +95,7 @@ func TestTheVerdictTablesRoundTrip(t *testing.T) {
 		RecordedAt: minute(8)}
 	ownRun := VerdictWrite{Repository: widgets, Head: "h2", Kind: VerdictWriteCheckRun, GitHubID: 900001,
 		Conclusion: VerdictConclusionSuccess, WrittenAt: minute(11)}
-	overForeignStatus := VerdictWrite{Repository: widgets, Head: "h2", Kind: VerdictWriteStatus, GitHubID: 900002,
+	overForeignStatus := VerdictWrite{Repository: widgets, Head: "h2", Kind: VerdictWriteStatus, GitHubID: 900002, NodeID: "SC_kwDOAToIks8AAAAOAdQl1w",
 		Conclusion: VerdictConclusionFailure, ForeignID: 700001, WrittenAt: minute(10)}
 
 	written := func(id int64, err error) int64 {
