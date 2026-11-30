@@ -2858,12 +2858,23 @@ A Dispatch without the route answers `404 NOT_FOUND` "no route for …", and the
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.
 The daemon retries a `5xx` as a failure, with one ERROR line `outbox row failed` at each run.
-A `400` from the route is final: the daemon ends the row and logs one ERROR line with the issue and Dispatch's code, and the next ready, end or other change of a claim on that issue queues a fresh publication.
+A `400` from the route is final for the set that PUT carried: the daemon ends the row, unless a change marked it during the PUT (below), and logs one ERROR line with the issue and Dispatch's code, and the next ready, end or other change of a claim on that issue queues a fresh publication.
+
+**A change while the issue's PUT is in flight.**
+Since dispatch://INFRA-3994, a change that queues the publication while the board lane is inside the issue's PUT marks the row's lease queued again: its `lease_token` ends in `+queued-again`, and the lease stays the running lane's, renewed as before, so no other lane runs the row beside it.
+Where that PUT succeeds, or Dispatch refuses it for good, the lane's finish frees the row instead of deleting it, and the lane runs it again at once with the newer set.
+Where that PUT fails, the lane's retry clears the mark, counts an attempt and waits the row's backoff, as a failed run's row does; the next run reads the newer set.
+The design-gates publication (`design_gates_publish`) does the same.
+Before that fix the two kinds differed.
+The design-gates publication rotated the held lease's token: the running lane's finish and retry then matched nothing, no attempt was counted, and the row waited for its lease to lapse and for the outbox's next sweep, up to about a minute.
+In `legion-v26.32.0` the role-holders publication prefixed the token with `requeued:` and made the row due again after each run; its renewal stopped matching the prefixed token, so the lease could lapse while the PUT was still in flight, and a second daemon could send the newer set before the older one landed.
+Releases before `legion-v26.32.0` rotated the role-holders token too, and in that wait Dispatch refused the writes a session made in its new role.
+A rollback to an earlier release needs no statement: its renewal, finish and retry match no lease marked `+queued-again`, and this release matches no lease marked `requeued:` that `legion-v26.32.0` left, so in either direction such a row runs again once its lease lapses.
 
 **The session of an ended claim keeps its role for a time.**
 It keeps its role until the daemon's publication of the end lands.
 The claim write that ends the claim queues that publication in its own transaction, so the end and its publication commit together or not at all.
-When a claim changes while the daemon sends the set of its issue, the daemon sends the new set as soon as that send ends, not when the send's 30 s outbox lease lapses.
+When a claim changes while the daemon sends the set of its issue, the daemon sends the new set once that send ends, as the paragraph above says, not when the send's 30 s outbox lease lapses.
 An end whose claim write failed with an error that the daemon owes, such as a lost connection, is published only when the daemon makes that write again, at the claim's next decision, because until then the store still holds the claim live.
 In that time, a process whose stop failed can still write with the pane's Dispatch bearer, because a failed claim and a suspended claim can let go of such a process.
 An end whose claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure, or a stop's retirement of its round's ask.
