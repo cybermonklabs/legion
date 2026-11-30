@@ -48,12 +48,13 @@ var _ supervise.Store = (*Store)(nil)
 // (supervise.Delivery.Carried), and whether that turn's result said it ran (supervise.Delivery.Ran),
 // are read beside both (carried_news and carried_ran, design_news_told.go).
 //
-// Where a next change's first task starts the working copy, and what that start answered
-// (supervise.Delivery.StartAt), is the delivery's start_at, null for every other task: a restart
-// between the queue and the send still starts the working copy first, and one after the start
-// neither moves it again nor loses what moved. The two cause columns are read beside held_for,
-// which says whether a `provider_error` either of them holds stands for `cyber_policy`
-// (supervise.DecodeCause); upsertClaim writes the three together (storedCause, heldFor).
+// Where a task of a next change written before the generation's start at the branch ran starts
+// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
+// start_at, null for every other task: a restart between the queue and the send still starts the
+// working copy first, and one after the start neither moves it again nor loses what moved. The two
+// cause columns are read beside held_for, which says whether a `provider_error` either of them
+// holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three together
+// (storedCause, heldFor).
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.held_for, c.leak_check_cause,

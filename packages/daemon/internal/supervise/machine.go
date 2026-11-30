@@ -1401,10 +1401,10 @@ type Deps struct {
 	// BranchStarted reads whether the issue's mark that its start of the working copy at its branch
 	// ran stands at d's generation (Delivery.StartAt, the daemon's issues.branch_started_generation),
 	// and MarkBranchStarted raises that mark to d's generation, answering nil only once the mark is
-	// durable. Every phase worker's first task of a next change names the branch until the mark
-	// stands, so more than one task of a generation can carry a start, and every role of the issue
-	// works the one working copy: the first task's send starts it, and its worker's turn then works
-	// in it.
+	// durable. Every phase worker's task of a next change written before the mark stands names the
+	// branch, so more than one task of a generation can carry a start, and every role of the issue
+	// works the one working copy: the send that runs the generation's start moves it, and the turn
+	// of that send's worker then works in it.
 	//
 	// So a send that still owes its start reads the mark before the start, and starts nothing
 	// where the mark stands at its task's generation: another task of the generation started the
@@ -1414,11 +1414,11 @@ type Deps struct {
 	// generation begins the turn of its task
 	// (dispatch://INFRA-5580/comment/44680798-8ac2-48b6-bef3-bc1da6807a5d). Each such send writes
 	// it, so the write only raises the mark: one made again of a mark that stands changes nothing.
-	// A read or a write that fails is the send's failure: no prompt goes, a start the send ran is
-	// kept all the same (keepStarted), and the task's next send reads or writes again before its
-	// prompt. Both run on the send's own goroutine, each under the claim-write bound
-	// (Machine.bounded), and write no claim row. Nil reads no mark and writes none: every start a
-	// task owes is made, as before the mark.
+	// A read or a write that fails is the send's failure (runtime.ErrBranchStartMarkUnavailable):
+	// no prompt goes, a start the send ran is kept all the same (keepStarted), and the task's next
+	// send reads or writes again before its prompt. Both run on the send's own goroutine, each under
+	// the claim-write bound (Machine.bounded), and write no claim row. Nil reads no mark and writes
+	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// SessionLost is told of each claim whose recorded session the launch forgot, once, by the

@@ -99,8 +99,8 @@ type Runtime interface {
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, which the daemon moved for the issue's next change, and
-	// answers what the shim did, before that role's first task of the change. A refusal of the
-	// shim's own is ErrStartAtRefused.
+	// answers what the shim did, before that role's task of the change, one written before the
+	// generation's start at the branch ran. A refusal of the shim's own is ErrStartAtRefused.
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -609,9 +609,10 @@ type WorkspaceWork struct {
 // finish in this long is a send that fails and is tried again, not one the daemon waits longer for.
 const StartAtBranchTimeout = 2 * time.Minute
 
-// StartAt names where a next change's first task starts the working copy every role of its issue
-// shares: Bookmark, the issue's branch, which the daemon moved for the change, and Base, the branch
-// the issue's last pull request merged into (workspace.StartAtBranch).
+// StartAt names where a task of a next change written before the generation's start at the branch
+// ran starts the working copy every role of its issue shares: Bookmark, the issue's branch, which
+// the daemon moved for the change, and Base, the branch the issue's last pull request merged into
+// (workspace.StartAtBranch).
 type StartAt struct {
 	Bookmark string `json:"bookmark"`
 	Base     string `json:"base"`

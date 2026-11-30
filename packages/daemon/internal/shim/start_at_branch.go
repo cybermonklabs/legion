@@ -9,11 +9,11 @@ import (
 
 // startAtBranch answers `start-at-branch`: the start of a next change's working copy at the issue's
 // branch, which the daemon moved to the head of the base the issue's last pull request merged into.
-// The shim of the role about to take the change's first task runs it in the workspace it works in
-// (workspace.StartAtBranch), so one copy of the steps runs on every runtime. A request the shim
-// cannot act on is answered with the reason when it names an id to answer, and a refusal carries
-// at most shimwire.MaxAnswerErrorBytes of its reason (shimwire.CutAnswerError), so the answer
-// always fits one line.
+// The shim of the role about to take a task of the change written before the generation's start at
+// the branch ran runs it in the workspace it works in (workspace.StartAtBranch), so one copy of the
+// steps runs on every runtime. A request the shim cannot act on is answered with the reason when it
+// names an id to answer, and a refusal carries at most shimwire.MaxAnswerErrorBytes of its reason
+// (shimwire.CutAnswerError), so the answer always fits one line.
 func (s *shim) startAtBranch(request shimwire.StartAtBranch) {
 	result := shimwire.StartAtBranchResult{ID: request.ID, OK: true}
 	if err := request.Validate(); err != nil {

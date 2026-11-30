@@ -41,14 +41,19 @@ const (
 	// which internal/stream mints on its refusal of that command.
 	OutcomeAdoptionRefused Outcome = "adoption_refused"
 	// OutcomeStartAtRefused is the shim refusing to start the working copy at the issue's branch
-	// (ErrStartAtRefused), the first task of a next change, which internal/stream mints on its
-	// refusal of that command. It charges nothing (supervise.Charges): what it waits for is a
-	// person's or the owning architect's act on the branch, and a charge that failed the claim
-	// would not wait for that act.
+	// (ErrStartAtRefused) for a task of a next change written before the generation's start at the
+	// branch ran, which internal/stream mints on its refusal of that command. It charges nothing
+	// (supervise.Charges): what it waits for is a person's or the owning architect's act on the
+	// branch, and a charge that failed the claim would not wait for that act.
 	OutcomeStartAtRefused Outcome = "start_at_refused"
 	// OutcomeIdentityUnavailable is the daemon failing to mint the role's GitHub App identity
 	// before any frame left (ErrIdentityUnavailable, supervise's Machine.adopt).
 	OutcomeIdentityUnavailable Outcome = "identity_unavailable"
+	// OutcomeBranchStartMarkUnavailable is the daemon's store failing to read or to write the
+	// issue's mark that its generation's start of the working copy at the branch ran, before any
+	// prompt left (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted and
+	// Machine.markBranchStarted).
+	OutcomeBranchStartMarkUnavailable Outcome = "branch_start_mark_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).
 	OutcomeTransportLost Outcome = "transport_lost"
@@ -98,10 +103,10 @@ const (
 // can edit the one the next reads.
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeAdoptionRefused,
-		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeTransportLost, OutcomeNoTurnStarted,
-		OutcomeNoTurnRun, OutcomeProviderError, OutcomeProcessDied, OutcomeLaunchFailed,
-		OutcomeNeverRegistered, OutcomeStalePlugin, OutcomeEarlierReleaseProcessEnded,
-		OutcomeResumeByAgentUnregistered}
+		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable,
+		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
+		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
+		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
 
 // RefusalOutcome is the member the error in err's chain that minted one carries — the stream's

@@ -3589,8 +3589,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun),
 				ID:       id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News}
-			// The first task of a next change starts the working copy at the branch its merge
-			// moved before it is sent (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt).
+			// A task of a next change written before the generation's start at the branch ran
+			// starts the working copy at the branch its merge moved before it is sent
+			// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt).
 			if at := payload.StartAt; at != nil {
 				task.StartAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base}
 			}
@@ -6044,13 +6045,13 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // one the merge snapshot does not name, is the recorded default branch. A tip that is neither the
 // merged head nor holds the base is left where it stands: its commits are someone's work. The
 // owning architect is told so (`next-change-workspace`), and has the base merged forward before the
-// change's first task, which the start of the working copy also says to its role where the branch
-// is behind the base (supervise's startedNote). Only a write GitHub took (Moved, Made) clears the
-// issue's refusals (branchWritten): a branch left or already at the base was written by nobody, so
-// a refusal of its write still stands. Each outcome writes in one transaction at most: the clear,
-// or the notice. An outcome Reset gains later is the row's error, naming it, until this switch
-// names it too: read as one of these, it would clear a refusal or tell the architect of a branch
-// left for something neither is.
+// change's work goes on, which the start of the working copy at the branch also says to the role
+// whose task's send runs it, where the branch is behind the base (supervise's startedNote). Only a
+// write GitHub took (Moved, Made) clears the issue's refusals (branchWritten): a branch left or
+// already at the base was written by nobody, so a refusal of its write still stands. Each outcome
+// writes in one transaction at most: the clear, or the notice. An outcome Reset gains later is the
+// row's error, naming it, until this switch names it too: read as one of these, it would clear a
+// refusal or tell the architect of a branch left for something neither is.
 func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, issue record.Issue, from record.BranchFrom) error {
 	base := from.Base
 	if base == "" {
@@ -6089,8 +6090,8 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 }
 
 // branchLeftNotice is the owning architect's notice of a next change's branch left where it
-// stands (startBranchAtBase): where its tip is, why Legion did not move it, and that the next
-// change's first task is told to merge the base forward.
+// stands (startBranchAtBase): where its tip is, why Legion did not move it, and that the task of
+// the next change that starts the working copy at the branch is told to merge the base forward.
 // A merge snapshot that names only its pull request gives no merged head (record.BranchFrom), and
 // then the notice says Legion does not know it rather than print an empty commit.
 func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
@@ -6102,7 +6103,7 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's first task is told to merge %s into %s.",
+		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s The next change's task that starts the working copy at the branch is told to merge %s into %s.",
 			branch, result.Tip, why, result.Base, branch)}
 }
 

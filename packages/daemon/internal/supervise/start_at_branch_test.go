@@ -12,15 +12,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// nextChangeAt is where the first task of a next change of the implementer's issue starts the
-// working copy: the issue's branch, which the daemon moved to the head of main.
+// nextChangeAt is where a task of a next change of the implementer's issue, written before the
+// generation's start at the branch ran, starts the working copy: the issue's branch, which the
+// daemon moved to the head of main.
 var nextChangeAt = runtime.StartAt{Bookmark: "legion/LEGION-209", Base: "main"}
 
 // movedTo is what the shim answers a start that moved the working copy from the merged head O to
 // main's head M.
 var movedTo = runtime.StartedAt{Moved: true, From: strings.Repeat("0", 39) + "1", At: strings.Repeat("0", 39) + "2"}
 
-// nextChangeTask is the first task of a next change, carrying its start at the branch.
+// nextChangeTask is a task of a next change written before the generation's start at the branch
+// ran, carrying its start at the branch.
 func nextChangeTask() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		StartAt: nextChangeAt}
@@ -32,11 +34,12 @@ func startRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused start-at-branch: %s: %w", testToken, reason, runtime.ErrStartAtRefused)
 }
 
-// restoredOwedStart is a daemon restarted over a ready claim that holds the first task of a next
-// change whose start of the working copy at the branch no earlier daemon answered
-// (Delivery.StartAt, Started nil). It carries no news. The restart arms its question over the task
-// (askFirst), as over every unconfirmed task it restores. The agent's connection is registered, and
-// the agent is in a turn of its own, an Envoy message's, so it answers a prompt busy.
+// restoredOwedStart is a daemon restarted over a ready claim that holds a task of a next change,
+// written before the generation's start at the branch ran, whose start of the working copy at the
+// branch no earlier daemon answered (Delivery.StartAt, Started nil). It carries no news. The
+// restart arms its question over the task (askFirst), as over every unconfirmed task it restores.
+// The agent's connection is registered, and the agent is in a turn of its own, an Envoy message's,
+// so it answers a prompt busy.
 func restoredOwedStart(t *testing.T) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -61,15 +64,16 @@ func restoredOwedStart(t *testing.T) *harness {
 	return h
 }
 
-// After a restart, a next change's first task whose working copy no start has moved is never
-// confirmed by a turn the agent started by itself. No earlier daemon's send of it got past its
-// start, so the agent never read it, and its confirmation would retire a task nobody sent over a
-// working copy still at the previous change. So the question the restart left (askFirst) never
-// takes the agent's turn for the task's, at either place it could: the send the ready makes, where
-// the agent says it is in a turn, and a turn's start seen before anything was sent. Nor does the
-// start run under that turn, which it would change the files of. The task stays unconfirmed and
-// unstarted, and the end of the agent's own turn starts the working copy and sends the task behind
-// what moved, and that send's own turn confirms it.
+// After a restart, a task of a next change, written before the generation's start at the branch
+// ran, whose working copy no start has moved is never confirmed by a turn the agent started by
+// itself. Here no earlier daemon's send of it got past its start, so the agent never read it, and
+// its confirmation would retire a task nobody sent over a working copy still at the previous
+// change. So the question the restart left (askFirst) never takes the agent's turn for the
+// task's, at either place it could: the send the ready makes, where the agent says it is in a
+// turn, and a turn's start seen before anything was sent. Nor does the start run under that turn,
+// which it would change the files of. The task stays unconfirmed and unstarted, and the end of the
+// agent's own turn starts the working copy and sends the task behind what moved, and that send's
+// own turn confirms it.
 func TestARestartNeverConfirmsAFirstTaskWhoseStartIsOwedByATurnOfTheAgentsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -123,12 +127,12 @@ func identityHarness(t *testing.T, more func(*Deps)) *harness {
 	return h
 }
 
-// The first task of a next change starts the working copy at the moved branch before anything
-// else of its send: before the adoption, and before the prompt, which goes out behind what the
-// start did. The start's answer stays with the delivery, written to the store, so a later send of
-// the task moves nothing again and still says what moved. A refusal holds the task, charged
-// nothing, tells the owning architect once with the shim's words, and is tried again at the next
-// sweep. A delivery with no start makes no such call.
+// A task of a next change written before the generation's start at the branch ran starts the
+// working copy at the moved branch before anything else of its send: before the adoption, and
+// before the prompt, which goes out behind what the start did. The start's answer stays with the
+// delivery, written to the store, so a later send of the task moves nothing again and still says
+// what moved. A refusal holds the task, charged nothing, tells the owning architect once with the
+// shim's words, and is tried again at the next sweep. A delivery with no start makes no such call.
 func TestANextChangesFirstTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.T) {
 	t.Run("a start the shim answers", func(t *testing.T) {
 		h := identityHarness(t, nil)
@@ -265,8 +269,8 @@ func TestStartAtBranchIsMadeOnceForATaskSentAgain(t *testing.T) {
 
 // Every role of an issue works one jj workspace, so the start of the working copy at the branch
 // waits while another claim of the issue is in a turn, as an adoption does: the architect's turn
-// holds the implementer's first task of the next change, and its end lets the start and the task
-// go, once.
+// holds the implementer's task of the next change, written before the generation's start at the
+// branch ran, and its end lets the start and the task go, once.
 func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	architectInTurn := true
 	h := identityHarness(t, func(deps *Deps) {

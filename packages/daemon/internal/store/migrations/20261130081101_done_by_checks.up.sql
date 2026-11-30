@@ -58,9 +58,10 @@
 -- close-wait.md. The kind list is the one of 20261129041016_drop_merge_holds (the run retros' of
 -- 20261126164240 without merge_holds_changed) with the two, written whole, standing above every
 -- list beneath it; 20261130081102_merged_new_work stands above this one and adds merge_read.
--- pending_task_deliveries.start_at is where a next change's first task starts the working copy (a
--- supervise start's StartAt), kept on the delivery so a restart between the queue and the send keeps
--- it. Every delivery the upgrade finds reads none.
+-- pending_task_deliveries.start_at is where a task of a next change written before the
+-- generation's start at the branch ran starts the working copy (a supervise start's StartAt), kept
+-- on the delivery so a restart between the queue and the send keeps it. Every delivery the upgrade
+-- finds reads none.
 --
 -- There is no down file. This directory keeps none, so the way back is the two transactions that end
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that

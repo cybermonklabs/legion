@@ -345,11 +345,11 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a next change's first task starts the working copy (supervise.Delivery.StartAt) reaches
-// the store with the delivery and comes back from it: before the start, with what the start
-// answered, and with the mark that the architect was told of a refusal. A restart between the
-// queue and the send reads the start back and makes it first. A task that starts nothing reads
-// back with none, also over a delivery that had one.
+// Where a task of a next change written before the generation's start at the branch ran starts the
+// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
+// it: before the start, with what the start answered, and with the mark that the architect was told
+// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
+// task that starts nothing reads back with none, also over a delivery that had one.
 func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -3531,15 +3531,16 @@ func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 // task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
 func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
-		Reason: fmt.Sprintf("The %s's first task of the next change of %s waits. Its shim did not start the working copy at %s. The shim answered: %s",
+		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
 			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
 }
 
 // branchStarted reads whether the issue's mark that a start of its working copy at its branch
 // ran stands at d's generation (supervise's Deps.BranchStarted, record.Issue.BranchStartedGeneration):
-// the send of a next change's first task reads it before its start and starts nothing where it
-// stands, since another task of the generation started the working copy and a worker may have
-// worked in it since. It reads in its own transaction under ctx, the machine's claim-write bound.
+// the send of a task of a next change written before the generation's start at the branch ran
+// reads it before its start and starts nothing where it stands, since another task of the
+// generation started the working copy and a worker may have worked in it since. It reads in its
+// own transaction under ctx, the machine's claim-write bound.
 // A claim of the controller, which works no checkout, and one of no issue read no mark and answer
 // false, as startAtRefused tells nobody of them; so does an issue with no record.
 func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -3557,13 +3558,13 @@ func (w *workflowRuntime) branchStarted(ctx context.Context, c supervise.Claim, 
 	return started, nil
 }
 
-// markBranchStarted raises the issue's mark to d's generation once the send of a next change's
-// first task started the working copy at the branch (supervise's Deps.MarkBranchStarted,
-// record.Store.MarkBranchStarted), before that task's prompt. It answers nil only once the mark
-// has committed, in its own transaction under ctx, the machine's claim-write bound, since the
-// send's prompt goes on that answer alone. The store's statement only raises the mark, so the
-// write each later send of the task makes again, and a late one of an earlier generation, changes
-// nothing. A claim of the controller and one of no issue write no mark.
+// markBranchStarted raises the issue's mark to d's generation once the send of a task of a next
+// change, written before the generation's start at the branch ran, started the working copy there
+// (supervise's Deps.MarkBranchStarted, record.Store.MarkBranchStarted), before that task's prompt.
+// It answers nil only once the mark has committed, in its own transaction under ctx, the machine's
+// claim-write bound, since the send's prompt goes on that answer alone. The store's statement only
+// raises the mark, so the write each later send of the task makes again, and a late one of an
+// earlier generation, changes nothing. A claim of the controller and one of no issue write no mark.
 func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil

@@ -99,15 +99,17 @@ const (
 // verifying, with no slot and the status testing, and its production check's first look stays
 // open with no report. A fail of the check after the merge, at a commit of main that holds the
 // merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy started at the branch before its first task, which names the check. The change
-// closes the first merge's production check as not run, so the tester's report on its look 1 is
-// refused. With the change's pull request open, both checks pass, the one before the merge at the
-// change's own head: the open change holds the close, and the production term waits for the
-// change's own check. The change merges. Its own production check opens, a pass of the check after
-// the merge at a commit that holds the second merge is recorded, the check reports pass, and the
-// issue closes, marked closed on its checks. A fail after the close tells the controller once and
-// reopens nothing. The daemon posts no message on the issue from its entry into verifying to its
-// close, and close-wait.md has a version for each change of the wait, the last naming the close.
+// working copy started at the branch before its first task, which names the check, and started
+// there once: the change's next worker takes its task with no second start, since the first raised
+// the issue's mark to generation 2. The change closes the first merge's production check as not
+// run, so the tester's report on its look 1 is refused. With the change's pull request open, both
+// checks pass, the one before the merge at the change's own head: the open change holds the close,
+// and the production term waits for the change's own check. The change merges. Its own production
+// check opens, a pass of the check after the merge at a commit that holds the second merge is
+// recorded, the check reports pass, and the issue closes, marked closed on its checks. A fail after
+// the close tells the controller once and reopens nothing. The daemon posts no message on the issue
+// from its entry into verifying to its close, and close-wait.md has a version for each change of
+// the wait, the last naming the close.
 //
 // The second issue has no check after the merge: its production check reports pending, then pass,
 // and it closes at that pass. The third issue's record is written before the boot at its review,
@@ -434,8 +436,30 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		t.Fatalf("%s's stored wait while its change is open is %+v, want no check, nothing beneath, no reported defect, the open change and the production term awaiting it", first, wait)
 	}
 
-	// Item 5: the change runs to its merge, and the production check of that merge opens.
-	r.walkImplementing(doneByChecksSecondHead)
+	// Item 5: the change runs to its merge, and the production check of that merge opens. The
+	// change's next worker, the implementer, takes its task with no second start of the working
+	// copy at the branch: the planner's send started it and raised the issue's mark to generation 2
+	// before its prompt (supervise's Deps.MarkBranchStarted), so the implementer's start, written
+	// after the mark, names no place. Generation 1 named none either, so every start the fake
+	// runtime holds at the branch is generation 2's.
+	implementer := r.worker(claim.RoleImplementer)
+	r.taskOf(implementer)
+	var starts []fake.Call
+	for _, call := range r.rt.Calls() {
+		if call.Method == "StartAtBranch" && call.StartAt.Bookmark == branch {
+			starts = append(starts, call)
+		}
+	}
+	if len(starts) != 1 || starts[0].Locator.Claim != planner.token {
+		t.Fatalf("the fake runtime holds the starts %+v of the working copy at %s once %s has its task, want the one of %s's task alone",
+			starts, branch, implementer.token, planner.token)
+	}
+	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
+		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
+	}
+	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
+		implementer.token, branch, planner.token, first)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting()
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)

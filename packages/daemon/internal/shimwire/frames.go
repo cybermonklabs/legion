@@ -69,8 +69,9 @@ const (
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
 	// The start of a next change's working copy: the daemon asking the shim of the role about to
-	// take the change's first task to start its workspace's working copy at the issue's branch,
-	// which the daemon moved for the change, and the shim's answer. Its answer is one short line.
+	// take a task of the change written before the generation's start at the branch ran to start
+	// its workspace's working copy at the issue's branch, which the daemon moved for the change,
+	// and the shim's answer. Its answer is one short line.
 	TypeStartAtBranch       = "start-at-branch"
 	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
