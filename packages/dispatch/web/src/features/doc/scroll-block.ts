@@ -66,7 +66,7 @@ export function cancelBlockScroll(): void {
 export function scrollBlockToTop(
   blockId: string,
   container: HTMLElement,
-  drawn?: Element
+  drawn?: HTMLElement
 ): boolean {
   cancelBlockScroll();
   const selector = `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`;

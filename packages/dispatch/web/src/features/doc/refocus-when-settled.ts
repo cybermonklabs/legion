@@ -24,13 +24,15 @@ const LIMIT_MS = 30_000;
  *  the one scroll event it fires reports that very position. A browser told to animate it
  *  instead reports a position every frame on the way, none of which any correction set, and
  *  reading the first of those as the reader's would end the watch before it had corrected
- *  anything - which is the whole of what it is for. So while that movement goes on, each of
- *  its events restarting this, where it has reached is taken as the correction's, and only a
- *  scroll arriving this long after the last of them is somebody else's. It is many frames, so
- *  a frame dropped on a busy thread does not split one animation into two, and far under the
- *  gap at which a scroll is a separate act: the row this rule was written for scrolls 1.8 s
- *  after the landing's correction (`e2e/deep-links.e2e.ts`, "a composer opened from the
- *  document is in the margin's view after a comment link"). */
+ *  anything - which is the whole of what it is for. So for this long after the correction, or
+ *  after a scroll of the page's own that `corrected` records as one, where the movement has
+ *  reached is taken as the correction's. The window runs from that correction alone: the
+ *  events the movement fires on the way do not lengthen it, and only a scroll arriving once it
+ *  has closed is somebody else's. It is many frames, so a frame or two dropped on a busy thread
+ *  leaves most of it still to run, and far under the gap at which a scroll is a separate act:
+ *  the row this rule was written for scrolls 1.8 s after the landing's correction
+ *  (`e2e/deep-links.e2e.ts`, "a composer opened from the document is in the margin's view
+ *  after a comment link"). */
 const CORRECTION_SCROLL_MS = 250;
 
 /** How far the document may have moved on the reader's screen and still be standing where this
@@ -40,6 +42,31 @@ const CORRECTION_SCROLL_MS = 250;
  *  zero; the tolerance is for a page whose scroll offset the browser keeps in fractions of a
  *  pixel, where that figure and the offset it is written to round apart. */
 const STILL_PX = 1;
+
+/** Where a selection stands: its anchor and its focus, each a node and an offset in it. The
+ *  document's selection is one live object whatever it holds, so what it held at one moment is
+ *  these four as they were read then. */
+type SelectionPoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
+/** The document's selection as it stands now, or none where the document has no window to
+ *  select in. */
+function selectionNow(): SelectionPoints | null {
+  const selection = document.getSelection();
+  if (selection === null) return null;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  return { anchorNode, anchorOffset, focusNode, focusOffset };
+}
+
+/** Whether two readings of the selection stand at the same place: the same anchor and focus
+ *  nodes, at the same offsets in them. */
+function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): boolean {
+  return (
+    a?.anchorNode === b?.anchorNode &&
+    a?.anchorOffset === b?.anchorOffset &&
+    a?.focusNode === b?.focusNode &&
+    a?.focusOffset === b?.focusOffset
+  );
+}
 
 /**
  * Runs `refocus` (every focus in the live document, through `ProofDocument`'s `focusInEditor`,
@@ -78,9 +105,11 @@ const STILL_PX = 1;
  * place-keeping left there, which is how a scrollbar drag, a find-in-page jump, an assistive
  * tool and a scroll made over the automation protocol end it though they are none of those
  * inputs; a selection change inside the document, a reader working in the page rather than
- * waiting for a link to land; and the focus moving anywhere the document is not once the reader
- * has pressed, touched or typed - a click on a control outside it, a tap into a field outside
- * it, a dialog their press or key opened.
+ * waiting for a link to land - words selected, the caret a typed letter moves - though not a
+ * selection the page made itself, before this was called or in a correction of its own; and the
+ * focus moving anywhere the document is not once the reader has pressed, touched or typed - a
+ * click on a control outside it, a tap into a field outside it, a dialog their press or key
+ * opened.
  * A focus the page moves by itself, with no input of the reader's since this was called, is the
  * page and ends nothing: a comment link opens its card in the margin, whose reply field takes the
  * focus (`MentionComposer`), and React commits that before or after the landing's own focus as
@@ -94,11 +123,12 @@ const STILL_PX = 1;
  * that has moved neither the place nor the focus - a click on empty space, a tap that lands on
  * nothing: a reader who pressed Shift, copied the words under the target or typed a letter into
  * the editor is still where the link put them, and a watch that ended on any key let the next
- * growth push the target away from under them. A shortcut that moved them and did not end it
- * is the other way wrong: the page's own `s` focuses the issue's Status, which scrolls the page
- * to it, and that scroll, made while a correction was still due, was let through as the
- * correction's own, so the next growth put the reader back on the target with the control they
- * asked for off the screen.
+ * growth push the target away from under them. The letter ends this all the same, by the caret
+ * it moves rather than by its key: that is a selection change inside the document. A shortcut
+ * that moved them and did not end it is the other way wrong: the page's own `s` focuses the
+ * issue's Status, which scrolls the page to it, and that scroll, made while a correction was
+ * still due, was let through as the correction's own, so the next growth put the reader back on
+ * the target with the control they asked for off the screen.
  *
  * What is not the reader is the page holding the reader still while it draws, in either of the
  * two ways it does that. The page's own place-keeping - `keepTheReadersPlace`, which scrolls
@@ -123,18 +153,17 @@ const STILL_PX = 1;
  * Returns the dispose, which removes the listeners and drops any correction still to come;
  * they also go once the limit has passed.
  */
-export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => void {
+export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
   const diagrams = mermaidDrawsWaiting();
   if (!diagrams && drawn === undefined) return () => {};
   let done = false;
   let frame: number | undefined;
   let limit: number | undefined;
   let sizes: ResizeObserver | undefined;
-  // The drawn document, which is also what says whose scroll a scroll is and whose selection a
+  // The drawn document is also what says whose scroll a scroll is and whose selection a
   // selection is: the box carrying it is what every correction moves, and the selection that
   // ends this is one inside it. A caller with no drawn root names neither, and keeps the
   // reader's own actions and the limit as its only stops.
-  const root = drawn instanceof HTMLElement ? drawn : undefined;
   /** The events this watch reads by the table of the reader's inputs. A watch with a drawn root
    *  reads a scroll for itself (`scrolled`, below): where its own correction, a keeper's write
    *  or the browser's scroll anchoring left the box is no press's movement, and the table is
@@ -142,7 +171,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
    *  its own to read, and reads a scroll as the table does: a scroll while a press is held is
    *  the press's first movement. */
   const heard =
-    root === undefined
+    drawn === undefined
       ? THE_READERS_EVENTS
       : THE_READERS_EVENTS.filter((type) => type !== "scroll");
   /** The box carrying the document - a column in a reading pane, the page itself (`null`)
@@ -150,15 +179,15 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
    *  the readers' own readings of a reader's place (`whereTheReaderIs` and `scrollportTop`,
    *  `readers-place.ts`): a scroll of any other box, such as the margin landing on its own
    *  card, leaves that number where it was and is none of this watch's business. */
-  const carryingBox = (): HTMLElement | null => (root === undefined ? null : whatScrolls(root));
+  const carryingBox = (): HTMLElement | null => (drawn === undefined ? null : whatScrolls(drawn));
   /** Which line of the box the drawn document stands on: the top of the document in the box's
    *  own coordinates, which are the viewport's where the page is the box. A reader scrolling
    *  moves it. A box scrolled by exactly what grew above the document inside it does not,
    *  which is what the browser's own scroll anchoring does, and is what tells the two apart.
    *  Zero with no drawn root, which is a caller that watches no scroll at all. */
   const whereTheDocumentStands = (): number => {
-    if (root === undefined) return 0;
-    return root.getBoundingClientRect().top - scrollportTop(carryingBox());
+    if (drawn === undefined) return 0;
+    return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
   /** Where a scroll this watch owns left that box and the line the document stood on when it
    *  did, so a scroll it does not own is told from one it does, and the timer that stands
@@ -173,6 +202,17 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
     left = at;
     stood = whereTheDocumentStands();
   };
+  /** The selection the page itself made, which ends nothing however often it is reported: the
+   *  one standing when this was called, and after it the one a correction's own `refocus` set
+   *  (`moving`). A caller puts its caret in the document in the very task it calls this in -
+   *  the row editor's caret in the node's block (`caretInBlock`, then `holdEditorAtBlock`,
+   *  `features/issue-page/node-caret.ts`) - and a browser reports that change a task later, to
+   *  the listener this has just added. Read as the reader's, that report would end this before
+   *  the drawing had moved anything, and the row's editor would never be placed again. So a
+   *  selection is read by where it stands rather than by the report, which says only that
+   *  something changed: a reader's own change, the caret a letter they type moves, stands
+   *  somewhere else. */
+  let thePagesSelection = selectionNow();
   const stop = () => {
     if (done) return;
     done = true;
@@ -204,7 +244,9 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
    *  comment link opens its card, and moves nobody. A caller with no drawn root has no document
    *  of its own, and any focus the reader moves is that. */
   const focused = (event: Event) => {
-    if (root !== undefined && event.target instanceof Node && root.contains(event.target)) return;
+    if (drawn !== undefined && event.target instanceof Node && drawn.contains(event.target)) {
+      return;
+    }
     if (!theReaderActed) return;
     stop();
   };
@@ -213,7 +255,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
    *  leaves the box is where the box is meant to stand, and every position it reports on the
    *  way there is the same scroll's (`CORRECTION_SCROLL_MS`). Nothing to record with no box. */
   const corrected = (at?: number) => {
-    if (root === undefined) return;
+    if (drawn === undefined) return;
     remember(at ?? whereTheReaderIs(carryingBox()));
     window.clearTimeout(correcting);
     correcting = window.setTimeout(() => {
@@ -271,14 +313,18 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
     }
     stop();
   };
+  /** The selection changed. One inside the document is the reader working in the page - words
+   *  selected, the caret a typed letter or an arrow moved - and ends this, unless it is the
+   *  page's own selection still standing (`thePagesSelection`); one outside it, such as the
+   *  margin's own cards, says nothing of whether they left the target. */
   const selected = () => {
-    if (root === undefined) return;
+    if (drawn === undefined) return;
     const selection = document.getSelection();
-    if (selection === null) return;
+    if (selection === null || sameSelection(selection, thePagesSelection)) return;
     const { anchorNode, focusNode } = selection;
     if (
-      (anchorNode !== null && root.contains(anchorNode)) ||
-      (focusNode !== null && root.contains(focusNode))
+      (anchorNode !== null && drawn.contains(anchorNode)) ||
+      (focusNode !== null && drawn.contains(focusNode))
     ) {
       stop();
     }
@@ -293,13 +339,22 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
       if (done) return;
       const box = carryingBox();
       const from = whereTheReaderIs(box);
+      const selectedBefore = selectionNow();
       refocus();
       const at = whereTheReaderIs(box);
       // The editor's own focus scroll (`focusBlock`, `focusMark`) moves the box through no call
       // of `readers-place.ts`, so where it left the box is recorded there as the page's own:
       // the table of the reader's inputs reads the scroll by that record, and read as a held
       // press's movement it opened the keepers' window on this very correction.
-      if (root !== undefined && at !== from) thePageLeftIt(box);
+      if (drawn !== undefined && at !== from) thePageLeftIt(box);
+      // A correction is the page as much as the caller's own focus was, and where its `refocus`
+      // sets the selection - a focus that puts the caret on its target - a browser reports that
+      // a task later just as it reports the caller's, so the selection it leaves is the page's
+      // own from here on. Only where it set one: a selection the reader changed just before this
+      // frame, whose report is still to come, stands through a correction that sets none, and
+      // taking it as the page's would let that report end nothing.
+      const selectedAfter = selectionNow();
+      if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
       corrected(at);
     });
   };
@@ -314,7 +369,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: Element): () => 
   // Whether a press is held, which the table reads a scroll by: a scroll while one is held is
   // the press's first movement.
   const releaseThePress = followThePress();
-  if (root !== undefined) {
+  if (drawn !== undefined) {
     // `capture`, because a column's scroll does not bubble; `passive`, because this reads the
     // offset and moves nothing. `selectionchange` on the document, because it is every change
     // of what is selected whoever made it - a drag, a shift-arrow after the focus, a

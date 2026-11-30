@@ -300,6 +300,30 @@ test("a reader selecting words in the document ends it", async () => {
   }
 });
 
+test("the caret the page put in the document before the watch began leaves it watching", async () => {
+  const drawn = drawnRoot();
+  const words = document.createTextNode("Paragraph 2: surrounding context");
+  drawn.element.append(words);
+  document.body.append(drawn.element);
+  // The row's editor puts its caret in the node's block and starts the watch in the same task
+  // (`caretInBlock`, then `holdEditorAtBlock`), the caret set as `selectInEditor` sets it.
+  document.getSelection()?.setBaseAndExtent(words, 12, words, 12);
+  let focused = 0;
+  const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
+
+  try {
+    // A browser reports that caret a task later, once the watch is listening: the page's own
+    // selection standing where the page put it, which says nothing of the reader.
+    await Bun.sleep(0);
+    document.dispatchEvent(new Event("selectionchange"));
+    drawn.grow(300);
+    await waitFor(() => expect(focused).toBe(1));
+  } finally {
+    stop();
+    drawn.element.remove();
+  }
+});
+
 test("a selection made outside the document leaves the target where the link put it", async () => {
   const drawn = drawnRoot();
   document.body.append(drawn.element);

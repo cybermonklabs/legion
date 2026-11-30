@@ -1972,9 +1972,7 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
     // wheel over it is the box's, not the table's. The reader brings the table there with the
     // wheel too, over the editor's box, which scrolls inside itself, as a reader does: the row's
     // placement of the node's block at the box's top (`refocusWhenSettled`) runs again as the
-    // editor's drawing moves it, until the reader moves the page. On a slow machine that second
-    // placing undid a script's scroll before the sideways wheel reached the table (CI at
-    // db240615), when a script's scroll did not end the placement and a reader's wheel did.
+    // editor's drawing moves it, until the reader moves the page.
     const held = await box.boundingBox();
     const placed = await table.boundingBox();
     expect(held, "the row's editor has no box on the page").not.toBeNull();
