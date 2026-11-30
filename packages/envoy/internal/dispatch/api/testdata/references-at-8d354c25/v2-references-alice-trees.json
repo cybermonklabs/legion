@@ -1,0 +1,672 @@
+{
+  "node": {
+    "kind": "issue",
+    "id": "ACME-1",
+    "issue_key": "ACME-1",
+    "project": "ACME",
+    "ref": "dispatch://ACME-1",
+    "made_by": [
+      {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      }
+    ],
+    "made_at": "2026-01-01T09:01:00Z",
+    "changed_by": [
+      {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      }
+    ],
+    "changed_at": "2026-01-01T09:01:00Z",
+    "parent": null,
+    "parent_version": null
+  },
+  "items": [
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "block",
+        "id": "message/<uuid-1>#b1",
+        "block_id": "b1",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://ACME-3/message/<uuid-1>#b-b1",
+        "made_by": [
+          {
+            "kind": "session",
+            "id": "session-0123456789abcdef"
+          }
+        ],
+        "made_at": "2026-01-01T09:11:00Z",
+        "changed_by": [
+          {
+            "kind": "session",
+            "id": "session-0123456789abcdef"
+          }
+        ],
+        "changed_at": "2026-01-01T09:11:00Z",
+        "parent": {
+          "kind": "message",
+          "id": "<uuid-1>",
+          "ref": "dispatch://ACME-3/message/<uuid-1>"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "block_id": "b1",
+        "text": "Decided in dispatch://ACME-1, see dispatch://ACME/artifact/design-notes.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Decided in dispatch://ACME-1, see dispatch://ACME/artifact/design-notes."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:11:00Z",
+      "source_seq": 12
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "ask",
+        "id": "<uuid-2>",
+        "issue_key": "ACME-2",
+        "project": "ACME",
+        "ref": "dispatch://ACME-2/ask/<uuid-2>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:10:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:10:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-2",
+          "ref": "dispatch://ACME-2"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "Does dispatch://ACME-1 need a review?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Does dispatch://ACME-1 need a review?"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:10:00Z",
+      "source_seq": 11
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "block",
+        "id": "ask/<uuid-3>#b1",
+        "block_id": "b1",
+        "issue_key": "ACME-2",
+        "project": "ACME",
+        "ref": "dispatch://ACME-2/ask/<uuid-3>#b-b1",
+        "changed_version": 1,
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:09:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:09:00Z",
+        "parent": {
+          "kind": "ask",
+          "id": "<uuid-3>",
+          "ref": "dispatch://ACME-2/ask/<uuid-3>"
+        },
+        "parent_version": 1
+      },
+      "excerpt": {
+        "block_id": "b1",
+        "text": "Should dispatch://ACME-1 land first?",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Should dispatch://ACME-1 land first?"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:09:00Z",
+      "source_seq": 10
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "comment",
+        "id": "<uuid-4>",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://ACME-3/comment/<uuid-4>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:08:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:08:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-3",
+          "ref": "dispatch://ACME-3"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "Alice keeps dispatch://ACME-1 and dispatch://ACME/artifact/design-notes to herself.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Alice keeps dispatch://ACME-1 and dispatch://ACME/artifact/design-notes to herself."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:08:00Z",
+      "source_seq": 9
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "comment",
+        "id": "<uuid-5>",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://ACME-3/comment/<uuid-5>",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:07:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:07:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-3",
+          "ref": "dispatch://ACME-3"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "Waiting on dispatch://ACME-1 to land.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Waiting on dispatch://ACME-1 to land."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:07:00Z",
+      "source_seq": 8
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "block",
+        "id": "comment/<uuid-6>#b1",
+        "block_id": "b1",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "ref": "dispatch://ACME-1/comment/<uuid-6>#b-b1",
+        "changed_version": 1,
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:06:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:06:00Z",
+        "parent": {
+          "kind": "comment",
+          "id": "<uuid-6>",
+          "ref": "dispatch://ACME-1/comment/<uuid-6>"
+        },
+        "parent_version": 1
+      },
+      "excerpt": {
+        "block_id": "b1",
+        "text": "This issue, dispatch://ACME-1, holds the plan.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "This issue, dispatch://ACME-1, holds the plan."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:06:00Z",
+      "source_seq": 7
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "artifact",
+        "id": "<uuid-7>",
+        "project": "ACME",
+        "ref": "dispatch://ACME/artifact/old-notes",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:05:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:05:00Z",
+        "parent": null,
+        "parent_version": null
+      },
+      "excerpt": {
+        "block_id": "old-notes-2",
+        "text": "The first draft named dispatch://ACME-1 alone.[^draft]",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The first draft named dispatch://ACME-1 alone."
+                },
+                {
+                  "type": "footnote_reference",
+                  "attrs": {
+                    "label": "draft"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:05:00Z",
+      "source_seq": 6
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "block",
+        "id": "ACME/design-notes#design-notes-2",
+        "block_id": "design-notes-2",
+        "project": "ACME",
+        "ref": "dispatch://ACME/artifact/design-notes#b-design-notes-2",
+        "document": "dispatch://ACME/artifact/design-notes",
+        "changed_version": 1,
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:04:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:04:00Z",
+        "parent": {
+          "kind": "artifact",
+          "id": "<uuid-8>",
+          "ref": "dispatch://ACME/artifact/design-notes"
+        },
+        "parent_version": 1
+      },
+      "excerpt": {
+        "block_id": "design-notes-2",
+        "text": "The plan lives in dispatch://ACME-1 and nowhere else.",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The plan lives in dispatch://ACME-1 and nowhere else."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:04:00Z",
+      "source_seq": 5
+    },
+    {
+      "kind": "mentions",
+      "direction": "in",
+      "node": {
+        "kind": "block",
+        "id": "ACME/design-notes#design-notes-3",
+        "block_id": "design-notes-3",
+        "project": "ACME",
+        "ref": "dispatch://ACME/artifact/design-notes#b-design-notes-3",
+        "document": "dispatch://ACME/artifact/design-notes",
+        "changed_version": 1,
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:04:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:04:00Z",
+        "parent": {
+          "kind": "artifact",
+          "id": "<uuid-8>",
+          "ref": "dispatch://ACME/artifact/design-notes"
+        },
+        "parent_version": 1
+      },
+      "excerpt": {
+        "block_id": "design-notes-3",
+        "text": "The risk of dispatch://ACME-1 is named in a note.[^risk]",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The risk of dispatch://ACME-1 is named in a note."
+                },
+                {
+                  "type": "footnote_reference",
+                  "attrs": {
+                    "label": "risk"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:04:00Z",
+      "source_seq": 5
+    },
+    {
+      "kind": "blocked_by",
+      "direction": "in",
+      "node": {
+        "kind": "issue",
+        "id": "ACME-3",
+        "issue_key": "ACME-3",
+        "project": "ACME",
+        "ref": "dispatch://ACME-3",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:03:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:03:00Z",
+        "parent": null,
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "Work that waits on the issue",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Work that waits on the issue"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:03:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "child_of",
+      "direction": "in",
+      "node": {
+        "kind": "issue",
+        "id": "ACME-2",
+        "issue_key": "ACME-2",
+        "project": "ACME",
+        "ref": "dispatch://ACME-2",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:02:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:02:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-1",
+          "ref": "dispatch://ACME-1"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "Child work",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Child work"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:02:00Z",
+      "source_seq": null
+    },
+    {
+      "kind": "attached_to",
+      "direction": "in",
+      "node": {
+        "kind": "artifact",
+        "id": "<uuid-9>",
+        "issue_key": "ACME-1",
+        "project": "ACME",
+        "ref": "dispatch://ACME-1/spec",
+        "made_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-01-01T09:01:00Z",
+        "changed_by": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "changed_at": "2026-01-01T09:01:00Z",
+        "parent": {
+          "kind": "issue",
+          "id": "ACME-1",
+          "ref": "dispatch://ACME-1"
+        },
+        "parent_version": null
+      },
+      "excerpt": {
+        "text": "spec.md",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "spec.md"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "created_at": "2026-01-01T09:01:00Z",
+      "source_seq": null
+    }
+  ],
+  "total": 12,
+  "limit": 50,
+  "offset": 0
+}

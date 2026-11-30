@@ -1,0 +1,17 @@
+{
+  "outgoing": [
+    {
+      "kind": "issue",
+      "to_id": "ACME-1"
+    }
+  ],
+  "referenced_by": [
+    {
+      "kind": "message",
+      "id": "<uuid-1>",
+      "issue_key": "ACME-3",
+      "project": "ACME",
+      "excerpt": "Decided in dispatch://ACME-1, see dispatch://ACME/artifact/design-notes."
+    }
+  ]
+}
