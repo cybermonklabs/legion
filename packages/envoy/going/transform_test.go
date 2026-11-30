@@ -168,6 +168,20 @@ func TestEachTransformMakesItsNumber(t *testing.T) {
 		}
 	})
 
+	// Pages of one list whose arguments differ only in all or json, which say how the list is read
+	// or printed, are pages of one read.
+	t.Run("pages of one list read with all or json as well are one read", func(t *testing.T) {
+		first, second, last := issuePage(t, 2, 0, 3), issuePage(t, 4, 3, 3), issuePage(t, 6, 6, 3)
+		first.Arguments = json.RawMessage(`{"project":"DEMO","limit":3,"offset":0,"json":true}`)
+		second.Arguments = json.RawMessage(`{"project":"DEMO","all":true,"offset":3,"limit":3}`)
+		last.Arguments = json.RawMessage(`{"project":"DEMO","limit":3,"offset":6}`)
+		const spec = `{"kind":"metric","title":"Issues","steps":[{"step":2,"call":1},{"step":4,"call":1},{"step":6,"call":1}],"chain":[{"op":"count"}],"field":"count"}`
+		got, err := draw(t, spec, first, second, last)
+		if err != nil || got != `[{"count":7}]` {
+			t.Errorf("a chain over three pages of one list, read with json, with all and with neither, drew %s, %v; want the count of all 7", got, err)
+		}
+	})
+
 	t.Run("two reads not read to their last page are refused for the same read every time", func(t *testing.T) {
 		demo, ops := issuePage(t, 2, 0, 3), issuePage(t, 4, 0, 3)
 		ops.Arguments = json.RawMessage(`{"project":"OPS","limit":3,"offset":0}`)

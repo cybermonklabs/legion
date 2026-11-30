@@ -775,9 +775,11 @@ func wholeNumber(value any) (int, bool) {
 // wholeRows is the rows of pages, in their order, refused where they are not the whole of every
 // list they page through: a page whose next cursor no page among them was read with, a page that
 // says more rows follow it with no cursor, or pages of one paged read that leave rows of it out,
-// its last page among them. Where two pages of one read overlap, the rows the earlier one holds
-// are read once. The reads are judged in the order of their keys, so a block with two reads that
-// are not whole is refused for the same one every time.
+// its last page among them. The pages of one read are the calls of one tool whose arguments are
+// the same beside those that say how the list is paged, read or printed (argumentsBesidePaging).
+// Where two pages of one read overlap, the rows the earlier one holds are read once. The reads are
+// judged in the order of their keys, so a block with two reads that are not whole is refused for
+// the same one every time.
 func wholeRows(pages []resultPage) ([]map[string]any, error) {
 	for _, page := range pages {
 		switch {
@@ -841,8 +843,11 @@ func readWithCursor(arguments json.RawMessage, cursor string) bool {
 	return false
 }
 
-// argumentsBesidePaging is arguments, a call's, without its offset and its limit, as one JSON
-// text with its fields in order: the pages of one read share it.
+// argumentsBesidePaging is arguments, a call's, as one JSON text with its fields in order, without
+// the fields that say how a list is read or printed rather than which rows it holds: offset and
+// limit, which page it, all, which reads it unpaged, and json, which prints it as JSON. The pages
+// of one read share it, and every other field stays in it, so reads with another filter, such as
+// another project, status or label, are other reads.
 func argumentsBesidePaging(arguments json.RawMessage) string {
 	var fields map[string]any
 	if json.Unmarshal(arguments, &fields) != nil {
@@ -850,6 +855,8 @@ func argumentsBesidePaging(arguments json.RawMessage) string {
 	}
 	delete(fields, "offset")
 	delete(fields, "limit")
+	delete(fields, "all")
+	delete(fields, "json")
 	encoded, _ := json.Marshal(fields)
 	return string(encoded)
 }
