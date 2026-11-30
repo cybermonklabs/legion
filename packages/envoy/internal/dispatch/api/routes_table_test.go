@@ -520,6 +520,33 @@ func TestTheV2AskSortSaysItOrdersByTheResolvedPriority(t *testing.T) {
 	}
 }
 
+// TestTheV2MeDescriptionSaysWhenOriginsIsAbsent: GET /api/v2/me's description says what its
+// origins member holds - the server's origins as GET /auth/whoami names them, the canonical origin
+// first, then each served and each former address - and that the member is absent where the server
+// is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS, which is why the
+// /api/v2 document marks it optional (R10 of dispatch://INFRA-6278/spec). This is a test of its own
+// for the reason TestTheInboxRouteDescriptionStatesTheRule gives.
+func TestTheV2MeDescriptionSaysWhenOriginsIsAbsent(t *testing.T) {
+	t.Parallel()
+	descriptions := map[string]string{}
+	for _, route := range (&server{}).routes() {
+		descriptions[route.Method+" "+route.Pattern] = route.Description
+	}
+	description, mounted := descriptions["GET /api/v2/me"]
+	if !mounted {
+		t.Fatal("the table mounts no GET /api/v2/me")
+	}
+	for _, says := range []string{
+		"origins is the origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them",
+		"the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS)",
+		"absent where the server is configured with neither DISPATCH_SERVED_ORIGINS nor DISPATCH_FORMER_ORIGINS",
+	} {
+		if !strings.Contains(description, says) {
+			t.Errorf("GET /api/v2/me does not say %q: %s", says, description)
+		}
+	}
+}
+
 // TestEveryIDRouteIsNamed: every route whose pattern carries {id} or {block_id} says in its ID
 // what that id names — a kind whose prefix is resolved into it and the 404 that route answers for
 // an id it does not hold, or a reason it resolves none — and no route whose pattern carries no id

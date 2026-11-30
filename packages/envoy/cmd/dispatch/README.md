@@ -225,7 +225,7 @@ Each of them reads one list of the server's origins, which `text.ServerOrigins` 
 The link's scheme and host are compared without regard to case, with the scheme's default port dropped, as the web page compares them.
 So a link written at an address keeps its target after the address moves to the former list.
 The web page reads the list from `GET /auth/whoami` when it starts (`web/src/api/origins.ts`), and opens such a link at the page's own origin.
-The `dispatch` command reads the same list from `GET /api/v1/whoami` (Routes, below).
+The `dispatch` command reads the same list from `GET /api/v1/whoami`, and `GET /api/v2/me` names it too (Routes, below).
 
 Each entry of the two lists is an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin: a lowercase scheme and host, and no default port (`parseOriginList`, `weborigin.Parse`).
 One trailing slash is trimmed.
@@ -244,7 +244,7 @@ The start refuses each of these, naming the setting, with host names compared at
 - Either list with `DISPATCH_DEV_SIGNIN=1`, whose fence answers every other `Host` `421 HOST_MISMATCH`.
 
 `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read both lists and run the same checks before they open the database.
-A server with both lists empty answers as before, and its `GET /auth/whoami` and `GET /api/v1/whoami` name no `origins`.
+A server with both lists empty answers as before, and its `GET /auth/whoami`, `GET /api/v1/whoami` and `GET /api/v2/me` name no `origins`.
 
 A deployment that moves from its tailnet address to a load balancer's address serves both addresses for a while, and then the load balancer's address alone:
 

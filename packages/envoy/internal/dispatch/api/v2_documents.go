@@ -553,7 +553,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	}
 	reply := approvalRequestV2{
 		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread,
+		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, SpecForm: answer.SpecForm,
 	}
 	if answer.Ask != nil {
 		ask, err := written.answer(r)
@@ -576,9 +576,10 @@ type approvalRequestV2 struct {
 	ArtifactID string               `json:"artifact_id"`
 	Version    int                  `json:"version"`
 	Approval   artifactApprovalRead `json:"approval"`
-	// Coverage and CoverageUnread are approvalRequestResponse's.
-	Coverage       []string `json:"coverage"`
-	CoverageUnread bool     `json:"coverage_unread,omitempty"`
+	// Coverage, CoverageUnread and SpecForm are approvalRequestResponse's.
+	Coverage       []string         `json:"coverage"`
+	CoverageUnread bool             `json:"coverage_unread,omitempty"`
+	SpecForm       *specFormSummary `json:"spec_form,omitempty"`
 }
 
 // artifactAsksV2Query is GET /api/v2/artifacts/{id}/asks's query: the keys an issue's ask list

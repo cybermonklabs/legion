@@ -23,7 +23,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"of it is gone, with no name and no text_tree. A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. No ref is 400 INVALID_REFERENCE, as is a "+
+			"by the block's kind as GET /api/v1/reference-targets reads it. A document's block that stands in a list item, "+
+			"a quote or a footnote definition, a list or a quote among them, has its containers' prefix taken off each line "+
+			"after the first, outermost first, the containers read from the block index, so a typed block in a quote is "+
+			"given the tree of its content, as one at the top level is, and a list in a list item the tree of its own "+
+			"items. A document's block whose bytes stand at two or more starts that container syntax allows in its "+
+			"outermost container's text, where two of those starts write different prefixes, as where a code block before "+
+			"it in the same quote holds the same bytes after a quote marker of its own, takes its prefix from its own range "+
+			"in its document's parse, or from the first such start where that parse gives it no range or where the request "+
+			"has already read the %d documents it reads at most for such blocks and for footnote definitions. A document's "+
+			"block whose placement in its outermost container's text passes the request's budget of placement work takes "+
+			"its prefix from its own range in its document's parse too, within those documents, and past them, or where "+
+			"that parse gives it no range, reads as a block whose containers the block index does not record. Where the "+
+			"block index records no container of a document's block, a typed block has the prefix its closing fence "+
+			"carries taken off each line after the first, as GET /api/v2/issues/{key}/coverage and /checks take it, and "+
+			"any other block is given the tree of its stored text as it stands. A block of a comment, a message or an ask "+
+			"whose closing fence stands four spaces or a tab in is given the tree of its whole stored text, its opening "+
+			"line included, since that fence closes nothing in its text. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+
 			"reference that reads but names nothing is answered gone, never refused. An item id or a "+
@@ -34,7 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree and each "+
 			"ambiguous included; If-None-Match answers 304. This answers no edges: GET /api/v2/references reads one "+
-			"node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
+			"node's edges.", referenceTargetsMax, footnoteDocumentsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: kindCollection,
 		Query: referenceTargetsV2Query{},
