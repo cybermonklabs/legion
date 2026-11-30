@@ -1094,9 +1094,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 # debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
 # installed package per line. ${Package}, not ${binary:Package}, which prints name:amd64 for a
 # Multi-Arch: same package, a name with no /usr/share/doc directory. dpkg-query writes to a file
-# first so its failure fails the RUN (dash has no pipefail); only `installed` rows are kept, and
-# LC_ALL=C sort -u makes the order locale-independent. An empty list fails the build in the
-# assemble script's own empty-file check.
+# first so its failure fails the RUN (this RUN does not set pipefail); only `installed` rows are
+# kept, and LC_ALL=C sort -u makes the order locale-independent. An empty list fails the build in
+# the assemble script's own empty-file check.
 FROM runtime-base AS debian-packages
 RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
     && sed -n 's/^installed //p' /tmp/dpkg-packages | LC_ALL=C sort -u > /debian-packages
@@ -1560,9 +1560,10 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # `*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***`; and bzip2 1.0.8's `--version` is
 # `{ license(); exit(0); }`, where license() writes its version line and the license text to
 # stderr, so the step keeps stderr in a scratch file and prints its first line alone, as it does
-# busybox's --help below. A pipe would hide bzip2's exit status, since dash has no pipefail. When
-# bzip2 fails, the step prints that file to stderr before it stops: dash writes a missing command's
-# `not found` line to the redirected stderr, where the build log would not show it.
+# busybox's --help below. A pipe would hide bzip2's exit status, because this RUN does not set
+# pipefail. When bzip2 fails, the step prints that file to stderr before it stops: dash writes a
+# missing command's `not found` line to the redirected stderr, where the build log would not show
+# it.
 # tmux answers -V. busybox takes no --version: its --help, whose first line names the version
 # (`BusyBox v1.37.0 (Debian 1:1.37.0-6+b9) multi-call binary.`, measured on trixie's package),
 # exits 0, so the step prints that line alone, as it does pnpx's. `gcloud --version`, `bq version`
