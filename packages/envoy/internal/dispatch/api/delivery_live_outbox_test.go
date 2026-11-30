@@ -36,7 +36,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	if len(listed) == 0 {
 		t.Fatal("the evals view lists no eval of HUB, so no reading can be one it lists")
 	}
-	rig.waitFor(t, 0, "the listener's connection", noteIs("connected"))
+	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	rig.settle(t)
 
 	mark := rig.mark()

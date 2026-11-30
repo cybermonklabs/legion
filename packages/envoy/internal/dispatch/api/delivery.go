@@ -586,20 +586,27 @@ type deliveryWaitingRow struct {
 // so it is also the one that reads the failed jobs of the runs GitHub created from `from` on beside
 // their production jobs; every other read takes their production jobs alone (readDeliveryRows).
 func (s *server) readDeliveryPopulation(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	return s.readDeliveryRows(ctx, rules, from, to, query, withWaiting, true, true)
+	return s.readDeliveryRows(ctx, rules, from, to, query, deliveryRowReads{waiting: withWaiting, deploys: true, measures: true})
 }
 
-// readDeliveryRows is readDeliveryPopulation; with withDeploys false it leaves out the measures'
+// deliveryRowReads is which of its optional reads readDeliveryRows makes: waiting is
+// readDeliveryPopulation's withWaiting, deploys the measures' runs and the window's deploys, and
+// measures the reads only the measures make.
+type deliveryRowReads struct {
+	waiting, deploys, measures bool
+}
+
+// readDeliveryRows is readDeliveryPopulation; with reads.deploys false it leaves out the measures'
 // runs, the window's deploys with the pull requests each ships first, which the Pipeline page's
-// lead times do not read, and with withMeasures false the unowned P0 list, the target evals and
+// lead times do not read, and with reads.measures false the unowned P0 list, the target evals and
 // the failure measures' stored parts, which only the measures read (deliveryMeasuresOver). Each
 // source repository of rules is read under its own rule, and the population holds their rows
 // together (dispatch://INFRA-978, D9): the runs of several repositories in creation order, the
 // window's in start order and the waiting pull requests in merge order, each list as one
 // repository's is ordered.
-func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, withWaiting, withDeploys, withMeasures bool) (deliveryPopulation, error) {
+func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, reads deliveryRowReads) (deliveryPopulation, error) {
 	pool := s.deps.Store.Pool
-	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
+	pop := deliveryPopulation{query: query, withWaiting: reads.waiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
 	sources := rules.All()
 
 	// Independent reads, side by side. They never shared a transaction (each is its own
@@ -648,10 +655,10 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 		// RootFailingJob keep the failed jobs alone, so they answer from these what they answer
 		// from every job). The timeline's runs[] list is filtered to [from, to) separately.
 		independent = append(independent, func(ctx context.Context) (err error) {
-			applies[i], deploys[i], err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, withWaiting, withDeploys)
+			applies[i], deploys[i], err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, reads.waiting, reads.deploys)
 			return err
 		})
-		if withWaiting {
+		if reads.waiting {
 			// The repository's pull requests still waiting at `from`, so the waiting line starts
 			// the window at their count rather than at zero.
 			independent = append(independent, func(ctx context.Context) (err error) {
@@ -660,7 +667,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 			})
 		}
 	}
-	if withMeasures {
+	if reads.measures {
 		independent = append(independent,
 			// Every project's: the delivery measures follow no project.
 			func(ctx context.Context) (err error) {
@@ -676,7 +683,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 				return err
 			})
 	}
-	if withDeploys {
+	if reads.deploys {
 		pop.windowShipped = map[int64][]*delivery.DeliveryPullRequest{}
 	}
 	if err := store.ReadSideBySide(ctx, independent...); err != nil {
@@ -686,7 +693,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 		pop.applyRuns = append(pop.applyRuns, applies[i].Runs...)
 		maps.Copy(pop.jobsByRun, applies[i].Jobs)
 		pop.waiting = append(pop.waiting, waiting[i]...)
-		if withDeploys {
+		if reads.deploys {
 			pop.windowRuns = append(pop.windowRuns, deploys[i].Started.Runs...)
 			maps.Copy(pop.windowJobs, deploys[i].Started.Jobs)
 			maps.Copy(pop.windowShipped, deploys[i].ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: applies[i].Runs, ApplyJobs: applies[i].Jobs}, rule))
@@ -735,8 +742,11 @@ func readDeliveryLabels(ctx context.Context, q delivery.Querier, pop *deliveryPo
 		}
 	}
 	var err error
-	if pop.titles, err = delivery.ResolveSessionTitles(ctx, q, sessionIDs); err != nil || !withIssues {
+	if pop.titles, err = delivery.ResolveSessionTitles(ctx, q, sessionIDs); err != nil {
 		return err
+	}
+	if !withIssues {
+		return nil
 	}
 	if pop.issues, err = deliveryIssueFacts(ctx, q, issueKeys); err != nil {
 		return err

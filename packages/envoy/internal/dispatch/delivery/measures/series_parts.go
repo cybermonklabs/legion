@@ -100,9 +100,14 @@ type seriesDays struct {
 
 // Of is series' parts of the days.
 func (d seriesDays) Of(series string) []DayPart {
-	parts := d.held[series]
-	first := sort.Search(len(parts), func(k int) bool { return !parts[k].Day.Before(d.from) })
-	last := first + sort.Search(len(parts)-first, func(k int) bool { return !parts[first+k].Day.Before(d.to) })
+	return DaysOf(d.held[series], d.from, d.to)
+}
+
+// DaysOf is the run of parts, in day order, of the days [from, to), from no later than to: the
+// second search starts where the first ends.
+func DaysOf(parts []DayPart, from, to time.Time) []DayPart {
+	first := sort.Search(len(parts), func(k int) bool { return !parts[k].Day.Before(from) })
+	last := first + sort.Search(len(parts)-first, func(k int) bool { return !parts[first+k].Day.Before(to) })
 	return parts[first:last]
 }
 

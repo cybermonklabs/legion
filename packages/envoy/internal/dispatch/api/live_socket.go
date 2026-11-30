@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -446,7 +447,7 @@ func logFrameWrite(frame any, size int, began, encoded, wrote time.Time) {
 		return
 	}
 	slog.Debug("dispatch: live socket wrote a frame", "type", kind, "sub", sub, "seq", seq, "bytes", size,
-		"encode_ms", logMillis(encoded.Sub(began)), "write_ms", logMillis(wrote.Sub(encoded)), "wrote_unix_us", wrote.UnixMicro())
+		"encode_ms", evals.Milliseconds(encoded.Sub(began)), "write_ms", evals.Milliseconds(wrote.Sub(encoded)), "wrote_unix_us", wrote.UnixMicro())
 }
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what

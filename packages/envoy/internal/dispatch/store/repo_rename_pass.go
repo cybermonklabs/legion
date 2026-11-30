@@ -779,6 +779,9 @@ func pullRequestsNamed(r repoRename) string {
 // repoRenameLines are the stored repository fields of Dispatch, in the order the pass writes them,
 // one transaction for each line. They are each column of the schema that holds a repository name
 // or a URL that names one, but for those the package comment says the pass never writes.
+// delivery_attribution.repo is in neither list: it follows delivery_pull_requests through its
+// foreign key's `on update cascade` and `on delete cascade` (20261130071500), so the line that
+// writes delivery_pull_requests writes it too.
 var repoRenameLines = []repoRenameLine{
 	nameLine("issues", "repo"),
 	{

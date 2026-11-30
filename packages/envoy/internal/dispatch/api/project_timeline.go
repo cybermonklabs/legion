@@ -228,7 +228,7 @@ func (s *server) readProjectTimeline(ctx context.Context, project string, from, 
 // window can ship with one; a run of the window that counts for other projects alone ships none of
 // project's first.
 func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.SourceRules, project string, from, to time.Time, query url.Values) (deliveryPopulation, error) {
-	pop, err := s.readDeliveryRows(ctx, rules, from, to, query, true, true, false)
+	pop, err := s.readDeliveryRows(ctx, rules, from, to, query, deliveryRowReads{waiting: true, deploys: true})
 	if err != nil {
 		return deliveryPopulation{}, err
 	}

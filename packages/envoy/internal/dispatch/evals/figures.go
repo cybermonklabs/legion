@@ -62,10 +62,10 @@ import (
 // of DeployRepos.Of(project), which ReadStoredFiguresIn and StoredJobsIn look up for every
 // deploy-keyed eval, whether the project reads one deploy repository or several (a project with
 // two GitHub sources, or a GitHub source and an events source). No figure of one deploy repository
-// apart is stored, since no read looks one up: they were half the range rows a page of 14 production
-// jobs' writes upserted on a 28-day seed (dispatch://INFRA-2918, T33's recompute), and a stored row
-// of that shape an earlier build left is deleted where a write, a walk or a rebuild folds its day
-// or end day (movedFigureDays, buildFigureEnds, stageFigures), as a row no fold builds is.
+// apart is stored, since no read looks one up and each would add range rows to every write's
+// upserts (dispatch://INFRA-2918, T33's recompute, holds the figures); a stored row of that shape
+// an earlier build left is deleted where a write, a walk or a rebuild folds its day or end day
+// (movedFigureDays, buildFigureEnds, stageFigures), as a row no fold builds is.
 // A range exists for every length of FigureLengths and every end day from the day after the
 // eval's first row through FigureLead days after today: a compare range ends on any day before the
 // window's, and a page held open keeps its compare range while its window rolls on.
@@ -647,13 +647,6 @@ func newFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
 	return figureGroupOf(entry, key, rows, true)
 }
 
-// unindexedFigureGroup is newFigureGroup with no index of its parts: every range reads its ranks
-// by selection across its days' lists (measures.MergedSamples), the fold the index answers alike,
-// which TestTheIndexedFoldStoresTheFiguresTheSelectionFolds compares it with.
-func unindexedFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
-	return figureGroupOf(entry, key, rows, false)
-}
-
 // figureGroupOf is newFigureGroup, with its parts indexed only where indexed is true: the index
 // is set on parts before bySeries holds them apart, so each series' parts carry it there too.
 func figureGroupOf(entry Entry, key int64, rows []WindowRow, indexed bool) *figureGroup {
@@ -723,9 +716,7 @@ func daysSpan(rows []WindowRow, from, to time.Time) (int, int) {
 // partsIn is the group's parts, in day order, of the days [from, to), which the fold of one of
 // those days reads (dayFigure).
 func (g *figureGroup) partsIn(from, to time.Time) []measures.DayPart {
-	first := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(from) })
-	last := sort.Search(len(g.parts), func(k int) bool { return !g.parts[k].Day.Before(to) })
-	return g.parts[first:last]
+	return measures.DaysOf(g.parts, from, to)
 }
 
 // window is the group's parts of the days [from, to) as a range's folds read them: each series'
@@ -2786,10 +2777,10 @@ func withUnionCuts(ctx context.Context, q delivery.Querier, project string, cuts
 
 // foldedCuts is cuts less each cut of one deploy repository apart, which no read looks up and no
 // fold stores (figures.go): the cuts whose stored figures a fold of cuts folds, a union cut
-// (withUnionCuts) standing for the deploy repositories the project records. A new slice, so cuts
-// stands as it was.
+// (withUnionCuts) standing for the deploy repositories the project records. It deletes them from
+// cuts in place.
 func foldedCuts(cuts []figureCut) []figureCut {
-	return slices.DeleteFunc(slices.Clone(cuts), func(cut figureCut) bool { return cut.deployRepo != "" && cut.deployRepo != unionDeployRepo })
+	return slices.DeleteFunc(cuts, func(cut figureCut) bool { return cut.deployRepo != "" && cut.deployRepo != unionDeployRepo })
 }
 
 // cutDeployReposQuery is readFigureCuts' read of one cut, of the repository $4, of project $1's

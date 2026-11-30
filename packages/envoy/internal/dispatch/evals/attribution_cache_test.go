@@ -330,10 +330,10 @@ func TestTheAttributionCacheLeavesEveryPageAsTheWalkWould(t *testing.T) {
 			r.pass(t)
 		}
 		if got, want := cached.storedDayRows(t), walked.storedDayRows(t); !slices.Equal(got, want) {
-			t.Fatalf("after %s the day rows read through the cache differ from the walk's: %s", page.what, differing(got, want))
+			t.Fatalf("after %s the day rows read through the cache differ from the walk's: %s", page.what, differing(got, want, "through the cache", "in the walk"))
 		}
 		if got, want := cached.storedFigureRows(t), walked.storedFigureRows(t); !slices.Equal(got, want) {
-			t.Fatalf("after %s the stored figures read through the cache differ from the walk's: %s", page.what, differing(got, want))
+			t.Fatalf("after %s the stored figures read through the cache differ from the walk's: %s", page.what, differing(got, want, "through the cache", "in the walk"))
 		}
 	}
 	if held := cached.count(t, `select count(*) from delivery_attribution`); held == 0 {

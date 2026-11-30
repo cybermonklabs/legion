@@ -158,7 +158,7 @@ func (s *server) readPipelinePopulation(ctx context.Context, rules *delivery.Sou
 	ci := make([]delivery.CIRows, len(sources))
 	reads := []func(ctx context.Context) error{
 		func(ctx context.Context) (err error) {
-			pop.leadTimes, err = s.readDeliveryRows(ctx, rules, from, to, url.Values{}, false, false, false)
+			pop.leadTimes, err = s.readDeliveryRows(ctx, rules, from, to, url.Values{}, deliveryRowReads{})
 			return err
 		},
 		func(ctx context.Context) (err error) {

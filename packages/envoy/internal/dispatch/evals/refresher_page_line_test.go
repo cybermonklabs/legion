@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -89,5 +88,5 @@ func TestAPagesLineSplitsItsNamingIntoAttributionAndTheRestOfItsReads(t *testing
 			prs, attribution, reads, naming)
 	}
 	t.Logf("the page of %d changes named its days in %.3f ms: %.3f ms attributing %d pull requests, %.3f ms in the rest of its day reads (%s)",
-		page["changes"].Int64(), naming, attribution, prs, reads, strings.Join([]string{run.Repo}, ""))
+		page["changes"].Int64(), naming, attribution, prs, reads, run.Repo)
 }

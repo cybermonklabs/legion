@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -53,7 +54,7 @@ func deflate(in io.Reader, out io.Writer) error {
 		if err != nil || size < 0 {
 			return fmt.Errorf("frame %d: its byte count is a decimal number, not %q", place, strings.TrimSpace(header))
 		}
-		message = growTo(message, size)
+		message = slices.Grow(message[:0], size)[:size]
 		if _, err := io.ReadFull(read, message); err != nil {
 			return fmt.Errorf("frame %d: %d bytes named, and the input ends before them: %w", place, size, err)
 		}
@@ -110,12 +111,4 @@ func (d *messageDeflater) payload(message []byte) (int, error) {
 		return 0, errors.New("the flushed stream does not end with 00 00 ff ff")
 	}
 	return d.packed.Len() - len(flushTail), nil
-}
-
-// growTo is buffer at length size, its array reused where it holds size bytes.
-func growTo(buffer []byte, size int) []byte {
-	if cap(buffer) < size {
-		return make([]byte, size)
-	}
-	return buffer[:size]
 }

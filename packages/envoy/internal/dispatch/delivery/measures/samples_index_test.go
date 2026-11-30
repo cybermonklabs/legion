@@ -26,18 +26,18 @@ func sameSamples(got, want SortedSamples) (string, bool) {
 		return "the count", false
 	}
 	for k := range want.Len() {
-		if math.Float64bits(got.At(k)) != math.Float64bits(want.At(k)) {
+		if !sameBits(got.At(k), want.At(k)) {
 			return "a rank", false
 		}
 	}
 	if want.Len() == 0 {
 		return "", true
 	}
-	if math.Float64bits(got.Max()) != math.Float64bits(want.Max()) {
+	if !sameBits(got.Max(), want.Max()) {
 		return "the largest", false
 	}
 	for _, p := range []float64{0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 1} {
-		if math.Float64bits(got.Quantile(p)) != math.Float64bits(want.Quantile(p)) {
+		if !sameBits(got.Quantile(p), want.Quantile(p)) {
 			return "a quantile", false
 		}
 	}

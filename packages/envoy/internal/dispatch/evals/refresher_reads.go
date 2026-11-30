@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -417,13 +418,13 @@ func (s *Store) subtreeCloseDays(ctx context.Context, keys []string) ([]projectD
 // pullRequestsThrough is every stored pull request whose attribution can resolve through an issue
 // below one of keys, each a moved issue (its repository or parent, readRefresherEvents) or itself:
 // one whose issue_key is such an issue, any of whose key sources names one (the arrays delivery's
-// attribution reads its candidates from, attributionCandidates), or one such an issue's external
-// link credits (delivery.Attributor.LinkMatchSQL: a link to the pull request's URL or to a GitHub
-// issue it cites; attribution_cited_issues holds those URLs, not keys). An issue's repository is
-// its own or the one its parent chain resolves to (refs.IssueRepoTerms), so a move of one issue
-// moves the resolution of every issue below it, and each candidate naming one of them is held to
-// the pull request's repository, or not, anew. A pull request that none of them is a candidate of
-// resolves through none of them, before the move or after it.
+// attribution reads its candidates from, delivery.AttributionKeyColumns), or one such an issue's
+// external link credits (delivery.Attributor.LinkMatchSQL: a link to the pull request's URL or to
+// a GitHub issue it cites; attribution_cited_issues holds those URLs, not keys). An issue's
+// repository is its own or the one its parent chain resolves to (refs.IssueRepoTerms), so a move
+// of one issue moves the resolution of every issue below it, and each candidate naming one of them
+// is held to the pull request's repository, or not, anew. A pull request that none of them is a
+// candidate of resolves through none of them, before the move or after it.
 func (s *Store) pullRequestsThrough(ctx context.Context, keys []string) ([]pullRequestRef, error) {
 	rows, err := s.database.Pool.Query(ctx, `
 		with recursive below as (
@@ -435,9 +436,7 @@ func (s *Store) pullRequestsThrough(ctx context.Context, keys []string) ([]pullR
 			select coalesce(array_agg(distinct key), '{}') as keys from below
 		)
 		select pr.repo, pr.number from delivery_pull_requests pr cross join moved
-		where pr.issue_key = any(moved.keys) or pr.attribution_title_keys && moved.keys
-			or pr.attribution_branch_keys && moved.keys or pr.attribution_commit_keys && moved.keys
-			or pr.attribution_body_trailer_keys && moved.keys or pr.attribution_commit_trailer_keys && moved.keys
+		where pr.issue_key = any(moved.keys) or `+strings.Join(delivery.AttributionKeyColumns("pr"), " && moved.keys or ")+` && moved.keys
 			or exists (select 1 from issue_external_links link where link.issue_key = any(moved.keys) and `+s.attributor.LinkMatchSQL("link", "pr")+`)
 		order by pr.repo, pr.number
 	`, keys, refs.IssueDepthCap)

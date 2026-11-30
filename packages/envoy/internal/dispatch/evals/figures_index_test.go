@@ -11,6 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
+// unindexedFigureGroup is newFigureGroup with no index of its parts: every range reads its ranks
+// by selection across its days' lists (measures.MergedSamples), the fold the index answers alike,
+// which TestTheIndexedFoldStoresTheFiguresTheSelectionFolds compares it with.
+func unindexedFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
+	return figureGroupOf(entry, key, rows, false)
+}
+
 // indexedFoldEntry is slug's catalogued eval as project's, or, for "logged", a logged eval of one
 // quantile series.
 func indexedFoldEntry(t *testing.T, project, slug string) Entry {

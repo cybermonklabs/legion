@@ -288,13 +288,8 @@ func (r *refresh) logPage() {
 		"legion_began_unix_us", UnixMicros(trace.legion.began), "legion_folded_unix_us", UnixMicros(trace.legion.folded),
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
 		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro(),
-		"attribution_ms", milliseconds(trace.reads.attribution), "day_reads_ms", milliseconds(trace.dayReads-trace.reads.attribution),
+		"attribution_ms", Milliseconds(trace.reads.attribution), "day_reads_ms", Milliseconds(trace.dayReads-trace.reads.attribution),
 		"attributed_prs", trace.reads.pullRequests)
-}
-
-// milliseconds is d as a debug line states a duration: milliseconds, to the microsecond.
-func milliseconds(d time.Duration) float64 {
-	return float64(d.Microseconds()) / 1000
 }
 
 // UnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time. The
@@ -304,6 +299,13 @@ func UnixMicros(at time.Time) int64 {
 		return 0
 	}
 	return at.UnixMicro()
+}
+
+// Milliseconds is a span as a debug line states it: milliseconds, to the microsecond. The
+// refresher's page line and api's delivery live hub's and live socket's lines state their spans
+// by it.
+func Milliseconds(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000
 }
 
 // load reads the projects and the delivery settings and seeds the projects the pass owes a seed

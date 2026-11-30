@@ -31,8 +31,9 @@ func (r *refresherRig) storedDayRows(t *testing.T) []string {
 	return lines
 }
 
-// differing is the first lines of a not in b and of b not in a, each sorted.
-func differing(a, b []string) string {
+// differing is the first lines of a not in b and of b not in a, each sorted, the first said to be
+// only inA and the second only inB.
+func differing(a, b []string, inA, inB string) string {
 	gone, made := []string{}, []string{}
 	for _, line := range a {
 		if _, found := slices.BinarySearch(b, line); !found && len(gone) < 6 {
@@ -44,7 +45,7 @@ func differing(a, b []string) string {
 			made = append(made, line)
 		}
 	}
-	return fmt.Sprintf("only after the move's page: %q; only in the whole walk: %q", gone, made)
+	return fmt.Sprintf("only %s: %q; only %s: %q", inA, gone, inB, made)
 }
 
 // TestAnIssueMoveRewritesTheDeliveryDaysItsPullRequestsResolveThrough (dispatch://INFRA-2918, the
@@ -103,7 +104,8 @@ func TestAnIssueMoveRewritesTheDeliveryDaysItsPullRequestsResolveThrough(t *test
 				t.Fatalf("the move of %s leaves the whole walk's rows as they stood before it, and the check would show nothing", issue)
 			}
 			if !slices.Equal(after, whole) {
-				t.Errorf("after the page that read the move of %s's %s, the stored rows differ from a whole walk's under the move: %s", issue, move.name, differing(after, whole))
+				t.Errorf("after the page that read the move of %s's %s, the stored rows differ from a whole walk's under the move: %s", issue, move.name,
+					differing(after, whole, "after the move's page", "in the whole walk"))
 			}
 		})
 	}

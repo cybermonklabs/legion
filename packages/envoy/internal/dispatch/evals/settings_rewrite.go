@@ -793,9 +793,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// whatever slugs names (the two rules name one set where it did not move): its verdicts decide
 	// which projects a deploy counts for (attribution.deploy) and which lead times a day keeps
 	// (dropUnshipped), and so which rows each project's day holds.
-	followed := slices.DeleteFunc(slices.Concat(prevCards, cards), func(card measures.DeployJobCard) bool {
-		return !slices.Contains(slugs, cardSlugs[card.CardID])
-	})
+	followed := followedCards(prevCards, cards, slugs)
 	judged := slices.Compact(slices.Sorted(slices.Values(slices.Concat(prevProduction.JudgedJobNames(), production.JudgedJobNames(),
 		measures.DeployCardJobNames(followed)))))
 
@@ -1376,12 +1374,13 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 	return nil
 }
 
-// rewriteCards is rewriteSettings of a change that moves the parts of deploy cards alone
-// (dispatch://INFRA-2918, phase D at ten times the rate: a staging job renamed and back, whose
-// rewrite read every pull request and its attribution and built every eval's rows of every day,
-// to keep one card's): the production rule's names and step stand (settingsMoves names no
-// family), each card either settings make the other makes too, and the source's project stands.
-// Such a change moves the values of the moved cards' rows and nothing else a day holds:
+// rewriteCards is rewriteSettings of a change that moves the parts of deploy cards alone, such as
+// a staging job renamed and back, which the whole rewrite answers by reading every pull request
+// and its attribution and building every eval's rows of every day, to keep one card's
+// (dispatch://INFRA-2918, phase D at ten times the rate): the production rule's names and step
+// stand (settingsMoves names no family), each card either settings make the other makes too, and
+// the source's project stands. Such a change moves the values of the moved cards' rows and
+// nothing else a day holds:
 //
 //   - a card counts a day's push runs on main by their jobs of the names it follows
 //     (measures.DeployJobsDay), and has a part of each day with a push run whatever its jobs, so
@@ -1428,15 +1427,8 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 	pool := r.store.database.Pool
 	names := []string{repo.name}
 	prevCards, cards := measures.DeployCards(prev), measures.DeployCards(next)
-	var movedCards []measures.DeployJobCardID
-	for _, slug := range slugs {
-		if card, ok := CardOf(slug); ok {
-			movedCards = append(movedCards, card)
-		}
-	}
-	followed := slices.DeleteFunc(slices.Concat(prevCards, cards), func(card measures.DeployJobCard) bool {
-		return !slices.Contains(slugs, cardSlugs[card.CardID])
-	})
+	movedCards := cardIDsOf(slugs)
+	followed := followedCards(prevCards, cards, slugs)
 	judged := slices.Compact(slices.Sorted(slices.Values(measures.DeployCardJobNames(followed))))
 	owners := r.owners
 	var deploys map[string]delivery.RunsWithJobs
@@ -1532,8 +1524,7 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 		for i, one := range pushes[day] {
 			runs[i] = one.run
 		}
-		was, is := measures.DeployJobsDay(day, runs, history.Jobs, prevCards), measures.DeployJobsDay(day, runs, history.Jobs, cards)
-		if day.After(r.today) || !slices.ContainsFunc(movedCards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(was[card], is[card]) }) {
+		if day.After(r.today) || !cardsMoveDay(day, runs, history.Jobs, prevCards, cards, movedCards) {
 			continue
 		}
 		d := DeliveryDay{Day: day, deployRepo: repo.name, since: repo.since, cards: cards, pushes: pushes[day], pushJobs: history.Jobs}
@@ -1900,12 +1891,7 @@ func MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
 // begins on no moved day adds none.
 func movedDeliveryDays(histories []repoHistory, was []containment, prs []delivery.DeliveryPullRequest,
 	before, after []measures.DeployJobCard, slugs []string, start, today time.Time) []time.Time {
-	var cards []measures.DeployJobCardID
-	for _, slug := range slugs {
-		if card, ok := CardOf(slug); ok {
-			cards = append(cards, card)
-		}
-	}
+	cards := cardIDsOf(slugs)
 	moved := map[time.Time]bool{}
 	for k, h := range histories {
 		note := func(day time.Time) {
@@ -1939,14 +1925,39 @@ func movedDeliveryDays(histories []repoHistory, was []containment, prs []deliver
 		}
 		if len(cards) > 0 {
 			for day, pushes := range h.pushesByDay {
-				old, built := measures.DeployJobsDay(day, pushes, h.jobs, before), measures.DeployJobsDay(day, pushes, h.jobs, after)
-				if slices.ContainsFunc(cards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(old[card], built[card]) }) {
+				if cardsMoveDay(day, pushes, h.jobs, before, after, cards) {
 					note(day)
 				}
 			}
 		}
 	}
 	return slices.SortedFunc(maps.Keys(moved), time.Time.Compare)
+}
+
+// cardIDsOf is the deploy cards slugs names (CardOf), in slugs' order.
+func cardIDsOf(slugs []string) []measures.DeployJobCardID {
+	var cards []measures.DeployJobCardID
+	for _, slug := range slugs {
+		if card, ok := CardOf(slug); ok {
+			cards = append(cards, card)
+		}
+	}
+	return cards
+}
+
+// cardsMoveDay is whether the push runs of day, with their jobs, build any of moved's parts under
+// the cards before otherwise than under after (measures.DeployJobsDay).
+func cardsMoveDay(day time.Time, runs []delivery.DeliveryRun, jobs map[int64][]delivery.DeliveryRunJob,
+	before, after []measures.DeployJobCard, moved []measures.DeployJobCardID) bool {
+	was, is := measures.DeployJobsDay(day, runs, jobs, before), measures.DeployJobsDay(day, runs, jobs, after)
+	return slices.ContainsFunc(moved, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(was[card], is[card]) })
+}
+
+// followedCards is the cards of before, then those of after, whose evals slugs names (cardSlugs).
+func followedCards(before, after []measures.DeployJobCard, slugs []string) []measures.DeployJobCard {
+	return slices.DeleteFunc(slices.Concat(before, after), func(card measures.DeployJobCard) bool {
+		return !slices.Contains(slugs, cardSlugs[card.CardID])
+	})
 }
 
 // firstMoved is the days a built day of a project moves to write besides itself: for each of

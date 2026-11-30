@@ -561,6 +561,23 @@ func recomputeBegin(cause string) func(deliveryHubNote) bool {
 	}
 }
 
+// timelineRecomputeEnd matches the note of the end of a timeline view's recompute.
+func timelineRecomputeEnd(note deliveryHubNote) bool {
+	return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
+}
+
+// requireTimelineEndedOnce fails unless the timeline's recomputes ended once since start: the held
+// one, once let go. A recompute sends its frames before it notes its end, so the end is waited
+// for, and counted once the hub owes nothing.
+func (r *hubRig) requireTimelineEndedOnce(t *testing.T, start int) {
+	t.Helper()
+	r.waitFor(t, start, "the end of the timeline's recompute once let go", timelineRecomputeEnd)
+	r.settle(t)
+	if n := r.count(start, timelineRecomputeEnd); n != 1 {
+		t.Fatalf("the timeline's recomputes ended %d times since the merge, want once: the held one, once let go", n)
+	}
+}
+
 // fakeLiveConn is a socket as the hub sees it, recording every frame it is sent and when.
 type fakeLiveConn struct {
 	frames chan sentFrame
@@ -3728,16 +3745,7 @@ func TestAnEvalsViewFallsDueBesideTheSerialLane(t *testing.T) {
 	if _, ok := timeline.next(t, "the timeline's delta for the merge").(DeliveryLiveDelta); !ok {
 		t.Fatal("want the timeline's delta for the merge")
 	}
-	// A recompute sends its frames before it notes its end, so the end is waited for, and counted
-	// once the hub owes nothing.
-	ended := func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	}
-	rig.waitFor(t, start, "the end of the timeline's recompute once let go", ended)
-	rig.settle(t)
-	if n := rig.count(start, ended); n != 1 {
-		t.Fatalf("the timeline's recomputes ended %d times since the merge, want once: the held one, once let go", n)
-	}
+	rig.requireTimelineEndedOnce(t, start)
 }
 
 // TestAnItemsViewIsAnsweredBesideTheSerialLane: a timeline is open and its recompute for a merge
@@ -3785,14 +3793,7 @@ func TestAnItemsViewIsAnsweredBesideTheSerialLane(t *testing.T) {
 	if _, ok := timeline.next(t, "the timeline's delta for the merge").(DeliveryLiveDelta); !ok {
 		t.Fatal("want the timeline's delta for the merge")
 	}
-	ended := func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	}
-	rig.waitFor(t, start, "the end of the timeline's recompute once let go", ended)
-	rig.settle(t)
-	if n := rig.count(start, ended); n != 1 {
-		t.Fatalf("the timeline's recomputes ended %d times since the merge, want once: the held one, once let go", n)
-	}
+	rig.requireTimelineEndedOnce(t, start)
 }
 
 func TestAChangeOutsideAWindowRecomputesNothing(t *testing.T) {

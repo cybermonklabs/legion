@@ -9,18 +9,16 @@ import (
 
 // The rank index of a list of parts (IndexSamples): the stored figures fold one series' days into
 // a range ending on each of many end days, of each of FigureLengths (evals, figures.go), and every
-// range reads its median and 90th percentile from the samples of its days. Read by selection
-// across the days' lists (kth), each range paid a selection over every day it holds, and each range
-// of a page's moved end days held the same days less one and plus one as the range before it: on a
-// 28-day seed, over pages of 8 production jobs' writes each, the range folds were 35% of the
-// refresher's CPU, most of it those selections, and with the index 22%, the folds' CPU less than
-// half of what it was (dispatch://INFRA-2918, T33's recompute). The index sorts every sample of
-// the series once, and keeps one version of a count of those sorted places for each prefix of the
-// list's parts of the series, each version the one before it with the next part's samples added (a
-// persistent segment tree, which shares every node a part's samples do not reach). A window of
-// consecutive parts, the days of one range, is two versions: its Len their difference at the root,
-// and its k-th sample one descent of both, O(log n) whatever the number of days and samples the
-// window holds.
+// range reads its median and 90th percentile from the samples of its days. A read by selection
+// across the days' lists (kth) pays, for each range, a selection over every day it holds, and each
+// range of a page's moved end days holds the same days less one and plus one as the range before
+// it: those selections are most of the range folds' CPU (dispatch://INFRA-2918, T33's recompute,
+// holds the figures). The index sorts every sample of the series once, and keeps one version of a
+// count of those sorted places for each prefix of the list's parts of the series, each version the
+// one before it with the next part's samples added (a persistent segment tree, which shares every
+// node a part's samples do not reach). A window of consecutive parts, the days of one range, is two
+// versions: its Len their difference at the root, and its k-th sample one descent of both,
+// O(log n) whatever the number of days and samples the window holds.
 //
 // Every rank it answers is the one the sort of the window's samples puts there, bit for bit: the
 // index is built only of a series whose every part's samples ascend and hold no -0 and no NaN

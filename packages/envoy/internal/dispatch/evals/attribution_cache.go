@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,21 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The attribution cache (dispatch://INFRA-2918, the naming at ten times the rate; the architect's
-// conditions, dispatch://INFRA-2918/comment/17575d24-37ac-440d-aede-e2674bb4df52): the walk of each
-// pull request's candidates (delivery.Attributor.ResolvedCandidates) was 56 to 63% of a page's
-// naming at ten times the rate (189 ms of a 21-to-40-change page's 317 on the farm's AMD node,
-// over about 1,170 pull requests), and a page of job flips moves none of its inputs. So a page's
-// reads of the delivery days keep each pull request's answer in delivery_attribution (migration
-// 20261130071500) with a stamp of everything the walk read, and reuse it where the stamp stands:
+// The attribution cache (dispatch://INFRA-2918, the naming at ten times the rate, which holds its
+// figures; the architect's conditions,
+// dispatch://INFRA-2918/comment/17575d24-37ac-440d-aede-e2674bb4df52): the walk of each pull
+// request's candidates (delivery.Attributor.ResolvedCandidates) is most of a page's naming, and a
+// page of job flips moves none of its inputs. So a page's reads of the delivery days keep each
+// pull request's answer in delivery_attribution (migration 20261130071500) with a stamp of
+// everything the walk read, and reuse it where the stamp stands:
 //
 //   - the statement: its stamp (ResolvedStamp), which holds the rename pairs and the rules;
 //   - the pull request's inputs: the md5 of its row's url and six candidate sources, the columns
 //     the statement reads of it;
-//   - the external links its candidates can read (delivery.Attributor.LinkMatchSQL: a link whose
-//     URL is the pull request's, or one of the GitHub issue URLs it cites), by issue, URL and row
-//     version, as one md5: a link added, moved or deleted moves the candidates whatever the issue
-//     rows hold;
+//   - the external links its candidates can read (delivery.Attributor.PullRequestLinksSQL: a link
+//     whose URL is the pull request's, or one of the GitHub issue URLs it cites), by issue, URL
+//     and row version, as one md5: a link added, moved or deleted moves the candidates whatever
+//     the issue rows hold;
 //   - each issue the key sources name and each issue a matched link names, and each issue above
 //     one up its parent chain, to the depth the walk reads (refs.IssueDepthCap and one more), by its
 //     row version (xmin), '' for an issue no row holds: a candidate's project, its own repository
@@ -89,9 +91,7 @@ func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *del
 		if err != nil {
 			return nil, err
 		}
-		for pull, candidates := range walked {
-			found[pull] = candidates
-		}
+		maps.Copy(found, walked)
 		return found, nil
 	}
 	// A pull request no row holds has no candidates: the statement reads its row
@@ -110,9 +110,7 @@ func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *del
 	if err != nil {
 		return nil, err
 	}
-	for pull, candidates := range walked {
-		found[pull] = candidates
-	}
+	maps.Copy(found, walked)
 	if err := writeCachedCandidates(ctx, pool, statement, stamps, walked); err != nil {
 		slog.Warn("dispatch: the eval day-row refresher stores no attribution of a read", "error", err)
 	}
@@ -120,14 +118,13 @@ func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *del
 }
 
 // attributionInputs is, in SQL, the md5 of what the candidates statement reads of pull request row
-// pr itself: its url and its six candidate sources (delivery's attributionRowColumns), and every
-// external link its candidates can read (delivery.Attributor.LinkMatchSQL) by issue, URL and row
-// version.
+// pr itself: its url and its six candidate sources (delivery.AttributionInputColumns), and every
+// external link its candidates can read (delivery.Attributor.PullRequestLinksSQL) by issue, URL and
+// row version.
 func attributionInputs(attributor *delivery.Attributor, pr string) string {
-	return `md5(row(` + pr + `.url, ` + pr + `.attribution_title_keys, ` + pr + `.attribution_cited_issues, ` + pr + `.attribution_branch_keys, ` +
-		pr + `.attribution_commit_keys, ` + pr + `.attribution_body_trailer_keys, ` + pr + `.attribution_commit_trailer_keys)::text || coalesce((
-		select string_agg(link.issue_key || ' ' || link.url || ' ' || link.xmin::text, ',' order by link.issue_key collate "C", link.url collate "C")
-		from issue_external_links link where ` + attributor.LinkMatchSQL("link", pr) + `), ''))`
+	return `md5(row(` + strings.Join(delivery.AttributionInputColumns(pr), ", ") + `)::text || coalesce((
+		select string_agg(link.issue_key || ' ' || link.url || ' ' || link.version, ',' order by link.issue_key collate "C", link.url collate "C")
+		from ` + attributor.PullRequestLinksSQL(pr) + ` link), ''))`
 }
 
 // readCachedCandidates is the cached candidates of each of pulls whose row's statement, inputs and
@@ -189,7 +186,8 @@ type attributionStamp struct {
 
 // readAttributionStamps is the stamp of each of pulls a row holds (attributionStamp): the issues the
 // key sources name and those the matched links name, each walked up its parent chain to one past
-// the depth the walk reads. attribution_cited_issues holds URLs, which only the links resolve.
+// the depth the walk reads, gathered once for each pull request (stamped). attribution_cited_issues
+// holds URLs, which only the links resolve.
 func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *delivery.Attributor, pulls []delivery.PullRequestKey) (
 	map[delivery.PullRequestKey]attributionStamp, error) {
 	repos, numbers := pullKeyColumns(pulls)
@@ -199,13 +197,11 @@ func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *de
 		), named as (
 			select given.repo, given.number, source.key
 			from given join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
-			cross join lateral unnest(coalesce(pr.attribution_title_keys, '{}')
-				|| coalesce(pr.attribution_branch_keys, '{}') || coalesce(pr.attribution_commit_keys, '{}')
-				|| coalesce(pr.attribution_body_trailer_keys, '{}') || coalesce(pr.attribution_commit_trailer_keys, '{}')) as source(key)
+			cross join lateral unnest(coalesce(`+strings.Join(delivery.AttributionKeyColumns("pr"), `, '{}') || coalesce(`)+`, '{}')) as source(key)
 			union
 			select given.repo, given.number, link.issue_key
 			from given join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
-			join issue_external_links link on `+attributor.LinkMatchSQL("link", "pr")+`
+			cross join lateral `+attributor.PullRequestLinksSQL("pr")+` link
 		), walk as (
 			select repo, number, key, 0 as depth from named
 			union all
@@ -215,10 +211,12 @@ func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *de
 		), held as (
 			select distinct walk.repo, walk.number, walk.key, coalesce(issue.xmin::text, '') as version
 			from walk left join issues issue on issue.key = walk.key
+		), stamped as (
+			select repo, number, jsonb_object_agg(key, version) as issues from held group by repo, number
 		)
-		select given.repo, given.number, `+attributionInputs(attributor, "pr")+`,
-			coalesce((select jsonb_object_agg(held.key, held.version) from held where held.repo = given.repo and held.number = given.number), '{}')
+		select given.repo, given.number, `+attributionInputs(attributor, "pr")+`, coalesce(stamped.issues, '{}')
 		from given join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
+		left join stamped on stamped.repo = given.repo and stamped.number = given.number
 	`, repos, numbers, refs.IssueDepthCap)
 	if err != nil {
 		return nil, fmt.Errorf("read the attribution stamps of %d pull requests: %w", len(pulls), err)

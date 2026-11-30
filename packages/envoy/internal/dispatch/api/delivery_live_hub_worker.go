@@ -312,14 +312,9 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 		"marked", trace.marked, "immediate", trace.immediate, "paced", trace.paced, "first_marked_unix_us", evals.UnixMicros(trace.firstMarked),
 		"last_marked_unix_us", evals.UnixMicros(trace.lastMarked), "due_unix_us", evals.UnixMicros(trace.due),
 		"picked_unix_us", evals.UnixMicros(trace.picked),
-		"began_unix_us", evals.UnixMicros(began), "head_ms", logMillis(trace.head), "read_ms", logMillis(trace.read),
-		"snapshot_ms", logMillis(trace.list.snapshot), "fold_ms", logMillis(trace.list.fold), "freshness_ms", logMillis(trace.list.freshness),
-		"encode_ms", logMillis(trace.encode), "ended_unix_us", evals.UnixMicros(trace.ended))
-}
-
-// logMillis is a span as a debug line states it: milliseconds, to the microsecond.
-func logMillis(took time.Duration) float64 {
-	return float64(took.Microseconds()) / 1000
+		"began_unix_us", evals.UnixMicros(began), "head_ms", evals.Milliseconds(trace.head), "read_ms", evals.Milliseconds(trace.read),
+		"snapshot_ms", evals.Milliseconds(trace.list.snapshot), "fold_ms", evals.Milliseconds(trace.list.fold), "freshness_ms", evals.Milliseconds(trace.list.freshness),
+		"encode_ms", evals.Milliseconds(trace.encode), "ended_unix_us", evals.UnixMicros(trace.ended))
 }
 
 // recompute answers one dirty view from a fresh read: the newest change position first, which
@@ -735,10 +730,11 @@ func (h *deliveryHub) finishPopulationRead(ctx context.Context, spec deliveryLiv
 // fact it shows, the unowned P0 list, moves with a P0's write, which showsIssue's p0 rule marks
 // every view showing that list for.
 func (h *deliveryHub) nameShown(ctx context.Context, read *deliveryViewRead) error {
-	read.issues, read.sessions = map[string]struct{}{}, map[string]string{}
 	if read.pop.labeled() {
 		read.issues, read.sessions = read.pop.named()
 		read.components = true
+	} else {
+		read.issues, read.sessions = map[string]struct{}{}, map[string]string{}
 	}
 	var err error
 	read.ancestors, err = delivery.IssueAncestors(ctx, h.server.deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap)

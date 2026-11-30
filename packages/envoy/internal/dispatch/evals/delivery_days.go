@@ -429,9 +429,9 @@ type repoReads struct {
 // day ships by a deploy GitHub created after its merge, so on or after that day, and each run's
 // verdict is its own, so the index over every run from the first day answers a day's pull request
 // as that day's own apply runs (delivery.ApplyRows.Since) do. Judging those again on each day, over
-// every run created from that day on, made the narrowed eval read of 84 days with a compare range
-// grow with its days times its runs (dispatch://INFRA-2918, T33), and a page or a walk of the
-// refresher alike.
+// every run created from that day on, would make a read grow with its days times its runs: the
+// narrowed eval read of 84 days with a compare range, and a page or a walk of the refresher alike
+// (dispatch://INFRA-2918, T33).
 type readShipping struct {
 	index delivery.ShippingIndex
 	runs  map[int64]delivery.DeliveryRun
@@ -582,23 +582,25 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 			refusal := one.deploys.Refused[d]
 			var applies delivery.ApplyRows
 			var err error
+			// source is the apply runs the day takes its part of where the read holds them: the
+			// walk's, else the read's own where it answered the day.
+			var source *delivery.ApplyRows
 			switch walked := applyRows[one.settings.DeployRepo]; {
 			case walked != nil:
-				applies, err = walked.Since(day)
-				if shipping[i] == nil {
-					shipping[i] = newReadShipping(*walked, one.settings)
-				}
-				dayReads[i].shipping = shipping[i]
+				source = walked
 			case refusal == nil:
-				applies, err = one.deploys.Applies.Since(day)
-				if shipping[i] == nil {
-					shipping[i] = newReadShipping(one.deploys.Applies, one.settings)
-				}
-				dayReads[i].shipping = shipping[i]
+				source = &one.deploys.Applies
 			case refusal.Rows == "":
 				var runs delivery.RunsWithJobs
 				runs, _, err = delivery.ReadWindowRuns(ctx, pool, one.settings, day, day.AddDate(0, 0, 1), false, false)
 				applies = delivery.ApplyRows{Runs: runs.Runs, Jobs: runs.Jobs}
+			}
+			if source != nil {
+				applies, err = source.Since(day)
+				if shipping[i] == nil {
+					shipping[i] = newReadShipping(*source, one.settings)
+				}
+				dayReads[i].shipping = shipping[i]
 			}
 			if err != nil {
 				return nil, fmt.Errorf("read the deploy runs of %s from %s on: %w", one.settings.DeployRepo, day.Format(time.DateOnly), err)

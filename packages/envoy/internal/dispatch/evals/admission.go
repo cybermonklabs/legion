@@ -407,12 +407,24 @@ func admissionChangesOf(state legion.AdmissionState, logged *loggedEntries, logg
 func (c admissionChanges) keys(stateID string) [][2]string {
 	keys := make([][2]string, 0, len(c.caps)+len(c.signals))
 	for _, change := range c.caps {
-		keys = append(keys, [2]string{rowKindCapChange, admissionRowKey(stateID, change.ID)})
+		keys = append(keys, capChangeKey(stateID, change.ID))
 	}
 	for _, change := range c.signals {
-		keys = append(keys, [2]string{rowKindSignalChange, admissionRowKey(stateID, change.ID)})
+		keys = append(keys, signalChangeKey(stateID, change.ID))
 	}
 	return keys
+}
+
+// capChangeKey is the row kind and row key of the cap_change entry id of the daemon's store
+// stateID (capEntry).
+func capChangeKey(stateID string, id int64) [2]string {
+	return [2]string{rowKindCapChange, admissionRowKey(stateID, id)}
+}
+
+// signalChangeKey is the row kind and row key of the signal_change entry id of the daemon's store
+// stateID (signalEntry).
+func signalChangeKey(stateID string, id int64) [2]string {
+	return [2]string{rowKindSignalChange, admissionRowKey(stateID, id)}
 }
 
 // entries is the entry of each of the changes whose key, of keys (admissionChanges.keys), held
@@ -447,8 +459,9 @@ func capEntry(stateID string, change legion.CapChange) admissionEntry {
 	if change.Reason != "" {
 		note += ": " + change.Reason
 	}
+	key := capChangeKey(stateID, change.ID)
 	return admissionEntry{
-		Series: seriesAdmissionCap, Unit: capUnit, RowKind: rowKindCapChange, RowKey: admissionRowKey(stateID, change.ID),
+		Series: seriesAdmissionCap, Unit: capUnit, RowKind: key[0], RowKey: key[1],
 		MeasuredAt: change.SetAt, Value: new(float64(change.CapAfter)),
 		Attributes: map[string]any{"cap_before": change.CapBefore, "ceiling": change.Ceiling, "set_by": change.SetBy, "reason": change.Reason},
 		Note:       note,
@@ -544,7 +557,8 @@ func signalSeries(change legion.SignalChange) (series, col, unit string, known b
 // its note the signal, what changed and the new value, and for a limit or the switch who made it and
 // why. known is false for an entry signalSeries does not know, whose row key alone is set.
 func signalEntry(stateID string, change legion.SignalChange) (admissionEntry, bool) {
-	entry := admissionEntry{RowKind: rowKindSignalChange, RowKey: admissionRowKey(stateID, change.ID), MeasuredAt: change.At}
+	key := signalChangeKey(stateID, change.ID)
+	entry := admissionEntry{RowKind: key[0], RowKey: key[1], MeasuredAt: change.At}
 	series, col, unit, known := signalSeries(change)
 	if !known {
 		return entry, false

@@ -457,10 +457,16 @@ order by c.n, c.key collate "C"`
 
 // attributionRowColumns are a stored row's own columns, aliased src, which the two statements over
 // stored rows read the candidates from (attributionBatchQuery, resolvedCandidatesQuery).
-var attributionRowColumns = attributionColumns{
-	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
-	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
-	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
+var attributionRowColumns = storedAttributionColumns("src")
+
+// storedAttributionColumns is the columns attributionCandidates reads of the delivery_pull_requests
+// row alias: its URL and its six stored inputs.
+func storedAttributionColumns(alias string) attributionColumns {
+	return attributionColumns{
+		URL: alias + ".url", TitleKeys: alias + ".attribution_title_keys", CitedIssues: alias + ".attribution_cited_issues",
+		BranchKeys: alias + ".attribution_branch_keys", CommitKeys: alias + ".attribution_commit_keys",
+		BodyTrailerKeys: alias + ".attribution_body_trailer_keys", CommitTrailerKeys: alias + ".attribution_commit_trailer_keys",
+	}
 }
 
 // attributionRowTerms is the terms the two statements over stored rows splice after their batch
@@ -600,12 +606,47 @@ func (a *Attributor) ResolvedStamp() string {
 // candidates of the pull request row pr can read: the two link sources of attributionCandidates, a
 // link whose URL is a spelling of pr's URL, or of one of the GitHub issue URLs pr cites
 // (attribution_cited_issues), under this attributor's rename pairs. A link added, moved or deleted
-// moves those candidates whatever pr's row and the issues its keys name hold, so a store of the
-// candidates (evals' attribution cache) stamps the links it matches, and a move of an issue
-// reaches the pull requests its links credit (evals' pullRequestsThrough).
+// moves those candidates whatever pr's row and the issues its keys name hold, so a move of an
+// issue reaches the pull requests its links credit (evals' pullRequestsThrough), and a store of
+// the candidates stamps the links PullRequestLinksSQL reads, the same ones.
 func (a *Attributor) LinkMatchSQL(link, pr string) string {
 	return `(lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, pr+".url") + `) or exists (
 		select 1 from unnest(` + pr + `.attribution_cited_issues) cited(url) where lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, "cited.url") + `)))`
+}
+
+// PullRequestLinksSQL is, in SQL, a subquery of the issue_external_links rows LinkMatchSQL matches
+// with the pull request row pr, each once, by issue_key, url and row version (xmin as text,
+// version): the union of attributionCandidates' two link sources, which compare a link's
+// lowercased URL with the same spellings LinkMatchSQL does. Each branch is an index probe
+// (issue_external_links_url_lower), where the `or` over LinkMatchSQL's correlated `exists` lets the
+// planner use the index for neither and scan every link for each pull request. A link both branches
+// match is one row of the union: issue_key and url are the table's primary key. Evals' attribution
+// cache stamps a pull request's links by it.
+func (a *Attributor) PullRequestLinksSQL(pr string) string {
+	return `(select l.issue_key, l.url, l.xmin::text as version from issue_external_links l
+		where lower(l.url) = any(` + refs.URLSpellingsSQL(a.renames, pr+".url") + `)
+		union
+		select l.issue_key, l.url, l.xmin::text from unnest(` + pr + `.attribution_cited_issues) cited(url)
+		join issue_external_links l on lower(l.url) = any(` + refs.URLSpellingsSQL(a.renames, "cited.url") + `))`
+}
+
+// AttributionInputColumns is the columns attributionCandidates reads of the delivery_pull_requests
+// row alias (attributionRowColumns' names), in the order resolvedCandidatesQuery's batch reads
+// them: its URL and its six stored inputs, which a store of the candidates (evals' attribution
+// cache) stamps.
+func AttributionInputColumns(alias string) []string {
+	c := storedAttributionColumns(alias)
+	return []string{c.URL, c.TitleKeys, c.CitedIssues, c.BranchKeys, c.CommitKeys, c.BodyTrailerKeys, c.CommitTrailerKeys}
+}
+
+// AttributionKeyColumns is the columns of the delivery_pull_requests row alias that hold the issue
+// keys its key sources name: its stored inputs but attribution_cited_issues, which holds GitHub
+// issue URLs that only the links resolve (LinkMatchSQL). Evals' attribution cache stamps the
+// issues they name, and a move of an issue reaches the pull requests that name it in them (evals'
+// pullRequestsThrough).
+func AttributionKeyColumns(alias string) []string {
+	c := storedAttributionColumns(alias)
+	return []string{c.TitleKeys, c.BranchKeys, c.CommitKeys, c.BodyTrailerKeys, c.CommitTrailerKeys}
 }
 
 // canonical is repo under the name it is called today (refs.Renames.Canonical).
