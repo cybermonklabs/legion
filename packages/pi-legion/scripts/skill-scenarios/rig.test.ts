@@ -5731,12 +5731,7 @@ export default function routeProbe(pi) {
         const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
         const gateway = gatewayStandIn();
         try {
-          const { profile, agent, provider, runs } = jobProfile(
-            dir,
-            family,
-            model,
-            gateway.url
-          );
+          const { profile, agent, provider, runs } = jobProfile(dir, family, model, gateway.url);
           const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
           const file = path.join(agent, "models.yml");
           const models = JSON.parse(readFileSync(file, "utf8"));
