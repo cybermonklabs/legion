@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -94,7 +95,7 @@ func (r *Runtime) HoldReplaceIssuePod(hold func()) {
 // that pod drifted from nothing until the pod ends (the Sandbox runtime's PodDrift). A sweep after
 // the round's end that read the replaced pod's drift through another of its claims would open the
 // round again over the pod its own replacement took.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) ([]string, error) {
+func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "PodDrift", Pod: copyKnown(k)})
@@ -110,7 +111,29 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) ([]string, error)
 	if k.Locator.Sandbox != nil && r.roundTook[k.Locator.Sandbox.PodUID] {
 		return nil, nil
 	}
-	return append([]string(nil), r.drift[k.Claim]...), nil
+	return append(runtime.DriftReasons(nil), r.drift[k.Claim]...), nil
+}
+
+// IssuePodDrift records its call and answers what ScriptIssuePodDrift set for the issue, for the
+// pod IssuePod answers: runtime.ErrPodGone where that pod is not podUID, as the Sandbox runtime
+// answers a Sandbox that holds another pod or none, and nil for a pod a round's own replacement
+// took (roundTook), as PodDrift answers it. It fails as PodDrift fails (FailPodDrift).
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, _ []claim.Role) (runtime.DriftReasons, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "IssuePodDrift", Issue: issue})
+	if err := r.failures["PodDrift"]; err != nil {
+		return nil, err
+	}
+	pod, read := r.issuePods[issue]
+	now, live := r.podNow(pod)
+	if !read || !live || now != podUID {
+		return nil, runtime.ErrPodGone
+	}
+	if r.roundTook[podUID] {
+		return nil, nil
+	}
+	return append(runtime.DriftReasons(nil), r.issueDrift[issue]...), nil
 }
 
 // PodRepository records its call and answers what ScriptPodRepository set for the claim, "" for

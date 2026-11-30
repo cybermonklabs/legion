@@ -25,12 +25,14 @@ the fake-embedder job and the containerised visual review take one each, and one
 joins what the shard and alone legs wrote into a single report and publishes the run's flake
 rate.
 
-Two lanes, one input. `pull-request` runs the projects a pull request is held to - `chromium`,
-`iphone` and the two stubbed ones - over the rows tagged `@pr` and no others, with the
+Two lanes, one input. `pull-request` runs the projects a pull request is held to
+(.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, the two-process job, the visual review and that
-same embedder job, over every row. So a pull request pays for the rows that answer it, and the
-merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
+same embedder job, over every row. If a pull-request run selects `full`, the router does not
+also select `pull-request`: its rows and embedder already run in `full` on that same head.
+A pull request without that full selection still runs its ordinary `pull-request` lane.
+The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
 reference rows on a pull request that gates nothing
 ([its section](#the-third-lane-references)).
@@ -301,6 +303,10 @@ commit a merge-group run tested; every attempt of each; and every leg of each na
   gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dispatch-browser-nightly.yaml/runs?branch=main&created=2026-11-18..2026-11-21&per_page=100'
   gh api --paginate 'repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>/jobs?per_page=100'
 
+A repeat of the last query asks for 30 jobs to a page: on 2026-11-28 GitHub answered a page of
+100 of run 46179591750's 122 jobs with HTTP 502 (.github/scripts/dispatch-browser-run-reads.sh's
+head gives the times at each page size).
+
 545 runs listed, 278 of them on main's first-parent history, and 672 legs in those, every one of
 which passed. The browser step over them, in seconds:
 
@@ -509,10 +515,9 @@ the leg retransmitted during it, so the next stall says whether the connection w
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
 one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`): callers that share a run - a pull request
-labelled full-ci runs dispatch-browser beside dispatch-browser-pr, and one that changes what the
-reference rows test runs dispatch-references beside it - each read only their own build's
-binaries. A re-run uploads them again under the same name, and the action takes the highest id
+given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
+rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
+own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
 size and digest from it.
@@ -625,6 +630,10 @@ is the one implementation of the rule, which the Go tests' SeaweedFS container (
 runs too. The wait script (.github/scripts/dispatch-browser-wait-for-store.sh) runs its
 `prepare` once the S3 port answers and before the first write, and its `check` after the
 readiness object; the step after the browser step runs `check` again over the whole run.
+If the filer does not log the marker that follows its configuration change, `prepare`
+reissues that directory update at each poll within the same wait.
+This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
+`prepare` still waits for the filer to process the marker before any object is written.
 
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
@@ -818,6 +827,21 @@ The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which 
 (.github/scripts/dispatch-browser-shard-suite.sh) pointed at $RUNNER_TEMP; mkdtempSync gives the directory a random suffix and each
 stack writes under `worker-<its index>/log`, so the glob matches them however many
 stacks ran.
+
+Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
+binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+<phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
+and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
+long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.
+What e2e/psql.ts copies to a worker's stderr, which reaches the job's log, is
+every WARNING and NOTICE line psql prints for a statement of the worker's session - the reset's
+WARNING lines a hung row needs (the backends it ended, the table it waits for and who holds it)
+among them, and a notice such as a `drop … if exists` of nothing - but not the warning of the
+ROLLBACK the session sends of its own after a failed statement. The browser step keeps the run's
+logs whether the leg passed or not (`DISPATCH_E2E_KEEP_LOGS=1`, e2e/global-teardown.ts), so a
+green leg's record holds them too, and this job's step "What the run left behind"
+(.github/scripts/dispatch-browser-shard-record.sh) prints each stack's count of resets and its
+five slowest.
 
 Always, not `if: failure()`: the config retries a failed row once on CI
 (`retries: process.env.CI ? 1 : 0`), so a flaky row passes on its retry and this leg

@@ -381,16 +381,22 @@ func (s dispatchSettings) secretClassName(volume string) string {
 	return s.hostname + "-" + volume
 }
 
+// dispatchAccountUIDs are the uids of the app's and the listener's ServiceAccounts
+// (dispatchServiceAccountUID), the serviceAccountUid and listenerServiceAccountUid outputs. The
+// listener's is the pods' NATS credential's, "" with natsAudience, where its pods mount no seed
+// and nothing reads its uid.
+type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
+
 // newDispatchKubernetes registers the component's Kubernetes provider, built from the cluster
 // half's kubeconfig, whichever cluster that is, and every Kubernetes object on it, each a child of
 // the component that depends on the cluster half's waitFor: the component's own Cluster, or nothing
 // for a cluster existingCluster names. It also prepares the pods' NATS credential
 // (newDispatchNATSCredential): without natsAudience that registers the NATS seed's two grants by
-// uid, which take the app's and the listener's ServiceAccounts' uids and so follow those accounts,
-// and with natsAudience nothing; and it registers the SecretProviderClass of each secret
-// mountedSecrets lists, the NATS seed's among them without natsAudience. It answers with the
-// app's account's uid (dispatchServiceAccountUID), the serviceAccountUid output, in either mode.
-func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (pulumi.StringOutput, error) {
+// uid where dispatchSettings.natsSeedGrantsByUID holds, which take the app's and the listener's
+// ServiceAccounts' uids and so follow those accounts, and with natsAudience nothing; and it
+// registers the SecretProviderClass of each secret mountedSecrets lists, the NATS seed's among
+// them without natsAudience. It answers with both accounts' uids.
+func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
 	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
 	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a front-door pod
@@ -405,7 +411,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		EnableConfigMapMutable: pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider), pulumi.DependsOn(cloud.waitFor)}
 	metadata := func(name string) *metav1.ObjectMetaArgs {
@@ -413,7 +419,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if !s.existingNamespace {
 		if _, err := corev1.NewNamespace(ctx, s.namespace, &corev1.NamespaceArgs{Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(s.namespace)}}, child...); err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 	}
 	// The app runs as ServiceAccount <hostname>, which Workload Identity lets mount the NATS seed,
@@ -425,7 +431,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// (newDispatchFrontDoor), so no pod but the app's can project a token naming <hostname>.
 	appAccount, err := corev1.NewServiceAccount(ctx, s.hostname, &corev1.ServiceAccountArgs{Metadata: metadata(s.hostname)}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.hostname + "-dispatch"
 	databaseURL := pulumi.Sprintf("postgres://dispatch:%s@127.0.0.1:5432/dispatch?sslmode=disable", database.password.Result)
@@ -451,7 +457,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	dispatchSecret, err := corev1.NewSecret(ctx, dispatchSecretName, &corev1.SecretArgs{Metadata: metadata(dispatchSecretName), StringData: dispatchData}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	// The listener's Deployment, Service, ServiceAccount and bearer share one name. The bearer is
 	// a Secret of its own: the listener's pod names this one and never the component's dispatch
@@ -463,23 +469,25 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
 	}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	listenerAccount, err := corev1.NewServiceAccount(ctx, listenerName, &corev1.ServiceAccountArgs{Metadata: metadata(listenerName)}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
-	// The app's uid is the serviceAccountUid output in either mode. The NATS seed's grants by uid,
-	// which take each account's uid, register with the rest of the pods' NATS credential, after
-	// both accounts and before the seed's SecretProviderClass (newDispatchNATSCredential). secrets
-	// is the one list of the secrets the pods mount through the CSI driver (mountedSecrets): the
+	// The app's uid is the serviceAccountUid output in either mode; the listener's comes with the
+	// pods' NATS credential, which reads it only where the pods mount the seed. The NATS seed's
+	// grants by uid, which take each account's uid, register with the rest of that credential, after
+	// both accounts and before the seed's SecretProviderClass (newDispatchNATSCredential). secrets is
+	// the one list of the secrets the pods mount through the CSI driver (mountedSecrets): the
 	// classes below register from it, and each pod volume that mounts one is built from its entry.
 	appUID := dispatchServiceAccountUID(ctx, dispatch, s.hostname, appAccount)
 	secrets := s.mountedSecrets()
 	nats, err := newDispatchNATSCredential(ctx, comp, name, args, s, secrets, cloud, database, appUID, listenerAccount)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
+	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
 
 	// One SecretProviderClass for each secret mountedSecrets lists, in its order, and none for any
 	// other, the classes differing in nothing else: the CSI driver reads the Secret Manager secret
@@ -497,7 +505,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"), Metadata: metadata(className),
 			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": path.ApplyT(func(path string) string { return "- resourceName: " + path + "\n  path: " + mounted.file + "\n" }).(pulumi.StringOutput)}}},
 		}, child...); err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 	}
 
@@ -544,13 +552,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.disruption.priorityClass != "" {
 		class, err := schedulingv1.GetPriorityClass(ctx, s.hostname+"-priority-class", pulumi.ID(s.disruption.priorityClass), nil, child...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		priorityClassName = pulumi.String(s.disruption.priorityClass)
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
 	}
 
-	// deployment registers one of the component's three workloads, and its PodDisruptionBudget
+	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
 	// selector, its spreading (dispatchSpread) and its budget match, so Service <hostname>, which
 	// selects app=<hostname>, sends user traffic to the app's pods and to no other workload's.
@@ -635,37 +643,60 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return err
 	}
 
+	// The merge window's conflict worker, only with mergeWindowImage: one pod of its own
+	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
+	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
+	// carries the fetch token it needs.
+	if args.MergeWindowImage != "" {
+		mergeWindowName := dispatchMergeWindowName(s)
+		if _, err := deployment(mergeWindowName, 1, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if err := policy(mergeWindowName, networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(dispatchMergeWindowPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)})}); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
-	// (newDispatchTailscaleService), the Secret holding the key its pods join the tailnet with, the
-	// children newDispatchFrontDoor builds and renders its pod from (its TLS Secret, its Serve
-	// config, its account and that account's Role and RoleBinding), frontDoorReplicas pods hosting
-	// that Service, the name every reader reaches Dispatch at, the Service the app and the listener
-	// dial their SOCKS5 proxy at without natsInCluster, and the policy fencing that proxy. The
-	// Deployment is recreated at one pod and rolled above it, so by default a roll never leaves the
-	// name to a single pod, and only the auth key's checksum is on its template: a renewed
-	// certificate in its TLS Secret rolls no pod. Without the tailnet inputs none of this is
-	// registered: nothing here has a value to render from, the auth key and the tags the front
-	// door's nodes advertise among them, and readers reach the app inside the cluster instead. The
-	// gate is also what keeps a nil tailnetAuthKey away from refuseDispatchSeedInSecret, which would
-	// dial ToStringOutput on it and take the provider down with it.
+	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
+	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
+	// Secret, its Serve config, its account and that account's Role and RoleBinding),
+	// frontDoorReplicas pods hosting that Service, the name every reader reaches Dispatch at, the
+	// Service the app and the listener dial their SOCKS5 proxy at without natsInCluster, and the
+	// policy fencing that proxy. The Deployment is recreated at one pod and rolled above it, so by
+	// default a roll never leaves the name to a single pod, and only the auth key's checksum is on
+	// its template, none with tailnetIdentity, which joins by a federated identity and needs no
+	// Secret: a renewed certificate in its TLS Secret rolls no pod. Without the tailnet inputs none
+	// of this is registered: nothing here has a value to render from, the credential and the tags
+	// the front door's nodes advertise among them, and readers reach the app inside the cluster
+	// instead. The two gates, the tailnet inputs and tailnetIdentity unset, are also what keep a nil
+	// tailnetAuthKey away from refuseDispatchSeedInSecret, which would dial ToStringOutput on it and
+	// take the provider down with it: the resolver requires the key where both pass.
 	var frontDoorResources []pulumi.Resource
 	if s.frontDoor {
-		authKeyName := s.hostname + "-tailnet-auth-key"
-		authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
-		if err != nil {
-			return pulumi.StringOutput{}, err
+		var checksums map[string]*corev1.Secret
+		if args.TailnetIdentity == nil {
+			authKeyName := s.hostname + tailnetAuthKeySuffix
+			authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
+			if err != nil {
+				return dispatchAccountUIDs{}, err
+			}
+			checksums = map[string]*corev1.Secret{authKeyName: authKeySecret}
 		}
 		tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
-		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, authKeyName, metadata, child)
+		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, args.TailnetIdentity, metadata, child)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, map[string]*corev1.Secret{authKeyName: authKeySecret}, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		// Whatever reaches the proxy gets tailnet egress as a front-door node, on every front-door
 		// pod, so only the two workloads that dial the hub through it may. With natsInCluster no
@@ -676,13 +707,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if !s.natsInCluster {
 			socks5Service, err := service(tailnetName, dispatchSOCKS5Port)
 			if err != nil {
-				return pulumi.StringOutput{}, err
+				return dispatchAccountUIDs{}, err
 			}
 			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
 			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}))
 		}
 		if err := policy(tailnetName, frontDoorIngress); err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 	}
 	// In the SOCKS5 mode the listener dials the NATS hub through the front door's proxy and waits
@@ -706,9 +737,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	frontDoor := pulumi.DependsOn(frontDoorResources)
 	// Without natsAudience both also mount the NATS seed, which a pod can read only once its
 	// principal holds roles/secretmanager.secretAccessor on the secret, so each waits for its own
-	// account's two grants, by name and by uid, rather than racing IAM on the first deployment: the
-	// listener here, the app below (dispatchNATSCredential's grants). With natsAudience each
-	// presents its own account's projected token, and there is no grant to wait for.
+	// account's grants the component registers, by name and by uid, rather than racing IAM on the
+	// first deployment: the listener here, the app below (dispatchNATSCredential's grants). With
+	// natsAudience each presents its own account's projected token, and there is no grant to wait
+	// for; with callerOwnsNetworkAdmissionAndSeedIam the consumer's other program holds the grants,
+	// and the component registers none to wait for.
 	listenerGrants := pulumi.DependsOn(nats.listenerGrants)
 
 	// The listener runs under its own ServiceAccount, <hostname>-listener, which is what mounts
@@ -740,10 +773,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		},
 		Volumes: corev1.VolumeArray{nats.volume},
 	}, true, frontDoor, listenerGrants); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 
 	// A pod leaves routing asynchronously, and it does so alongside its own shutdown rather than
@@ -772,6 +805,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// front door take neither.
 	appEnv := corev1.EnvVarArray{
 		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+	}
+	if args.MergeWindowImage != "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -984,6 +1020,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
+	if s.apiV1End != "" {
+		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
+		// it is ahead, 410 API_V1_ENDED once it has passed. It renders last, and only when set, so
+		// a deployment that leaves it unset renders the pod it always had.
+		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
+	}
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
@@ -1022,7 +1064,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for
 	// the app's Service on 8766, which the deployment's load balancer takes as its backend.
@@ -1031,7 +1073,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appAnnotations = pulumi.StringMap{"cloud.google.com/neg": pulumi.String(dispatchNEGAnnotation(args.NetworkEndpointGroupName))}
 	}
 	if _, err := serviceWith(s.hostname, 8766, appAnnotations); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 
 	// An ingress rule with an empty from admits every source, so a named namespace gets a rule and
@@ -1056,14 +1098,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
 	}
 	if err := policy(s.hostname, appIngress); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
 		ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)}),
 	}); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
-	return appUID, nil
+	return uids, nil
 }
 
 // dispatchNEGAnnotation is the cloud.google.com/neg annotation that has GKE make a standalone

@@ -42,6 +42,9 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                   "behind keyedLayer"),
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-legion/src/tools.test.ts#fakeDispatchFetch` imports "
                                                      "it from @legion/envoy-client/test/fake-dispatch"),
+    ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` imports "
+                                                        "it from @legion/envoy-client/test/pattern-analysis, and its rows hold each "
+                                                        "pattern cleanDetail runs to recheck's verdict"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions and src tests import @legion/test-fixtures"),

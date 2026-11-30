@@ -1,17 +1,22 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -30,7 +35,9 @@ import (
 // column backwards either.
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
-// updateIssueInput is the body of PATCH /api/v1/issues/{key}.
+// updateIssueInput is the body of PATCH /api/v1/issues/{key}, and the members of PATCH
+// /api/v2/issues/{key}'s body other than its design gates and its status-change options
+// (patchIssueV2Input).
 type updateIssueInput struct {
 	Title         *string               `json:"title"`
 	Status        *string               `json:"status"`
@@ -64,23 +71,31 @@ type updateIssueInput struct {
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 	var input updateIssueInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.patchIssueAs(w, r, input, nil)
+}
+
+// patchIssueAs serves the plain issue PATCH of both versions through writeIssue; the status-change
+// form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
+// design_gates alongside the other issue fields.
+func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	written, err := s.writeIssue(r.Context(), issueWriteCall{
 		writer:      writer,
 		key:         r.PathValue("key"),
 		fields:      input,
+		gates:       gates,
 		outliving:   outlivingTheClient(r),
-		adviceRoute: "PATCH /api/v1/issues/{key}",
+		adviceRoute: routeName(r.Context()),
 	})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
@@ -95,6 +110,7 @@ type issueWriteCall struct {
 	// fields are the fields the write writes, as the PATCH's body decodes them. writeIssue
 	// parses and checks them as the PATCH does.
 	fields updateIssueInput
+	gates  []issueDesignGate
 	// outliving is a context that does not end when the client goes away (outlivingTheClient):
 	// the close's settlement before the transaction, and its ask sweep after the commit, run on
 	// it.
@@ -111,7 +127,8 @@ type issueWriteCall struct {
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
-// /api/v1/issues/{key}/status-change) or of R25's fix (RunParentStatusFixAtBoot) carries beside
+// /api/v1/issues/{key}/status-change, or the status-change form of PATCH /api/v2/issues/{key}:
+// changeIssueStatusFrom) or of R25's fix (RunParentStatusFixAtBoot) carries beside
 // the PATCH's fields. Each step is a write of its own, and it decides its write from what it reads
 // under its own owner lock, not from the plan that the call read before its first step.
 type issueWriteCallStep struct {
@@ -175,7 +192,7 @@ func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx
 // errIssueChanged is the 409 ISSUE_CHANGED of a write whose expected_sequence is no longer the
 // issue's last event.
 func errIssueChanged() error {
-	return errorf(http.StatusConflict, "ISSUE_CHANGED", "issue changed since the hand-over read")
+	return errorf(apicode.IssueChanged, "issue changed since the hand-over read")
 }
 
 // issueWriteResult is what writeIssue wrote.
@@ -235,7 +252,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Title != nil {
 		*input.Title = strings.TrimSpace(*input.Title)
 		if *input.Title == "" {
-			return issueWriteResult{}, errorf(http.StatusBadRequest, "INVALID_ISSUE", "title must not be blank")
+			return issueWriteResult{}, errorf(apicode.InvalidIssue, "title must not be blank")
 		}
 		if length := itemblocks.Units16(*input.Title); length > contracts.IssueTitleMax {
 			return issueWriteResult{}, capExceededError("title", length, contracts.IssueTitleMax)
@@ -245,28 +262,35 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		status = strings.TrimSpace(*input.Status)
 		if status == "" {
-			return issueWriteResult{}, errorf(http.StatusBadRequest, "INVALID_ISSUE", "status must not be blank")
+			return issueWriteResult{}, errorf(apicode.InvalidIssue, "status must not be blank")
 		}
 		if !model.IsIssueStatus(status) {
-			return issueWriteResult{}, errorf(http.StatusBadRequest, "INVALID_STATUS", "status is not in the Legion lifecycle")
+			return issueWriteResult{}, errorf(apicode.InvalidStatus, "status is not in the Legion lifecycle")
 		}
 	}
 	if input.RefuseOpenForeignChildren && status != "retro" && status != "done" {
-		return issueWriteResult{}, errorf(http.StatusBadRequest, "INVALID_ISSUE", "refuse_open_foreign_children goes only with status retro or done")
+		return issueWriteResult{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
 		if _, err := model.ParseRoute(*input.Route); err != nil {
-			return issueWriteResult{}, errorf(http.StatusBadRequest, "ROUTE_INVALID", "invalid route")
+			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
 		}
 	}
 	var labels, labelsAdd []string
 	if input.Labels != nil && input.LabelsAdd != nil {
-		return issueWriteResult{}, errorf(http.StatusBadRequest, "LABELS_INPUT", "labels and labels_add cannot both be set")
+		return issueWriteResult{}, errorf(apicode.LabelsInput, "labels and labels_add cannot both be set")
 	}
 	if input.Labels != nil {
-		var err error
-		labels, err = normalizeIssueLabels(*input.Labels)
-		if err != nil {
+		own := ""
+		if slices.ContainsFunc(*input.Labels, func(value string) bool {
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
+		}) {
+			var err error
+			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+		if _, err := normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -293,7 +317,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	repo, repoProvided, err := parseIssueRepo(input.Repo, "INVALID_ISSUE")
+	repo, repoProvided, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -365,10 +389,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	defer tx.Rollback(ctx)
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
-	// document work runs before the patch's first write, holding no transaction id (INFRA-636); its
+	// document work runs before the patch's first write, holding no transaction id; its
 	// writes, the asks' and every event this patch appends are queued on the ledger and run, in the
-	// order made, after the patch's own row writes, which stay inline because their results steer
-	// it (a component or blocker refusal, a taken external link).
+	// order made, after the patch's own row writes, which stay off the ledger because their results
+	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
+	// the links' owners) or the issue it reads back before the commit holds them (its external
+	// links, one batch of their own: writeExternalLinks).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
@@ -495,6 +521,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
+		if call.step == nil {
+			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
+		}
 		return issueWriteResult{}, errIssueChanged()
 	}
 	// A step of a status change decides here, from the issue as it reads it under its own lock,
@@ -548,8 +577,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
 		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided
-		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil) {
-			return issueWriteResult{}, errorf(http.StatusConflict, "ISSUE_CLOSED", "issue is closed")
+		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
+			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
 	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
@@ -557,7 +586,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// is refused where the row's columns are set, below, so the refusals keep their order.
 	var labelsMerged error
 	if input.LabelsAdd != nil {
-		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd)
+		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
+	}
+	if input.Labels != nil {
+		labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(ownRepoLabel(before.Labels, before.ExternalLinks)))
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	afterParent := before.Parent
 	if parentProvided {
@@ -724,7 +759,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	// The advice is read here, before the patch's first write, so its queries hold no transaction
-	// id (INFRA-636), and it is read for the issue as the patch leaves it: its status, its labels
+	// id, and it is read for the issue as the patch leaves it: its status, its labels
 	// and its parent (writeAdviceBefore), and the open asks the close withdraws or the reopen
 	// restores, whose rows the patch writes afterwards (adviceAsks). Nothing else the patch writes
 	// changes what it reads.
@@ -740,6 +775,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		excluded: askIDs(closingAsks),
 		opened:   askIDs(restore.restored),
 	})
+	// The external links' owners are read here, before the first write, in one statement: a URL
+	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
+	// refused before the transaction takes its id, and the write phase rewrites the links in one
+	// round trip (writeExternalLinks) rather than a read and an insert per link after its first
+	// write gave it the id.
+	if input.ExternalLinks != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The write phase: the statements from here on run back to back.
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
@@ -787,36 +832,17 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 
 	if input.ExternalLinks != nil {
-		if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
-		for _, link := range *input.ExternalLinks {
-			if err := validateExternalURL(link.URL); err != nil {
-				return issueWriteResult{}, err
-			}
-			kind := link.Kind
-			if kind == "" {
-				kind = "url"
-			}
-			// A URL links exactly one issue (issue_external_links_url). This issue's own
-			// links are already deleted above, so an owner found here is another issue
-			// (or the same URL repeated earlier in this request).
-			var owner string
-			err := tx.QueryRow(ctx, `select issue_key from issue_external_links where url = $1`, link.URL).Scan(&owner)
-			if err == nil {
-				return issueWriteResult{}, errorf(http.StatusConflict, "EXTERNAL_LINK_TAKEN", "%s is already linked from %s", link.URL, owner)
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return issueWriteResult{}, err
-			}
-			if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`, key, link.URL, kind); err != nil {
-				if isUniqueViolation(err) {
-					return issueWriteResult{}, errorf(http.StatusConflict, "EXTERNAL_LINK_TAKEN", "%s is already linked from another issue", link.URL)
-				}
-				return issueWriteResult{}, err
-			}
-		}
 		changed = true
+	}
+	if call.gates != nil {
+		// The issue's row is held already (lock above), which is the row design_gates' key
+		// shares, so the set is written against the issue this patch read.
+		if err := writeDesignGates(ctx, tx, key, call.gates); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if !changed {
 		// Nothing was written, so the row the advice read is the stored one.
@@ -1011,10 +1037,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	// Where the write moved what the issue passes down to the issues under it that take their
 	// priority from it, each of them now resolves to another priority or takes it from another
-	// issue: one issue.updated on each, after the write's own events (J3 of dispatch://INFRA-5793),
-	// naming the fields the move read under the dependency lock moved. inheriting holds issues only
-	// where that move moved one. A step of a status change that unlinks a child appends its own, in
-	// its own transaction.
+	// issue: one issue.updated on each, after the write's own events, naming the fields the move
+	// read under the dependency lock moved. inheriting holds issues only where that move moved one.
+	// A step of a status change that unlinks a child appends its own, in its own transaction.
 	if len(inheriting) > 0 {
 		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
 		if err != nil {
@@ -1079,6 +1104,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
+	if input.ExternalLinks != nil {
+		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
+		// the context that outlives the client, so a client that goes away does not cost the mark.
+		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
+	}
 	if call.comment != nil {
 		s.storeDisplayTrees(ctx, key, commentBody)
 	}
@@ -1096,11 +1126,107 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}, nil
 }
 
+// githubIssueLink is the link an import records for the GitHub issue it imports (externalURL),
+// its group the repository's <owner>/<repo>.
+var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
+
+// repoLabelPrefix opens the repo:<owner>/<repo> label that an import through
+// DISPATCH_DEFAULT_PROJECT wrote beside the link it recorded. No import writes it any more, since
+// every import names its project, but the issues such an import made still carry the label, so
+// the prefix stays: their repository stays visible and filterable.
+const repoLabelPrefix = "repo:"
+
+// ownRepoLabel is the lower-cased key of the issue's own repo: label, or "" where it holds none:
+// the first of labels equal, case-insensitively, to repoLabelPrefix and the <owner>/<repo> of one
+// of links that names a GitHub issue, the label an import through the default project wrote
+// beside the link it recorded. That label is Dispatch's record of the issue's source repository,
+// and no caller limit binds it. An issue can also hold a repo: label a caller set, which is an
+// ordinary label, held to a caller's limits as any other. The web label editor reads the same
+// rule (ownRepoLabelKey, packages/dispatch/web/src/features/issue/IssueLabels.tsx).
+func ownRepoLabel(labels []string, links []model.ExternalLink) string {
+	for _, label := range labels {
+		key := strings.ToLower(label)
+		repo, isRepoLabel := strings.CutPrefix(key, repoLabelPrefix)
+		if !isRepoLabel {
+			continue
+		}
+		for _, link := range links {
+			if match := githubIssueLink.FindStringSubmatch(link.URL); match != nil && strings.ToLower(match[1]) == repo {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
+// heldOwnRepoLabel is ownRepoLabel of the issue key as it stands, read without a lock, and "" for
+// an issue that does not exist.
+func heldOwnRepoLabel(ctx context.Context, q queryer, key string) (string, error) {
+	var labels []string
+	if err := q.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&labels); errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	rows, err := q.Query(ctx, issueExternalLinksStatement, key)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	links, err := scanExternalLinks(rows)
+	if err != nil {
+		return "", err
+	}
+	return ownRepoLabel(labels, links), nil
+}
+
+// replacementLabelLimit holds a labels replacement: the issue's own repo: label (own, its key),
+// which the replacement keeps when it sends it back in any case, counts toward neither of a
+// caller's limits, and every other label meets both.
+func replacementLabelLimit(own string) labelLimit {
+	return func(key string) (int, bool) {
+		if own != "" && key == own {
+			return 0, false
+		}
+		return contracts.IssueLabelMax, true
+	}
+}
+
+// mergeIssueLabels adds labels, already held to a caller's limits, to existing without dropping a
+// concurrent writer's labels. It keeps the labels the issue holds as they are, its own repo: label
+// (own, its key) among them whatever its length, and refuses more than contracts.MaxIssueLabels
+// counted as c8a44f97 counted them, before a label the issue already holds is folded away: every
+// label it holds and every label added, less its own repo: label, which counts toward no limit
+// (R14). A label added is one the issue holds where strings.EqualFold matches them (labelKey).
+func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
+	counted := len(existing) + len(added)
+	if own != "" {
+		counted--
+	}
+	if counted > contracts.MaxIssueLabels {
+		return nil, countExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+	}
+	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
+	seen := make(map[string]struct{}, len(existing)+len(added))
+	for _, label := range existing {
+		seen[labelKey(label)] = struct{}{}
+	}
+	for _, label := range added {
+		key := labelKey(label)
+		if _, held := seen[key]; held {
+			continue
+		}
+		seen[key] = struct{}{}
+		labels = append(labels, label)
+	}
+	return labels, nil
+}
+
 // appendedIssueLastSeq is the issue's last_seq once the write phase has run: the sequence of the
 // last event it appended on the issue's own owner row, which that insert took from the row and
 // wrote back to it. It is read from the events rather than counted, because a count of what the
 // route queued misses what the asks' document writes queued beside them - the anchor refreshes of
-// a document a close or a reopen rewrote - which the same owner row numbers too (INFRA-636).
+// a document a close or a reopen rewrote - which the same owner row numbers too.
 // appended holds the events as the write phase left them, so this runs once its batch has run:
 // after Commit, or in a step that follows the batch (docs.Ledger.AfterWrites).
 func appendedIssueLastSeq(key string, appended []*model.Event) int {
@@ -1115,14 +1241,14 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 
 // queueInheritedPriorityEvents queues on ledger one issue.updated on each issue of inheriting, the
 // issues under written that take their priority from it as the write read them under the
-// dependency lock, for a write of written that moved what it passes down (J3 of
-// dispatch://INFRA-5793): changed names the fields it moved (priorityMove.changed), the actor is
-// the write's, and the payload is the issue as the write leaves it, whole, as an issue.updated
-// carries it (newIssueEventPayload's type). The payloads are read in one statement (loadIssues)
-// rather than one loadIssue per issue, and each issue's ancestors follow from the descent's parent
-// links and ancestors, written's own after the write, rather than one walk per issue: a write over
-// a large tree pays one descent, one read and one batch however many issues are under it. It
-// answers the events it queued, nearest first, which the write's batch fills in as it runs.
+// dependency lock, for a write of written that moved what it passes down: changed names the fields
+// it moved (priorityMove.changed), the actor is the write's, and the payload is the issue as the
+// write leaves it, whole, as an issue.updated carries it (newIssueEventPayload's type). The
+// payloads are read in one statement (loadIssues) rather than one loadIssue per issue, and each
+// issue's ancestors follow from the descent's parent links and ancestors, written's own after the
+// write, rather than one walk per issue: a write over a large tree pays one descent, one read and
+// one batch however many issues are under it. It answers the events it queued, nearest first,
+// which the write's batch fills in as it runs.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
 	inheriting []refs.IssueDescendant, changed []string,
@@ -1174,12 +1300,6 @@ func askIDs(asks []model.Ask) []string {
 	return ids
 }
 
-// mergeIssueLabels adds labels to existing without dropping a concurrent writer's labels. The total
-// still passes through the same cap and de-duplication as a full labels replacement.
-func mergeIssueLabels(existing, added []string) ([]string, error) {
-	return normalizeIssueLabels(append(append([]string{}, existing...), added...))
-}
-
 // isExternalLinksSubset reports whether every URL in requested already belongs to existing. The
 // closed-issue gate (above) is what this decides.
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
@@ -1193,4 +1313,138 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
+// patch cannot write: one whose URL is no absolute HTTP(S) URL, 400 INVALID_URL
+// (validateExternalURL); one whose URL another issue holds, 409 EXTERNAL_LINK_TAKEN naming the
+// URL and that issue, since a URL links exactly one issue (issue_external_links_url); and one
+// whose URL the request names a second time, 409 EXTERNAL_LINK_TAKEN naming the URL and key,
+// which would already hold it. key's own links are left out of the read, since the patch
+// replaces them. It is one statement of the patch's read phase, and none for a patch that clears
+// the links, so the write phase holds no read per link (writeExternalLinks).
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+	if len(links) == 0 {
+		return nil
+	}
+	urls := make([]string, len(links))
+	for index, link := range links {
+		urls[index] = link.URL
+	}
+	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	if err != nil {
+		return err
+	}
+	owners := make(map[string]string, len(links))
+	var url, owner string
+	if _, err := pgx.ForEachRow(rows, []any{&url, &owner}, func() error {
+		owners[url] = owner
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, link := range links {
+		if err := validateExternalURL(link.URL); err != nil {
+			return err
+		}
+		if owner, taken := owners[link.URL]; taken {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
+		}
+		// A URL the request names again finds key, which this link's insert would make its owner.
+		owners[link.URL] = key
+	}
+	return nil
+}
+
+// writeExternalLinks replaces key's external links with links in one round trip: the delete of
+// the links it holds and one insert of every link it names, as a batch of their own
+// (store.RunWrite), so nothing of this process comes between the statements while the
+// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
+// first write; one another issue took since is the unique index's refusal
+// (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+//
+// The insert takes its rows in the order of their URLs, whatever order links holds. Two patches
+// of two issues that name the same new URLs both pass the owners read, since neither sees the
+// other's uncommitted links, and both reach their inserts; an insert that meets a URL the other
+// has inserted and not yet committed waits for that one to end. Taken in two orders, each could
+// hold a URL the other waits for, which Postgres ends by killing one of them (40P01), a valid
+// patch answered 500; in one order, a patch waiting at a URL holds only lower ones, and the
+// patch it waits for, already past that URL, waits only at higher ones, so the wait ends at the
+// other's commit with the unique index's refusal, 409 EXTERNAL_LINK_TAKEN
+// (TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock). The answer reads the
+// links ordered by URL (issueExternalLinksStatement), so the order of the insert changes no
+// answer.
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+	urls := make([]string, len(links))
+	kinds := make([]string, len(links))
+	for index, link := range links {
+		urls[index] = link.URL
+		kinds[index] = cmp.Or(link.Kind, "url")
+	}
+	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
+		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
+		if len(links) > 0 {
+			write.Queue("", `
+				insert into issue_external_links (issue_key, url, kind)
+				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+				order by link.url
+			`, key, urls, kinds)
+		}
+		return nil
+	})
+	if isUniqueViolation(err) {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}
+	return err
+}
+
+// leaveRelinkedHeadsUnread leaves unread the head row of each pull request whose URL a committed
+// write added to an issue's links or removed from them (delivery.Attributor.LeaveLinkedHeadsUnread):
+// a link is the first source of a pull request's attribution, no GitHub event reports one, and the
+// delivery reconcile reads no row a read has stamped, so its next pass reads each such row once and
+// judges it with the links as they now stand. A failure is logged rather than answered, since the
+// write has committed; the link then reaches the row at the pull request's next event.
+func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, before, after []model.ExternalLink) {
+	changed := changedLinkURLs(before, after)
+	if len(changed) == 0 {
+		return
+	}
+	if err := s.deps.Attributor.LeaveLinkedHeadsUnread(ctx, s.deps.Store.Pool, changed); err != nil {
+		slog.Warn("dispatch: leave the pull request heads of changed links unread", "links", len(changed), "error", err)
+	}
+}
+
+// changedLinkURLs is each URL that one of before and after holds and the other does not.
+func changedLinkURLs(before, after []model.ExternalLink) []string {
+	held := make(map[string]bool, len(before))
+	for _, link := range before {
+		held[link.URL] = true
+	}
+	var changed []string
+	for _, link := range after {
+		if held[link.URL] {
+			delete(held, link.URL)
+			continue
+		}
+		changed = append(changed, link.URL)
+	}
+	for url := range held {
+		changed = append(changed, url)
+	}
+	return changed
+}
+
+// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
+// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
+// URLs joined, where Postgres names none.
+func takenExternalLink(err error, urls []string) string {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
+			if url, found = strings.CutSuffix(url, ") already exists."); found {
+				return url
+			}
+		}
+	}
+	return strings.Join(urls, ", ")
 }
