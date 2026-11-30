@@ -1,9 +1,10 @@
 -- 20261130044849_graph_supertags_change_request.up.sql
 --
 -- The block schema moves from version 11 to version 12, so a build reads the fields of a change
--- request of The Spec in an issue's blocks (D2 of the work-units plan; R22). `pmdoc/schema/blocks.json`
--- adds, each read from version 12 and created from version 13, the attributes that hold the ids and
--- fields of The Spec:
+-- request of The Spec in an issue's blocks, as the work-units plan of INFRA-3577 lays them out
+-- (dispatch://INFRA-3577/artifact/work-units-plan-md). `pmdoc/schema/blocks.json` adds, each read
+-- from version 12 and created from version 13, the attributes that hold the ids and fields of The
+-- Spec:
 --
 -- - on `requirement`: `kind` (an enum of behavior, structure and property), `under` (the
 --   statement it stands under), `supports` (the statements it supports), `about`, `base` (the
@@ -16,9 +17,9 @@
 --   with `name`, `kind` (an enum of interface alone, absent for a component), `under`, `joins`,
 --   `base` and `removes`;
 -- - the block type `conclusion`, holding paragraphs (`paragraph+`), its body a change's evidence
---   and outcomes (D6 of the work-units plan), with `statement` (the approved statement it
---   concludes about), `difference` (an enum of files_differ, code_breaks, check_wrong and
---   statement_wrong) and `no_statement` (a bool).
+--   and outcomes, with `statement` (the approved statement it concludes about), `difference` (an
+--   enum of files_differ, code_breaks, check_wrong and statement_wrong, the four ways a change
+--   can differ from the approved spec) and `no_statement` (a bool).
 --
 -- It also adds the supertag `conclusion`, the block type above, which the seed does not hold.
 --
@@ -38,9 +39,10 @@
 -- A type is a node of the store, and the server installs the schema it builds from those nodes,
 -- not the file (20261109051232), so the change reaches a store only as this migration, in the
 -- release of the binary that handles version 12. The seed already holds a `supertag` node for
--- `component`, which the closed list names and which the architecture's component nodes carry,
--- carrying no attribute: this makes it a block type as well. A block's node is of kind `block`, so
--- the two kinds of node that carry the supertag stay apart by their kind.
+-- `component`, one of its closed list of supertags (20261109051232), which has carried no
+-- attribute until now, and no code writes a node that carries it: a block's node carries the
+-- supertag `block` (refs.BlockSupertag). This makes it a block type as well, so it now also
+-- declares a block type of the schema the server builds from the nodes (pmdoc/schemanodes.Read).
 --
 -- It is written after the store's backfill, as 20261128205540 and 20261129030553 are, and in the
 -- same shape: the migration census admits a write of graph_nodes or graph_tuples above its table
