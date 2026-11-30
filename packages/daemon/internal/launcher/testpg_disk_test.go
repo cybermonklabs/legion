@@ -584,12 +584,85 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 // still running in the data directory.
 func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
+	requireUserNamespaces(t)
+	r := newPGDiskRig(t)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	_, release := r.foreignHolder(t)
+	defer release()
+	r.check(pgDiskUnder)
+	if log := r.log.String(); strings.Contains(log, "still runs in") {
+		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
+	}
+	r.assertReset(t)
+}
+
+// A reset sends its stop to no process of another mount namespace. A postmaster that died, killed
+// by the node, leaves its postmaster.pid, and a role's process may take that pid; working in a
+// directory the role mounted over its view of the data directory's path, it reads as being in the
+// data directory, as the postmaster would. The reset stops only a postmaster of the script's own
+// namespace, where every backend runs, so that process is sent neither pg_ctl's fast stop nor its
+// immediate one: it still runs once the reset is done, and the reset serves a new empty cluster
+// at once, saying the server did not answer.
+func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) {
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
+	requireUserNamespaces(t)
+	r := newPGDiskRig(t)
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(data, "postmaster.pid")
+	written, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, rest, _ := strings.Cut(string(written), "\n")
+	postmaster, err := strconv.Atoi(first)
+	if err != nil {
+		t.Fatalf("%s names no pid on its first line: %q", pidFile, first)
+	}
+	if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
+		return !r.listening() && len(processesIn(t, data)) == 0
+	})
+	pid, release := r.foreignHolder(t)
+	defer release()
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(pid)+"\n"+rest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.check(pgDiskUnder)
+	// Its working directory is no witness here: the reset deletes the directory the process
+	// mounted over, which detaches that mount, and the process then reads as working in /.
+	if state, err := pgDiskProcessState(pid); err != nil || state == "Z" {
+		t.Errorf("the process of another mount namespace that %s named is no longer running after the reset (state %q, %v): the reset stopped it\n%s", pidFile, state, err, r.log)
+	}
+	if log := r.log.String(); strings.Contains(log, "neither a fast nor an immediate stop") || strings.Contains(log, "still runs in") {
+		t.Errorf("the reset sent its stop to, or waited for, the process of another mount namespace %s named:\n%s", pidFile, log)
+	}
+	if line := r.assertReset(t); !strings.Contains(line, "read no databases") {
+		t.Errorf("the reset line %q, of a server that was killed, does not say it read no databases", line)
+	}
+}
+
+// requireUserNamespaces skips a test whose process of another mount namespace (foreignHolder)
+// this machine cannot start, and fails it under GITHUB_ACTIONS (skipOutsideCI).
+func requireUserNamespaces(t *testing.T) {
+	t.Helper()
 	if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
 		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
 			err, strings.TrimSpace(string(out)))
 	}
-	r := newPGDiskRig(t)
-	r.makeDatabases(t, "tpg_one", "tpg_two")
+}
+
+// foreignHolder starts a process in a mount namespace of its own that works in a directory it
+// mounted over its view of the data directory, as a role's process can, and waits until, read
+// from the test's own namespace, its working directory is the data directory and its mount
+// namespace is another. It answers that process's pid and a release that kills it.
+func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
+	t.Helper()
 	data, err := filepath.EvalSymlinks(filepath.Join(r.dir, "data"))
 	if err != nil {
 		t.Fatal(err)
@@ -601,8 +674,7 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	holder := exec.Command("unshare", "-Urm", "sh", "-c", `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`, "_", data)
 	holderLog := &lockedBuffer{}
 	holder.Stdout, holder.Stderr = holderLog, holderLog
-	release := pgDiskHolder(t, holder)
-	defer release()
+	release = pgDiskHolder(t, holder)
 	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
 	var read string
 	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
@@ -611,13 +683,49 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 		read = fmt.Sprintf("cwd %q (%v), ns/mnt %q (%v)", cwd, cwdErr, mnt, mntErr)
 		return cwdErr == nil && mntErr == nil && cwd == data && mnt != own
 	}) {
+		release()
 		t.Fatalf("the process in a mount namespace of its own never read as working in %s from a namespace other than the test's %s: it read %s; its output: %s", data, own, read, holderLog)
 	}
-	r.check(pgDiskUnder)
-	if log := r.log.String(); strings.Contains(log, "still runs in") {
-		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
+	return holder.Process.Pid, release
+}
+
+// processesIn is every process, but this one, whose working directory reads as dir, by pid.
+func processesIn(t *testing.T, dir string) []int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.assertReset(t)
+	var in []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		if cwd, err := os.Readlink(filepath.Join("/proc", entry.Name(), "cwd")); err == nil && cwd == dir {
+			in = append(in, pid)
+		}
+	}
+	return in
+}
+
+// pgDiskProcessState is the state /proc/<pid>/stat gives process pid, the field after its command's
+// closing parenthesis, the last in the line since a command may hold one: Z for one a signal ended
+// that nothing has reaped yet.
+func pgDiskProcessState(pid int) (string, error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", err
+	}
+	closing := strings.LastIndex(string(stat), ") ")
+	if closing < 0 {
+		return "", fmt.Errorf("/proc/%d/stat names no state: %q", pid, stat)
+	}
+	state, _, _ := strings.Cut(string(stat)[closing+2:], " ")
+	if state == "" {
+		return "", fmt.Errorf("/proc/%d/stat names no state: %q", pid, stat)
+	}
+	return state, nil
 }
 
 // binWithInitdb is a server bin directory of the test's own, for PGBIN: initdb is the script
