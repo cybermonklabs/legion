@@ -100,10 +100,11 @@ func checkKinds() []eval.Kind {
 	return kinds
 }
 
-// checkTally is what the no-plan guard did in the tries of some tasks: the turns their runs ended,
-// the checks made and the tokens they spent, for each turn that made a check the milliseconds its
-// checks took, summed, the turns whose check it skipped and that made none, which add nothing, and
-// the turns it decided on with no line from Jev, those whose line call was still out among them.
+// checkTally is what the guards did in the tries of some tasks, the no-plan guard and the block
+// guard: the turns their runs ended, the checks made and the tokens they spent, for each turn that
+// made a check the milliseconds its checks took, summed, the turns whose no-plan check was skipped
+// and that made no check, which add nothing, and the turns the guard decided on with no line from
+// Jev, those whose line call was still out among them.
 type checkTally struct {
 	turns, calls, tokens int
 	added                []int64
@@ -111,9 +112,9 @@ type checkTally struct {
 	late                 int
 }
 
-// guardedTurn is what the guard did in one turn: the milliseconds its checks took, summed,
-// whether it checked a reply and whether it skipped one, and what Jev read the turn's words as
-// when it last decided (proseCheck.Jev), which only moves from late to a line.
+// guardedTurn is what the guards did in one turn: the milliseconds its checks took, both guards',
+// summed, whether it checked a reply and whether it skipped one, and what Jev read the turn's
+// words as when the guard last decided (proseCheck.Jev), which only moves from late to a line.
 type guardedTurn struct {
 	ms               int64
 	checked, skipped bool
@@ -170,21 +171,25 @@ const (
 	jevLate = "late"
 )
 
-// writeChecks writes what the no-plan guard did with replies in prose (tryOutcome.Checks): each
-// check is one more call of the chat model on a turn that would end in prose with no plan, and a
-// turn whose words the decision model Jev read as Ask skips it. For each kind of the tasks run, in
-// checkKinds' order, and for all of them, it writes the turns its tries' runs ended, how many of
-// those made a check, the checks they made, the turns that skipped it and made none, the turns
-// the guard decided on with no line from Jev, and the median and the p99 of the time a turn's
-// checks took, summed, over the turns that made one; then how many checks the run made, the
-// tokens they spent, the turns it skipped, and of the turns with no line from Jev those whose
-// line call was still out. A run whose server names no decision model reads no line for any turn.
+// writeChecks writes what the guards did with replies in prose (tryOutcome.Checks): each check is
+// one more call of the chat model, the no-plan guard's on a turn that would end in prose with no
+// plan, which a turn whose words the decision model Jev read as Ask skips, and the block guard's
+// on a reply that names a chart, a table, a graph or a plot where its turn drew no block, whatever
+// Jev read. For each kind of the tasks run, in checkKinds' order, and for all of them, it writes
+// the turns its tries' runs ended, how many of those made a check, the checks they made, the
+// turns that skipped the no-plan check and made none, the turns the guard decided on with no line
+// from Jev, and the median and the p99 of the time a turn's checks took, summed, over the turns
+// that made one; then how many checks the run made, the tokens they spent, the turns it skipped,
+// and of the turns with no line from Jev those whose line call was still out. A run whose server
+// names no decision model reads no line for any turn.
 func writeChecks(w io.Writer, tasks []eval.Task, byTask map[string][]tryResult) {
-	fmt.Fprintln(w, "## The no-plan guard's checks")
+	fmt.Fprintln(w, "## The no-plan and block guards' checks")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "A turn that would end in prose with no plan first makes one more call of the chat model, which checks the reply; a turn whose reply the check holds back makes a second. "+
-		"A turn whose words the decision model Jev read as Ask skips the check and adds nothing to its time; a turn Jev gave no line by the time the guard decided is checked. "+
-		"The time the check added to a turn is its checks' milliseconds summed; the median and the p99 are over the turns that made a check.")
+	fmt.Fprintln(w, "A turn that would end in prose with no plan first makes one more call of the chat model, the no-plan guard's check of the reply; a turn whose reply that check holds back makes a second. "+
+		"A turn whose words the decision model Jev read as Ask skips that check; a turn Jev gave no line by the time the guard decided is checked. "+
+		"A reply in prose that names a chart, a table, a graph or a plot where its turn drew no block makes one more call, the block guard's check of whether the reply says one is shown, whatever Jev read; a reply that check holds back makes another. "+
+		"A turn skipped is one Jev's Ask spared the no-plan check that made no block check either, and adds nothing to the time. "+
+		"The time the checks added to a turn is their milliseconds summed, both guards'; the median and the p99 are over the turns that made a check.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| kind | turns | turns checked | check calls | turns skipped | turns with no line from Jev | median ms | p99 ms |")
 	fmt.Fprintln(w, "| --- | --- | --- | --- | --- | --- | --- | --- |")

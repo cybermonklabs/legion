@@ -25,14 +25,16 @@ const ReasonHistoryTooLarge = "HISTORY_TOO_LARGE: the last 8 model turns of this
 const noteLimit = 500
 
 // modelBody is the body of a saved model step: the reply's prose and the tool calls it asked
-// for, the output tokens the call wrote, and whether the reply is one in prose that the guard
-// held back (saveNoPlan): the turn went on past it, and conversation tells the model after it
-// that nothing changed (noPlanTold).
+// for, the output tokens the call wrote, and whether the reply is one in prose that a guard held
+// back, so the turn went on past it: the plan guard (saveNoPlan), after which conversation tells
+// the model that nothing changed (noPlanTold), or the block guard (saveBlockClaim), after which it
+// tells the model that no block was drawn (blockClaimNote).
 type modelBody struct {
-	Text   string     `json:"text"`
-	Calls  []toolCall `json:"calls"`
-	Output int        `json:"output_tokens"`
-	NoPlan bool       `json:"no_plan,omitempty"`
+	Text    string     `json:"text"`
+	Calls   []toolCall `json:"calls"`
+	Output  int        `json:"output_tokens"`
+	NoPlan  bool       `json:"no_plan,omitempty"`
+	NoBlock bool       `json:"no_block,omitempty"`
 }
 
 // toolCall is one tool call a model step asked for: the provider's id for it, the tool and its
@@ -159,12 +161,12 @@ func askedNow(words string) string {
 // and the notes of the run's older steps; then each whole step, a model step as the reply it was
 // and its tool steps as that reply's results. The person's answer to a plan, Auto-review's and
 // each row of the plan that ran are told the model as the person's next message, and so is the
-// note after a reply in prose that the guard held back (noPlanTold): nothing changed. A tool call
-// whose result was not saved is answered as unsaved, so each call has its result, as the providers
-// require; a tool step whose model step is only a note is told as a note. The result of each
-// step withheld names, its note's too, is told as withheld (withheldHistory). Each result the
-// model is told gives each priority and time it holds also as the issue page shows it, a time
-// relative to now (shownResult).
+// note after a reply in prose that a guard held back: nothing changed (noPlanTold), or no block
+// was drawn (blockClaimNote). A tool call whose result was not saved is answered as unsaved, so
+// each call has its result, as the providers require; a tool step whose model step is only a note
+// is told as a note. The result of each step withheld names, its note's too, is told as withheld
+// (withheldHistory). Each result the model is told gives each priority and time it holds also as
+// the issue page shows it, a time relative to now (shownResult).
 func conversation(run *agentwire.ClaimedRun, history []agentwire.SavedStep, withheld map[int]string, now time.Time) ([]agentloop.Message, error) {
 	var opening strings.Builder
 	if len(run.Turns) > 0 {
@@ -245,6 +247,9 @@ func conversation(run *agentwire.ClaimedRun, history []agentwire.SavedStep, with
 			steps = append(steps, reply)
 			if body.NoPlan {
 				told(noPlanTold(run.Kind))
+			}
+			if body.NoBlock {
+				told(blockClaimNote)
 			}
 		case agentwire.StepTool:
 			var body toolBody

@@ -104,16 +104,18 @@ type toolFrame struct {
 // bar shows while the call runs, and, on a reply that ends the run's turn, how many tool results
 // the run withheld from the model (withhold), which the bar says under the answer, and whether its
 // answer is a question the run needs the person to answer before it can go on (ask_person), false
-// on every other reply. A reply in prose that the guard held back (saveNoPlan) carries no prose and
-// NoPlan: the bar adds a reply of no prose to no answer (web features/going/run-frames.ts), so the
-// person never reads it. It says where the model call's time went too (modelCall): the
-// milliseconds from its request to its last token and to its first token of prose, left out for a
-// reply of tool calls alone, how long the agent's pacer held it, the tokens of its prompt, those of
-// the provider's cache included, of its reply, its reasoning among them, and of that reasoning,
-// the tokens the pacer reserved for it before it was made, and the tokens the pacer charged it in
-// the end. A reply in prose that the guard checked before it could end the turn (checkProse), held
-// back or not, also says what the check took: its milliseconds and its tokens; one it did not
-// check because Jev read the turn's words as Ask says so; and each says what Jev read them as.
+// on every other reply. A reply in prose that a guard held back carries no prose and NoPlan
+// (saveNoPlan) or NoBlock (saveBlockClaim): the bar adds a reply of no prose to no answer (web
+// features/going/run-frames.ts), so the person never reads it. It says where the model call's
+// time went too (modelCall): the milliseconds from its request to its last token and to its first
+// token of prose, left out for a reply of tool calls alone, how long the agent's pacer held it,
+// the tokens of its prompt, those of the provider's cache included, of its reply, its reasoning
+// among them, and of that reasoning, the tokens the pacer reserved for it before it was made, and
+// the tokens the pacer charged it in the end. A reply in prose that the plan guard checked before
+// it could end the turn (checkProse), held back or not, also says what the check took: its
+// milliseconds and its tokens; one it did not check because Jev read the turn's words as Ask says
+// so; one the block guard checked (checkBlockClaim) says what that check took; and each says what
+// Jev read them as.
 type replyFrame struct {
 	Step           int      `json:"step"`
 	Text           string   `json:"text"`
@@ -122,6 +124,7 @@ type replyFrame struct {
 	Withheld       int      `json:"withheld,omitempty"`
 	WaitsForPerson bool     `json:"waits_for_person"`
 	NoPlan         bool     `json:"no_plan,omitempty"`
+	NoBlock        bool     `json:"no_block,omitempty"`
 	// ModelMS is the milliseconds from the call's request to its last token, the pacer's hold of
 	// it (PaceMS) included.
 	ModelMS int64 `json:"model_ms"`
@@ -145,7 +148,7 @@ type replyFrame struct {
 	// call's HTTP attempts, at most a minute's share each, and the tokens the call spent past
 	// them (going.Pacer.Owe), counted where no quota is named too.
 	ChargedTokens int `json:"charged_tokens"`
-	// CheckMS is the milliseconds the guard's check of the reply took (checkProse), from its
+	// CheckMS is the milliseconds the plan guard's check of the reply took (checkProse), from its
 	// request to its end, which the run's working time counts and its model time does not, and
 	// CheckTokens the tokens the check spent, its prompt's and its reply's (going.SpentTokens).
 	// endProse sets both, 0 included, on a reply the check was made for, held back or not, and
@@ -155,10 +158,20 @@ type replyFrame struct {
 	// whose check was skipped (CheckSkipped).
 	CheckMS     *int64 `json:"check_ms,omitempty"`
 	CheckTokens *int   `json:"check_tokens,omitempty"`
-	// CheckSkipped is why endProse made no check of a reply in prose it would have checked:
+	// CheckSkipped is why endProse made no plan check of a reply in prose it would have checked:
 	// checkSkippedJevAsk, the decision model Jev read the turn's words as Ask, so the reply adds
-	// no check's time to its turn. It is left out on every other reply.
+	// no plan check's time to its turn. It is left out on every other reply.
 	CheckSkipped string `json:"check_skipped,omitempty"`
+	// BlockCheckMS is the milliseconds the block guard's check of the reply took
+	// (checkBlockClaim), from its request to its end, which the run's working time counts and its
+	// model time does not, and BlockCheckTokens the tokens the check spent, its prompt's and its
+	// reply's (going.SpentTokens). endProse sets both, 0 included, on a reply the check was made
+	// for, held back or not, and whatever the check answered; every other reply leaves both out:
+	// one that called a tool, asked the person or was cut, one in a turn that holds a plan or drew
+	// a block, one the plan guard held back, one that names no chart, table, graph or plot, a
+	// new-issue run's, and one whose run had no working time left for the check.
+	BlockCheckMS     *int64 `json:"block_check_ms,omitempty"`
+	BlockCheckTokens *int   `json:"block_check_tokens,omitempty"`
 	// JevLine is what Jev read the turn's words as when endProse decided on the reply (jevLine):
 	// ask, do or file, none for no line, late for a line call still out. It is left out where the
 	// guard asks Jev nothing (asksJev): a run started from Do or File, a turn the person's answer
@@ -410,9 +423,9 @@ func (w *worker) readPage() {
 }
 
 // settled reports whether the run's saved steps already end its turn: a last step that answered
-// with no tool call, or that proposed a plan, which waits for its person. A reply in prose that
-// the guard held back (saveNoPlan) ends no turn: a worker that starts from it makes the next step,
-// whose model is told that nothing changed.
+// with no tool call, or that proposed a plan, which waits for its person. A reply in prose that a
+// guard held back (saveNoPlan, saveBlockClaim) ends no turn: a worker that starts from it makes
+// the next step, whose model is told why the reply was held back.
 func (w *worker) settled() (bool, string, string) {
 	if len(w.history) == 0 {
 		return false, "", ""
@@ -424,7 +437,7 @@ func (w *worker) settled() (bool, string, string) {
 	switch last.Kind {
 	case agentwire.StepModel:
 		var body modelBody
-		if json.Unmarshal(last.Body, &body) == nil && len(body.Calls) == 0 && !body.NoPlan {
+		if json.Unmarshal(last.Body, &body) == nil && len(body.Calls) == 0 && !body.NoPlan && !body.NoBlock {
 			return true, agentwire.StateDone, ""
 		}
 	case agentwire.StepTool:

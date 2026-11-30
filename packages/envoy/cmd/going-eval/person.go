@@ -128,8 +128,9 @@ type tryOutcome struct {
 	WorkingMS int64 `json:"working_ms"`
 	PaceMS    int64 `json:"pace_ms"`
 	// Turns is how many turns of the run ended (its end frames); ModelCalls is each model call of
-	// the run, in order, and Checks each decision the no-plan guard made on a reply in prose, a
-	// check or a skip, each read off the reply frame of the model call it belongs to (readFrame).
+	// the run, in order, and Checks each decision a guard made on a reply in prose, a check or a
+	// skip, the no-plan guard's and the block guard's, each read off the reply frame of the model
+	// call it belongs to (readFrame).
 	Turns      int          `json:"turns"`
 	ModelCalls []modelCall  `json:"model_calls,omitempty"`
 	Checks     []proseCheck `json:"checks,omitempty"`
@@ -143,20 +144,28 @@ type modelCall struct {
 	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
-// proseCheck is one decision the no-plan guard made on a reply in prose before the reply could end
-// its turn (going/agent's endProse), as the reply's frame says it: the turn of the run it was made
-// in, counted from 1; for a check (checkProse), its milliseconds (check_ms), which the run's
-// working time counts, and the tokens it spent, its prompt's and its reply's (check_tokens); for a
-// check the guard skipped, why (check_skipped), with no time; and what the decision model Jev
-// read the turn's words as when the guard decided (jev_line): ask, do, file, none for no line,
-// late for a line call still out, "" where the guard asked Jev nothing.
+// proseCheck is one decision a guard made on a reply in prose before the reply could end its turn
+// (going/agent's endProse), as the reply's frame says it: the turn of the run it was made in,
+// counted from 1; for a check, its milliseconds, which the run's working time counts, and the
+// tokens it spent, its prompt's and its reply's - the no-plan guard's (checkProse: check_ms and
+// check_tokens) or the block guard's (checkBlockClaim: block_check_ms and block_check_tokens),
+// which Guard names guardBlock; for a check the no-plan guard skipped, why (check_skipped), with
+// no time; and what the decision model Jev read the turn's words as when the guard decided
+// (jev_line): ask, do, file, none for no line, late for a line call still out, "" where the guard
+// asked Jev nothing.
 type proseCheck struct {
 	Turn    int    `json:"turn"`
 	MS      int64  `json:"ms"`
 	Tokens  int    `json:"tokens"`
+	Guard   string `json:"guard,omitempty"`
 	Skipped string `json:"skipped,omitempty"`
 	Jev     string `json:"jev,omitempty"`
 }
+
+// guardBlock is the Guard of a check the block guard made (proseCheck), which checks a reply that
+// names a chart, a table, a graph or a plot where its turn drew no block; a check the no-plan
+// guard made or skipped names none.
+const guardBlock = "block"
 
 // mostPlans is how many plans the person answers in one run; a run that proposes more is stopped.
 const mostPlans = 6
@@ -300,21 +309,24 @@ func (p *person) readFrames(ctx context.Context, run string, outcome *tryOutcome
 // the calls it names and never as the answer, where a reply frame that names none is an answer
 // frame (the server's goingKeepLinkWords, the web's features/going/run-frames.ts). Each reply
 // frame is one model call of the run, whose tokens go to ModelCalls, and whose check by the
-// no-plan guard, where its frame says one (check_ms), or whose skipped check (check_skipped), goes
-// to Checks, under the turn it was made in, with what Jev read the words as; each block frame is a
-// block the answer drew; and each end frame ends a turn.
+// no-plan guard, where its frame says one (check_ms), or whose skipped check (check_skipped), and
+// whose check by the block guard, where its frame says one (block_check_ms), go to Checks, under
+// the turn they were made in, with what Jev read the words as; each block frame is a block the
+// answer drew; and each end frame ends a turn.
 func (o *tryOutcome) readFrame(name string, data []byte) (string, bool) {
 	switch name {
 	case "reply":
 		var reply struct {
-			Text            string   `json:"text"`
-			Tools           []string `json:"tools"`
-			OutputTokens    int      `json:"output_tokens"`
-			ReasoningTokens int      `json:"reasoning_tokens"`
-			CheckMS         *int64   `json:"check_ms"`
-			CheckTokens     int      `json:"check_tokens"`
-			CheckSkipped    string   `json:"check_skipped"`
-			JevLine         string   `json:"jev_line"`
+			Text             string   `json:"text"`
+			Tools            []string `json:"tools"`
+			OutputTokens     int      `json:"output_tokens"`
+			ReasoningTokens  int      `json:"reasoning_tokens"`
+			CheckMS          *int64   `json:"check_ms"`
+			CheckTokens      int      `json:"check_tokens"`
+			CheckSkipped     string   `json:"check_skipped"`
+			BlockCheckMS     *int64   `json:"block_check_ms"`
+			BlockCheckTokens int      `json:"block_check_tokens"`
+			JevLine          string   `json:"jev_line"`
 		}
 		if json.Unmarshal(data, &reply) != nil {
 			return "", false
@@ -325,6 +337,9 @@ func (o *tryOutcome) readFrame(name string, data []byte) (string, bool) {
 			o.Checks = append(o.Checks, proseCheck{Turn: o.Turns + 1, MS: *reply.CheckMS, Tokens: reply.CheckTokens, Jev: reply.JevLine})
 		case reply.CheckSkipped != "":
 			o.Checks = append(o.Checks, proseCheck{Turn: o.Turns + 1, Skipped: reply.CheckSkipped, Jev: reply.JevLine})
+		}
+		if reply.BlockCheckMS != nil {
+			o.Checks = append(o.Checks, proseCheck{Turn: o.Turns + 1, MS: *reply.BlockCheckMS, Tokens: reply.BlockCheckTokens, Guard: guardBlock, Jev: reply.JevLine})
 		}
 		return strings.TrimSpace(reply.Text), len(reply.Tools) > 0
 	case "block":

@@ -194,9 +194,13 @@ func TestAReplyFlaggedOnTheLastCallEndsSayingNothingChanged(t *testing.T) {
 		t.Errorf("the answer's frame carries %q, want %q", frame.Text, want)
 	}
 	steps, checks := stepRequests(fake), checkRequests(fake)
-	if len(steps) != 1 || steps[0].Field("tool_choice") != "none" || len(checks) != 1 {
-		t.Errorf("the run made %d steps' calls, the last with tool_choice %v, and %d checks; want the last call, offered no tool, and its check",
-			len(steps), steps[0].Field("tool_choice"), len(checks))
+	var choice any
+	if len(steps) > 0 {
+		choice = steps[0].Field("tool_choice")
+	}
+	if len(steps) != 1 || choice != "none" || len(checks) != 1 {
+		t.Errorf("the run made %d steps' calls, the first with tool_choice %v, and %d checks; want the last call, offered no tool, and its check",
+			len(steps), choice, len(checks))
 	}
 	if end.Used.Calls != 1 {
 		t.Errorf("the turn spent %d calls, want 1: the check is no call of the level", end.Used.Calls)

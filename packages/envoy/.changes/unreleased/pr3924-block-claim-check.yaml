@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  A command-bar run no longer tells its person that a chart or a table is shown when it drew none.
+  Before a reply in prose ends a turn that drew no block - no `draw_block` call the server drew -
+  where the reply names a chart, a table, a graph or a plot, the agent makes one check call on its
+  own chat model, as the check for a missing plan does, whatever the decision model Jev read the
+  words as. The call is given the person's words and the reply, and answers whether the reply says
+  a chart, a table, a graph or a plot is shown, beside it, below it or drawn. A flagged reply is
+  held back once: it is saved with `no_block` in its body, its `reply` frame carries `no_block` true
+  and no `text`, so the bar shows nothing of it, and the model is told that no chart or table was
+  drawn and the person did not see the reply, and to draw it with `draw_block` or answer without
+  saying one is shown. A worker that starts again from the saved steps goes on past such a reply.
+  A reply flagged again, or on the run's last model call, ends the turn `done` with "No chart or
+  table was drawn for this answer." before its text. A reply the check for a missing plan holds
+  back is not checked for a block, and a new-issue run makes no such check. A check that draws no
+  answer leaves the reply to end the turn, with a warning that names the run and the cause. The
+  `reply` frame of a reply the check was made for carries `block_check_ms` and
+  `block_check_tokens`, what that check took; its time counts in the run's working time. The eval
+  of the command bar (`going-eval run`) counts each block check as a check call of its turn, with
+  its time and tokens, under the heading "The no-plan and block guards' checks", and each check of
+  `--answers-out` that the block check made carries `guard: "block"`.

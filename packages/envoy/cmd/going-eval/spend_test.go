@@ -100,7 +100,7 @@ func TestTheReportGivesTheChecksOfEachKindAnswerAndStatusFirst(t *testing.T) {
 		"| change | 2 | 0 | 0 | 0 | 0 | none | none |\n",
 		"| all | 9 | 6 | 7 | 0 | 0 | 600 | 1400 |\n",
 	}
-	for _, held := range append([]string{"## The no-plan guard's checks", "The run made 7 check calls, which spent 3040 tokens, and skipped the check of 0 turns."}, rows...) {
+	for _, held := range append([]string{"## The no-plan and block guards' checks", "The run made 7 check calls, which spent 3040 tokens, and skipped the check of 0 turns."}, rows...) {
 		if !strings.Contains(text, held) {
 			t.Errorf("the report holds no %q:\n%s", held, text)
 		}
@@ -163,6 +163,68 @@ func TestTheReportCountsTheGuardsSkipsAndTheTurnsJevGaveNoLine(t *testing.T) {
 		if !strings.Contains(text, held) {
 			t.Errorf("the report holds no %q:\n%s", held, text)
 		}
+	}
+}
+
+// TestTheReportCountsTheBlockGuardsChecks: read from fixed reply frames, each check of the block
+// guard (block_check_ms) is one more check call, whose time the turn's checks add up and whose
+// tokens the run's sum holds, beside the no-plan guard's in the same turn and in the same frame.
+// A turn whose no-plan check Jev's Ask skipped and whose reply the block guard checked twice is a
+// turn checked, not skipped; one that made neither check is skipped. The --answers-out line names
+// each block check's guard, and no other check's.
+func TestTheReportCountsTheBlockGuardsChecks(t *testing.T) {
+	t.Parallel()
+	tasks := []eval.Task{
+		{ID: "answer-01", Kind: eval.KindAnswer, Level: eval.LevelFast},
+		{ID: "change-01", Kind: eval.KindChange, Level: eval.LevelFast},
+	}
+	const end = `{"state":"done","reason":"","offers":[]}`
+	tries := []struct {
+		task   string
+		frames [][2]string
+	}{
+		{"answer-01", [][2]string{
+			{"reply", `{"step":1,"text":"","no_block":true,"check_skipped":"jev_read_ask","jev_line":"ask","block_check_ms":600,"block_check_tokens":300}`},
+			{"reply", `{"step":2,"text":"No chart or table was drawn for this answer.\n\nThe chart is beside this answer.","check_skipped":"jev_read_ask","jev_line":"ask","block_check_ms":500,"block_check_tokens":310}`},
+			{"end", end},
+		}},
+		{"answer-01", [][2]string{{"reply", `{"step":1,"text":"ACME-7 is open.","check_skipped":"jev_read_ask","jev_line":"ask"}`}, {"end", end}}},
+		{"change-01", [][2]string{
+			{"reply", `{"step":1,"text":"","no_block":true,"check_ms":2900,"check_tokens":510,"block_check_ms":700,"block_check_tokens":320}`},
+			{"reply", `{"step":2,"text":"","tools":["call_tool"]}`},
+			{"reply", `{"step":4,"text":"The chart is beside this answer.","check_ms":2000,"check_tokens":500}`},
+			{"end", end},
+		}},
+	}
+	var results []tryResult
+	for i, try := range tries {
+		var outcome tryOutcome
+		for _, frame := range try.frames {
+			outcome.readFrame(frame[0], []byte(frame[1]))
+		}
+		results = append(results, tryResult{Task: try.task, Try: i + 1, Outcome: outcome})
+	}
+	var report strings.Builder
+	writeReport(&report, reportInput{options: runOptions{tries: 2, parallel: 1}, all: tasks, tasks: tasks, results: results})
+	text := report.String()
+	for _, held := range []string{
+		"## The no-plan and block guards' checks",
+		"| answer | 2 | 1 | 2 | 1 | 0 | 1100 | 1100 |\n",
+		"| change | 1 | 1 | 3 | 0 | 0 | 5600 | 5600 |\n",
+		"| all | 3 | 2 | 5 | 1 | 0 | 1100 | 5600 |\n",
+		"The run made 5 check calls, which spent 1940 tokens, and skipped the check of 1 turns.",
+	} {
+		if !strings.Contains(text, held) {
+			t.Errorf("the report holds no %q:\n%s", held, text)
+		}
+	}
+
+	line, err := json.Marshal(results[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"checks":[{"turn":1,"ms":2900,"tokens":510},{"turn":1,"ms":700,"tokens":320,"guard":"block"},{"turn":1,"ms":2000,"tokens":500}]`; !strings.Contains(string(line), want) {
+		t.Errorf("the --answers-out line %s holds no %s", line, want)
 	}
 }
 
