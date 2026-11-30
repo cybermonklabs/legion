@@ -82,13 +82,19 @@ import {
  * first - it is written right after the sibling the answer names, or, where the read holds no such
  * node, at the place in its band the body's `after` asked for. An `after` that names the issue's
  * memo puts the node where the memo stands among the ranked children, after the issue's
- * conversation. The held read keeps the memo where the server's tree read holds it, before each
- * move and after it, since Graph draws that read; a move's body is still made as the server's
- * query walk orders the issue's children, the memo first (`placement.ts`' `siblingPlace`).
- * Whether the server's read shows a place is read on that read, with the child an `after` names
- * looked up where the earlier entries put it, and with no node whose latest taken move it does not
- * show as evidence (`readingOf`). Each read of the server is drawn over anew, every taken move in
- * order, so each is placed among the children that read holds, a page read since among them.
+ * conversation. The memo then goes where the server's walk stands it (`placement.ts`'
+ * `siblingPlace`): right after the node where the place stands before it by rank and the server's
+ * read shows that place, whether the server named it its memo or not, since the server then stands
+ * the callout after the node by rank; first among the issue's children otherwise, but only where
+ * the server named it: where the read stands that callout first among the issue's children, as the
+ * server's walk names its memo only where the first of the issue's ordered children is a callout
+ * (`memoFirst`, `docs/query_record.go`), and its tree read then leads the issue's children with it
+ * (`leadClass`, `api/issue_tree_read.go`). A callout the read holds at its rank, after another
+ * child, the server did not name, and it moves nowhere then. Whether the server's read shows a
+ * place is read on that read, with the child an `after` names looked up where the earlier entries
+ * put it, and with no node whose latest taken move it does not show as evidence (`readingOf`).
+ * Each read of the server is drawn over anew, every taken move in order, so each is placed among
+ * the children that read holds, a page read since among them.
  *
  * The page draws each move from its press until its answer (this issue's R1 and R2): the move's
  * body, made at the press on the read the page draws (`drawnRead`), is a pending change of the
@@ -970,7 +976,8 @@ function writeOver(
   const unshown = new Set(from.unshown);
   const shown = entries.map((entry) => {
     const flag = entry.kind === "cut" || placeShown(fresh, read, entry, unshown);
-    const nodes = entry.kind === "cut" ? cutForDelete(read, entry.node) : movedIn(read, entry);
+    const nodes =
+      entry.kind === "cut" ? cutForDelete(read, entry.node) : movedIn(read, entry, flag);
     if (nodes !== read.nodes) read = { ...fresh, nodes };
     if (flag) unshown.delete(entry.node);
     else unshown.add(entry.node);
@@ -1045,21 +1052,37 @@ function shownOn(server: TreeAnswer, entry: TakenMove, taken: readonly TakenEntr
   return readingOf(server, taken).shown[at] === true;
 }
 
+/** Whether the server named `memo`, the callout `placement.ts` reads as the issue's memo
+ *  (`SiblingPlace`'s `memo`), its memo: whether `read` stands it first among the children of
+ *  `issue`, the issue's node. The server's walk names a memo only where the first of the issue's
+ *  ordered children is a callout (`memoFirst`, `docs/query_record.go`), and its tree read then
+ *  leads the issue's children with it (`leadClass`, `api/issue_tree_read.go`); a callout the read
+ *  holds at its rank, after another child, is no memo to the server. */
+function namedMemo(read: TreeAnswer, issue: TreeAnswerNode, memo: TreeAnswerNode): boolean {
+  const first = (read.nodes ?? []).find(
+    (each) => each.role !== "context" && each.state !== "gone" && each.parent?.id === issue.id
+  );
+  return first?.id === memo.id;
+}
+
 /**
  * `read`'s nodes with `entry`, a change of its node, written over them: the node's whole subtree,
  * on every page it stands on (`cutSubtree`), under the parent the answer names, or the body where
  * there is no answer, among all of that parent's children the pages hold, at the place
  * `placement.ts`' `siblingPlace` gives (`placeIn`), in the walk's order, so each later entry reads
  * it there, and the node's `placement_seq` the answer's, where there is one. The place is read on
- * `read` as it stands, the node set aside where it stands there. The issue's memo stays where
- * `read` holds it, where the server's tree read holds it, before the move and after it: the place
- * is read as the server's query walk stands the memo, first among the issue's children
- * (`SiblingPlace`'s `memo`), but the page draws the tree read. Where `read` holds no such node its
+ * `read` as it stands, the node set aside where it stands there. The issue's memo, where that
+ * parent holds one (`SiblingPlace`'s `memo`), goes where the server's walk then stands it: right
+ * after the node's subtree where the place stands before it by rank and `shown` says the server's
+ * read shows the place, whether the server named it or not, since the server then stands the
+ * callout after the node by rank; first among the issue's children otherwise, but only where the
+ * server named it its memo (`namedMemo`). A callout `read` holds at its rank, after another child,
+ * the server did not name, and it stays where it stands then. Where `read` holds no such node its
  * nodes are answered as they are, but for a new row's placing, whose node as the prose read gave
  * it (`Placed.held`) is put there alone; where it holds no such parent, the node keeps its place
  * and takes the answer's `placement_seq` alone, and a node it does not hold is put nowhere.
  */
-function movedIn(read: TreeAnswer, entry: Placed): TreeAnswerNode[] {
+function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNode[] {
   const { answer } = entry;
   const nodes = read.nodes ?? [];
   const at = nodes.findIndex((each) => each.id === entry.node);
@@ -1077,7 +1100,13 @@ function movedIn(read: TreeAnswer, entry: Placed): TreeAnswerNode[] {
   const place = siblingPlace(read, parent.id, own, entry);
   const to = placeIn(rest, from, place);
   const top = { ...renewed, parent: ref };
-  return [...rest.slice(0, to), top, ...subtree.slice(1), ...rest.slice(to)];
+  const moved = [...rest.slice(0, to), top, ...subtree.slice(1), ...rest.slice(to)];
+  const { memo } = place;
+  const first = memo !== undefined && (memo.first || !shown);
+  if (memo === undefined || (first && !namedMemo(read, parent, memo.node))) return moved;
+  const cut = cutSubtree(moved, moved.indexOf(memo.node));
+  const end = first ? cut.rest.indexOf(parent) + 1 : subtreeEnd(cut.rest, cut.rest.indexOf(top));
+  return [...cut.rest.slice(0, end), ...cut.subtree, ...cut.rest.slice(end)];
 }
 
 /** `read` with `node`, a new row's, standing at the place `body` asks for, as a move drawn before
@@ -1086,7 +1115,7 @@ function movedIn(read: TreeAnswer, entry: Placed): TreeAnswerNode[] {
  *  the node menu's verdicts read so (`new-rows.ts`' `heldWithNewRows`). */
 export function withNodeAt(read: TreeAnswer, node: TreeAnswerNode, body: MoveBody): TreeAnswer {
   const entry: Placed = { answer: null, body, held: node, kind: "place", node: node.id };
-  const nodes = movedIn(read, entry);
+  const nodes = movedIn(read, entry, true);
   return nodes === read.nodes ? read : { ...read, nodes };
 }
 

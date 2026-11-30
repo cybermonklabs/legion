@@ -2903,12 +2903,12 @@ const ownMemo: TreeAnswer = {
 // The second statement placed under the issue, first of the spec's blocks there (`after: null`),
 // on a read whose first block under the issue is a callout of the issue's own fragment. No block
 // of the spec stands there, so the server answers with no `after`, and the statement takes the
-// first rank of the issue's children: it is drawn right after the conversation. The held read
-// keeps the callout where the read holds it, first, and not right after the statement's subtree,
-// where `standsAt` reads the body's place: the placed node is let go at the next read that shows
-// its place. Each read of the tree is held out, so the case reads the held read the answer is
-// drawn over.
-test("a place before the memo by rank stands after the conversation, and the held read keeps the memo where the read holds it", async () => {
+// first rank of the issue's children. The walk stands the first child past the conversation
+// first where it is a callout, and that child is now the statement: the callout stands right
+// after the statement's subtree, and not first. Each read of the tree is held out, so the case
+// reads the held read the answer is drawn over, which holds the statement where `standsAt` reads
+// its body's place.
+test("a place before the memo by rank stands after the conversation, and the memo right after it", async () => {
   holdRereadOut();
   const parent = `issue/${KEY}`;
   const body = { after: null, parent };
@@ -2927,22 +2927,19 @@ test("a place before the memo by rank stands after the conversation, and the hel
   });
   expect(outcome).toMatchObject({ status: "taken" });
   expect(heldChildIds(client, KEY), "the issue's children once the statement is placed").toEqual([
-    "<memo>",
     "<question>",
     "<message>",
     "<statement-2>",
+    "<memo>",
     ...rest,
   ]);
   const ids = heldIds(client);
-  expect(ids.indexOf("<memo>"), "the memo stands where the read holds it, first").toBe(
-    ids.indexOf(KEY) + 1
+  expect(ids.indexOf("<memo>"), "the memo stands right after the statement's subtree").toBe(
+    ids.indexOf(CHECK_AGENT) + 1
   );
   const held = heldRead(client, KEY);
   if (held === undefined) throw new Error("the held read is gone");
-  expect(
-    standsAt(held, nodeOf(held, "<statement-2>"), body, null),
-    "the held read keeps the memo where the read holds it, so the placed node is let go at the next read that shows its place"
-  ).toBe(false);
+  expect(standsAt(held, nodeOf(held, "<statement-2>"), body, null), "standsAt").toBe(true);
 });
 
 /** `ownMemo`'s first page alone: the fixture's first page, which holds no block of the spec under
@@ -3019,20 +3016,18 @@ test("a placing before the memo past the loaded pages keeps the memo first, and 
   ]);
 });
 
-// On `ownMemo`, Move up on the paragraph makes it the first of the issue's own blocks, before the
-// memo by rank. The held read keeps the memo where the read holds it, first, so the paragraph is
-// drawn right after the conversation, and Move down then names the heading, the block right below
-// it, as `after`: the paragraph is drawn right after the heading, and the memo stays first. Each
-// read of the tree is held out, so the case reads the held read each answer is drawn over.
-test("a Move up before the memo by rank and a Move down after it keep the memo where the read holds it", async () => {
+// On `ownMemo`, whose read stands the callout first - a memo the server named -, Move up on the
+// paragraph makes it the first of the issue's own blocks, before the memo by rank, so the memo
+// goes right after it, where the walk then stands it. Move down then names the memo as `after`:
+// the read now holds the callout at its rank, a memo the server did not name, so it moves nowhere,
+// and the paragraph is drawn right after it. Each read of the tree is held out, so the case reads
+// the held read each answer is drawn over.
+test("a Move down onto a memo held at its rank, which the server did not name, leaves the memo at its rank at the answer", async () => {
   holdRereadOut();
   const parent = `issue/${KEY}`;
   const patches = answerPatches(
     { body: { after: null, parent, placement_seq: "<seq:tree/paragraph>@2" }, status: 200 },
-    {
-      body: { after: "<tree/heading>", parent, placement_seq: "<seq:tree/paragraph>@3" },
-      status: 200,
-    }
+    { body: { after: "<memo>", parent, placement_seq: "<seq:tree/paragraph>@3" }, status: 200 }
   );
   const { client, writes } = mount(ownMemo);
   const rest = [...OTHER_OWN, "<constraint>", "<child>"];
@@ -3040,10 +3035,10 @@ test("a Move up before the memo by rank and a Move down after it keep the memo w
     await writes().move(PAGED, "move_up");
   });
   expect(heldChildIds(client, KEY), "the issue's children once Move up is taken").toEqual([
-    "<memo>",
     "<question>",
     "<message>",
     PAGED,
+    "<memo>",
     ...rest,
   ]);
   await act(async () => {
@@ -3051,15 +3046,76 @@ test("a Move up before the memo by rank and a Move down after it keep the memo w
   });
   expect(patches.calls.map((call) => call.body)).toEqual([
     { after: null, parent },
-    { after: "<tree/heading>", parent },
+    { after: "<memo>", parent },
   ]);
   expect(heldChildIds(client, KEY), "the issue's children once Move down is taken").toEqual([
-    "<memo>",
     "<question>",
     "<message>",
-    "<tree/heading>",
+    "<memo>",
     PAGED,
-    ...rest.slice(1),
+    ...rest,
+  ]);
+});
+
+/** The paragraph's next placement_seq, once Move up made it the first of the issue's own blocks. */
+const MOVED_UP_SEQ = "<seq:tree/paragraph>@2";
+
+/** The server's read of `ownMemo` once Move up on the paragraph is taken: the paragraph, the first
+ *  of the issue's own blocks, with its next placement_seq, before the callout by rank, so the
+ *  server's walk names no memo and its tree read stands the callout at its rank, right after the
+ *  paragraph. One page, which names no next one. */
+const memoAfterMoveUp: TreeAnswer = (() => {
+  const nodes = (ownMemo.nodes ?? []).filter((node) => node.id !== "<memo>");
+  const at = nodes.findIndex((node) => node.id === PAGED);
+  const paragraph = { ...nodeOf(ownMemo, PAGED), placement_seq: MOVED_UP_SEQ as unknown as number };
+  return {
+    ...ownMemo,
+    nodes: [...nodes.slice(0, at), paragraph, nodeOf(ownMemo, "<memo>"), ...nodes.slice(at + 1)],
+  };
+})();
+
+// On `ownMemo`, whose read stands the callout first among the issue's children - the memo the
+// server's walk named -, Move up on the paragraph makes it the first of the issue's own blocks,
+// before the memo by rank. The server then names no memo, and its tree read stands the callout at
+// its rank, right after the paragraph: the held read moves the memo there at the answer. A read of
+// the outline that began after the answer then lands, holding that order, and drops the move: the
+// held read is the server's read, and no row moves.
+test("a taken move before a named memo by rank moves the memo where the next read stands it, so no row moves when that read lands", async () => {
+  const cursors: (string | null)[] = [];
+  const land = Promise.withResolvers<void>();
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/tree`, async ({ request }) => {
+      cursors.push(new URL(request.url).searchParams.get("cursor"));
+      await land.promise;
+      return Response.json(memoAfterMoveUp);
+    })
+  );
+  const parent = `issue/${KEY}`;
+  answerPatches({ body: { after: null, parent, placement_seq: MOVED_UP_SEQ }, status: 200 });
+  const { client, writes } = mount(ownMemo);
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await writes().move(PAGED, "move_up");
+  });
+  expect(outcome).toMatchObject({ status: "taken" });
+  const answered = heldIds(client);
+  act(() => readOutlinesAgain(client, KEY, ["graph"]));
+  await act(async () => {
+    land.resolve();
+  });
+  await waitFor(() =>
+    expect(heldRead(client, KEY), "the read did not land, or kept the move").toBe(cached(client))
+  );
+  expect(cursors, "the reads of the outline").toEqual([null]);
+  expect(heldIds(client), "a row moved when the read landed").toEqual(answered);
+  expect(heldChildIds(client, KEY), "the issue's children the read stands").toEqual([
+    "<question>",
+    "<message>",
+    PAGED,
+    "<memo>",
+    ...OTHER_OWN,
+    "<constraint>",
+    "<child>",
   ]);
 });
 
@@ -3126,9 +3182,7 @@ const memoAfterSpec: TreeAnswer = (() => {
 // an earlier band than the one the place stands before. No other child past the conversation is
 // held, and the issue's children may go on. The memo the read holds at its rank, right after the
 // block and not first, is the one proof of the place: it shows every child of the conversation
-// held, so no third page is read, and no read of the outline follows. The held read keeps the memo
-// where the read holds it, and the block, which stands before no other child the read holds, is
-// drawn after the issue's last child the read holds, the memo.
+// held, so no third page is read, and no read of the outline follows.
 test("a memo held at its rank shows the place before it, so no page past it is read", async () => {
   const cursors: (string | null)[] = [];
   answerRequests(
@@ -3159,8 +3213,8 @@ test("a memo held at its rank shows the place before it, so no page past it is r
   expect(heldChildIds(client, KEY), "the issue's children once the block is placed").toEqual([
     "<question>",
     "<message>",
-    "<memo>",
     "<question-block>",
+    "<memo>",
   ]);
 });
 
@@ -3186,13 +3240,13 @@ const noConversation = without(memoAtRankEnds, ["<question>", "<message>"]);
 
 // Move down on the paragraph names the memo held at its rank right after it as `after`, on a read
 // that ends right after the memo's subtree and names a third page. The place right after the memo
-// by rank is the first child past the conversation, all of which that memo shows held, and the
-// held read keeps the memo where the read holds it, at its rank, with the paragraph drawn right
-// after it. The server's read shows the place as it stands, with the paragraph in it where the
-// walk stands it, at or past the place's band, and the memo at its rank: on an issue with no
-// conversation too, where the memo is the first of the issue's children but the paragraph. So no
-// third page is read, and no read of the outline follows.
-test("a Move down onto a memo held at its rank reads no page past it", async () => {
+// by rank is the first child past the conversation, all of which that memo shows held. The read
+// holds the callout at its rank, a memo the server did not name, so it moves nowhere, and the
+// paragraph is drawn right after it. The server's read shows the place as it stands, with the
+// paragraph in it where the walk stands it, at or past the place's band, and the memo at its rank:
+// on an issue with no conversation too, where the memo is the first of the issue's children but
+// the paragraph. So no third page is read, and no read of the outline follows.
+test("a Move down onto a memo held at its rank reads no page past it, and the unnamed memo moves nowhere at the answer", async () => {
   const parent = `issue/${KEY}`;
   for (const [held, conversation] of [
     [memoAtRankEnds, ["<question>", "<message>"]],
@@ -3254,9 +3308,9 @@ const memoFirstEnds: TreeAnswer = {
 // paragraph and names a third page, and on the same read with no conversation. The body asks for
 // the first place of the issue's own blocks, before the memo by rank, and the server answers with
 // no `after`. A read holds every child before a child it holds, so the paragraph held where the
-// walk stands it shows the whole conversation held: the place is shown. The held read keeps the
-// memo where the read holds it, first, and the paragraph right after the conversation; no third
-// page is read, and no read of the outline follows.
+// walk stands it shows the whole conversation held: the place is shown. The memo goes right after
+// the paragraph, since the paragraph is then the first child past the conversation and no
+// callout, no third page is read, and no read of the outline follows.
 test("a Move up before a memo the walk stands first reads no page past the node", async () => {
   const parent = `issue/${KEY}`;
   for (const [held, conversation] of [
@@ -3295,7 +3349,7 @@ test("a Move up before a memo the walk stands first reads no page past the node"
     expect(
       heldChildIds(client, KEY),
       `the issue's children once Move up is taken ${where}`
-    ).toEqual(["<memo>", ...conversation, PAGED]);
+    ).toEqual([...conversation, PAGED, "<memo>"]);
     await waitInAct(50);
     expect(cursors, `the reads after Move up ${where}`).toEqual([]);
     view.unmount();
@@ -3338,8 +3392,8 @@ function refusedPage(): Response {
 // that read began after the outdent was taken, so its answer drops the outdent, and the server's
 // read stands the paragraph there. Move up then puts it first of the issue's own blocks, before
 // the memo by rank, answered with no `after`: the paragraph, held where the server's walk stands
-// it past the conversation, shows the place, so no next page is read for it, and the held read
-// keeps the memo where the read holds it, first. No read of the outline follows Move up.
+// it past the conversation, shows the place, so no next page is read for it, and the memo goes
+// right after the paragraph. No read of the outline follows Move up.
 test("a node a read of the server stands where its taken move was drawn shows the place on its next move", async () => {
   const cursors: (string | null)[] = [];
   const parent = `issue/${KEY}`;
@@ -3381,9 +3435,9 @@ test("a node a read of the server stands where its taken move was drawn shows th
   await waitInAct(50);
   expect(cursors, "the reads after Move up").toEqual([firstPage.cursor, null]);
   expect(heldChildIds(client, KEY), "the issue's children once Move up is taken").toEqual([
-    "<memo>",
     "<question>",
     PAGED,
+    "<memo>",
   ]);
 });
 
@@ -3604,11 +3658,11 @@ const GONE_PLAN = "<gone-plan-under-issue>";
 // rank right after it, as `after`: the place right after the memo is right before the plan task,
 // the first child past the memo drawn. The plan task is no evidence of that place only because
 // the server's read does not hold it under the issue; but the paragraph, held where the server's
-// walk stands it, and the memo at its rank each show it. No next page is read for it, the held
-// read keeps the memo where the read holds it, at its rank, and the paragraph is drawn right after
-// the memo and before the plan task, as the server orders the issue's own blocks before the
-// plan's. No read of the outline follows the placing or Move down.
-test("a node whose latest taken move the read does not show cancels neither the node nor a memo at its rank as evidence", async () => {
+// walk stands it, and the memo at its rank each show it. No next page is read for it; the memo,
+// held at its rank, a memo the server did not name, moves nowhere, and the paragraph is drawn right
+// after it and before the plan task, as the server orders the issue's own blocks before the plan's.
+// No read of the outline follows the placing or Move down.
+test("a node whose latest taken move the read does not show cancels neither the node nor a memo at its rank as evidence, and the unnamed memo moves nowhere at the answer", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const parent = `issue/${KEY}`;
   const body = { after: GONE_PLAN, parent };
