@@ -3,6 +3,7 @@
 import math
 import random
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import islice
 
@@ -100,7 +101,15 @@ class PreparedRankings:
 
 
 def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), owner_of=None):
-    """Apply exclusions before selecting the exact result rows to grade and score."""
+    """Apply exclusions before selecting the exact result rows to grade and score.
+
+    A mapping in remove_items filters only the named runs, not the stored pool.
+    An iterable filters every run and the stored pool.
+    """
+    if isinstance(remove_items, Mapping):
+        run_removals, remove_items = remove_items, ()
+    else:
+        run_removals = {}
     removed_owners, remove_items = set(removed_owners), set(remove_items)
     lines = {label: {line["id"]: line for line in run.lines} for label, run in runs.items()}
     queries = {query.id: query for query in query_set.queries}
@@ -135,7 +144,8 @@ def prepare_rankings(query_set, runs, *, removed_owners=(), remove_items=(), own
             line = by_id.get(qid)
             results = line["results"] if line and standing_request(line) is not None else []
             keyed = ((item_key(result["kind"], result["id"]), result) for result in results)
-            ranked[label][qid] = list(islice((row for row in keyed if kept(row[0])), TOP))
+            excluded = run_removals.get(label, ())
+            ranked[label][qid] = list(islice((row for row in keyed if row[0] not in excluded and kept(row[0])), TOP))
     return PreparedRankings(lines, stored, ranked, kept)
 
 

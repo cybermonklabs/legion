@@ -3,16 +3,24 @@
 
 import argparse
 import json
+import math
+import os
 import re
 import sys
 import tempfile
+import time
 from collections import Counter
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, jsonl_objects, read_seeded_items, reference_tree, write_artifact
 from quality_judge import (JudgingResult, add_judge_arguments, grade_runs, kappa_text, load_prompt, model_family,
                            pool_grades, read_known_grades, sample_grades)
+from quality_outcome import baseline_label, date_exclusions, later_label, report_outcome
 from quality_run import MODES, RunRefused, read_baseline_answers, read_saved_run, run_set, standing_request
 from quality_score import TOP, ScoreRefused, UngradedItems, paired_differences, prepare_rankings, score_runs
 from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, item_key, read_set
@@ -130,9 +138,11 @@ def _grade_runs(args, query_set, artifacts, items, runs, *, removed_owners=(), r
         candidates.update({pair: hit for pair, hit in prepared.candidates().items()
                            if candidates.get(pair) is None or (hit and hit.get("block_id"))})
     if args.judge_model and args.judge_model != query_set.meta["judge_model"]:
-        # A different judge also grades the original ranked top tens, even if
-        # the comparison will exclude those items.
-        for run in runs.values():
+        # A different judge also grades the raw baseline top tens. For date-filtered
+        # later runs, only the results that make it into the scored ranks are needed.
+        for label, run in runs.items():
+            if isinstance(remove_items, Mapping) and label in remove_items:
+                continue
             for line in run.lines:
                 if standing_request(line) is not None:
                     for hit in line["results"][:TOP]:
@@ -233,6 +243,124 @@ def _run(args):
             commit=args.commit, settings=settings)
 
 
+def _report_outcome(args, query_set, later, artifacts, client, scratch):
+    baseline_path = args.baseline
+    if baseline_path is None:
+        baseline_path = scratch / "baseline-answers.jsonl.gz"
+        baseline_path.write_bytes(artifacts.read_file("baseline-answers-jsonl-gz"))
+    baseline = read_baseline_answers(baseline_path)
+    for mode, run in later.items():
+        if run.mode != mode:
+            raise ScoreRefused(f"{later_label(mode)}: expected mode {mode}, got {run.mode}")
+        version = run.header["set_version"]
+        if version != query_set.version and (version, query_set.version) != (1, 2):
+            raise ScoreRefused(f"{later_label(mode)}: set version {version} does not match {query_set.version}")
+
+    # Version 2 added only context; its query IDs, pools, and grades equal version 1's.
+    version_one = query_set if query_set.version <= 2 else artifacts.read(1)
+    grading_set = query_set
+    if version_one is not query_set:
+        if any(version_one.meta[name] != query_set.meta[name] for name in ("judge_model", "judge_prompt")):
+            raise ScoreRefused("version 1 and the selected set must name the same set judge and prompt")
+        original = {query.id: query.pool for query in version_one.queries}
+        grading_set = replace(query_set, queries=[
+            replace(query, pool=original.get(query.id, {}) | query.pool) for query in query_set.queries
+        ])
+
+    cache = args.cache if args.cache is not None else Path(tempfile.gettempdir()) / "score-set-cache"
+    items = ItemReads(client, cache, read_seeded_items(args.items) if args.items else None)
+    removed_owners = reference_tree(client)
+    late, unknown = date_exclusions(later, items, removed_owners)
+    groups = [{baseline_label(mode): baseline[mode], later_label(mode): later[mode]} for mode in MODES]
+    runs = {label: run for group in groups for label, run in group.items()}
+    remove_items = {later_label(mode): late for mode in MODES}
+    offline = args.set_file and args.no_judge and not args.judge_model
+    computed = _grade_runs(args, grading_set, None if offline else artifacts, items, runs,
+                           removed_owners=removed_owners, remove_items=remove_items, groups=groups)
+    report_outcome(query_set, version_one, runs, computed.judge_id, computed.grades, removed_owners=removed_owners,
+                   remove_items=remove_items, owner_of=items.owner, seed=args.seed)
+    computed.report()
+    print(f"Post-baseline items removed from later answers: {len(late)}")
+    if unknown:
+        print(f"Later items kept because Dispatch gave no creation time: {len(unknown)}")
+    if items.owner_unknown:
+        print(f"Items kept because no read gave their owner: {len(items.owner_unknown)}")
+
+
+def _outcome(args):
+    later = {"full": read_saved_run(args.later_full), "keywords_only": read_saved_run(args.later_keywords)}
+    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+    query_set = read_set(args.set_file.read_bytes(), args.set_issue) if args.set_file else None
+    use_local = args.set_file and args.baseline and args.no_judge and not args.judge_model and query_set.version <= 2
+    artifacts = None if use_local else SetArtifacts(args.set_issue, client=client)
+    if query_set is None:
+        query_set = artifacts.read(args.set_version)
+    with tempfile.TemporaryDirectory() as directory:
+        _report_outcome(args, query_set, later, artifacts, client, Path(directory))
+
+
+def _print_production_times(runs):
+    starts = []
+    for run in runs.values():
+        header = run.header
+        start, end = (datetime.fromisoformat(header[field].replace("Z", "+00:00"))
+                      for field in ("started_at", "ended_at"))
+        print(f"{header['label']}: {header['started_at']} to {header['ended_at']} ({(end - start).total_seconds():.3f} s)")
+        starts.extend(datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
+                      for line in run.lines for request in line["requests"])
+    gap = min(((b - a).total_seconds() for a, b in pairwise(starts)), default=None)
+    print(f"Smallest gap between search starts: {f'{gap:.6f} s' if gap is not None else 'n/a'}")
+
+
+def _production(args):
+    if not math.isfinite(args.pace) or args.pace < 1:
+        raise RunRefused("production --pace must be at least 1 second and finite")
+    url, bearer_file = os.environ.get("DISPATCH_URL"), os.environ.get("DISPATCH_TOKEN_FILE")
+    if not url or not bearer_file:
+        raise RunRefused("production requires DISPATCH_URL and DISPATCH_TOKEN_FILE")
+    client = ReadOnlyDispatch(base=url, user_agent=SEARCH_USER_AGENT)
+    if not client.token:
+        raise RunRefused("DISPATCH_TOKEN_FILE is empty")
+    artifacts = SetArtifacts(args.set_issue, client=client)
+    data, query_set = artifacts.read_input(args.set_version)
+    if "frozen_at" not in query_set.meta:
+        raise SetRefused(f"set version {query_set.version} is not frozen")
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        set_path = scratch / "set.jsonl.gz"
+        set_path.write_bytes(data)
+        later, paths = {}, {}
+        for mode in MODES:
+            if later:
+                # The runner paces within a mode; keep that bound across modes too.
+                time.sleep(args.pace)
+            label = f"production-{mode}"
+            name = f"answers-{label}.jsonl.gz"
+            path = scratch / name
+            later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path)
+            paths[name] = path
+        _print_production_times(later)
+        for name, path in paths.items():
+            write_artifact(args.set_issue, name, path, token=artifacts.file_token(name), omit_env=args.gateway_key_env)
+        _report_outcome(args, query_set, later, artifacts, client, scratch)
+
+
+def _outcome_arguments(parser, *, allow_local_set=False):
+    parser.set_defaults(set_file=None)
+    parser.add_argument("--set-issue", "--issue", default=REFERENCE_SET_ISSUE)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--set-version", type=int)
+    if allow_local_set:
+        source.add_argument("--set-file", type=Path)
+    parser.add_argument("--baseline", type=Path, help="use local baseline answers instead of the set issue's artifact")
+    parser.add_argument("--items", type=Path)
+    parser.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
+    parser.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--seed", type=int, default=7)
+    add_judge_arguments(parser)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -270,9 +398,20 @@ def main(argv=None):
     score.add_argument("--cache", type=Path)
     score.add_argument("--no-save", action="store_true")
     score.add_argument("--seed", type=int, default=7)
+
+    outcome = commands.add_parser("outcome", help="compare saved answers with the baseline without searching")
+    _outcome_arguments(outcome, allow_local_set=True)
+    outcome.add_argument("--later-full", type=Path, required=True)
+    outcome.add_argument("--later-keywords", type=Path, required=True)
+
+    production = commands.add_parser("production", help="run both production search modes and report the outcome")
+    _outcome_arguments(production)
+    production.add_argument("--pace", type=float, default=1.0)
+
     args = parser.parse_args(argv)
     try:
-        {"read-set": _read_set, "run": _run, "score": _score}[args.command](args)
+        {"read-set": _read_set, "run": _run, "score": _score, "outcome": _outcome,
+         "production": _production}[args.command](args)
     except (SetRefused, ScoreRefused, RunRefused, DispatchRefused, OSError, RuntimeError,
             KeyError, json.JSONDecodeError) as error:
         print(error, file=sys.stderr)

@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
@@ -32,6 +33,16 @@ class SetArtifacts:
     def _download(self, slug):
         return self.client.get_bytes(f"{self.path}/{quote(slug, safe='')}/versions/{self.versions[slug]['number']}")
 
+    def read_file(self, slug):
+        """Read the newest listed version of a required file."""
+        if slug not in self.versions:
+            raise SetRefused(f"{self.issue}: no {slug} file")
+        return self._download(slug)
+
+    def file_token(self, name):
+        """Return the token an upload must replace, if the file exists."""
+        return self.versions.get(self.files.get(name), {}).get("token")
+
     def read_document(self, name):
         if name not in self.documents:
             raise SetRefused(f"{self.issue}: no {name} document")
@@ -52,7 +63,7 @@ class SetArtifacts:
         for version, slug in sorted(candidates, reverse=True):
             data = self._download(slug)
             if "frozen_at" in read_set_header(data):
-                return self._read(data, version)
+                return data, self._read(data, version)
         return None
 
     def _read(self, data, version):
@@ -61,21 +72,25 @@ class SetArtifacts:
             raise SetRefused(f"header version: expected {version} from the artifact slug, got {query_set.version}")
         return query_set
 
-    def read(self, version=None):
-        """Read an explicit set version or the newest frozen set."""
+    def read_input(self, version=None):
+        """Return the exact gzip bytes and their validated set."""
         if version is not None:
             slug = f"set-v{version}-jsonl-gz"
-            if slug not in self.versions:
-                raise SetRefused(f"{self.issue}: no {slug} file")
-            return self._read(self._download(slug), version)
-        query_set = self._newest_frozen(min_version=1)
-        if query_set is None:
+            data = self.read_file(slug)
+            return data, self._read(data, version)
+        frozen = self._newest_frozen(min_version=1)
+        if frozen is None:
             raise SetRefused(f"{self.issue}: no frozen set")
-        return query_set
+        return frozen
+
+    def read(self, version=None):
+        """Read an explicit set version or the newest frozen set."""
+        return self.read_input(version)[1]
 
     def read_context(self):
         """Read the newest frozen set with context, if the issue has one."""
-        return self._newest_frozen(min_version=2)
+        frozen = self._newest_frozen(min_version=2)
+        return frozen[1] if frozen else None
 
     def read_sample(self, query_set):
         """Return the latest second-judge sample bytes, or None if absent."""
@@ -160,6 +175,19 @@ class ItemReads:
         if owner is None:
             self.owner_unknown.add(key)
         return owner
+
+    def created_at(self, key):
+        """Return the item's own creation time, or None if Dispatch cannot give it."""
+        stamp = self.metadata(key).created_at
+        if stamp is None:
+            return None
+        try:
+            at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if at.tzinfo is not None:
+                return at
+        except (AttributeError, ValueError):
+            pass
+        raise SetRefused(f"{key}: invalid created_at in Dispatch item metadata")
 
     def metadata(self, key):
         if key not in self._known:
