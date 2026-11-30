@@ -943,7 +943,15 @@ type overlayAnswer struct {
 // names a volume the template does not declare, or that takes its subPath from the pod's
 // variables (subPathExpr), reaches what the template does not say, so it is unseen. Every other
 // mount answers by its volume (volumeHolds).
+//
+// The entry is read as the path it names, cleaned, wherever it is looked up: in the pod's mounts,
+// the operator's and the volume. Oh My Pi opens it as the kernel resolves it, so a doubled slash or
+// a `.` part names the clean path's file; and every mount path is clean (Legion's own are
+// constants, and config's readPodMounts refuses an operator's unclean mount_path), so the clean
+// entry finds the mount the kernel does, where the entry as written may find none. The entry a
+// launch tells or leaves out stays as the operator wrote it: only this test reads it cleaned.
 func (r *Runtime) overlayHolding(seen []corev1.VolumeMount, volumes []corev1.Volume, file string) overlayAnswer {
+	file = path.Clean(file)
 	mount := holderMount(seen, file)
 	if mount == nil {
 		return overlayAnswer{noPodMount: true, noConfiguredMount: holderMount(r.pod.VolumeMounts, file) == nil}
