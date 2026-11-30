@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -272,10 +273,16 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
-	// BacklinkWorkerOff runs no mark loop of the issue's backlink count in this process: it takes
-	// no mark and stores no count, and its reads answer what other processes stored. Only
-	// DISPATCH_TEST_BACKLINK_WORKER=0, under the test hooks, sets it (backlinkWorkerOff).
+	// BacklinkWorkerOff runs no mark loop and no fill of the issue's backlink count in this
+	// process: it takes no mark and stores no count, and its reads answer what other processes
+	// stored. Only DISPATCH_TEST_BACKLINK_WORKER=0, under the test hooks, sets it
+	// (backlinkWorkerOff).
 	BacklinkWorkerOff bool
+	// BacklinkHoldIssues is the issue keys this process's backlink count leaves uncounted, by its
+	// fill and its mark loop alike, from its start until DELETE /api/v1/_test/backlink-hold (a
+	// browser case of a page whose issue the fill has not reached). Only
+	// DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks, sets it (backlinkHoldIssues).
+	BacklinkHoldIssues []string
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
@@ -792,7 +799,8 @@ func main() {
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	// an earlier event to it (api.Deps.Metrics), the outbox those of its fallback copies, and the
+	// backlink count's report the age of its oldest mark (refs.NewBacklinkReporter).
 	met := metrics.New()
 	built.Metrics = met
 	if brokerTokens != nil {
@@ -858,7 +866,16 @@ func main() {
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
 	//     first pass of a display parser version runs until every stored text has a tree at it),
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed.
+	//     statements whether or not anything is owed. Three more poll without a lease, apart from
+	//     duty_passes: the backlink count's identity timer (refs.RunBacklinkIdentity, every
+	//     second), which reads the catalog the count's statement reads in one statement and
+	//     registers the build's definition again when it moved, since no notification announces a
+	//     migration another process committed; the backlink count's fill (refs.RunBacklinkFill),
+	//     which counts every issue the definition holds no count of and then reads every 5 s
+	//     (refs.BacklinkFallbackTick) whether the process's definition, which the identity timer
+	//     may change, has a fill to run; and the backlink count's report (refs.RunBacklinkReport,
+	//     every minute), which records the age of the definition's oldest mark as a row, a gauge
+	//     and a line, and refreshes the definition's seen_at.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -886,10 +903,10 @@ func main() {
 	//     reconciliation (`for no key update ... skip locked`), the delivery intakes (each
 	//     delivers from its durable only while it holds that durable's duty.Hold, which
 	//     delivery.StartIntakes takes), the Legion state intake (likewise under its own
-	//     durable's hold, legion.StartIntake) and the backlink count's mark loop (each raw mark it
-	//     takes `for update skip locked`, and each issue it counts by its row of
-	//     backlink_count_claims, `for update skip locked`, which the workers of every definition
-	//     share).
+	//     durable's hold, legion.StartIntake) and the backlink count's mark loop and fill (each
+	//     raw mark the mark loop takes `for update skip locked`, and each issue either counts by
+	//     its row of backlink_count_claims, `for update skip locked`, which the workers of every
+	//     definition share).
 	//   - per-process by design, because each serves this process's own connections or memory:
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
@@ -900,9 +917,13 @@ func main() {
 	//     a wake of this process's own, so it has to run in every process), the room sync
 	//     registered on it (it serves the rooms resident in this process: it catches them up with
 	//     the other processes' writes and answers their room queries), the document sockets'
-	//     schema re-check (it closes this process's own sockets) and the GitHub rate reading
+	//     schema re-check (it closes this process's own sockets), the GitHub rate reading
 	//     (runRateReading: the own calls it reports are this process's, and its lines name the
-	//     process).
+	//     process), the backlink count's identity timer (it keeps this process's own definition,
+	//     which its worker counts and its reads answer under; each registration is an upsert under
+	//     the advisory lock collection takes) and the backlink count's report (each process reports
+	//     its own queue and its own sight of its definition, so two pods write two lines a minute,
+	//     which the queue-age alert reads as two samples).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     retirePlainRefreshTokens, restoreDecidedWordings and renameRepositories above,
 	//     repairIssueAsks after the parent status fix below, and the embedding coverage pass (two
@@ -1573,35 +1594,63 @@ func main() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// The issue's backlink count kept in the background: this process's worker takes the marks
-	// every write of what the count reads leaves, counts each issue they name again and stores the
-	// counts, under the definition this build counts by (refs.RunBacklinkMarks). It takes no lease:
-	// each issue's count takes that issue's claim row, which every process's worker shares, so two
-	// processes' workers never count one issue at once, and each raw mark is taken by one worker of
-	// a definition. It starts with the process, before it serves, since a count waits on no request
-	// and no request on a count, and every way out from here waits for it (waitBacklinks) before the
-	// pool closes: once ctx is cancelled it returns, rolling back the pass in flight, whose marks
-	// stay for the next worker. DISPATCH_TEST_BACKLINK_WORKER=0, under DISPATCH_TEST_HOOKS=1, runs
-	// none in this process.
-	backlinksStopped := make(chan struct{})
-	if boot.BacklinkWorkerOff {
-		close(backlinksStopped)
-		slog.Info("dispatch: the backlink count's mark loop is off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
-	} else {
-		go func() {
-			defer close(backlinksStopped)
-			refs.RunBacklinkMarks(ctx, &refs.BacklinkWorker{
-				Pool:       database.Pool,
-				Definition: refs.BacklinkDefinitionOfThisBuild(),
-				Process:    documentService.ProcessID(),
-			}, backlinkMarksWake)
-		}()
+	// The issue's backlink count kept in the background (refs, backlink_worker.go). The process
+	// registers its count definition here, before it serves, so its reads answer stored counts of
+	// it from its first request (refs.BacklinkIdentity.Refresh); a registration that fails is
+	// logged, the process serves with no definition, whose reads answer no stored count, and the
+	// identity timer registers it at its next tick. The timer (refs.RunBacklinkIdentity) reads the
+	// catalog the count's statement reads every second and registers the build's definition over
+	// it when a migration, any process's, moved it. The mark loop (refs.RunBacklinkMarks) takes the
+	// marks every write of what the count reads leaves and counts each issue they name again, and
+	// the fill (refs.RunBacklinkFill) counts every issue the definition holds no count of, the most
+	// linked first; both count under the process's definition as they find it at each pass. The
+	// report (refs.RunBacklinkReport) records the age of that definition's oldest mark once a
+	// minute and refreshes its seen_at. None takes a lease: each issue's count takes that issue's
+	// claim row, which every process's worker shares, so two processes' workers never count one
+	// issue at once, and each raw mark is taken by one worker of a definition; each process reports
+	// its own queue. They start with the process, before it serves, since a count waits on no
+	// request and no request on a count, and every way out from here waits for them
+	// (waitBacklinks) before the pool closes: once ctx is cancelled each returns, rolling back the
+	// pass in flight, whose marks stay for the next worker. DISPATCH_TEST_BACKLINK_WORKER=0, under
+	// DISPATCH_TEST_HOOKS=1, runs no mark loop and no fill in this process, which still registers
+	// and reports its definition; DISPATCH_TEST_BACKLINK_HOLD_ISSUES keeps the issues it names from
+	// both from the start until DELETE /api/v1/_test/backlink-hold.
+	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
+	if len(boot.BacklinkHoldIssues) > 0 {
+		refs.HoldBacklinkIssues(boot.BacklinkHoldIssues)
+		slog.Info("dispatch: the backlink count holds issues from being counted in this process",
+			"setting", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES", "issues", strings.Join(boot.BacklinkHoldIssues, ","))
 	}
-	waitBacklinks := func() { <-backlinksStopped }
+	if err := backlinks.Refresh(ctx); err != nil {
+		slog.Error("dispatch: register the backlink count definition", "process", documentService.ProcessID(), "error", err)
+	}
+	var backlinkLoops sync.WaitGroup
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkIdentityTick)
+		defer ticker.Stop()
+		refs.RunBacklinkIdentity(ctx, backlinks, ticker.C)
+	})
+	// The report runs whether or not the worker does, since a definition whose process is alive
+	// must not be retired. The queue-age alert reads its line through a log-based metric, word for
+	// word, so its logger is the server's text handler on stderr, whatever the default logger is;
+	// its gauge is on /metrics (met).
+	backlinkReporter := refs.NewBacklinkReporter(backlinks, met, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	backlinkLoops.Go(func() {
+		ticker := time.NewTicker(refs.BacklinkReportTick)
+		defer ticker.Stop()
+		refs.RunBacklinkReport(ctx, backlinkReporter, ticker.C)
+	})
+	if boot.BacklinkWorkerOff {
+		slog.Info("dispatch: the backlink count's mark loop and fill are off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
+	} else {
+		backlinkLoops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, backlinkMarksWake) })
+		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks) })
+	}
+	waitBacklinks := backlinkLoops.Wait
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its backlink count's mark loop and will not serve: it cancels ctx, waits for all four to
-	// stop, which releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit)
-	// does not run on an os.Exit, so every exit here goes through this.
+	// and its backlink count's loops and will not serve: it cancels ctx, waits for all four to stop,
+	// which releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does
+	// not run on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -1702,7 +1751,7 @@ func main() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so are the coverage counts loop and the
-	// backlink count's mark loop, whose statements in flight roll back through the pool.
+	// backlink count's loops, whose statements in flight roll back through the pool.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
@@ -2060,6 +2109,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		}
 	}
 	if boot.BacklinkWorkerOff, err = backlinkWorkerOff(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.BacklinkHoldIssues, err = backlinkHoldIssues(env, boot.TestHooksEnabled); err != nil {
 		return bootConfig{}, err
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
@@ -3264,10 +3316,11 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	return nil
 }
 
-// backlinkWorkerOff reads DISPATCH_TEST_BACKLINK_WORKER: `0` runs no mark loop of the issue's
-// backlink count in this process, `1` or unset runs it, as a deployment does. The setting is
-// refused without DISPATCH_TEST_HOOKS=1, and so is any other value, since a value meant as an off
-// in another spelling would leave the loop running under a test that reads a process without one.
+// backlinkWorkerOff reads DISPATCH_TEST_BACKLINK_WORKER: `0` runs no mark loop and no fill of the
+// issue's backlink count in this process, `1` or unset runs them, as a deployment does. The
+// setting is refused without DISPATCH_TEST_HOOKS=1, and so is any other value, since a value meant
+// as an off in another spelling would leave the loops running under a test that reads a process
+// without them.
 func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
 	const name = "DISPATCH_TEST_BACKLINK_WORKER"
 	switch raw := strings.TrimSpace(env.get(name)); {
@@ -3282,6 +3335,28 @@ func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected 0 or 1)", name, raw)
 	}
+}
+
+// backlinkHoldIssues reads DISPATCH_TEST_BACKLINK_HOLD_ISSUES: the issue keys, separated by
+// commas, that this process's backlink count leaves uncounted from its start until DELETE
+// /api/v1/_test/backlink-hold; unset holds none, as a deployment does. The setting is refused
+// without DISPATCH_TEST_HOOKS=1, and so is a list with an empty entry, which names no issue.
+func backlinkHoldIssues(env settingValues, testHooksEnabled bool) ([]string, error) {
+	const name = "DISPATCH_TEST_BACKLINK_HOLD_ISSUES"
+	raw := strings.TrimSpace(env.get(name))
+	switch {
+	case raw == "":
+		return nil, nil
+	case !testHooksEnabled:
+		return nil, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	keys := strings.Split(raw, ",")
+	for i, key := range keys {
+		if keys[i] = strings.TrimSpace(key); keys[i] == "" {
+			return nil, fmt.Errorf("%s=%q (expected issue keys separated by commas)", name, raw)
+		}
+	}
+	return keys, nil
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

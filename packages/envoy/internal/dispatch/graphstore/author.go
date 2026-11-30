@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	_ "embed"
 	"encoding/json"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -151,4 +152,18 @@ func authorSQL(column string) string {
 func authorKeySQL(kind, id string) string {
 	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
 		`' then user_threads_login(` + id + `) else ` + id + ` end)`
+}
+
+// authorSource is this file's own text, as the build compiled it.
+//
+//go:embed author.go
+var authorSource string
+
+// AuthorSource is the text of the file the author rule is declared in (provedAuthor,
+// ActingCredential and the SQL of both sides), as the build compiled it: one of the files of the
+// credential rule the issue's backlink count kept in the background hashes into its definition
+// (refs, backlink_definition.go), since each stored part of a count is keyed by the author this
+// rule names. So an edit of this file, a comment's included, makes a new definition and a refill.
+func AuthorSource() string {
+	return authorSource
 }

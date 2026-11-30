@@ -69,14 +69,32 @@ func newBacklinkSeed(t *testing.T, database *store.Store) markSeed {
 	return seed
 }
 
-// newBacklinkWorker registers definition over database and answers a worker of it, whose lines
-// go nowhere.
-func newBacklinkWorker(t *testing.T, database *store.Store, definition string) *BacklinkWorker {
+// backlinkTestBuild is this build's, its statement marked with name in a comment of its own: so
+// each name is a definition of its own over one database, whose counts are this build's.
+func backlinkTestBuild(name string) *backlinkBuild {
+	build := *thisBacklinkBuild()
+	build.statement += " /* " + name + " */"
+	return &build
+}
+
+// registerBacklinkTestDefinition registers build's definition over database, as a process
+// registers its own (registerBacklinkDefinition), and answers it.
+func registerBacklinkTestDefinition(t *testing.T, database *store.Store, build *backlinkBuild) BacklinkDefinition {
 	t.Helper()
-	if err := RegisterBacklinkDefinition(context.Background(), database.Pool, definition); err != nil {
-		t.Fatalf("register definition %s: %v", definition, err)
+	definition, differ, err := registerBacklinkDefinition(context.Background(), database.Pool, build)
+	if err != nil || len(differ) > 0 {
+		t.Fatalf("register a backlink count definition: %v (unverifiable: %q)", err, differ)
 	}
-	return &BacklinkWorker{Pool: database.Pool, Definition: definition, Process: "backlink-test", Logger: slog.New(slog.DiscardHandler)}
+	return definition
+}
+
+// newBacklinkWorker registers the definition named name over database (backlinkTestBuild) and
+// answers a worker of it, whose lines go nowhere.
+func newBacklinkWorker(t *testing.T, database *store.Store, name string) *BacklinkWorker {
+	t.Helper()
+	definition := registerBacklinkTestDefinition(t, database, backlinkTestBuild(name))
+	return &BacklinkWorker{Pool: database.Pool, Definition: definition.ID, Process: "backlink-test",
+		Logger: slog.New(slog.DiscardHandler), build: definition.build}
 }
 
 // markIDsAbove is the id of every raw mark above after that q sees, in order. A write's marks are

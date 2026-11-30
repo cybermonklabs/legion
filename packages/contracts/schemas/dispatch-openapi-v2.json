@@ -721,6 +721,40 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/_test/backlink-hold": {
+      "delete": {
+        "description": "Test hook: count again the issues this process was started holding from its backlink count's fill and mark loop (DISPATCH_TEST_BACKLINK_HOLD_ISSUES); its fill and mark loop count them at their next pass. 204 whether or not any were held.",
+        "operationId": "deleteApiV2TestBacklinkHold",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/live/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",

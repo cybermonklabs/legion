@@ -72,10 +72,15 @@ func TestADocumentVersionKeepsQ(t *testing.T) {
 		t.Fatalf("DOC-2's Q is %d for alice and for every reader alike: the seed holds no node reserved for its author that counts", public)
 	}
 
-	if err := refs.RegisterBacklinkDefinition(ctx, database.Pool, "definition"); err != nil {
+	identity := refs.NewBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler))
+	if err := identity.Refresh(ctx); err != nil {
 		t.Fatalf("register the count definition: %v", err)
 	}
-	worker := &refs.BacklinkWorker{Pool: database.Pool, Definition: "definition", Process: "backlink-test", Logger: slog.New(slog.DiscardHandler)}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process registered no count definition: the catalog holds a counted function this build's migrations did not make")
+	}
+	worker := &refs.BacklinkWorker{Pool: database.Pool, Definition: definition.ID, Process: "backlink-test", Logger: slog.New(slog.DiscardHandler)}
 	settle := func() {
 		t.Helper()
 		refstest.SettleBacklinks(t, database.Pool, func(ctx context.Context) error {

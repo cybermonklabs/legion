@@ -2,8 +2,6 @@ package refs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,10 +66,17 @@ const (
 // and a collection after a registration keeps every raw mark the new definition has not taken.
 const backlinkDefinitionsLock = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-backlink-definitions'), 0)`
 
+// backlinkRetireAfter is how long a definition stays registered with no process of it seen
+// (seen_at): collection then retires it with its rows. A live process refreshes seen_at whatever
+// its worker does, so a quiet or stopped worker never retires its definition; a process of a
+// retired definition that starts again registers it again and fills it.
+const backlinkRetireAfter = `interval '7 days'`
+
 // ErrBacklinkCatalogMoved is a count pass refused because the catalog no longer reads as the
-// definition was registered over: backlink_count_fingerprint_of over this build's lists differs
-// from the definition's catalog_fingerprint, so a count made now would not be a count of that
-// definition. The pass rolls back and leaves its marks.
+// definition was registered over: backlink_count_fingerprint_of over the lists of the build the
+// definition was made of differs from the definition's catalog_fingerprint, or the definition is
+// no longer registered, so a count made now would not be a count of that definition. The pass rolls
+// back and leaves its marks.
 var ErrBacklinkCatalogMoved = errors.New("the catalog no longer reads as the backlink count definition was registered over")
 
 // BacklinkPool is the part of the Dispatch connection pool the worker uses: statements of its own,
@@ -82,60 +87,35 @@ type BacklinkPool interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// BacklinkDefinitionOfThisBuild is the id this build stores and reads its counts under: the
-// sha256, in lower-case hex, of the statement it counts an issue with. The caller registers it
-// (RegisterBacklinkDefinition) and hands it to the worker; the id names nothing but that
-// statement, so the catalog the statement reads is held apart, by the fingerprint each count
-// pass and each stored read compares.
-func BacklinkDefinitionOfThisBuild() string {
-	statement, _ := backlinkCountSQL("issue", nil, true)
-	sum := sha256.Sum256([]byte(statement))
-	return hex.EncodeToString(sum[:])
-}
-
-// RegisterBacklinkDefinition registers the count definition id: its row of
-// backlink_count_definitions, with the catalog's fingerprint over this build's lists
-// (backlinkCountRelations, backlinkCountViews, backlinkCountFunctions) as the catalog reads it
-// now, or, for an id registered already, its seen_at moved to now. It runs under the lock
-// collection takes, so no raw mark the definition has not taken is collected from then on.
-func RegisterBacklinkDefinition(ctx context.Context, pool BacklinkPool, id string) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("register backlink count definition %s: %w", id, err)
-	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
-		return fmt.Errorf("register backlink count definition %s: %w", id, err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into public.backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-		values ($1, $1, public.backlink_count_fingerprint_of($2, $3, $4), '{}', pg_catalog.now(), pg_catalog.now())
-		on conflict (id) do update set seen_at = excluded.seen_at
-	`, id, backlinkCountRelations, backlinkCountViews, backlinkCountFunctions); err != nil {
-		return fmt.Errorf("register backlink count definition %s: %w", id, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("register backlink count definition %s: %w", id, err)
-	}
-	return nil
-}
-
 // BacklinkWorker is one process's worker of one count definition.
 type BacklinkWorker struct {
 	// Pool is the shared pool every statement of the worker runs on.
 	Pool BacklinkPool
-	// Definition is the id the worker takes marks and stores counts under, registered
-	// (RegisterBacklinkDefinition) before its first pass.
+	// Definition is the id the worker takes marks and stores counts under, registered before its
+	// first pass (BacklinkIdentity.Refresh), of this build's definition.
 	Definition string
 	// Process names the process in the worker's line for each count (docs.Service.ProcessID).
 	Process string
 	// Logger is where the worker writes its lines; nil is the default logger.
 	Logger *slog.Logger
 
+	// build is what Definition was made of, the statement the worker counts with and the lists it
+	// reads the catalog's fingerprint over; nil is this build's (thisBacklinkBuild). Only a check
+	// sets another, for a definition of another build over the same database.
+	build *backlinkBuild
+
 	// at, set only by a test, is told of each point a pass reaches, with the pass's transaction
 	// where one is open there and the issue of a count; an error it answers stops the pass there as
 	// a crash would, its transaction rolled back.
 	at func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error
+}
+
+// builtBy is the build the worker's definition was made of.
+func (w *BacklinkWorker) builtBy() *backlinkBuild {
+	if w.build != nil {
+		return w.build
+	}
+	return thisBacklinkBuild()
 }
 
 // backlinkPoint is a point of a pass a test stops or holds the worker at.
@@ -153,6 +133,12 @@ const (
 	backlinkCountAfterCount          backlinkPoint = "count-after-count"
 	backlinkCountAfterStoreAndDelete backlinkPoint = "count-after-store-and-delete"
 	backlinkCountAfterCommit         backlinkPoint = "count-after-commit"
+	// backlinkCollectBeforeCommit is a collection's, after it deleted the raw marks every
+	// definition took, and retired the definitions no process was seen of, before its commit,
+	// with the lock registration takes held.
+	backlinkCollectBeforeCommit backlinkPoint = "collect-before-commit"
+	// backlinkFillRanked is the fill's, once it has read the issues it counts, in their order.
+	backlinkFillRanked backlinkPoint = "fill-ranked"
 )
 
 // reach tells the test's hook, if one is set, that the pass stands at point.
@@ -180,41 +166,43 @@ type BacklinkPass struct {
 	More bool
 }
 
-// RunBacklinkMarks runs worker's mark loop until ctx ends: it registers the worker's definition,
-// collects the raw marks every definition has taken that a pass stopped before collecting, and
-// then passes at once, again at once after a pass that may have left more, on each signal of
-// wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the hub also signals after each
-// LISTEN) and every BacklinkFallbackTick. A failed registration or pass is logged and tried again
-// at the next wake or tick.
-func RunBacklinkMarks(ctx context.Context, worker *BacklinkWorker, wake <-chan struct{}) {
+// RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under each
+// definition the process holds, it first collects the raw marks every definition has taken that a
+// pass stopped before collecting, and then passes at once, again at once after a pass that may
+// have left more, on each signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the
+// hub also signals after each LISTEN) and every BacklinkFallbackTick. While the process holds no
+// definition (BacklinkIdentity.Current) it takes and counts nothing. A failed collection or pass
+// is logged and tried again at the next wake or tick.
+func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-chan struct{}) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()
-	registered := false
+	var worker *BacklinkWorker
+	collected := false
 	for {
-		if !registered {
-			if err := RegisterBacklinkDefinition(ctx, worker.Pool, worker.Definition); err != nil {
+		if definition, ok := identity.Current(); ok {
+			if worker == nil || worker.Definition != definition.ID {
+				worker, collected = identity.worker(definition), false
+			}
+			if !collected {
+				if err := worker.collectTaken(ctx); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					worker.logger().Error("dispatch: collect the backlink marks every definition took", "definition", worker.Definition, "error", err)
+				} else {
+					collected = true
+				}
+			}
+			if collected {
+				pass, err := worker.Pass(ctx)
 				if ctx.Err() != nil {
 					return
 				}
-				worker.logger().Error("dispatch: register the backlink count definition", "definition", worker.Definition, "error", err)
-			} else if err := worker.collectTaken(ctx); err != nil {
-				if ctx.Err() != nil {
-					return
+				if err != nil {
+					worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
+				} else if pass.More {
+					continue
 				}
-				worker.logger().Error("dispatch: collect the backlink marks every definition took", "definition", worker.Definition, "error", err)
-			} else {
-				registered = true
-			}
-		}
-		if registered {
-			pass, err := worker.Pass(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			if err != nil {
-				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
-			} else if pass.More {
-				continue
 			}
 		}
 		select {
@@ -322,7 +310,8 @@ func (w *BacklinkWorker) take(ctx context.Context) ([]int64, error) {
 
 // collect deletes, of the raw marks ids, each every registered definition has taken, under the
 // lock registration takes: no definition needs it any more. Its takes go with it (on delete
-// cascade).
+// cascade). It retires first each definition no process was seen of for backlinkRetireAfter
+// (retireBacklinkDefinitions).
 func (w *BacklinkWorker) collect(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
@@ -336,6 +325,10 @@ func (w *BacklinkWorker) collectTaken(ctx context.Context) error {
 	return w.collectWhere(ctx, `m.id in (select t.mark_id from public.backlink_mark_takes t where t.definition_id = $1)`, w.Definition)
 }
 
+// collectWhere is one collection, of the raw marks which names (SQL over the mark m, with arg as
+// its $1), in a transaction of its own under the lock registration takes. Where it retired a
+// definition, it collects every raw mark every definition left registered has taken, since the
+// marks only the retired one had not taken are no other's to collect.
 func (w *BacklinkWorker) collectWhere(ctx context.Context, which string, arg any) error {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -345,23 +338,67 @@ func (w *BacklinkWorker) collectWhere(ctx context.Context, which string, arg any
 	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
 		return fmt.Errorf("collect backlink marks: %w", err)
 	}
+	retired, err := retireBacklinkDefinitions(ctx, tx)
+	if err != nil {
+		return err
+	}
+	args := []any{arg}
+	if len(retired) > 0 {
+		which, args = "true", nil
+	}
 	if _, err := tx.Exec(ctx, `
 		delete from public.backlink_marks m
 		where `+which+`
 		and not exists (select 1 from public.backlink_count_definitions d
 			where not exists (select 1 from public.backlink_mark_takes t where t.definition_id = d.id and t.mark_id = m.id))
-	`, arg); err != nil {
+	`, args...); err != nil {
 		return fmt.Errorf("collect backlink marks: %w", err)
+	}
+	if err := w.reach(ctx, backlinkCollectBeforeCommit, tx, ""); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("collect backlink marks: %w", err)
 	}
+	if len(retired) > 0 {
+		w.logger().Info("dispatch: backlink count definitions retired", "process", w.Process, "definitions", strings.Join(retired, ","))
+	}
 	return nil
 }
 
+// retireBacklinkDefinitions retires, in tx, which holds the lock registration takes, each
+// definition no process was seen of (seen_at) for backlinkRetireAfter, with its rows: its row of
+// backlink_count_definitions, and with it its takes and its report rows (on delete cascade), its
+// stored counts and its issue marks. It answers the ids it retired.
+func retireBacklinkDefinitions(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		delete from public.backlink_count_definitions where seen_at < pg_catalog.now() - `+backlinkRetireAfter+` returning id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("retire the backlink count definitions no process was seen of: %w", err)
+	}
+	retired, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("retire the backlink count definitions no process was seen of: %w", err)
+	}
+	if len(retired) == 0 {
+		return nil, nil
+	}
+	for _, table := range []string{"issue_backlink_counts", "backlink_issue_marks"} {
+		if _, err := tx.Exec(ctx, `delete from public.`+table+` where definition_id = any($1::text[])`, retired); err != nil {
+			return nil, fmt.Errorf("retire the rows of backlink count definitions %s: %w", strings.Join(retired, ","), err)
+		}
+	}
+	return retired, nil
+}
+
 // count is one count pass of issue. It answers whether it stored a count: false for an issue
-// another worker's claim holds or whose claim a later commit refused, which keeps its marks.
+// another worker's claim holds or whose claim a later commit refused, and for an issue the test
+// hold keeps from being counted (HoldBacklinkIssues), each of which keeps its marks.
 func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) {
+	if backlinkIssueHeld(issue) {
+		return false, nil
+	}
 	// The claim row, made where none exists, in a statement of its own, so the count's
 	// transaction finds it whichever worker made it first. A mark never touches it. The insert is
 	// made only where the row's committed version is not there: an insert on conflict alone
@@ -430,12 +467,14 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 	if err := w.reach(ctx, backlinkCountAfterClaim, tx, issue); err != nil {
 		return counted, err
 	}
-	// (b) The catalog the definition was registered over.
+	// (b) The catalog the definition was registered over, read over the lists of the build the
+	// definition was made of.
+	build := w.builtBy()
 	var current bool
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select d.catalog_fingerprint = public.backlink_count_fingerprint_of($2, $3, $4)
 			from public.backlink_count_definitions d where d.id = $1), false)
-	`, w.Definition, backlinkCountRelations, backlinkCountViews, backlinkCountFunctions).Scan(&current); err != nil {
+	`, w.Definition, build.relations, build.views, build.functions).Scan(&current); err != nil {
 		return counted, fmt.Errorf("read the catalog's fingerprint for the backlink count of %s: %w", issue, err)
 	}
 	if !current {
@@ -525,12 +564,13 @@ func (w *BacklinkWorker) countIn(ctx context.Context, tx pgx.Tx, issue string) (
 }
 
 // parts counts issue for every reader its links tell apart, in tx's snapshot, with the statement
-// the issue read counts with: the first part, the empty one, for a reader who is the author of no node ($3
-// null), and, for each candidate author (backlinkAuthorsSQL), that author's count less the first
-// part, kept where it is not 0, under the author's key. parts and counts are in step, the first
-// part first.
+// of the build the worker's definition was made of, the issue read's own for this build: the first
+// part, the empty one, for a reader who is the author of no node ($3 null), and, for each candidate
+// author (backlinkAuthorsSQL), that author's count less the first part, kept where it is not 0,
+// under the author's key. parts and counts are in step, the first part first.
 func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]string, []int, error) {
-	rows, err := tx.Query(ctx, backlinkAuthorsSQL, issue, nodeKinds)
+	build := w.builtBy()
+	rows, err := tx.Query(ctx, backlinkAuthorsSQL, issue, build.nodeKinds)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the authors of the backlinks of %s: %w", issue, err)
 	}
@@ -538,7 +578,7 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the authors of the backlinks of %s: %w", issue, err)
 	}
-	public, err := backlinkCountAs(ctx, tx, issue, nil)
+	public, err := backlinkCountAs(ctx, tx, build, issue, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -547,7 +587,7 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	parts, counts := []string{""}, []int{public}
 	for _, author := range authors {
-		count, err := backlinkCountAs(ctx, tx, issue, author)
+		count, err := backlinkCountAs(ctx, tx, build, issue, author)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -558,12 +598,11 @@ func (w *BacklinkWorker) parts(ctx context.Context, tx pgx.Tx, issue string) ([]
 	return parts, counts, nil
 }
 
-// backlinkCountAs is issue's count for a reader bound as credential: nil for a reader who proves
-// no author, or an author's key as the stored side of the rule renders it (graphstore.AuthorSQL),
-// which the bound side reads as that same author.
-func backlinkCountAs(ctx context.Context, tx pgx.Tx, issue string, credential any) (int, error) {
-	statement, _ := backlinkCountSQL("issue", nil, true)
-	rows, err := tx.Query(ctx, statement, issue, nodeKinds, credential)
+// backlinkCountAs is issue's count by build's statement for a reader bound as credential: nil for
+// a reader who proves no author, or an author's key as the stored side of the rule renders it
+// (graphstore.AuthorSQL), which the bound side reads as that same author.
+func backlinkCountAs(ctx context.Context, tx pgx.Tx, build *backlinkBuild, issue string, credential any) (int, error) {
+	rows, err := tx.Query(ctx, build.statement, issue, build.nodeKinds, credential)
 	if err != nil {
 		return 0, fmt.Errorf("count the backlinks of %s: %w", issue, err)
 	}
@@ -741,4 +780,33 @@ func waitBacklinkCountHold(ctx context.Context, issue string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// The issue hold is the fill's and the mark loop's test hook a process serves from its start
+// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks) until DELETE
+// /api/v1/_test/backlink-hold: a set of issue keys that no count pass of the process counts, the
+// fill's and the mark loop's alike, their marks kept, so a browser case can open the page of an
+// issue the fill has not reached. A process with no hold set reads one atomic pointer per count.
+var backlinkHeldIssues atomic.Pointer[map[string]bool]
+
+// HoldBacklinkIssues holds keys from being counted by this process, until ReleaseBacklinkIssues.
+// Only the process's start, under the test hooks, calls it.
+func HoldBacklinkIssues(keys []string) {
+	held := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		held[key] = true
+	}
+	backlinkHeldIssues.Store(&held)
+}
+
+// ReleaseBacklinkIssues lets this process count every issue again; the fill and the mark loop
+// count the issues the hold kept at their next pass. It reports whether issues were held.
+func ReleaseBacklinkIssues() bool {
+	return backlinkHeldIssues.Swap(nil) != nil
+}
+
+// backlinkIssueHeld says the issue hold holds issue.
+func backlinkIssueHeld(issue string) bool {
+	held := backlinkHeldIssues.Load()
+	return held != nil && (*held)[issue]
 }

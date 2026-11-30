@@ -310,6 +310,17 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
 
+# The issues the server's backlink count leaves uncounted from its start, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1, as DISPATCH_TEST_MARK_WAIT is. Unset holds
+# none, as a deployment does, so nothing changes for a caller that does not ask. A caller that
+# names issue keys, separated by commas (a run that opens the page of an issue the fill has not
+# reached), gets them neither filled nor counted by the mark loop until it calls
+# DELETE /api/v1/_test/backlink-hold.
+backlink_hold_env=()
+if [ -n "${DISPATCH_TEST_BACKLINK_HOLD_ISSUES:-}" ]; then
+  backlink_hold_env=(DISPATCH_TEST_BACKLINK_HOLD_ISSUES="$DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
+fi
+
 # Whether the server keeps a parent's status in line with its children's
 # (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
 # every e2e run keeps, since none sets it. A caller that sets it
@@ -466,6 +477,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${backlink_hold_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \

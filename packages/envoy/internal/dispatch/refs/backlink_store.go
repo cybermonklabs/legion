@@ -24,8 +24,9 @@ type StoredBacklinkCount struct {
 // (graphstore.BoundAuthorSQL), which names the key the worker stores that author's part under
 // (graphstore.AuthorSQL) exactly when the visibility predicate lets the reader see that author's
 // nodes; so the sum is the count the issue read's statement gives that reader. It answers no row
-// unless backlink_count_fingerprint_of over this build's lists is the definition's catalog
-// fingerprint, and a null where the definition holds no empty part row of the issue.
+// unless backlink_count_fingerprint_of over the lists of the definition's build is the
+// definition's catalog fingerprint, and a null where the definition holds no empty part row of the
+// issue.
 var backlinkStoredSQL = `
 	select (select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')
@@ -34,11 +35,17 @@ var backlinkStoredSQL = `
 	from public.backlink_count_definitions d
 	where d.id = $2 and d.catalog_fingerprint = public.backlink_count_fingerprint_of($4, $5, $6)`
 
-// StoredBacklinkCountStatement is the stored read of issue key's count under definition for who:
-// the statement and its arguments, $3 who's credential as every visibility predicate binds it
-// (VisibilityArg). ScanStoredBacklinkCount reads its rows.
+// StoredBacklinkCountStatement is the stored read of issue key's count under definition, a
+// definition of this build, for who: the statement and its arguments, $3 who's credential as every
+// visibility predicate binds it (VisibilityArg). ScanStoredBacklinkCount reads its rows.
 func StoredBacklinkCountStatement(key, definition string, who model.Actor) (string, []any) {
-	return backlinkStoredSQL, []any{key, definition, VisibilityArg(who), backlinkCountRelations, backlinkCountViews, backlinkCountFunctions}
+	return storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), who)
+}
+
+// storedBacklinkCountStatement is the stored read of a definition made of build, which reads the
+// catalog's fingerprint over build's lists.
+func storedBacklinkCountStatement(key, definition string, build *backlinkBuild, who model.Actor) (string, []any) {
+	return backlinkStoredSQL, []any{key, definition, VisibilityArg(who), build.relations, build.views, build.functions}
 }
 
 // QueueStoredBacklinkCount queues the stored read in b and reads its answer into into, for a read

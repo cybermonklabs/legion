@@ -1,15 +1,67 @@
 package refs
 
-import "strings"
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
-// A count definition is the identity of what the stored counts count. Its catalog part is
-// backlink_count_fingerprint_of (migration 20261130180342_backlink_counts) over the lists below,
-// which are what this build's statement reads: so each build carries the lists of its own
-// statement, and a migration that changes a relation's column, a function or a view one build's
-// statement reads changes that build's fingerprint, while another build whose statement does not
-// read it keeps its own. TestTriggerInventoryFromIssueStatement/fingerprint-covers-the-statement
-// holds the three lists to the relations, columns, views and functions the statement's own
-// pg_depend rows name, and the SQL functions' and views' bodies recursively.
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/fold"
+)
+
+// A count definition is the identity of what the stored counts count: the sha256, in lower-case
+// hex, of canonical JSON (json.Marshal of maps, which sorts their keys; names, and no catalog oid)
+// of two parts.
+//
+//   - The build's part (backlinkBuild): the statement the issue's count is counted with, the node
+//     kinds it binds (nodeKinds), the relations with the columns, the views and the SQL functions
+//     it reads (the three lists below), the credential rule, which is the sha256 of every file the
+//     code that turns a reader into the credential the statement binds runs in
+//     (backlinkCredentialFiles), the credential that rule binds for one actor of each of its
+//     branches (backlinkCredentialActors), and the visibility predicate every arm of the statement
+//     renders. An edit of one of those files, a comment's included, so makes a new definition
+//     whatever outputs it gives: each stored part is keyed by the author the SQL renders, and the
+//     read finds its reader's part through the same rule, so a changed rule is counted again rather
+//     than trusted.
+//   - The catalog's part: backlink_count_fingerprint_of (migration 20261130180342_backlink_counts)
+//     over the build's own three lists, as the catalog reads it: each listed relation's kind and
+//     listed columns, each listed view's columns and query, each listed function's definition, and
+//     the text of every backlink_mark_* trigger and of the function it runs.
+//
+// The lists are what this build's statement reads, so each build carries the lists of its own
+// statement: a migration that changes a column, a function or a view one build's statement reads
+// changes that build's fingerprint, while another build whose statement does not read it keeps its
+// own, and a migration that changes nothing a statement reads (a new table, a column it does not
+// read) leaves it. TestTriggerInventoryFromIssueStatement/fingerprint-covers-the-statement holds
+// the three lists to the relations, columns, views and functions the statement's own pg_depend
+// rows name, and the SQL functions' and views' bodies recursively.
+//
+// A count pass stores a count only under a catalog its own transaction read as the definition's
+// (backlink_worker.go), and the stored read answers only where its own statement reads the same
+// (backlink_store.go): so a migration that changes what a build's statement reads turns that
+// build's stored counts into misses at its commit, whatever its number, and the process's identity
+// timer (RunBacklinkIdentity) then registers the build's definition over the new catalog, which the
+// fill counts again (backlink_fill.go).
+//
+// What the fingerprint cannot see is a listed function's or view's body coming to read a
+// function, table or view the lists do not name. So the build also carries the md5 of each listed
+// function's and view's definition as its own migrations make them (backlinkCountDefinitions):
+// while the installed definition of any of them differs, the process cannot check what its
+// statement now reads, and it registers no definition, counts nothing and answers no stored count,
+// until every md5 matches again.
 
 // backlinkCountRelations is every relation the issue's count reads, with the columns it reads of
 // each, in the form backlink_count_fingerprint_of takes them: `relation:column,column,...`, the
@@ -35,4 +87,402 @@ var backlinkCountFunctions = []string{
 	"block_pointer_targets(text, text)",
 	"block_ref_listed(text[], text)",
 	"user_threads_login(text)",
+}
+
+// backlinkCountDefinitions is the md5 of each listed function's pg_get_functiondef and of each
+// listed view's pg_get_viewdef, keyed as backlinkCountFunctions and backlinkCountViews name them,
+// as this build's own migrations leave them. TestTheBuildsExpectedDefinitionsAreCurrent migrates a
+// database and holds each to the installed definition, so a migration that changes one of them
+// changes its md5 here in the same change, and a build whose md5 is not the installed one's knows
+// it cannot check what that body now reads.
+var backlinkCountDefinitions = map[string]string{
+	"block_pointer_targets(text, text)": "9b3cc2738822148a2a72af4fc4ae2071",
+	"block_ref_listed(text[], text)":    "a9ae5f8101f7b3214a9213aa916f37cb",
+	"user_threads_login(text)":          "4c5d30481dbc9daee86690e92e2171e8",
+}
+
+// backlinkCredentialFiles is every file the code that turns a reader into the credential the
+// count binds ($3, VisibilityArg) runs in, by its path in packages/envoy, with its text as the
+// build embeds it, each by a //go:embed of its own package: the author rule (provedAuthor,
+// ActingCredential), the canonical login it names a person by (model.CanonicalLogin) and the fold
+// that login takes (fold.Login, fold.ASCII). TestTheCredentialRuleFilesHoldEveryFunctionItCalls
+// walks every call from ActingCredential on and fails on one that reaches a function declared in
+// a file this does not name.
+func backlinkCredentialFiles() map[string]string {
+	return map[string]string{
+		"internal/dispatch/graphstore/author.go":     graphstore.AuthorSource(),
+		"internal/dispatch/model/canonical_login.go": model.CanonicalLoginSource(),
+		"internal/fold/fold.go":                      fold.Source(),
+	}
+}
+
+// backlinkCredentialRule is the sha256, in lower-case hex, of files: each file's name and text in
+// name order, each preceded by its length, so no two sets of files hash alike.
+func backlinkCredentialRule(files map[string]string) string {
+	hash := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		hash.Write([]byte(strconv.Itoa(len(name)) + ":" + name + strconv.Itoa(len(files[name])) + ":"))
+		hash.Write([]byte(files[name]))
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// backlinkCredentialActors is one actor of each branch of graphstore's author rule, in the order
+// provedAuthor takes them: a person, whose login the rule canonicalizes; a session or a personal
+// token that carries its owner; a session the broker proved and nobody owns; a session a body
+// named beside the workload a service-account token proved; a session a body named and nothing
+// proved; and no credential at all.
+var backlinkCredentialActors = map[string]model.Actor{
+	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
+	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
+	"proved-unowned-session": {Kind: "session", ID: "session-proved", Proven: true},
+	"workload":               {Kind: "session", ID: "session-named", Service: new("system:serviceaccount:acme:worker")},
+	"proves-nobody":          {Kind: "session", ID: "session-named"},
+	"no-credential":          {},
+}
+
+// backlinkCredentials is the credential VisibilityArg binds for each of backlinkCredentialActors,
+// as its JSON text, and null for one that binds none.
+func backlinkCredentials() map[string]any {
+	credentials := make(map[string]any, len(backlinkCredentialActors))
+	for name, actor := range backlinkCredentialActors {
+		switch credential := VisibilityArg(actor).(type) {
+		case nil:
+			credentials[name] = nil
+		case []byte:
+			credentials[name] = string(credential)
+		default:
+			credentials[name] = fmt.Sprint(credential)
+		}
+	}
+	return credentials
+}
+
+// backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):
+// over a node an arm reads by its kind and id, over a node's row an arm holds, and the kinds the
+// registry holds one for, each bound to the credential at $3.
+func backlinkVisibility() map[string]any {
+	return map[string]any{
+		"node":  visibleWhere("node.kind", "node.id", backlinkSeen),
+		"row":   visibleHeldRow("node", backlinkSeen),
+		"kinds": VisibilityKinds(),
+	}
+}
+
+// backlinkBuild is what a build counts an issue's backlinks with, and so the build's part of its
+// count definition: the statement, the node kinds it binds, the three lists of what it reads, the
+// credential rule's hash, the credentials of backlinkCredentialActors and the visibility predicate.
+// definitions is no part of the identity: it is the md5 of each listed function's and view's
+// definition as the build's migrations make them (backlinkCountDefinitions), which the process
+// holds the installed ones to before it registers.
+type backlinkBuild struct {
+	statement                   string
+	nodeKinds                   []string
+	relations, views, functions []string
+	credentialRule              string
+	credentials                 map[string]any
+	visibility                  map[string]any
+	definitions                 map[string]string
+}
+
+// thisBacklinkBuild is this build's: the issue read's own statement of an issue's count
+// (backlinkCountSQL) and what it reads. It is made at its first use rather than at the package's
+// initialization, since nodeKinds is filled in init.
+var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
+	statement, _ := backlinkCountSQL("issue", nil, true)
+	return &backlinkBuild{
+		statement:      statement,
+		nodeKinds:      nodeKinds,
+		relations:      backlinkCountRelations,
+		views:          backlinkCountViews,
+		functions:      backlinkCountFunctions,
+		credentialRule: backlinkCredentialRule(backlinkCredentialFiles()),
+		credentials:    backlinkCredentials(),
+		visibility:     backlinkVisibility(),
+		definitions:    backlinkCountDefinitions,
+	}
+})
+
+// part is the build's part of its definition, as the identity hashes it.
+func (b *backlinkBuild) part() map[string]any {
+	return map[string]any{
+		"statement":       b.statement,
+		"node_kinds":      b.nodeKinds,
+		"relations":       b.relations,
+		"views":           b.views,
+		"functions":       b.functions,
+		"credential_rule": b.credentialRule,
+		"credentials":     b.credentials,
+		"visibility":      b.visibility,
+	}
+}
+
+// BacklinkDefinition is one count definition: the identity a build's counts are stored, read and
+// owed under.
+type BacklinkDefinition struct {
+	// ID is the definition's identity, the sha256 of both parts in 64 lower-case hex digits: the id
+	// of its row of backlink_count_definitions, which its counts, its issue marks and its takes
+	// name.
+	ID string
+	// Build is the sha256 of the build's part alone (build_hash), and Catalog the catalog's part,
+	// backlink_count_fingerprint_of over the build's lists as the catalog read when the definition
+	// was registered.
+	Build, Catalog string
+
+	build  *backlinkBuild
+	inputs []byte
+}
+
+// backlinkDefinitionOf is build's definition over the catalog's part catalog.
+func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinition, error) {
+	part := build.part()
+	inputs, err := json.Marshal(part)
+	if err != nil {
+		return BacklinkDefinition{}, fmt.Errorf("render the backlink count definition's build part: %w", err)
+	}
+	whole, err := json.Marshal(map[string]any{"build": part, "catalog": catalog})
+	if err != nil {
+		return BacklinkDefinition{}, fmt.Errorf("render the backlink count definition: %w", err)
+	}
+	id, buildHash := sha256.Sum256(whole), sha256.Sum256(inputs)
+	return BacklinkDefinition{
+		ID:      hex.EncodeToString(id[:]),
+		Build:   hex.EncodeToString(buildHash[:]),
+		Catalog: catalog,
+		build:   build,
+		inputs:  inputs,
+	}, nil
+}
+
+// backlinkCatalog is one read of what the catalog says of a build: the fingerprint over its lists,
+// the md5 of the installed definition of each listed view and function, "" where none is
+// installed, and whether the definition the read named is registered.
+type backlinkCatalog struct {
+	fingerprint string
+	installed   map[string]string
+	registered  bool
+}
+
+// backlinkCatalogSQL is that read, in one statement over the build's lists, $1 to $3 as
+// backlink_count_fingerprint_of takes them and $4 the definition whose row it looks for. Each
+// object is looked up by name as the fingerprint looks it up.
+const backlinkCatalogSQL = `
+	select public.backlink_count_fingerprint_of($1, $2, $3),
+		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_viewdef(pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(v.name)))), '')
+			from pg_catalog.unnest($2::text[]) with ordinality v (name, place) order by v.place),
+		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || f.name))), '')
+			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
+		exists (select 1 from public.backlink_count_definitions d where d.id = $4)`
+
+// readBacklinkCatalog reads what the catalog says of build through q, and whether definition is
+// registered.
+func readBacklinkCatalog(ctx context.Context, q Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
+	var catalog backlinkCatalog
+	var views, functions []string
+	if err := q.QueryRow(ctx, backlinkCatalogSQL, build.relations, build.views, build.functions, definition).
+		Scan(&catalog.fingerprint, &views, &functions, &catalog.registered); err != nil {
+		return backlinkCatalog{}, fmt.Errorf("read the catalog the backlink count reads: %w", err)
+	}
+	catalog.installed = make(map[string]string, len(views)+len(functions))
+	for i, name := range build.views {
+		catalog.installed[name] = views[i]
+	}
+	for i, name := range build.functions {
+		catalog.installed[name] = functions[i]
+	}
+	return catalog, nil
+}
+
+// unverifiable is each listed view and function, by name, whose installed definition is not the
+// one build's migrations make (backlinkBuild.definitions), sorted: what the build cannot check its
+// statement still reads only what its lists name.
+func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
+	var differ []string
+	for _, name := range slices.Concat(b.views, b.functions) {
+		if want, ok := b.definitions[name]; !ok || catalog.installed[name] != want {
+			differ = append(differ, name)
+		}
+	}
+	slices.Sort(differ)
+	return differ
+}
+
+// registerBacklinkDefinition registers build's definition over the catalog as it reads now, in a
+// transaction of its own under the lock collection takes (backlinkDefinitionsLock): the
+// definition's row of backlink_count_definitions with both parts, or, for one registered already,
+// its seen_at moved to now. So no raw mark the definition has not taken is collected from then on,
+// and a collection that committed before it deleted only marks the definition's fill counts after.
+// While the installed definition of a listed view or function is not the build's own
+// (backlinkBuild.unverifiable), it registers nothing and answers those objects.
+func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *backlinkBuild) (BacklinkDefinition, []string, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return BacklinkDefinition{}, nil, fmt.Errorf("register the backlink count definition: %w", err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, backlinkDefinitionsLock); err != nil {
+		return BacklinkDefinition{}, nil, fmt.Errorf("register the backlink count definition: %w", err)
+	}
+	catalog, err := readBacklinkCatalog(ctx, tx, build, "")
+	if err != nil {
+		return BacklinkDefinition{}, nil, err
+	}
+	if differ := build.unverifiable(catalog); len(differ) > 0 {
+		return BacklinkDefinition{}, differ, nil
+	}
+	definition, err := backlinkDefinitionOf(build, catalog.fingerprint)
+	if err != nil {
+		return BacklinkDefinition{}, nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into public.backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
+		values ($1, $2, $3, $4::jsonb, pg_catalog.now(), pg_catalog.now())
+		on conflict (id) do update set seen_at = excluded.seen_at
+	`, definition.ID, definition.Build, definition.Catalog, string(definition.inputs)); err != nil {
+		return BacklinkDefinition{}, nil, fmt.Errorf("register backlink count definition %s: %w", definition.ID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return BacklinkDefinition{}, nil, fmt.Errorf("register backlink count definition %s: %w", definition.ID, err)
+	}
+	return definition, nil, nil
+}
+
+// BacklinkIdentityTick is how often a process reads again the catalog its definition stands on
+// (RunBacklinkIdentity).
+const BacklinkIdentityTick = time.Second
+
+// BacklinkIdentity is a process's count definition, kept current: the definition its worker
+// counts and fills under and its reads answer stored counts of, registered before the process
+// serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
+// It holds none while the catalog holds a listed view's or function's definition this build's
+// migrations did not make, and none before its first registration.
+type BacklinkIdentity struct {
+	pool    BacklinkPool
+	process string
+	log     *slog.Logger
+	build   *backlinkBuild
+	current atomic.Pointer[BacklinkDefinition]
+
+	// refresh is held by each Refresh, and guards logged: each object the process has logged it
+	// cannot verify, with the installed md5 it logged it for, so a change is logged once.
+	refresh sync.Mutex
+	logged  map[string]string
+}
+
+// NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
+// over pool, which writes its lines to logger, or to the default logger for nil. It holds no
+// definition until its first Refresh.
+func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger) *BacklinkIdentity {
+	return newBacklinkIdentity(pool, process, logger, thisBacklinkBuild())
+}
+
+func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
+	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{}}
+}
+
+func (i *BacklinkIdentity) logger() *slog.Logger {
+	if i.log != nil {
+		return i.log
+	}
+	return slog.Default()
+}
+
+// Current is the process's definition, and false while it holds none.
+func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
+	definition := i.current.Load()
+	if definition == nil {
+		return BacklinkDefinition{}, false
+	}
+	return *definition, true
+}
+
+// Refresh reads the catalog the build's statement reads, in one statement, and keeps the process's
+// definition current with it. While the installed definition of a listed view or function is not
+// the build's own, the process holds no definition, and it logs `dispatch: backlink count
+// definition unverifiable` once for each object and installed definition it sees. Otherwise it
+// registers the build's definition over that catalog where the process holds none, holds one over
+// another fingerprint, or holds one whose row is gone (retired by collection), and logs `dispatch:
+// backlink count definition registered`; a catalog that reads as the definition's registers
+// nothing.
+func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
+	i.refresh.Lock()
+	defer i.refresh.Unlock()
+	held := i.current.Load()
+	id := ""
+	if held != nil {
+		id = held.ID
+	}
+	catalog, err := readBacklinkCatalog(ctx, i.pool, i.build, id)
+	if err != nil {
+		return err
+	}
+	if differ := i.build.unverifiable(catalog); len(differ) > 0 {
+		i.unverifiable(differ, catalog)
+		return nil
+	}
+	clear(i.logged)
+	if held != nil && held.Catalog == catalog.fingerprint && catalog.registered {
+		return nil
+	}
+	definition, differ, err := registerBacklinkDefinition(ctx, i.pool, i.build)
+	if err != nil {
+		return err
+	}
+	if len(differ) > 0 {
+		// A migration committed between the read above and the registration's own.
+		catalog, err := readBacklinkCatalog(ctx, i.pool, i.build, "")
+		if err != nil {
+			return err
+		}
+		i.unverifiable(differ, catalog)
+		return nil
+	}
+	i.current.Store(&definition)
+	i.logger().Info("dispatch: backlink count definition registered", "process", i.process, "definition", definition.ID,
+		"build", definition.Build, "catalog", definition.Catalog)
+	return nil
+}
+
+// unverifiable drops the process's definition, since it cannot check what its statement now reads,
+// and logs each of differ the process has not logged at the definition catalog says is installed.
+func (i *BacklinkIdentity) unverifiable(differ []string, catalog backlinkCatalog) {
+	i.current.Store(nil)
+	for _, object := range differ {
+		installed := catalog.installed[object]
+		if logged, ok := i.logged[object]; ok && logged == installed {
+			continue
+		}
+		i.logged[object] = installed
+		i.logger().Warn("dispatch: backlink count definition unverifiable", "process", i.process, "object", object)
+	}
+}
+
+// worker is a worker of definition in this process.
+func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker {
+	return &BacklinkWorker{Pool: i.pool, Definition: definition.ID, Process: i.process, Logger: i.log, build: definition.build}
+}
+
+// RunBacklinkIdentity keeps identity current until ctx ends: at each signal of tick (a
+// BacklinkIdentityTick ticker in a process) it reads the catalog again (BacklinkIdentity.Refresh),
+// so a migration that moves what the build's statement reads, whatever its number, is followed by
+// the build's definition over the new catalog within a tick, and a migration that changes a listed
+// view's or function's definition puts the process out of counting within a tick. A failed read
+// is logged when it follows one that did not fail, and tried again at the next tick.
+func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, tick <-chan time.Time) {
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+		}
+		err := identity.Refresh(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && !failing {
+			identity.logger().Error("dispatch: keep the backlink count definition current", "process", identity.process, "error", err)
+		}
+		failing = err != nil
+	}
 }

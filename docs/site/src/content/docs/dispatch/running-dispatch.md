@@ -571,7 +571,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format with two counters and four gauges.
+It answers in the Prometheus text format with two counters and five gauges.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -599,6 +599,11 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+`envoy_dispatch_backlink_mark_oldest_seconds`, with no label, is how long the oldest mark of the
+server's backlink count definition had waited for its count at the server's last report, in whole
+seconds, 0 when none waited; the report runs once a minute (The backlink count, below). A server
+reports only its own definition, so during a roll two servers can read two definitions.
 
 ## GitHub rate reading
 
@@ -707,6 +712,57 @@ On `envoy-infra`'s `gcp:Dispatch`, `trustedProxyRanges` renders the setting.
 Dispatch keeps an idle client connection open for 650 seconds.
 An internal Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google fixes, and asks for a backend idle timeout above it.
 A server that closed an idle connection first could close it at the instant the balancer sent a request on it, and that request would fail with a `502`.
+
+## The backlink count
+
+Each server keeps the number of things that reference each issue, the count the issue pages show
+beside "Referenced by", in the background. Every write to what that count reads leaves a mark in
+its own transaction, and each server counts the issues the marks name again after the write and
+stores the counts. These loops run in every server, with no lease: two servers never count one
+issue at once, since each count takes that issue's own claim row.
+
+- **The definition.** The stored counts belong to a count definition: a hash of what the server's
+  build counts with (the count's statement, the tables, columns and functions it reads, and the
+  code that decides which reader may see what) and of how the database reads those objects now.
+  Each server registers its definition when it starts, before it serves. A new version whose
+  count differs, or a migration that changes something the count reads, makes a new definition,
+  and the counts of the old one are no longer read.
+- **The definition timer.** Every second each server reads the objects its count reads, in one
+  statement, and registers its definition again when a migration changed them, whichever server
+  ran that migration. If a function the count calls is no longer the one the server's own
+  migrations made, the server cannot tell what that function reads now: it counts nothing and
+  reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming
+  the function, until the server that made the change replaces it in the roll.
+- **The mark loop.** It counts the issues the marks name, woken by each write's commit and every 5
+  seconds besides.
+- **The fill.** After a deploy whose definition has no stored counts, the first deploy of this
+  count among them, each server counts every issue that has none, the issues with the most links
+  first, beside the mark loop. Until the fill reaches an issue, there is no stored count of it to
+  read. `backlink_count_definitions` records when the fill started and ended.
+- **The report.** Once a minute each server reports how long the oldest mark of its definition
+  has waited for its count, whether or not a mark waits: as the gauge
+  `envoy_dispatch_backlink_mark_oldest_seconds` (Metrics, above), as a row of
+  `backlink_count_reports`, and as one INFO line of this form, which a queue-age alert reads:
+  `msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>`.
+  `definition` is the definition's 64 lower-case hex digits and `oldest_mark_age_ms` the age in
+  whole milliseconds, 0 when no mark waits. `marks_untaken` counts the marks of writes the server
+  has not yet read, and `issue_marks` the marks it made of them, one for each issue a write
+  touched, that wait for that issue's count. Two servers write two lines a minute. As it starts,
+  each server logs once `dispatch: backlink count reporter started` with its `process` and its
+  `definition`, which names the server of each row. A row holds the server's `process`, the time
+  of the report, the age twice, as the server computes it (`worker_age_ms`) and as a fixed SQL
+  query of the marks reads it in the same snapshot (`query_age_ms`), which agree within a
+  millisecond, and the two counts. A report deletes its definition's rows that are more than two
+  hours old. It also moves the definition's `seen_at` to now, so Collection, below, never removes
+  a definition while a server of it runs, even with its worker stopped or with nothing to count.
+- **Collection.** A mark is deleted once every registered definition has taken it. A definition
+  that no server has reported for seven days, such as an older version's after a roll, is
+  removed with its counts, and the marks only it still needed are deleted. A server of that
+  version that starts again registers it again and fills it.
+
+So while two versions with two definitions serve one database, each keeps its own counts and
+marks, and neither deletes a mark the other still needs. A rollback to a version without this
+count leaves the marks in place; the next version with it counts them.
 
 ## Running more than one copy
 

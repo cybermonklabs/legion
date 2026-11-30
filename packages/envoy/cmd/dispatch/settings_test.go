@@ -2614,6 +2614,17 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "off"}, `DISPATCH_TEST_BACKLINK_WORKER="off" (expected 0 or 1)`)
 			refusedWith(t, map[string]string{"DISPATCH_TEST_BACKLINK_WORKER": "0"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BACKLINK_WORKER")
 		},
+		"DISPATCH_TEST_BACKLINK_HOLD_ISSUES": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1, ACME-12"}); !slices.Equal(boot.BacklinkHoldIssues, []string{"ACME-1", "ACME-12"}) {
+				t.Errorf("DISPATCH_TEST_BACKLINK_HOLD_ISSUES=ACME-1, ACME-12: BacklinkHoldIssues %q", boot.BacklinkHoldIssues)
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.BacklinkHoldIssues != nil {
+				t.Errorf("unset: BacklinkHoldIssues %q", boot.BacklinkHoldIssues)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1,,ACME-2"},
+				`DISPATCH_TEST_BACKLINK_HOLD_ISSUES="ACME-1,,ACME-2" (expected issue keys separated by commas)`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
+		},
 	}
 	for _, row := range settings {
 		test, ok := cases[row.Name]

@@ -11,7 +11,8 @@ import (
 
 // The test hooks of the issue's backlink count kept in the background: mounted by routes() only
 // when Deps.TestHooksEnabled is set, for the checks that time a write beside a held count and a
-// write that appends no event. Each acts on the process its call lands on.
+// write that appends no event, and for the browser case of a page whose issue the fill has not
+// reached. Each acts on the process its call lands on.
 
 // backlinkClaimHoldInput is the body of POST /api/v1/_test/backlink-claim-hold and of POST
 // /api/v2/_test/backlink-claim-hold.
@@ -82,6 +83,18 @@ func (s *server) releaseBacklinkCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refs.ReleaseBacklinkCount()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// releaseBacklinkHold is DELETE /api/v1/_test/backlink-hold: this process counts again the issues
+// it was started holding from being counted (DISPATCH_TEST_BACKLINK_HOLD_ISSUES,
+// refs.HoldBacklinkIssues), its fill and its mark loop at their next pass, so a browser case can
+// show a page before the fill reaches its issue and after.
+func (s *server) releaseBacklinkHold(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	refs.ReleaseBacklinkIssues()
 	w.WriteHeader(http.StatusNoContent)
 }
 

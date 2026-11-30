@@ -12,8 +12,8 @@ import (
 // No count of the table's rows is pinned, for the reason routes_table_test.go gives above
 // TestRoutesTablePinsEveryRegisteredRoute: a count is one number two branches cannot both be
 // right about. A route added or removed is a route file or a routeRow added or removed, which a
-// reviewer sees. Of the test-hook routes only their number is pinned: len(routes)+2*19 in
-// TestRoutesTablePinsEveryRegisteredRoute, nineteen hooks at two paths each.
+// reviewer sees. Of the test-hook routes only their number is pinned: len(routes)+2*20 in
+// TestRoutesTablePinsEveryRegisteredRoute, twenty hooks at two paths each.
 func TestRouteShapesCoverEveryRouteTheTableMounts(t *testing.T) {
 	t.Parallel()
 	if shapeless := shapelessRoutes((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(shapeless) > 0 {
