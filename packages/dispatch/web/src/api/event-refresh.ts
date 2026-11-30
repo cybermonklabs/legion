@@ -35,6 +35,8 @@ import type {
   EventType,
   GraphReferences,
   InboxRow,
+  IssueDetails,
+  IssueReferenceSummary,
   IssueSummary,
   MyRepliesResponse,
   MyReplyRow,
@@ -62,10 +64,6 @@ const pinnedKey = ["issues", "pinned"] as const;
  *  canonical and in lower case. */
 const STORED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Every question-map read, a document's own and each source's (`questionsQuery`), each
- *  answering the id of the document its source's text belongs to. */
-const QUESTION_MAPS = ["references", "questions"] as const;
-
 /** A field of JSON this build reads without its type; undefined on anything but an object. */
 function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
@@ -74,9 +72,10 @@ function field(value: unknown, key: string): unknown {
 /**
  * The reads an event this build cannot read changes, as far as the ids its JSON carries say:
  * every read whose key names its issue or document, the backlink panels whose node is in either,
- * and the reads keyed by their own id whose answer belongs to the issue or, when the event names a
- * document, sits in that document. An event naming only a project reaches the reads keyed by the
- * project alone and the project's own. An event naming none reaches nothing.
+ * and the reads keyed by their own id whose answer belongs to the issue (a question map's, where a
+ * read the page holds lists its document as the issue's) or, when the event names a document, sits
+ * in that document. An event naming only a project reaches the reads keyed by the project alone
+ * and the project's own. An event naming none reaches nothing.
  */
 export function unknownEventTargets(raw: unknown): RefreshTarget[] {
   const payload = field(raw, "payload");
@@ -156,13 +155,13 @@ function keyPartNames(
 /**
  * The reads keyed by their own id whose answer belongs to `issue`: its asks, ask threads and
  * comments, its documents, and the question maps of the documents the cache lists for it
- * (`issueDocuments`), since a map answers its document's id and not the issue's key.
+ * (`cachedIssueDocumentIds`), since a map answers its document's id and not the issue's key.
  */
 function issueContentTargets(issue: string): RefreshTarget[] {
   const ownedBy = (data: unknown) => field(data, "issue_key") === issue;
   return contentTargets(ownedBy, ownedBy, (data, _query, client) => {
     const id = field(data, "document");
-    return typeof id === "string" && issueDocuments(issue, client).includes(id);
+    return typeof id === "string" && cachedIssueDocumentIds(issue, client).includes(id);
   });
 }
 
@@ -208,21 +207,14 @@ function contentTargets(
   ];
 }
 
-/** The ids of `issue`'s documents the cache holds: its summary's documents, its details' primary,
- *  Verification, Plan and decisions documents, and its documents list. A document none of these
- *  lists is not known here. */
-function issueDocuments(issue: string, client: QueryClient | undefined): string[] {
-  const details = client?.getQueryData(["issue", issue]);
+/** The ids of `issue`'s documents the cache holds, from each read that lists them: its summary,
+ *  its details and its documents list. A document none of these lists is not known here. */
+function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...rowsOf(field(client?.getQueryData(["issue-summary", issue]), "documents")).map((each) =>
-      field(each, "id")
-    ),
-    field(details, "primary_artifact_id"),
-    field(details, "verification_artifact_id"),
-    field(details, "plan_artifact_id"),
-    field(details, "decisions_artifact_id"),
-    ...rowsOf(client?.getQueryData(["artifacts", issue])).map((each) => field(each, "id")),
-  ].filter((id): id is string => typeof id === "string" && STORED_ID.test(id));
+    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+  ].map((document) => document.id);
 }
 
 /** One untyped-payload read for the fields the rules take off an event. */
@@ -1117,10 +1109,15 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "user_thread_state.updated": "none",
 };
 
+/** Every question-map read, a document's own and each source's (`questionsQuery`, keyed
+ *  `["references", "questions", <kind>, <id>]`), each answering the id of the document its
+ *  source's text belongs to. */
+const QUESTION_MAPS = ["references", "questions"] as const;
+
 /** The read of every document's question map (`questionsQuery` of the document as a source,
  *  keyed `["references", "questions", "artifact", <id>]`), the one read each text bound to that
  *  document draws its `#id`s from (`useQuestionMap`). */
-const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
+const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
 
 /**
  * The question-map reads the event can change, by its type's rule (`QUESTION_MAP_RULES`). A
@@ -1132,9 +1129,9 @@ const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
  * ask: a copied block carries its source's ask, so the map of each document that copied it is
  * among them. A change of access reads every question-map read, the read of each source among
  * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
- * nothing else reads it again but an event this build cannot read that names that document or its
- * issue (`unknownEventTargets`) and the whole-cache refresh after a gap (`refreshQueries` with no
- * targets).
+ * nothing else reads it again but an event this build cannot read (`unknownEventTargets`) that
+ * names that document, or names its issue where a read the page holds lists that document, and
+ * the whole-cache refresh after a gap (`refreshQueries` with no targets).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
@@ -1167,7 +1164,7 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
       return targets;
     }
     case "access":
-      return [{ queryKey: ["references", "questions"] }];
+      return [{ queryKey: QUESTION_MAPS }];
     case "none":
       return [];
   }

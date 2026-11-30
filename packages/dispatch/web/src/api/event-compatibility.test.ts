@@ -214,22 +214,30 @@ for (const [name, raw, expected] of [
 
 // An issue's documents are not in a question map's key or answer: the map answers its document's
 // id, which an issue-only event matches against the documents the cache lists for the issue. A map
-// of a document nothing cached lists stays as it is until Reload.
-const SPEC_MAP = { key: ["references", "questions", "artifact", SPEC], data: { document: SPEC } };
-const OTHER_MAP = {
-  key: ["references", "questions", "artifact", OTHER_DOCUMENT],
-  data: { document: OTHER_DOCUMENT },
-};
+// of a document no cached read lists stays as it is until Reload.
+const NOTES = "44444444-4444-4444-8444-444444444444";
+const questionMap = (id: string) => ({
+  key: ["references", "questions", "artifact", id],
+  data: { document: id },
+});
+const SPEC_MAP = questionMap(SPEC);
+const OTHER_MAP = questionMap(OTHER_DOCUMENT);
+const NOTES_MAP = questionMap(NOTES);
+// The issue's spec and a document of no role: its details name the spec as their primary
+// document too, which a list of the role ids alone would read.
+const ISSUE_DOCUMENTS = [{ id: SPEC }, { id: NOTES }];
 for (const [lister, listing] of [
-  ["its summary", { key: ["issue-summary", "CORE-1"], data: { documents: [{ id: SPEC }] } }],
-  ["its details", { key: ["issue", "CORE-1"], data: { primary_artifact_id: SPEC } }],
-  ["its documents list", { key: ["artifacts", "CORE-1"], data: [{ id: SPEC }] }],
+  ["its summary", { key: ["issue-summary", "CORE-1"], data: { documents: ISSUE_DOCUMENTS } }],
+  [
+    "its details",
+    { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },
+  ],
+  ["its documents list", { key: ["artifacts", "CORE-1"], data: ISSUE_DOCUMENTS }],
 ] as const) {
-  test(`unknown issue event refreshes the question map of a document ${lister} lists`, () => {
-    expect(refreshedBy({ issue_key: "CORE-1" }, [listing, SPEC_MAP, OTHER_MAP])).toEqual([
-      listing.key,
-      SPEC_MAP.key,
-    ]);
+  test(`unknown issue event refreshes the question maps of the documents ${lister} lists`, () => {
+    expect(refreshedBy({ issue_key: "CORE-1" }, [listing, SPEC_MAP, OTHER_MAP, NOTES_MAP])).toEqual(
+      [listing.key, SPEC_MAP.key, NOTES_MAP.key]
+    );
   });
 }
 
