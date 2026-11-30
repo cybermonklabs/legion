@@ -83,6 +83,7 @@ Dockerfile     quality-class=dockerfile
 .bun-version   quality-class=config
 .omp-pin       quality-class=config
 .claude-code-pin quality-class=config
+.codex-pin     quality-class=config
 .rebuild       quality-class=config
 .sqlfluff      quality-class=config
 .sqruff        quality-class=config
