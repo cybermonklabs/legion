@@ -12,6 +12,7 @@ import { CONTROL_LABELS, NODE_STATE_WORDS, PRESET_NAMES } from "../issue-page/pa
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { COUNT_DRAWN } from "./count-waits";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { WaitingItem } from "./useWaitingItems";
@@ -52,6 +53,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
               onMore={() => {}}
               page={page}
               viewer="alice"
+              wait={COUNT_DRAWN}
             />
           </NoTooltips>
           <FocusedProbe />
@@ -100,6 +102,7 @@ test("a stale approval draws the chip with the version approved and the newer on
             onMore={() => {}}
             page="today"
             viewer="alice"
+            wait={COUNT_DRAWN}
           />
         </NoTooltips>
       </AppProviders>

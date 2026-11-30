@@ -181,6 +181,16 @@ export default {
       /** What waits on the reader, where nothing does (R4). */
       dashboard: "Nothing waits on you.",
     },
+    STATE_LINES: {
+      /** What a count's place says of each read it is made from that failed, beside that read's
+       *  Retry (dispatch://INFRA-6626 R2, `features/dashboard/CountWaitLine.tsx`), for the reads
+       *  `STATE_LINES` has no line of: the reader's identity, the issue, the comments of the
+       *  decisions document that hold the Changes, and the reader's unread threads. */
+      viewer_unreadable: "Could not load who you are.",
+      issue_unreadable: "Could not load the issue.",
+      decision_changes_unreadable: "Could not load the changes asked of the decisions.",
+      unread_threads_unreadable: "Could not load your unread threads.",
+    },
   },
   unasked: [DASHBOARD_WORDS, PHASE_WORDS, ROLE_STATE_WORDS, ASK_BODY_WORDS, DECISION_CARD_WORDS],
   answers: [ASK_BODY_ANSWERS, DECISION_CARD_ANSWERS],

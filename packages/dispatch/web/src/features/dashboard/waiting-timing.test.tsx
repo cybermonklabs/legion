@@ -22,6 +22,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames } from "../refs/reference-names";
+import { COUNT_DRAWN } from "./count-waits";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -175,6 +176,7 @@ function Harness({ store }: { store: Store }): ReactNode {
         onMore={() => setDrawn((count) => count + WAITING_STEP)}
         page="new"
         viewer={READER}
+        wait={COUNT_DRAWN}
       />
     </PublishedReferenceNames>
   );

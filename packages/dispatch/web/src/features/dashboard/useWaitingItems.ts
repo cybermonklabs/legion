@@ -20,6 +20,7 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { DashboardRead, QueryRead } from "./count-waits";
 
 /**
  * What waits on the reader (dispatch://INFRA-5702/spec#b-r-waiting): R4's items over R8's reads,
@@ -300,15 +301,22 @@ const dashboardRepliesQuery = (key: string) =>
 
 export { dashboardRepliesQuery, isDaemon };
 
+/** The reads Waiting on you is made from (`count-waits.ts`'s `waitingReads`). */
+export type WaitingRead = Exclude<DashboardRead, "results">;
+
 /** What waits on the reader, as `useWaitingItems` answers it. */
 export interface WaitingView {
   /** R4's items over the reads that have answered, newest first. */
   readonly items: readonly WaitingItem[];
   /** Whether every read the items come from has answered - the reader's login, the issue, its
-   *  open asks, its decisions, its coverage and the reader's unread threads - so no item drawn
-   *  leaves, and no count moves, as a read lands. The decisions document's comments are waited
-   *  on by `waitingItems` itself. */
+   *  open asks, its decisions, its coverage, the reader's unread threads and, where the issue has
+   *  a decisions document, that document's comments - so no item drawn leaves, and no count
+   *  moves, as a read lands. */
   readonly loaded: boolean;
+  /** Each of those reads as its query answers it, which Dashboard reads how each stands from
+   *  (`readStanding`), so its count says which reads it waits for or which failed. A caller
+   *  that reads only `items` reads none of their states, and renders no more often for them. */
+  readonly reads: Readonly<Record<WaitingRead, QueryRead>>;
 }
 
 /**
@@ -318,33 +326,45 @@ export interface WaitingView {
  * second time.
  */
 export function useWaitingItems(issueKey: string): WaitingView {
-  const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
-  const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
-  const decisionsDocument = decisionsDocumentId(issue?.artifacts, decisions);
+  const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
+  const viewer = whoAmI.data?.login;
+  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH });
+  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
+  const decisionsDocument = decisionsDocumentId(issue.data?.artifacts, decisions.data);
   const changes = useQuery({
     ...decisionChangesQuery(issueKey, decisionsDocument ?? ""),
     ...EVENT_FRESH,
     enabled: decisionsDocument !== undefined,
-  }).data;
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
-  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
+  });
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH });
   const loaded =
-    whoAmI !== undefined &&
-    issue !== undefined &&
-    asks !== undefined &&
-    decisions !== undefined &&
-    coverage !== undefined &&
-    replies !== undefined;
-  return useMemo(
-    () => ({
-      items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),
-      loaded,
-    }),
-    [asks, changes, coverage, decisions, issue, loaded, replies, viewer]
+    whoAmI.data !== undefined &&
+    issue.data !== undefined &&
+    asks.data !== undefined &&
+    decisions.data !== undefined &&
+    coverage.data !== undefined &&
+    replies.data !== undefined &&
+    (decisionsDocument === undefined || changes.data !== undefined);
+  const items = useMemo(
+    () =>
+      waitingItems({
+        asks: asks.data,
+        changes: changes.data,
+        coverage: coverage.data,
+        decisions: decisions.data,
+        issue: issue.data,
+        replies: replies.data,
+        viewer,
+      }),
+    [asks.data, changes.data, coverage.data, decisions.data, issue.data, replies.data, viewer]
   );
+  return {
+    items,
+    loaded,
+    reads: { asks, changes, coverage, decisions, issue, replies, viewer: whoAmI },
+  };
 }
 
 /** An approval request that waits on the reader, as `waitingItems` answers it. */

@@ -1,4 +1,4 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
@@ -30,11 +30,14 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { buildDispatchReference } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
+import { CountWaitLine } from "./CountWaitLine";
+import type { CountWait } from "./count-waits";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
+import { useWaitingFocus } from "./waiting-focus";
 
 /** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as its
  *  opening view. */
@@ -227,7 +230,13 @@ function ItemBody({
  * on the reader under its count, which is the number of items. It draws five items at a time,
  * newest first, each whole and acted on in place, with a control that says how many are left and
  * draws the next five; where nothing waits, one line of the page's words says so. Until the reads
- * the items come from have answered, it draws neither a count nor a line.
+ * the items come from have answered, it draws under its heading, in the place of its count and
+ * its items, the line that names the reads still out, or that says a read failed, with its Retry
+ * (dispatch://INFRA-6626 R2, `CountWaitLine`).
+ *
+ * Each item takes the focus and is no Tab stop, and so does the heading. An item that leaves the
+ * list with the focus in it hands the focus to the item now at its place, else to the one before
+ * it, else to the heading (dispatch://INFRA-6626 R1, `useWaitingFocus`).
  */
 export function WaitingList({
   decisionsDocument,
@@ -238,6 +247,7 @@ export function WaitingList({
   onMore,
   page,
   viewer,
+  wait,
 }: {
   /** The issue's decisions document, as the decisions read names it. */
   decisionsDocument: string | undefined;
@@ -245,18 +255,28 @@ export function WaitingList({
   drawn: number;
   /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
-  /** R4's items, newest first, once the reads they come from have answered. */
+  /** R4's items, newest first, once the reads they come from have answered, which is when
+   *  `wait` is drawn. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
   onMore: () => void;
   /** The page the list is drawn on. */
   page: DashboardPage;
   viewer: string | undefined;
+  /** What the count waits for (`count-waits.ts`). */
+  wait: CountWait;
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focus = useWaitingFocus(heading);
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
+    <section
+      aria-label={DASHBOARD_WORDS.parts.waiting}
+      className="space-y-3"
+      onBlur={focus.onBlur}
+      onFocus={focus.onFocus}
+    >
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
@@ -267,10 +287,16 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2
+          className={`text-base font-semibold ${pageInkText}`}
+          ref={heading}
+          tabIndex={-1}
+          {...pageChrome}
+        >
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
+      <CountWaitLine wait={wait} />
       {items === undefined || issue === undefined ? null : items.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}
@@ -282,6 +308,7 @@ export function WaitingList({
               className={`rounded-xl border p-3 ${pageHairBorder}`}
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
+              tabIndex={-1}
             >
               <ItemBody
                 decisionsDocument={decisionsDocument}

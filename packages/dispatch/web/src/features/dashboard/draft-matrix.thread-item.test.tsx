@@ -45,6 +45,7 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
+import { COUNT_DRAWN } from "./count-waits";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
@@ -146,6 +147,7 @@ function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
       page="today"
       viewer="alice"
+      wait={COUNT_DRAWN}
     />
   );
 }
@@ -376,6 +378,10 @@ test(`${HOST} · an answer stays with its ask across waiting items · typed`, as
   const page = drawList([sameAsk], client);
   try {
     await writeDraft(page.user, await answerBox(sameAsk));
+    // The draft is the ask's wherever the focus is. The reader clicks off the box before the
+    // moves, so no move takes away the item that holds the focus, which would hand it to the item
+    // now at its place (dispatch://INFRA-6626 R1) in the move's own commit.
+    await page.user.click(document.body);
     page.move([otherAsk]);
     expect((await answerBox(otherAsk)).value).toBe("");
     page.move([item]);

@@ -18,9 +18,11 @@ import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
+import { countWait, type ReadStandings, readStanding, waitingReads } from "./count-waits";
 import { PhaseTrack } from "./PhaseTrack";
 import { Tiles } from "./ProgressTiles";
 import { threadQuery } from "./ThreadItem";
+import { tileWaits } from "./tiles";
 import { useDashboardNames } from "./useDashboardNames";
 import { openAsksQuery, useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
@@ -69,7 +71,21 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   // The list counts and draws once each read its items come from has answered (`loaded`), so no
   // item is drawn that leaves, and no count stands, as a read lands.
-  const { items, loaded } = useWaitingItems(issueKey);
+  const waiting = useWaitingItems(issueKey);
+  const { items, loaded } = waiting;
+  // How each read a count is made from stands, so each count's place says which reads it waits
+  // for or which failed, until it can draw its number (dispatch://INFRA-6626 R2).
+  const standings: ReadStandings = {
+    asks: readStanding(waiting.reads.asks),
+    changes: readStanding(waiting.reads.changes),
+    coverage: readStanding(waiting.reads.coverage),
+    decisions: readStanding(waiting.reads.decisions),
+    issue: readStanding(waiting.reads.issue),
+    replies: readStanding(waiting.reads.replies),
+    results: readStanding(results),
+    viewer: readStanding(waiting.reads.viewer),
+  };
+  const decisionsDocument = decisionsDocumentId(issue.data?.artifacts, decisions.data);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
@@ -146,7 +162,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
         >
           <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
           <WaitingList
-            decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
+            decisionsDocument={decisionsDocument}
             drawn={drawn}
             issue={issue.data}
             items={loaded ? items : undefined}
@@ -154,6 +170,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
             onMore={() => setDrawn((count) => count + WAITING_STEP)}
             page={page}
             viewer={viewer.data?.login}
+            wait={countWait(waitingReads(decisionsDocument), standings)}
           />
           {issue.data === undefined ? null : (
             <Tiles
@@ -162,6 +179,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               issue={issue.data}
               results={results.data}
               viewer={viewer.data?.login}
+              waits={tileWaits(standings)}
             />
           )}
           <Agents legion={legion} />

@@ -8,13 +8,26 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  EMPTY_STATE_LINES,
+  THREADS_WORDS,
+} from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
+import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import eventsBody from "./fixtures/events.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import {
+  askThreadsQuery,
+  commentThreadsQuery,
+  messageThreadsQuery,
+  threadEventsQuery,
+} from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 /**
@@ -119,6 +132,54 @@ describe("the widths (R2)", () => {
     }
   });
 });
+
+/** Each status line the list draws while its reads are out (`ViewLoadingLine`,
+ *  dispatch://INFRA-6626 R3). */
+const loadingLines = () => [
+  ...(list()?.querySelectorAll<HTMLElement>("[data-view-loading]") ?? []),
+];
+
+/** The words of each status line the list draws. */
+const loadingWords = () => loadingLines().map((line) => line.textContent);
+
+/** Fails unless the list draws the one status line that says it loads the threads, a status the
+ *  screen reader says, in the place of its rows, and no row. */
+function expectLoading(message: string): void {
+  expect(loadingWords(), message).toEqual(["Loading the threads…"]);
+  expect(loadingLines()[0]).toHaveAttribute("role", "status");
+  expect(rows().length, "the list drew rows with a read out").toBe(0);
+}
+
+/** The keys of the reads Threads draws its rows and their marks from. */
+const READS = {
+  asks: askThreadsQuery(KEY).queryKey,
+  comments: commentThreadsQuery(KEY).queryKey,
+  events: threadEventsQuery(KEY).queryKey,
+  messages: messageThreadsQuery(KEY, "in").queryKey,
+  replies: dashboardRepliesQuery(KEY).queryKey,
+  state: ["user-state"],
+} as const;
+
+/** Waits until each of `reads` has answered. */
+async function answered(client: QueryClient, reads: readonly (keyof typeof READS)[]) {
+  await waitFor(() => {
+    for (const read of reads) {
+      expect(client.getQueryData(READS[read]), `the ${read} read is out`).toBeDefined();
+    }
+  });
+}
+
+/** Holds every answer of the route `path` with `body` until the case lets it go. */
+function holdRoute(path: string, body: unknown): PromiseWithResolvers<void> {
+  const gate = Promise.withResolvers<void>();
+  answerRequests(
+    http.get(path, async () => {
+      await gate.promise;
+      return Response.json(body);
+    })
+  );
+  return gate;
+}
 
 describe("load, failure, an older build and empty", () => {
   test("while one of All's three first pages is out All draws no row, and its 20 rows once it answers", async () => {
@@ -226,6 +287,231 @@ describe("load, failure, an older build and empty", () => {
       await screen.findByText(EMPTY_STATE_LINES.threads_agents);
       expect(rows().length, "Agents drew a row of an empty page").toBe(0);
       expect(sent.agents).toBe(1);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("while a page of All's rows read is out, Threads says it loads the threads, and draws its 20 rows once it answers", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const asks = holdRoute("/api/v1/issues/:key/asks", asksThreadBody);
+    const drawn = drawThreads(listPath);
+    try {
+      await answered(drawn.client, ["comments", "messages", "events", "replies", "state"]);
+      expectLoading("Threads says nothing while the asks' page is out");
+      await act(async () => asks.resolve());
+      await waitFor(() => expect(rows().length, "All drew no row once the asks answered").toBe(20));
+      expect(loadingWords(), "the status line stays beside the rows").toEqual([]);
+    } finally {
+      asks.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("while the marks read is out, Threads says it loads the threads, and draws its rows once it answers", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const events = holdRoute("/api/v1/issues/:key/events", eventsBody);
+    const drawn = drawThreads(listPath);
+    try {
+      await answered(drawn.client, ["comments", "messages", "asks", "replies", "state"]);
+      expectLoading("Threads says nothing while the events read is out");
+      await act(async () => events.resolve());
+      await waitFor(() =>
+        expect(rows().length, "All drew no row once the marks answered").toBe(20)
+      );
+      expect(loadingWords(), "the status line stays beside the rows").toEqual([]);
+    } finally {
+      events.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("while both reads are out, Threads draws one status line", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const asks = holdRoute("/api/v1/issues/:key/asks", asksThreadBody);
+    const events = holdRoute("/api/v1/issues/:key/events", eventsBody);
+    const drawn = drawThreads(listPath);
+    try {
+      await answered(drawn.client, ["comments", "messages", "replies", "state"]);
+      expectLoading("Threads draws other than one status line while both reads are out");
+    } finally {
+      asks.resolve();
+      events.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("once both reads answer with a list, the status line gives way to the rows", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const asks = holdRoute("/api/v1/issues/:key/asks", asksThreadBody);
+    const events = holdRoute("/api/v1/issues/:key/events", eventsBody);
+    const drawn = drawThreads(listPath);
+    try {
+      await answered(drawn.client, ["comments", "messages", "replies", "state"]);
+      expectLoading("Threads draws no status line while both reads are out");
+      await act(async () => {
+        asks.resolve();
+        events.resolve();
+      });
+      await waitFor(() => expect(rows().length, "All drew no row once both answered").toBe(20));
+      expect(loadingWords(), "the status line stays beside the rows").toEqual([]);
+    } finally {
+      asks.resolve();
+      events.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("once both reads answer empty, the status line gives way to the choice's empty line", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const events = holdRoute("/api/v1/issues/:key/events", eventsBody);
+    // Agents' one page holds no thread (`messages-none-author.json`), and is held as well.
+    const agents = Promise.withResolvers<void>();
+    let agentsReads = 0;
+    answerRequests(
+      http.get("/api/v1/issues/:key/messages", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("person") !== "none") {
+          return Response.json(messagesInBody);
+        }
+        agentsReads += 1;
+        await agents.promise;
+        return Response.json(messagesNoneAuthorBody);
+      })
+    );
+    const drawn = drawThreads(listPath);
+    try {
+      await answered(drawn.client, ["comments", "messages", "asks", "replies", "state"]);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: THREADS_WORDS.choices.agents }));
+      await waitFor(() => expect(agentsReads, "Agents read no page").toBe(1));
+      expectLoading("Threads says nothing while Agents' page and the marks are out");
+      await act(async () => {
+        agents.resolve();
+        events.resolve();
+      });
+      await screen.findByText(EMPTY_STATE_LINES.threads_agents);
+      expect(loadingWords(), "the status line stands beside the choice's empty line").toEqual([]);
+    } finally {
+      agents.resolve();
+      events.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a read that failed draws its failed line and Retry and no status line", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    answerRequests(
+      http.get("/api/v1/issues/:key/messages", ({ request }) =>
+        new URL(request.url).searchParams.get("person") === "none"
+          ? Response.json(messagesNoneAuthorBody)
+          : Response.error()
+      )
+    );
+    const client = signedInAsReader(
+      new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    );
+    const drawn = drawThreads(listPath, { client });
+    try {
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(loadingWords(), "a status line stands beside the failed line").toEqual([]);
+      expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBeTruthy();
+      expect(rows().length, "All drew rows with the messages' page failed").toBe(0);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("rows drawn stay drawn, with no status line, while the reads are read again", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const again = Promise.withResolvers<void>();
+    let holding = false;
+    let asksReads = 0;
+    answerRequests(
+      http.get("/api/v1/issues/:key/asks", async () => {
+        asksReads += 1;
+        if (holding) await again.promise;
+        return Response.json(asksThreadBody);
+      })
+    );
+    const drawn = drawThreads(listPath);
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      holding = true;
+      const before = asksReads;
+      act(() => {
+        for (const queryKey of [READS.comments, READS.messages, READS.asks]) {
+          void drawn.client.invalidateQueries({ queryKey });
+        }
+      });
+      await waitFor(() => expect(asksReads, "the asks' page was not read again").toBe(before + 1));
+      expect(rows().length, "the rows are gone while the reads are read again").toBe(20);
+      expect(loadingWords(), "a status line stands while the reads are read again").toEqual([]);
+      await act(async () => again.resolve());
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(rows().length).toBe(20);
+    } finally {
+      again.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("rows drawn stay drawn, with no status line, while a next page is read", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const next = Promise.withResolvers<void>();
+    let nextReads = 0;
+    answerRequests(
+      http.get("/api/v1/issues/:key/comments", async ({ request }) => {
+        if (!new URL(request.url).searchParams.has("before")) return Response.json(commentsInBody);
+        nextReads += 1;
+        await next.promise;
+        return Response.json(commentsInBeforeBody);
+      })
+    );
+    const drawn = drawThreads(listPath);
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }));
+      await waitFor(() => expect(nextReads, "the next page was not read").toBe(1));
+      expect(rows().length, "the rows are gone while the next page is read").toBe(20);
+      expect(loadingWords(), "a status line stands while the next page is read").toEqual([]);
+      await act(async () => next.resolve());
+      await waitFor(() => expect(rows().length, "the next page drew no rows").toBe(40));
+    } finally {
+      next.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("an older build's answer draws its sentence and no status line", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads({ comments: () => commentsBareBody });
+    const drawn = drawThreads(listPath);
+    try {
+      await screen.findByText(ANSWER_LINES.threads_older_build);
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(loadingWords(), "a status line stands beside the older build's sentence").toEqual([]);
+      expect(rows().length, "All drew rows with an older build's answer").toBe(0);
     } finally {
       drawn.done();
       window.restore();

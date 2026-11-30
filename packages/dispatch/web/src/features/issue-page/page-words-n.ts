@@ -52,6 +52,25 @@ export const VIEW_LOADING_LINES = freeze({
     coverage: "which checks serve each statement",
     results: "the checks' results",
   },
+  /** Dashboard's reads (dispatch://INFRA-6626 R2, `features/dashboard/count-waits.ts`), which
+   *  each count's place names while they are out: the reader's identity, the issue, its open
+   *  asks, its decisions, its coverage, the reader's unread threads, the comments of the
+   *  decisions document that hold the Changes, and the checks' results. */
+  dashboard: {
+    viewer: "who you are",
+    issue: "the issue",
+    asks: "the questions",
+    decisions: "the decisions",
+    coverage: "which checks serve each statement",
+    replies: "your unread threads",
+    changes: "the changes asked of the decisions",
+    results: "the checks' results",
+  },
+  /** Threads' reads, its rows and its marks, named as one (dispatch://INFRA-6626 R3,
+   *  `threads/ThreadList.tsx`). */
+  threads: {
+    threads: "the threads",
+  },
 } as const);
 
 /**

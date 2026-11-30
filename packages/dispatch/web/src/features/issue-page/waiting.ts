@@ -158,8 +158,8 @@ export function useWaitingWalk({
       if (owed === undefined) owe();
       return;
     }
-    // The item takes the focus as the walk's stop and is no Tab stop. The list draws it with no
-    // tab index (`WaitingList.tsx`, INFRA-5702's), so the walk gives the item one as it lands.
+    // The item takes the focus as the walk's stop and is no Tab stop. The list draws it so
+    // (`WaitingList.tsx`, INFRA-6626's `tabIndex={-1}`), and the walk gives it that tab index too.
     item.tabIndex = -1;
     item.focus({ preventScroll: true });
     bringOnScreen(item);

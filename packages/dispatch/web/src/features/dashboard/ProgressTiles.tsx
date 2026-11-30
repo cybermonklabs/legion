@@ -17,7 +17,9 @@ import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
-import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
+import { CountWaitLine } from "./CountWaitLine";
+import type { CountWait } from "./count-waits";
+import { childrenTile, metTile, passedTile, questionsTile, type TileName, tileList } from "./tiles";
 
 /** One of the four tiles, by its name in `DASHBOARD_WORDS.tiles`. */
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
@@ -198,10 +200,25 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
   );
 }
 
-function Tile({ tile }: { tile: TileView }): ReactNode {
+/** One tile: its name, its number of its whole and its bar, in a button that opens the list
+ *  under it. While the reads it counts from have not all answered (`wait`), it draws its name and
+ *  the line that names the reads still out, or that says a read failed, in a plain box of the
+ *  tile's border, with no button, no bar and no number: a status inside a button is not read as
+ *  a status (dispatch://INFRA-6626 R2). */
+function Tile({ tile, wait }: { tile: TileView; wait: CountWait }): ReactNode {
   const [open, setOpen] = useState(false);
   const listId = useId();
   const name = DASHBOARD_WORDS.tiles[tile.key];
+  if (wait.kind !== "drawn") {
+    return (
+      <div className={`space-y-2 rounded-xl border p-3 ${pageHairBorder}`}>
+        <p className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
+          {name}
+        </p>
+        <CountWaitLine wait={wait} />
+      </div>
+    );
+  }
   return (
     <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
       <button
@@ -237,10 +254,20 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
  * Dashboard's third part (dispatch://INFRA-5702/spec#b-r-tiles): four tiles, each a number with a
  * bar of that number against its whole - the statements met, the checks passed, the children
  * done and the open questions whose turn is not the reader's - and a press opens under a tile the
- * list of what its number counts.
+ * list of what its number counts. A tile draws its number only once the reads it counts from
+ * have answered (`waits`, dispatch://INFRA-6626 R2).
  */
-export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
-  const { asks, coverage, issue, results, viewer } = reads;
+export function Tiles({
+  asks,
+  coverage,
+  issue,
+  results,
+  viewer,
+  waits,
+}: Parameters<typeof tileViews>[0] & {
+  /** What each tile waits for (`tiles.ts`'s `tileWaits`). */
+  readonly waits: Readonly<Record<TileName, CountWait>>;
+}): ReactNode {
   const tiles = useMemo(
     () => tileViews({ asks, coverage, issue, results, viewer }),
     [asks, coverage, issue, results, viewer]
@@ -255,7 +282,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
       </h2>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {tiles.map((tile) => (
-          <Tile key={tile.key} tile={tile} />
+          <Tile key={tile.key} tile={tile} wait={waits[tile.key]} />
         ))}
       </div>
     </section>
