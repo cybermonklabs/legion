@@ -2017,7 +2017,8 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 
 // startSend sends the pending delivery: it writes the task's working copy line from the
 // repository the claim's process works first (currentWorkingCopy), then runs one prompt on its own
-// goroutine and posts its outcome back to the machine. It is the one place a prompt goes out, so
+// goroutine and posts its outcome back to the machine, but for a send that leftEdits ends, which
+// prompts nothing and posts no outcome (below). It is the one place a prompt goes out, so
 // no send of a worker's task, the first or any resend after a busy answer, a lost answer or a
 // relaunch, goes out with the line its start was composed with. The task is marked as put to the
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
@@ -2040,10 +2041,15 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // command had recorded (runtime.Adoption). Such a send does not prompt with the text fixed here:
 // the goroutine hands the commits to the machine first (leftEdits), which records them on the
 // claim (LeftEdits) and moves the pending task to a new id, and the send goes on with that task,
-// composed again, so the prompt the agent gets names them. A refusal that names commits is
-// recorded on the claim the same way before the refusal's own handling, so the next prompt the
-// claim sends carries them, though its own adoption, of a working copy that is up to date by
-// then, names none: that task's own, or whichever task the claim holds next.
+// composed again, so the prompt the agent gets names them. Where the store refuses that write, or
+// a read of the claim's row is owed, leftEdits ends the send instead (leftEditsEnded): the
+// goroutine prompts nothing and posts no outcome, so where the adoption failed after naming the
+// commits, no outcome counts its error on the task, and the Error line of that end names it
+// (leftEdits' adoptionErr); the machine carries the commits to the next prompt the claim sends
+// (Machine.carriedEdits). An adoption the shim refused that names commits is recorded on the
+// claim the same way before the refusal's own handling, so the next prompt the claim sends
+// carries them, though its own adoption, of a working copy that is up to date by then, names
+// none: that task's own, or whichever task the claim holds next.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
@@ -2071,7 +2077,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			var edits []string
 			edits, err = m.adopt(working, role, loc, &d)
 			if len(edits) > 0 {
-				next, text, outcome := m.leftEdits(working, send, edits)
+				next, text, outcome := m.leftEdits(working, send, edits, err)
 				switch outcome {
 				case leftEditsRewritten:
 					d, prompt = next, text
@@ -2343,10 +2349,12 @@ func (l LeftEdits) with(commits []string, delivery string, at time.Time) LeftEdi
 	return LeftEdits{Commits: held, At: at, Delivery: delivery}
 }
 
-// carriedEdits is the stale-adoption commits that leftEdits could not record on the claim's row —
-// because the store refused its write, or because a read of the row was owed (rereadWait) — kept
-// on Machine across rebuilds so reread can re-record them once a read lands. The zero value is no
-// carry: commits is empty.
+// carriedEdits is the stale-adoption commits that leftEdits took into memory and that no claim
+// write holding them has landed for yet, kept on Machine across rebuilds. leftEdits sets it where
+// memory takes the commits, before any write, and where a read of the row is owed (rereadWait),
+// so no failed, owed or refused write loses them: a landed claim write that holds them ends it
+// (settleOwedWrite), and after any refusal reread records them again once a read lands. The zero
+// value is no carry: commits is empty.
 type carriedEdits struct {
 	commits  []string
 	delivery string
@@ -2388,8 +2396,8 @@ const (
 	leftEditsUnchanged leftEditsOutcome = iota
 	// leftEditsRewritten moves the send onto the pending task's new id and recomposed prompt.
 	leftEditsRewritten
-	// leftEditsEnded ends the send without prompting or posting an outcome: the write was refused
-	// by the store, or a read of the claim's row was owed (rereadWait).
+	// leftEditsEnded ends the send without prompting or posting an outcome: the store refused a
+	// write of the decision, or a read of the claim's row was owed (rereadWait).
 	leftEditsEnded
 )
 
@@ -2410,18 +2418,23 @@ const (
 // A record still untold keeps its commits and takes these after them (LeftEdits.with). No prompt
 // sent before carried these words, so the mark of such a prompt goes (Machine.carried), as
 // recordEnd's does for a record of its own, and only a prompt composed from here on tells the
-// record. The claim and the task are written as memory holds them, and a write that failed for a
-// cause the rule owes is written again at the next decision (saved, claimWriteFailed): the commits
-// are named once, by this adoption, and a write that waited for the store to take it would lose
-// them.
+// record. The commits are named once, by this adoption, so the machine carries them from the
+// moment memory takes them, before any write (Machine.carriedEdits), until a claim write holding
+// them lands (settleOwedWrite), which on a write that lands at once is this decision: whichever
+// write fails, owed or refused, in this decision or a later one, the carry still holds them. The
+// claim and the task are written as memory holds them, and a write that failed for a cause the
+// rule owes is written again at the next decision (saved, claimWriteFailed).
 //
 // A write the rule refuses, in either branch, ends the send (leftEditsEnded): unlock builds the
 // machine again over the claim's row (settleRefusal), and send prompts nothing and posts no
-// outcome at all. Because the row read again does not hold these commits, the machine carries them
-// across the rebuild (Machine.carriedEdits), logs one Error line naming them, and re-records and
-// writes them once a read lands (reread). While a read of the claim's row is already owed
-// (rereadWait), leftEdits touches neither the claim nor the store: it carries the commits, logs
-// one Error line naming them, and ends the send (leftEditsEnded).
+// outcome at all. The row read again does not hold these commits, so settleRefusal writes the one
+// Error line that names them, and reread records them again from the carry and writes them once a
+// read lands. While a read of the claim's row is already owed (rereadWait), leftEdits touches
+// neither the claim nor the store: it carries the commits, logs one Error line naming them, and
+// ends the send (leftEditsEnded). Where the send ends, adoptionErr, the error of an adoption that
+// failed after naming the commits (adopt answers both), is counted on no task, since no outcome is
+// posted, so the Error line of that end names it (adoptionError): leftEdits' own, or the one
+// settleRefusal writes for the refusal (claimRefusal.adoptionErr).
 //
 // It is a decision of the send's goroutine, made under the machine's lock and ended by unlock as
 // every decision is. The record is the claim's whatever became of the send. The task moves to a
@@ -2429,25 +2442,28 @@ const (
 // it and the task it was made for is still pending at the generation it was made at. A send that
 // is not goes on as it was (leftEditsUnchanged), and its outcome is fenced as ever; the claim is
 // written with its record, and the next prompt it is sent names the commits.
-func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string) (next Delivery, prompt string, outcome leftEditsOutcome) {
+func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string, adoptionErr error) (next Delivery, prompt string, outcome leftEditsOutcome) {
 	m.mu.Lock()
 	defer m.unlock()
 	now := m.deps.Clock.Now()
 	if err := m.rereadWait(); err != nil {
 		m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
+		attrs := []any{"delivery", send.id, "editsCommits", commits, "error", err}
+		if adoptionErr != nil {
+			attrs = append(attrs, "adoptionError", adoptionErr)
+		}
 		m.log.Error("supervise: a read of the claim's row is owed, so the commits the adoption left the edits in were not written; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
-			"delivery", send.id, "editsCommits", commits, "error", err)
+			attrs...)
 		return Delivery{}, "", leftEditsEnded
 	}
 	m.claim.LeftEdits = m.claim.LeftEdits.with(commits, send.id, now)
+	m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
 	m.carried.leftEdits = false
 	p := m.claim.Pending
 	if m.send != send || p == nil || p.ID != send.id || send.generation != m.claim.Generation {
 		err := m.persist(ctx)
-		if refused := m.refused(); refused != nil {
-			m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
-			m.log.Error("supervise: the store refused the write of the commits the adoption left the edits in; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
-				"delivery", send.id, "pending", pendingID(p), "editsCommits", commits, "error", refused)
+		if m.refusal != nil {
+			m.refusal.adoptionErr = adoptionErr
 			return Delivery{}, "", leftEditsEnded
 		}
 		if err != nil {
@@ -2462,10 +2478,8 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 	next.ID = rotateTaskID(p.ID)
 	*m.claim.Pending = next
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
-		if refused := m.refused(); refused != nil {
-			m.carriedEdits = m.carriedEdits.with(commits, send.id, now)
-			m.log.Error("supervise: the store refused the write of the commits the adoption left the edits in; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them",
-				"delivery", send.id, "editsCommits", commits, "error", refused)
+		if m.refusal != nil {
+			m.refusal.adoptionErr = adoptionErr
 			return Delivery{}, "", leftEditsEnded
 		}
 		m.log.Warn("supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision",

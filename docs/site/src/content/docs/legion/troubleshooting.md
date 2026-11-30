@@ -1565,7 +1565,8 @@ kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
   -e 'rather than adopt the working copy' -e 'waited more than 10 minutes' \
   -e 'left the edits no jj command had recorded' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
+  -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
+  -e 'a daemon restart before that loses them'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1585,8 +1586,15 @@ A search that finds no line for a time before the first line does not show that 
 - `supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it` is an adoption whose update left edits in a commit.
   It names the task under its new id as `delivery`, its old id as `was`, the `issue` and `editsCommits`.
   The line is written before the adoption's own outcome, so a refused adoption writes it too.
-  The claim keeps the commit until a turn takes a prompt that names it, so the next prompt that the claim is sent names the commit, whichever task that prompt carries.
+  The claim keeps the commit until a turn takes a prompt that names it, so the next prompt that the claim is sent names the commit, whichever task that prompt carries, unless the daemon restarts before the claim's row holds the commit, as the Error lines below say.
   When the task has stopped being that send's task during the adoption, the daemon writes `supervise: the adoption left the edits no jj command had recorded in a commit, and the task it was made for is no longer this send's; the claim's next prompt names the commit` at Warn instead.
+
+- `supervise: the store refused a claim write before the claim's row held the commits the adoption left the edits in; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them` is a refused claim write that dropped the commits from the claim that the daemon holds in memory.
+  The daemon writes it at Error for each refused claim write until a write that holds the commits lands, with the `delivery` that the adoption was made for, `editsCommits`, the refused `store` call and its `error`.
+  The claim carries the commits, writes them again once its row is read, and names them in the next prompt that it is sent.
+  A daemon restart before that write loses them, and then no prompt names them: only the daemon's log, where this line names them, and the shim's log do.
+  Where the adoption itself failed after it named the commits and the refusal ended its send, `adoptionError` holds the adoption's error, because no prompt went out and the task counts no send failure.
+  `supervise: a read of the claim's row is owed, so the commits the adoption left the edits in were not written; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them` is the same Error line for an adoption that answered while the daemon waited to read the claim's row after a refused claim write.
 
 - `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, and `kinds` names the work the session reported, if any.

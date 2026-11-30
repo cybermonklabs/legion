@@ -83,7 +83,13 @@ func phaseOwnerOf(t *testing.T, run *uint64) *harness {
 // a send that is no longer the pending task's, the adoption of an older send answering after the
 // task moved on, ends that send too (leftEdits): one Error line names the commit, and the machine
 // carries the commit across the rebuild, writes it once the window ends, and names it in the next
-// prompt, which sends the task under its own id.
+// prompt, which sends the task under its own id. The machine carries the commit from the moment
+// memory takes it, before any write (Machine.carriedEdits): a write of it that lands at once
+// leaves nothing carried, and where that write fails for a cause the rule owes and a later write
+// is refused, the commit is still written once the windows end and named in the next prompt, and
+// one Error line names it at the refusal. Where the adoption itself failed after naming the commit
+// and the refused write ends the send, that one Error line carries the adoption's error, which no
+// outcome counts on the task.
 func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 	task := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "implement the plan", Phase: phase.Implementing, Generation: 1}
 	names := runtime.Adoption{EditsCommits: []string{staleEditsCommit}}
@@ -114,6 +120,25 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 			t.Fatalf("the agent was sent %+v, want %q under the task's new id %s", sent, named, p.ID)
 		}
 		h.wantBudgets(Budgets{})
+	})
+
+	t.Run("an adoption whose write of the commit lands leaves nothing carried", func(t *testing.T) {
+		h := adoptingHarness(t)
+		h.rt.AnswerAdoptWorkingCopy(names)
+		h.must(task)
+		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the agent was sent %q, want the task naming %s", sent.Message, staleEditsCommit)
+		}
+		wantNamed(t, h)
+		h.m.mu.Lock()
+		carried := slices.Clone(h.m.carriedEdits.commits)
+		h.m.mu.Unlock()
+		if len(carried) != 0 {
+			t.Fatalf("the machine carries %v once the write holding it landed in the decision that took it, want none", carried)
+		}
+		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 0 {
+			t.Fatalf("Error lines naming %s = %v, want none", staleEditsCommit, lines)
+		}
 	})
 
 	t.Run("an adoption that names none sends the task as it was queued", func(t *testing.T) {
@@ -294,7 +319,7 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 
 		// The adoption of a send of the pending task answers the commit while the read is owed.
 		mark = s.mark()
-		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit})
+		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit}, nil)
 		if outcome != leftEditsEnded || prompt != "" || !reflect.DeepEqual(next, Delivery{}) {
 			t.Fatalf("leftEdits answered %+v, %q, outcome %d; want an empty delivery and prompt, and the send ended (%d)", next, prompt, outcome, leftEditsEnded)
 		}
@@ -353,7 +378,7 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.m.mu.Lock()
 		send := &sending{id: "outbox:40", generation: h.m.claim.Generation}
 		h.m.mu.Unlock()
-		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit})
+		next, prompt, outcome := h.m.leftEdits(h.ctx, send, []string{staleEditsCommit}, nil)
 		if outcome != leftEditsEnded || prompt != "" || !reflect.DeepEqual(next, Delivery{}) {
 			t.Fatalf("leftEdits answered %+v, %q, outcome %d; want an empty delivery and prompt, and the send ended (%d)", next, prompt, outcome, leftEditsEnded)
 		}
@@ -373,6 +398,88 @@ func TestAStaleAdoptionsCommitIsNamedInTheTaskItsRoleGets(t *testing.T) {
 		h.observe(runtime.Alive) // the sweep's send
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != task.ID || !namesTheEdits(sent.Message) {
 			t.Fatalf("the next prompt was %+v, want the task %s naming %s", sent, task.ID, staleEditsCommit)
+		}
+	})
+
+	t.Run("a write of the commit owed and then refused leaves the commit carried, written once the windows end and named in the next prompt", func(t *testing.T) {
+		h := adoptingHarness(t)
+		// Every write that holds the commit fails for a cause the rule owes: the connection is lost.
+		s := &refusingStore{memStore: h.store, err: brokenConnection(), now: h.clock.Now}
+		h.m.deps.Store = s
+		s.refuseWhere(func(_ string, c Claim) bool { return len(c.LeftEdits.Commits) > 0 })
+		h.rt.AnswerAdoptWorkingCopy(names)
+		// The task's prompt is lost on the way, so the task waits unsent.
+		h.conn.FailPrompt(errBoom)
+		h.must(task)
+		h.wantPrompts(1)
+		if recorded := h.claim().LeftEdits.Commits; !slices.Equal(recorded, []string{staleEditsCommit}) {
+			t.Fatalf("control: memory's claim records %v after the owed write, want %s, or this row proves nothing", recorded, staleEditsCommit)
+		}
+		if stored := h.store.load(h.token).LeftEdits.Commits; len(stored) != 0 {
+			t.Fatalf("control: the store's row records %v after the owed write, want none, or this row proves nothing", stored)
+		}
+
+		// The store now refuses the same write: the sweep's repair of the owed write is refused.
+		s.failWith(checkRefusal())
+		mark := s.mark()
+		if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); !errors.Is(err, s.err) {
+			t.Fatalf("the sweep returned %v, want the store's refusal", err)
+		}
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		s.refuseWhere(nil)
+		if lines := h.logs.lines("level=ERROR", staleEditsCommit); len(lines) != 1 {
+			t.Errorf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
+		}
+
+		h.advance(testProbe) // the window after the refusal's read ends, and the carried write lands
+		h.advance(testProbe)
+		if stored := h.store.load(h.token).LeftEdits.Commits; !slices.Equal(stored, []string{staleEditsCommit}) {
+			t.Errorf("the store's row records %v once the windows end, want %s", stored, staleEditsCommit)
+		}
+		h.conn.FailPrompt(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive) // the sweep's send
+		if sent := h.wantPrompts(2)[1]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
+		}
+	})
+
+	t.Run("a refused write of the commit named by an adoption that failed ends the send, and the one Error line carries the adoption's error", func(t *testing.T) {
+		h := adoptingHarness(t)
+		s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
+		h.m.deps.Store = s
+		s.refuseWhere(func(method string, c Claim) bool {
+			return method == "PutClaimAndDelivery" && len(c.LeftEdits.Commits) > 0
+		})
+		h.rt.AnswerAdoptWorkingCopy(names)
+		h.rt.FailAdoptWorkingCopy(adoptRefusal("Command failed (exit 1): jj metaedit"))
+		mark := s.mark()
+		h.must(task)
+		s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
+		s.refuseWhere(nil)
+
+		h.wantPrompts(0)
+		if p := h.pending(); p.ID != task.ID || p.SendFailures != 0 || p.LastSendError != "" {
+			t.Fatalf("the pending task is %+v, want %s with no send failure or error recorded: the send ended", p, task.ID)
+		}
+		if lines := h.records.of(adoptRefusedLine); len(lines) != 0 {
+			t.Fatalf("%q was written %d times, want never: the ended send posted no outcome", adoptRefusedLine, len(lines))
+		}
+		lines := h.logs.lines("level=ERROR", staleEditsCommit)
+		if len(lines) != 1 {
+			t.Fatalf("Error lines naming %s = %d (%v), want one", staleEditsCommit, len(lines), lines)
+		}
+		if !strings.Contains(lines[0], "adoptionError=") || !strings.Contains(lines[0], "Command failed (exit 1): jj metaedit") {
+			t.Fatalf("the Error line naming %s is %q, want it carrying the adoption's error", staleEditsCommit, lines[0])
+		}
+
+		h.advance(testProbe)
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "once the window after the refusal ends")
+		h.rt.FailAdoptWorkingCopy(nil)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		h.observe(runtime.Alive) // the sweep's re-send
+		if sent := h.wantPrompts(1)[0]; !namesTheEdits(sent.Message) {
+			t.Fatalf("the next prompt was %q, want it naming %s", sent.Message, staleEditsCommit)
 		}
 	})
 }

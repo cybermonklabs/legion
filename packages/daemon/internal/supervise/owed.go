@@ -375,7 +375,8 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 	m.owedWrite = nil
 }
 
-// settleOwedWrite settles the write the machine owes, now that a claim write has landed, and
+// settleOwedWrite settles the write the machine owes, now that a claim write has landed. It first
+// ends the carry of stale-adoption commits the landed write holds (Machine.carriedEdits), and then
 // returns at once when nothing is owed. A claim write that lands while a write is owed is the
 // repair, whichever decision made it: every claim write that reaches here writes the claim as
 // the machine holds it — putClaim and putClaimAndPending from m.stored(), retirePending its
@@ -394,11 +395,12 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // repair, the landing decision's own report would come first and the owed ones after it, which
 // is the order nothing lived.
 //
-// It settles the claim write and nothing else. The pending delivery's own mark (unsaved) is left
-// where it is, because a claim write that lands says nothing about the delivery row: a landing
-// putClaim wrote the claim alone, and clearing the delivery's mark there would drop a delivery
-// write that was never made. The writes that do cover both rows clear it themselves, where it is
-// true of what they wrote (putClaimAndPending, retirePending).
+// Beside the carry it ends first, it settles the claim write and nothing else. The pending
+// delivery's own mark (unsaved) is left where it is, because a claim write that lands says
+// nothing about the delivery row: a landing putClaim wrote the claim alone, and clearing the
+// delivery's mark there would drop a delivery write that was never made. The writes that do
+// cover both rows clear it themselves, where it is true of what they wrote (putClaimAndPending,
+// retirePending).
 //
 // method is the store call that landed, for the line that closes the story (repairedWriteLine):
 // an operator counts the pair of lines, and the one that ends it names the write that made good.
@@ -407,9 +409,10 @@ func (m *Machine) dropOwedWrite(method string, err error) {
 // refused write held on the mark (owedClaimWrite.after), is done here too, first, since their
 // record is now written (act).
 //
-// A claim write that lands holding the commits carried across a rebuild (Machine.carriedEdits)
-// ends that carry too, before the owed check: every caller here has just written memory's claim
-// to the store, so the row holds them now, whether a write was owed or not.
+// The carry ends here because leftEdits sets it the moment memory takes the commits, before any
+// write: every caller here has just written memory's claim to the store, so the row holds them
+// now, whether a write was owed or not, and a write that lands at once ends the carry in the
+// decision that set it.
 func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	if m.carriedEdits.heldBy(m.claim.LeftEdits) {
 		m.carriedEdits = carriedEdits{}

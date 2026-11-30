@@ -15,7 +15,8 @@ body: |-
     the commit on the role's claim, in the new nullable column `claims.left_edits`, and every
     prompt it sends that role names the commit in one sentence that says the edits are there,
     until a turn takes one of those prompts: a task dropped or replaced before any prompt of it
-    reaches the agent leaves the sentence to the next task, across a daemon restart too
+    reaches the agent leaves the sentence to the next task, across a daemon restart too, except a
+    restart before the store has taken a claim write that holds the commit, as after a refused one
     (dispatch://INFRA-3916, R1). The daemon's own workspace read no longer overlaps the adoption,
     and a jj command that snapshots the same workspace and commits while the adoption runs no
     longer leaves it stale, or with the previous author, behind an answer of success; `@`'s
