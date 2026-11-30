@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A search hit's snippet keeps the text PostgreSQL's text-search parser reads as a tag, for every kind of hit, documents included: an HTML tag such as `<img src=x>`, and everything from an HTML comment's `<!--` to the next `-->`, inside a code span or outside one. Before, `ts_headline` wrote each such tag as a space, or left it out when it was longer than 2,047 bytes, and the snippet showed the headline as written: `zqai <img src=x> kept`, searched for zqai, showed as `zqai   kept`, and code spans holding `<!--` and `-->` lost their text.
+    Now the snippet is cut from the stored text, with each tag where the text holds it and the match still marked, in both `snippet` and `snippet_tree`.
+time: 2026-11-30T21:14:12Z
+custom:
+    Issue: search-snippet-keeps-tags
