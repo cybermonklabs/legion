@@ -5,14 +5,27 @@
  * by `aria-disabled` and a press that does nothing (`heldPress`), by a read-only text field
  * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
- * and `RefusableButton`'s `busy` holds by the same rule. The hold through a write's answer keeps
- * the armed hand-off of the press that started the write live while it is on (`holdHandOff`). A
- * control held with nothing to do - since before its press, or still once what answers its press
- * has ended - keeps no press live (`armHandOff`).
+ * and `RefusableButton`'s `busy` holds by the same rule. A control arms the shared focus hand-off
+ * at its own press (`armHeldControl`), even outside a component that hands on its own focus.
+ * The hold through a write's answer keeps that press live (`holdHandOff`). A control held
+ * with nothing to do - since before its press, or still once what answers its press has ended -
+ * keeps no press live (`armHandOff`).
  */
-import { useEffect, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 
-import { holdHandOff } from "./focus-place";
+import { takesText } from "../features/shell/keymap";
+import { inputMethodKey } from "../lib/input-method-key";
+import { armHeldControl, holdHandOff, pressIsArmedOwn } from "./focus-place";
+
+/** Arms before a button's click handler or a form's submit. Enter from a text field can click
+ *  the form's submit button without focusing it. That click belongs to the field's armed press,
+ *  not to a second press on the button. */
+export function armHeldClick(event: MouseEvent<HTMLElement>): void {
+  const { currentTarget, detail } = event;
+  const focused = document.activeElement;
+  if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
+  armHeldControl(currentTarget);
+}
 
 /**
  * What a button spreads onto itself to be held while it cannot be pressed - its write is out,
@@ -21,16 +34,19 @@ import { holdHandOff } from "./focus-place";
  * itself under the reader's press, dropping a keyboard reader onto the page, and a dialog the
  * press opened would hand the focus back to an opener that can no longer take it. Held, the
  * button keeps the focus and its Tab stop, and the `refused:` variant (`styles.css`) paints it
- * as it paints a disabled one.
+ * as it paints a disabled one. An accepted click, including one from Enter or Space, arms the
+ * focus hand-off before `press` runs.
  */
 export function heldPress(
   held: boolean,
   press: () => void
-): { "aria-disabled": true | undefined; onClick: () => void } {
+): { "aria-disabled": true | undefined; onClick: (event: MouseEvent<HTMLElement>) => void } {
   return {
     "aria-disabled": held || undefined,
-    onClick: () => {
-      if (!held) press();
+    onClick: (event) => {
+      if (held) return;
+      armHeldClick(event);
+      press();
     },
   };
 }
@@ -39,24 +55,54 @@ export function heldPress(
  * What a button spreads onto itself when it can be held or have nothing to do. The hold
  * keeps its focus and Tab stop with `aria-disabled`; only an idle button with nothing
  * to do is `disabled`. The button's own click or submit handler still refuses the press.
+ * Capture the click so the hand-off is armed before either handler runs.
  */
 export function heldOrDisabled(
   held: boolean,
   idle: boolean
-): { "aria-disabled": true | undefined; disabled: boolean } {
-  return { "aria-disabled": held || undefined, disabled: !held && idle };
+): {
+  "aria-disabled": true | undefined;
+  disabled: boolean;
+  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+} {
+  return {
+    "aria-disabled": held || undefined,
+    disabled: !held && idle,
+    onClickCapture: held || idle ? undefined : armHeldClick,
+  };
 }
 
 /**
  * What a text field spreads onto itself to be held while a write holds the form it is part of:
  * `aria-disabled`, and read-only, so it takes no typing. It is never disabled, so the field the
  * reader submitted from with Enter keeps the focus, as a held button does (`heldPress`).
+ * The capture handlers arm the hand-off before the field's own handler or the form's submit.
+ * An input method's Enter and keys that only type text, including plain Enter in a textarea,
+ * do not arm it.
  */
 export function heldField(held: boolean): {
   "aria-disabled": true | undefined;
+  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+  onKeyDownCapture: ((event: KeyboardEvent<HTMLElement>) => void) | undefined;
   readOnly: boolean;
 } {
-  return { "aria-disabled": held || undefined, readOnly: held };
+  return {
+    "aria-disabled": held || undefined,
+    onClickCapture: held ? undefined : armHeldClick,
+    onKeyDownCapture: held
+      ? undefined
+      : ({ currentTarget, key, nativeEvent, ctrlKey, metaKey }) => {
+          if (inputMethodKey(nativeEvent)) return;
+          if (
+            (key === "Enter" &&
+              (currentTarget instanceof HTMLInputElement || ctrlKey || metaKey)) ||
+            ((key === "Enter" || key === " ") && !takesText(currentTarget))
+          ) {
+            armHeldControl(currentTarget);
+          }
+        },
+    readOnly: held,
+  };
 }
 
 /**
@@ -68,10 +114,8 @@ export function heldField(held: boolean): {
  * still on. The hold keeps the armed hand-off of the press that started the write live while it
  * is on (`holdHandOff`): it is begun as the commit that first draws `pending` runs its effects,
  * of the press armed then, the one that started the write, and stays on that press however the
- * reader presses again while the write is out. So where the press was armed at a component's root
- * (`armOnPress`), that component's hand-off reads the going of what the press held as the
- * press's doing (`causedByReader`), as the selection bar's does when its Snooze lands. With
- * nothing armed, the hold arms nothing.
+ * reader presses again while the write is out. The hand-off reads the going of what the press
+ * held as the press's doing (`causedByReader`). With nothing armed, the hold arms nothing.
  */
 export function useHeldThroughAnswer(pending: boolean): boolean {
   const [answering, setAnswering] = useState(false);

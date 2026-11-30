@@ -9,6 +9,7 @@ import {
   primaryButton,
   secondaryButtonCompact,
 } from "../theme/classes";
+import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
@@ -42,6 +43,7 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
  * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
  * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
  * included. A busy press is no refused one: `onRefusedPress` does not hear it.
+ * An accepted click arms the focus hand-off before `onPress` or the form's submit runs.
  */
 export function RefusableButton({
   busy,
@@ -97,6 +99,7 @@ export function RefusableButton({
             onRefusedPress?.();
             return;
           }
+          armHeldClick(event);
           onPress?.();
         }}
         onMouseDown={onMouseDown}

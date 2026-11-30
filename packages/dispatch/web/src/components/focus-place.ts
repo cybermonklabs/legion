@@ -9,13 +9,14 @@ import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 
 /**
- * The page's focus hand-offs: a component's own hand-off for a control a press takes out of it
- * (`useFocusPlace`), and the press that arms it (`armHandOff`). A row is `row-marker.ts`'s one
- * rule, `ROW_SELECTOR`. Every component that hands its focus off arms the hand-off with its own
- * press, at its root (`armOnPress`), and a loss is the reader's only while a press that armed it
- * is still live there (`causedByReader`, `pressOnRowMark`): on the lost control, inside any row
- * around it, or inside the dialog, panel or selection bar it was lost from. Some hand-offs work
- * from a record of their own instead, and ask none of this, among them ControlRow's chips
+ * The page's focus hand-offs: a component's own hand-off (`useFocusPlace`) and the armed press
+ * that hands on the focus a held control loses (`armHeldControl`). A component arms at its root
+ * (`armOnPress`), and a held control arms at its own press, even outside such a root
+ * (`held-press.ts`). A row is `row-marker.ts`'s one rule, `ROW_SELECTOR`. A loss is the reader's
+ * only while a press that armed it is still live there (`causedByReader`, `pressOnRowMark`): on
+ * the lost control, inside any row around it, or inside the dialog, panel or selection bar it
+ * was lost from. Some hand-offs work from a record of their own instead, and ask none of this,
+ * among them ControlRow's chips
  * hand-off, which keeps the last click inside a chip's box or on **Clear filters**, whether or
  * not it took anything off (`ControlRow`'s `handOff`), until what was clicked has left the page,
  * and the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
@@ -49,6 +50,10 @@ import { ROW_SELECTOR } from "./row-marker";
  * landed in is done. A region's own stop takes the focus with no scroll (`focusOwnStop`). A loss
  * of a control the reader had scrolled out of their sight, read against what the reader could see
  * while the press was armed, scrolls nothing and focuses no control (`outOfSight`).
+ *
+ * When a held control leaves the page or turns natively disabled, its armed press walks back
+ * over the control's own region. It checks after the commit's layout effects, and only moves
+ * focus still on the body. A component's own hand-off thus goes first.
  */
 
 /** The form controls: the focus reaches one only while it is not `disabled` (`FOCUSABLE`), and a
@@ -185,29 +190,26 @@ interface Place {
   spots: readonly Spot[];
 }
 
-/** Where a component's focused control stood in the region its container is in
+/** Where a focused control stood in the region around it or around its component's container
  *  (`handOffRegionAround`): the region, the control's place among the controls the focus can
- *  reach there (`placeIn`), and where it stood in it (`spotsOf`). Read as the control takes the
- *  focus, since a container that went has no ancestors left to say its region, and again after
- *  each commit while it holds the focus, for the hand-off's own walk back over the region
- *  (`walkBackInRegion`) and for the region whose own stop takes the focus once that container
- *  has gone (`handOffRegionOf`). */
+ *  reach there (`placeIn`), and where it stood in it (`spotsOf`). Read while it holds the
+ *  focus, since a control or container that went has no ancestors left to say its region.
+ *  A hand-off walks back over that region (`walkBackInRegion`) or focuses its own stop
+ *  (`handOffRegionOf`). */
 interface RegionPlace {
   index: number;
   readonly region: HTMLElement;
   spots: readonly Spot[];
 }
 
-/** Where `element`, a control of `container`, stands in the region `container` is in
- *  (`RegionPlace`); null where no region holds the element. */
-function regionPlaceOf(container: Element, element: Element): RegionPlace | null {
-  const region = handOffRegionAround(container);
+/** Where `element` stands in `region` (`RegionPlace`), or null if it has no such region. */
+function regionPlaceOf(region: HTMLElement | null, element: Element): RegionPlace | null {
   if (region === null || !region.contains(element)) return null;
   return { index: placeIn(region, element).index, region, spots: spotsOf(element, region) };
 }
 
-/** The walk back a component's hand-off makes over the region its container was in where its
- *  container offers no control: among the controls the region draws that are its own
+/** The walk back over the region a pressed control or its component's container was in: among
+ *  the controls the region draws that are its own
  *  (`drawnIn`), from the place `element` left there (`placeLeft`), to the control now at that
  *  place where it moved there from the element's own row, or from no row where the element stood
  *  in none (`atPlaceOf`), else to the nearest one before it, passing over every control that
@@ -377,7 +379,7 @@ export function useFocusPlace(
     }
     const { counted, index } = placeIn(container, element);
     place.current = {
-      around: regionPlaceOf(container, element),
+      around: regionPlaceOf(handOffRegionAround(container), element),
       container,
       element,
       index: counted ? index : (carried?.index ?? -1),
@@ -385,6 +387,22 @@ export function useFocusPlace(
       spots: spotsOf(element, container),
     };
   };
+}
+
+/** Answers the loss of a held control after layout effects have had their turn. When a
+ *  component has moved the focus, or the reader had scrolled the control out of sight, this
+ *  hand-off moves nothing. A selection bar owns its removals, even where its return waits
+ *  for the foot's pass (`SelectionBar`). */
+function handOffHeldControl(control: Element, place: RegionPlace): void {
+  if (!control.isConnected && place.region.matches(SELECTION_BAR)) return;
+  if (
+    focusOnDocument() &&
+    causedByReader(control) &&
+    !outOfSight(control) &&
+    armed?.yieldsTo?.() !== true
+  ) {
+    walkBackInRegion(control, place);
+  }
 }
 
 /** An element of role `dialog`, modal or not - the search bar, the Inbox drawer, every `useDialog`
@@ -468,8 +486,9 @@ function rendered(element: Element): boolean {
  *  lands only on these (`walkBackInRegion`), so a control drawn at one width alone - `md:hidden`,
  *  say - neither holds a place nor is handed a focus it cannot show. */
 function drawnIn(region: Element): HTMLElement[] {
+  const boundary = region.matches(SELECTION_BAR) ? PRESS_REGION : DIALOG;
   return focusableIn(region).filter(
-    (control) => (control.closest(DIALOG) ?? region) === region && rendered(control)
+    (control) => (control.closest(boundary) ?? region) === region && rendered(control)
   );
 }
 
@@ -1038,6 +1057,9 @@ interface ArmedPress {
   /** Counts the press's action bound (`ACTION_BOUND_MS`) from now, as its action begins another
    *  write (`actionWriteBegins`); nothing once the bound has passed or the press has ended. */
   readonly wrote: () => void;
+  /** Watches this press's own control for a loss the component has not answered
+   *  (`armHeldControl`). Other presses arm only the component hand-offs. */
+  readonly watchControl: () => void;
   /** For a press on a row's mark, what says whether the selection bar's own landing is owed
    *  (`yieldMarkPressTo`), else null: a component's hand-off holds a loss under the press back
    *  for that landing while it says so, and reads it again at each commit until the press ends. */
@@ -1098,6 +1120,9 @@ let armed: ArmedPress | null = null;
  * go. At `ACTION_BOUND_MS` from the arm, or from the last write its action began where the action
  * says so (`actionWriteBegins`), the press stops counting whatever is still on and ends a frame
  * and a task later.
+ * The same watch sees a held control's removal or native disable. If the browser still names
+ * the disabled control as active when the press would end, the press allows one more frame
+ * and task for the browser's focus fixup, within its action bound.
  *
  * The reader's next act disarms it, read by listeners on the document installed only while a
  * press is armed: a pointer press anywhere outside the armed control, the controls it holds
@@ -1138,6 +1163,14 @@ export function armHandOff(
   }
   before?.end();
   armed = armPress(control, root, rows);
+}
+
+/** Arms the shared hand-off before a hold primitive runs its press. A root may already have
+ *  armed the same press. Only the press's own control is watched: a repeat on a control another
+ *  press holds must not take over its hand-off. */
+export function armHeldControl(control: Element): void {
+  armHandOff(control);
+  if (armed?.control === control) armed.watchControl();
 }
 
 /** The React handler a component that hands its focus off puts on its root, the one that carries
@@ -1351,10 +1384,36 @@ function armPress(
   let watching = false;
   /** The holds on what answers the press, begun while it is live (`hold`), that are still on. */
   const answers = new Set<object>();
-  /** Reads again whether anything still keeps the press armed; nothing once it has ended or its
-   *  bound has passed. */
+  /** The held control's place while it has the focus. A component's root alone does not ask to
+   *  watch the control. */
+  let watchControl = false;
+  let controlPlace: RegionPlace | null = null;
+  /** Reads again whether anything still keeps the press armed. */
   let changed = () => read();
-  const watcher = new MutationObserver(() => changed());
+  /** Updates the control's place while it holds the focus, and answers a loss from its last
+   *  place. Returns true while a disabled control is still waiting for the browser to move
+   *  the focus off it. */
+  const readControlPlace = () => {
+    if (!watchControl) return false;
+    if (document.activeElement === control && control.isConnected) {
+      if (control.matches(":disabled")) return controlPlace !== null;
+      const region = control.closest<HTMLElement>(PRESS_REGION) ?? handOffRegionAround(control);
+      controlPlace = regionPlaceOf(region, control);
+      return false;
+    }
+    const place = controlPlace;
+    controlPlace = null;
+    if (place !== null && (!control.isConnected || control.matches(":disabled"))) {
+      handOffHeldControl(control, place);
+    }
+    return false;
+  };
+  const watcher = new MutationObserver(() => {
+    // A commit can remove or disable the control without a focus event. The observer runs
+    // after layout effects, even when a hold on the write rather than the control keeps it live.
+    readControlPlace();
+    changed();
+  });
   /** Whether the press's write is out: a hold on what answers it is on, or, up to the write
    *  deadline and until such a hold has begun, its control is held by a hold that began after the
    *  arm. */
@@ -1362,10 +1421,9 @@ function armPress(
     answers.size > 0 || (!late && !answerBegun && !heldBefore && isHeld(control));
   const read = () => {
     if (answers.size > 0) answerBegun = true;
-    // The watch on the control's hold runs only while that hold alone can keep the press live
-    // (`writeOut`): never for a control already held at the arm, and not once a hold on what
-    // answers the press has begun or the write deadline has passed.
-    if (answerBegun || late || heldBefore) {
+    // Keep the watch while the control's hold can keep the press live (`writeOut`), or while
+    // the press is watching its own control for a focus loss.
+    if (!watchControl && (answerBegun || late || heldBefore)) {
       watcher.disconnect();
       watching = false;
     } else if (!watching) {
@@ -1381,7 +1439,16 @@ function armPress(
       ending = null;
       return;
     }
-    ending ??= afterComponents(end);
+    ending ??= afterComponents(() => {
+      if (readControlPlace()) {
+        // Native focus fixup can run after the first post-frame task, with the control still
+        // active at that task. Allow one more turn, without waiting for a focus event.
+        ending = afterComponents(() => {
+          readControlPlace();
+          end();
+        });
+      } else end();
+    });
   };
   const look = () => {
     frame = 0;
@@ -1389,7 +1456,12 @@ function armPress(
     if (over || watched === null || !watched.element.isConnected || !rendered(watched.element)) {
       return;
     }
-    readSight(watched);
+    // Keep the last sight of the enabled control while the browser fixes up its focus.
+    if (controlPlace !== null && watched.element === control && control.matches(":disabled")) {
+      readControlPlace();
+    } else {
+      readSight(watched);
+    }
     frame = window.requestAnimationFrame(look);
   };
   const noteFocused = (element: Element) => {
@@ -1460,6 +1532,7 @@ function armPress(
     settleTab(target);
     if (armed !== press) return;
     noteFocused(target);
+    readControlPlace();
     // The focus a pointer's press on a held control moves is that press's own: onto the control,
     // or onto an element around it where the control takes no focus from a pointer.
     const pressed = pointed;
@@ -1467,6 +1540,14 @@ function armPress(
     if (pressed !== null && target.contains(pressed)) return;
     if (!control.contains(target) && holds(target)) takeFocusFrom(relatedTarget);
     else press.takenFrom = null;
+  };
+  /** A blur with the control still enabled and in the page forgets its place. Wait for the
+   *  mutation in the same commit: the browser can fire `focusout` before removal. */
+  const onFocusOut = (event: globalThis.FocusEvent) => {
+    if (controlPlace === null || event.target !== control) return;
+    queueMicrotask(() => {
+      if (!over) readControlPlace();
+    });
   };
   const end = () => {
     if (over) return;
@@ -1481,6 +1562,7 @@ function armPress(
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("keyup", onKeyUp, true);
     document.removeEventListener("focusin", onFocus, true);
+    document.removeEventListener("focusout", onFocusOut, true);
     if (armed === press) armed = null;
   };
   const press: ArmedPress = {
@@ -1502,6 +1584,13 @@ function armPress(
     roots,
     sight: null,
     takenFrom: null,
+    watchControl: () => {
+      if (watchControl || pastBound) return;
+      watchControl = true;
+      readControlPlace();
+      changed();
+      document.addEventListener("focusout", onFocusOut, true);
+    },
     wrote: () => {
       if (over || pastBound) return;
       window.clearTimeout(bound);
@@ -1871,11 +1960,11 @@ export function inSightWhole(element: Element, clips: Map<Element, boolean>): bo
 /** The place among `controls`, the controls the focus can reach in `within` now, that `lost`
  *  left: a component's control in its container, or in the region its container is in
  *  (`useFocusPlace`, `walkBackInRegion`). It is where the control still stands, for one hidden
- *  rather than taken away (`countBefore`), else off the spot it went from, the nearest of its
- *  spots whose node has gone from a parent still in `within` (`goneFrom`, `placeOfRemoval`), else
- *  the place counted while it stood there. That count was made while the control still stood in
- *  the page, so it takes in every control before it that went or was hidden with it since: a link
- *  taken away with the button after it, in the one parent a press takes away. */
+ *  or disabled rather than taken away (`countBefore`), else off the spot it went from, the
+ *  nearest of its spots whose node has gone from a parent still in `within` (`goneFrom`,
+ *  `placeOfRemoval`), else the place counted while the control stood there. That count includes
+ *  every control before it that went or was hidden with it since: a link taken away with the
+ *  button after it, in the one parent a press takes away. */
 function placeLeft(
   lost: { readonly element: Element; readonly index: number; readonly spots: readonly Spot[] },
   within: Element,

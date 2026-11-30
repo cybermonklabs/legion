@@ -1,0 +1,130 @@
+import { expect, test } from "bun:test";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+
+import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { heldField, heldOrDisabled, heldPress, useHeldThroughAnswer } from "./held-press";
+
+type Loss = "removed at landing" | "disabled at landing" | "removed at press";
+type Control = "button" | "field" | "submit";
+
+/** A preceding button and a text field stay as Save is removed or disabled. The host does not
+ *  arm a hand-off. Enter in the field submits the form, which also has a submit button. */
+function Save({
+  answer,
+  control,
+  loss,
+}: {
+  answer: Promise<void>;
+  control: Control;
+  loss: Loss;
+}): ReactNode {
+  const [pending, setPending] = useState(false);
+  const [done, setDone] = useState(false);
+  const held = useHeldThroughAnswer(pending);
+  const removed = done && loss !== "disabled at landing";
+  const disabled = done && loss === "disabled at landing";
+  const save = () => {
+    if (held) return;
+    if (loss === "removed at press") setDone(true);
+    else {
+      setPending(true);
+      void answer.then(() => {
+        setPending(false);
+        setDone(true);
+      });
+    }
+  };
+  return (
+    <main>
+      <button type="button">Back</button>
+      <input aria-label="Notes" />
+      {removed ? null : control === "button" ? (
+        <button {...heldPress(held, save)} disabled={disabled} type="button">
+          Save
+        </button>
+      ) : (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save();
+          }}
+        >
+          {control === "field" ? (
+            <input {...heldField(held)} aria-label="Name" disabled={disabled} />
+          ) : null}
+          <button {...heldOrDisabled(held, disabled)} type="submit">
+            Save
+          </button>
+        </form>
+      )}
+    </main>
+  );
+}
+
+// Keep the write out across a frame and a task before it answers. A hold must keep the press
+// armed this long. The walk back must skip Notes rather than typing the reader's next key there.
+test.each([
+  [
+    "heldPress hands the focus on when the landing takes its control away",
+    "button",
+    "removed at landing",
+  ],
+  [
+    "heldPress hands the focus on when the landing disables its control",
+    "button",
+    "disabled at landing",
+  ],
+  [
+    "heldPress hands the focus on when its press takes its control away",
+    "button",
+    "removed at press",
+  ],
+  [
+    "heldField hands the focus on when the landing takes its field away",
+    "field",
+    "removed at landing",
+  ],
+  [
+    "heldField hands the focus on when the landing disables its field",
+    "field",
+    "disabled at landing",
+  ],
+  ["heldField hands the focus on when its press takes its field away", "field", "removed at press"],
+  [
+    "heldOrDisabled hands the focus on when the landing disables its submit button",
+    "submit",
+    "disabled at landing",
+  ],
+] as const)("%s", async (_name, control, loss) => {
+  const answer = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<Save answer={answer.promise} control={control} loss={loss} />);
+  try {
+    const back = screen.getByRole("button", { name: "Back" });
+    const pressed =
+      control === "field"
+        ? screen.getByRole("textbox", { name: "Name" })
+        : screen.getByRole("button", { name: "Save" });
+    act(() => pressed.focus());
+    await user.keyboard(control === "button" && loss === "removed at press" ? " " : "{Enter}");
+    if (loss !== "removed at press") {
+      await afterFrameAndTasks();
+      expect(pressed).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(pressed);
+      await act(async () => answer.resolve());
+    }
+    await afterFrameAndTasks();
+    if (loss === "disabled at landing") expect(pressed).toBeDisabled();
+    else expect(pressed).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
