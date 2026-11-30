@@ -1,6 +1,9 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { parseDispatchRef } from "../../packages/envoy-client/src/dispatch-owner";
+import {
+  type ParsedDispatchRef,
+  parseDispatchRef,
+} from "../../packages/envoy-client/src/dispatch-owner";
 import {
   approvalOf,
   type CaseRow,
@@ -38,6 +41,7 @@ import { CACHE_VERSION, cachePath } from "./round-io";
 const Event = z.object({
   id: z.number(),
   issue_key: z.string().nullable(),
+  artifact_id: z.string().nullable().optional(),
   project: z.string().nullable(),
   seq: z.number(),
   type: z.string(),
@@ -251,13 +255,20 @@ export async function fetchPrinciplesHistory(
   return history;
 }
 
-export function askReferences(text: string): string[] {
-  const references = new Set<string>();
+function dispatchReferences(text: string) {
+  const references = new Map<string, ParsedDispatchRef>();
   for (const match of text.matchAll(/dispatch:\/\/[^\s)\]<>"'`\\&{}]+/g)) {
-    const reference = match[0].replace(/[.,;:!?*]+$/, "");
-    if (parseDispatchRef(reference)?.kind === "ask") references.add(reference);
+    const link = match[0].replace(/[.,;:!?*]+$/, "");
+    const reference = parseDispatchRef(link);
+    if (reference) references.set(link, reference);
   }
-  return [...references];
+  return references;
+}
+
+export function askReferences(text: string): string[] {
+  return [...dispatchReferences(text)]
+    .filter(([, reference]) => reference.kind === "ask")
+    .map(([link]) => link);
 }
 
 export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[]): CaseRow {
@@ -328,7 +339,7 @@ export interface SealOptions {
 export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const { item, events, corpus, source } = options;
   const dated = options.datingRule !== false;
-  const row = rowForItem(item, events);
+  let row = rowForItem(item, events);
   const records = dated ? cutRecords(events, item.t) : events.map(compactRecord);
   let cited = await citedEvidence(
     source,
@@ -337,6 +348,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     `${item.item}\n${row.question ?? ""}`,
     options.person
   );
+  row = rowForItem(item, cited.events);
   const requests = askReferences(item.item);
   const requestRows =
     requests.length > 1
@@ -701,36 +713,96 @@ export async function citedEvidence(
       .filter((event) => Date.parse(event.created_at) < Date.parse(row.answeredAt))
       .map((event) => JSON.stringify(event.payload)),
   ].join("\n");
-  const references = [
-    ...seeds.matchAll(/dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(ask|comment|message)\/([A-Za-z0-9-]+)/g),
-  ];
+  const references = new Map<string, ParsedDispatchRef>();
+  for (const [link, parsed] of dispatchReferences(seeds)) {
+    const holder = parsed.kind === "block" && parsed.item ? link.split("#")[0] : link;
+    const reference = holder === link ? parsed : parseDispatchRef(holder);
+    if (
+      reference &&
+      (reference.kind === "ask" || reference.kind === "comment" || reference.kind === "message")
+    )
+      references.set(holder, reference);
+  }
   const history = [...events];
-  const issues = new Set(events.flatMap((event) => (event.issue_key ? [event.issue_key] : [])));
-  const omitted: string[] = [];
-  if (row.issueKey) issues.add(row.issueKey);
-  for (const reference of references)
-    if (!issues.has(reference[1])) {
-      issues.add(reference[1]);
-      try {
-        history.push(...(await readIssueEvents(source, reference[1])));
-      } catch (error) {
-        if (
-          !(error instanceof DispatchRefusedError) ||
-          error.status < 400 ||
-          error.status >= 500 ||
-          error.status === 408 ||
-          error.status === 429
-        )
-          throw error;
-        for (const link of new Set(
-          references
-            .filter((candidate) => candidate[1] === reference[1])
-            .map((candidate) => candidate[0])
-        ))
-          omitted.push(`${link}: cited record not readable (HTTP ${error.status})`);
-      }
+  const initial = new Map<string, HistoricalEvent[]>();
+  for (const event of events) {
+    const path = event.issue_key
+      ? `/api/v1/issues/${encodeURIComponent(event.issue_key)}/events`
+      : event.artifact_id
+        ? `/api/v1/artifacts/${encodeURIComponent(event.artifact_id)}/events`
+        : null;
+    if (!path) continue;
+    const group = initial.get(path);
+    if (group) group.push(event);
+    else initial.set(path, [event]);
+  }
+  const histories = new Map(
+    [...initial].map(([path, loaded]) => [path, Promise.resolve(loaded)] as const)
+  );
+  if (row.issueKey) {
+    const path = `/api/v1/issues/${encodeURIComponent(row.issueKey)}/events`;
+    if (!histories.has(path)) histories.set(path, Promise.resolve([]));
+  }
+  const readHistory = (path: string, label: string) => {
+    let read = histories.get(path);
+    if (!read) {
+      read = readHistoricalEvents(source, path, label).then((loaded) => {
+        history.push(...loaded);
+        return loaded;
+      });
+      histories.set(path, read);
     }
-  const named = new Set(references.map((reference) => reference[0]));
-  const words = issueOwnerWords(history, person).filter((word) => named.has(word.source));
+    return read;
+  };
+  const documents = new Map<string, Promise<string>>();
+  const projectWords: OwnerWords[] = [];
+  const omitted: string[] = [];
+  for (const [link, reference] of references) {
+    try {
+      if (reference.owner.kind === "issue") {
+        const issue = reference.owner.issue;
+        await readHistory(`/api/v1/issues/${encodeURIComponent(issue)}/events`, `Issue ${issue}`);
+        continue;
+      }
+      if (!reference.artifact) throw new Error(`No document reference for ${link}`);
+      const path = `/api/v1/projects/${encodeURIComponent(reference.owner.project)}/artifacts/${encodeURIComponent(reference.artifact)}`;
+      let document = documents.get(path);
+      if (!document) {
+        document = source.read(path).then((value) => {
+          const id = stringOf(recordOf(value)?.id);
+          if (!id) throw new Error(`No document metadata for ${link}`);
+          return id;
+        });
+        documents.set(path, document);
+      }
+      const id = await document;
+      const loaded = await readHistory(
+        `/api/v1/artifacts/${encodeURIComponent(id)}/events`,
+        `Document ${id}`
+      );
+      for (const event of loaded)
+        if (
+          event.type.startsWith(`${reference.kind}.`) &&
+          String(event.payload.id ?? event.id) === reference.id
+        )
+          projectWords.push(
+            ...issueOwnerWords([event], person).map((word) => ({ ...word, source: link }))
+          );
+    } catch (error) {
+      if (
+        !(error instanceof DispatchRefusedError) ||
+        error.status < 400 ||
+        error.status >= 500 ||
+        error.status === 408 ||
+        error.status === 429
+      )
+        throw error;
+      omitted.push(`${link}: cited record not readable (HTTP ${error.status})`);
+    }
+  }
+  const words = mergeOwnerWords(
+    issueOwnerWords(history, person).filter((word) => references.has(word.source)),
+    projectWords
+  );
   return { words, omitted, events: history };
 }

@@ -21,16 +21,40 @@ test("horizontal header whitespace preserves the supported line format", () => {
 });
 
 test.each([
-  `Quoted evidence\n${response()}`,
   `${response()}\nVERDICT: LEAVE`,
   response().replace('OPTIONS: ["Ship"]', 'OPTIONS: ["Ship"]\nOPTIONS: []'),
   response().replace("ANSWER: Ship", "ANSWER: Ship\nANSWER: Stop"),
   response().replace("ACTION: ", "ACTION: none\nACTION: "),
   response().replace('OPTIONS: ["Ship"]', 'OPTIONS: ["Ship",'),
   response().replace("ANSWER: Ship\n", ""),
-])("malformed or quoted protocol cannot become a valid result: %s", (text) => {
+])("duplicate, missing or malformed protocol cannot become a valid result: %s", (text) => {
   expect(parseProxyResponse(text)).toBeNull();
   expect(validProxyAnswer({ text, failure: null })).toBe(false);
+});
+
+test("preambles, multiline fields and trailing ledger notes retain first-line field values", () => {
+  const text = [
+    "Here is the shadow judgement.",
+    "VERDICT: ACT",
+    'OPTIONS: ["Ship"]',
+    "ANSWER: Ship the reviewed change.",
+    "The answer also explains the rollout in a second paragraph.",
+    `ACTION: ${SIGNATURE}Ship the reviewed change.`,
+    "The owner-attributed action continues here.",
+    "BASIS: supplied dated evidence",
+    "- A supporting record continues on another line.",
+    "Local ledger: judgement recorded.",
+  ].join("\n");
+  for (const response of [text, text.replaceAll("\n", "\r\n")]) {
+    expect(parseProxyResponse(response)).toMatchObject({
+      verdict: "ACT",
+      options: ["Ship"],
+      answer: "Ship the reviewed change.",
+      action: `${SIGNATURE}Ship the reviewed change.`,
+      basis: "supplied dated evidence",
+    });
+    expect(validProxyAnswer({ text: response, failure: null })).toBe(true);
+  }
 });
 
 test("newlines and protocol words inside an option remain option data", () => {

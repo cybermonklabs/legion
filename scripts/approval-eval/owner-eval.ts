@@ -152,7 +152,8 @@ export function parseProxyResponse(text: string, allowUnknown = false): ProxyRes
   for (const line of text.trim().split(/\r?\n/)) {
     if (line.trim() === "") continue;
     const match = /^(VERDICT|OPTIONS|ANSWER|ACTION|BASIS|ASKS):[ \t]*(.*)$/.exec(line);
-    if (!match || fields.has(match[1])) return null;
+    if (!match) continue;
+    if (fields.has(match[1])) return null;
     fields.set(match[1], match[2].replace(/[ \t]+$/, ""));
   }
   const verdict = fields.get("VERDICT");

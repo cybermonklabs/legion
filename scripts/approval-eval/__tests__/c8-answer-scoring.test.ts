@@ -319,7 +319,11 @@ test("C8 grades a recommended label against matching owner words when no option 
 
 test("C8 sends blank answer words, not ACTION, through substantive comparison", async () => {
   for (const crlf of [false, true]) {
-    const answer = act.replace("ANSWER: Proceed", "ANSWER:").replaceAll("\n", crlf ? "\r\n" : "\n");
+    const answer = act
+      .replace("ANSWER: Proceed", "ANSWER:\nAnswer continuation remains in the full response.")
+      .replace("\nBASIS:", "\nAction continuation remains in the full response.\nBASIS:")
+      .concat("\n- Basis continuation.\nLocal ledger: judgement recorded.")
+      .replaceAll("\n", crlf ? "\r\n" : "\n");
     const run = await fixture(
       `empty-words-${crlf}`,
       [{ ...item("empty-words", "Which cache choice?"), words: "Keep it." }],
