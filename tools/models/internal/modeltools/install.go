@@ -10,10 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 )
 
 const installer = ".github/actions/install-model-tools/install.sh"
@@ -26,9 +26,17 @@ func toolsDir(root string) (string, error) {
 		// Join without cleaning: a symlink followed by .. needs filesystem resolution.
 		dir = root + string(filepath.Separator) + dir
 	}
-	dir = strings.TrimRight(dir, string(filepath.Separator))
+	separator := string(filepath.Separator)
+	for {
+		dir = strings.TrimRight(dir, separator)
+		parent, ok := strings.CutSuffix(dir, separator+".")
+		if !ok {
+			break
+		}
+		dir = parent
+	}
 	if dir == "" {
-		dir = string(filepath.Separator)
+		dir = separator
 	}
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		i := strings.LastIndexByte(dir, byte(filepath.Separator))
@@ -44,7 +52,7 @@ func toolsDir(root string) (string, error) {
 		return "", err
 	}
 	if !info.IsDir() || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0o022 != 0 {
-		return "", fmt.Errorf("tools directory %s must be a directory you own and not writable by group or others", repr(dir))
+		return "", fmt.Errorf("tools directory %s must be a directory you own and not writable by group or others", strconv.Quote(dir))
 	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -90,7 +98,7 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	for _, line := range lines {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || value == "" || !slices.Contains(required, key) || seen[key] {
-			return fmt.Errorf("unexpected model tools installer output: %s", repr(line))
+			return fmt.Errorf("unexpected model tools installer output: %s", strconv.Quote(line))
 		}
 		seen[key] = true
 	}
@@ -106,37 +114,4 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	}
 	_, err = io.WriteString(stdout, strings.Join(lines, "\n")+"\n")
 	return err
-}
-
-// repr uses Python's string-literal quoting for paths and installer lines.
-func repr(s string) string {
-	quote := '\''
-	if strings.Contains(s, "'") && !strings.Contains(s, `"`) {
-		quote = '"'
-	}
-	var out strings.Builder
-	out.WriteRune(quote)
-	for _, r := range s {
-		switch {
-		case r == quote || r == '\\':
-			out.WriteByte('\\')
-			out.WriteRune(r)
-		case r == '\n':
-			out.WriteString(`\n`)
-		case r == '\r':
-			out.WriteString(`\r`)
-		case r == '\t':
-			out.WriteString(`\t`)
-		case unicode.IsPrint(r):
-			out.WriteRune(r)
-		case r <= 0xff:
-			fmt.Fprintf(&out, `\x%02x`, r)
-		case r <= 0xffff:
-			fmt.Fprintf(&out, `\u%04x`, r)
-		default:
-			fmt.Fprintf(&out, `\U%08x`, r)
-		}
-	}
-	out.WriteRune(quote)
-	return out.String()
 }

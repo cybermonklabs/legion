@@ -83,6 +83,7 @@ go -C tools run ./models/cmd/models reads
 ```
 
 `validate` checks paths, declarations, bounds and whether each fault patch applies to the current files.
+For source and patch headers, the validator reads UTF-8 and treats CRLF and lone CR as LF.
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for all five TLC run kinds.
 `list --json` validates the manifest and prints its data without adding defaults.

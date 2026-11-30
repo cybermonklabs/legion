@@ -37,7 +37,7 @@ func TestToolsRefusesGroupWritableDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("MODELS_TOOLS_DIR", dir)
-	command(t, root, []string{"tools"}, 1, "", fmt.Sprintf("models: tools directory '%s' must be a directory you own and not writable by group or others\n", dir))
+	command(t, root, []string{"tools"}, 1, "", fmt.Sprintf("models: tools directory %q must be a directory you own and not writable by group or others\n", dir))
 }
 
 func TestValidateCommandStatus(t *testing.T) {

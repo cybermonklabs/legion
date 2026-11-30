@@ -161,21 +161,9 @@ func TestProtocolIsRequiredAndNonempty(t *testing.T) {
 	f := newFixture(t)
 	delete(f.model, "protocol")
 	f.refused("protocol", "required")
-	for _, value := range []any{"", " ", "\n", "\x1c", "\x1d", "\x1e", "\x1f", 1} {
+	for _, value := range []any{"", " ", "\n", 1} {
 		f.model["protocol"] = value
 		f.refused("protocol", "expected a non-empty string")
-	}
-}
-
-func TestModelIDWithPythonWhitespaceUsesAnonymousPrefix(t *testing.T) {
-	f := newFixture(t)
-	f.model["id"] = "bad\x1cid"
-	f.refused("id", "expected [a-z]", "models[0] (?)")
-}
-
-func TestPatchDiagnosticCollapsesPythonWhitespace(t *testing.T) {
-	if got := oneLine("\x1c error:\x1d\x1e patch\u00a0failed\x1f"); got != "error: patch failed" {
-		t.Fatalf("oneLine = %q, want %q", got, "error: patch failed")
 	}
 }
 
@@ -301,28 +289,24 @@ func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
 	f.valid(2)
 }
 
-func TestLeanTheoremAcceptsPythonWhitespace(t *testing.T) {
-	f := newFixture(t)
-	f.addLean()
-	f.write(fixtureDir+"/Proofs.lean", "\x1cprivate\u2003theorem\u00a0verified\u00a0{")
-	f.valid(2)
-}
-
 func TestLeanProofsWithInvalidUTF8NameField(t *testing.T) {
-	for _, row := range []struct{ data, reason string }{
-		{"\xff", "byte 0xff in position 0: invalid start byte"},
-		{"\xc0", "byte 0xc0 in position 0: invalid start byte"},
-		{"a\xc2x", "byte 0xc2 in position 1: invalid continuation byte"},
-		{"\r\n\xff", "byte 0xff in position 2: invalid start byte"},
-		{"\xf0\x90x", "bytes in position 0-1: invalid continuation byte"},
-		{"\xed\xa0", "byte 0xed in position 0: invalid continuation byte"},
-		{"\xf4\x8f\xbf", "bytes in position 0-2: unexpected end of data"},
+	for _, row := range []struct {
+		data   string
+		offset int
+	}{
+		{"\xff", 0},
+		{"\xc0", 0},
+		{"a\xc2x", 1},
+		{"\r\n\xff", 2},
+		{"\xf0\x90x", 0},
+		{"\xed\xa0", 0},
+		{"\xf4\x8f\xbf", 0},
 	} {
-		t.Run(row.reason, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%q", row.data), func(t *testing.T) {
 			f := newFixture(t)
 			f.addLean()
 			f.write(fixtureDir+"/Proofs.lean", row.data)
-			f.refused("lean.proofs", "'utf-8' codec can't decode "+row.reason, "models[1] (lean)")
+			f.refused("lean.proofs", fmt.Sprintf("invalid UTF-8 at byte offset %d", row.offset), "models[1] (lean)")
 		})
 	}
 }
@@ -587,31 +571,18 @@ func TestNonapplyingPatchNamesPatch(t *testing.T) {
 	f.refused("faults[0].patch", "patch does not apply")
 }
 
-func TestPatchTextUsesPythonLineBoundaries(t *testing.T) {
+func TestPatchLineEndingsReachGitApply(t *testing.T) {
 	for _, row := range []struct{ name, sep string }{
+		{"LF", "\n"},
 		{"CR", "\r"},
 		{"CRLF", "\r\n"},
-		{"VT", "\v"},
-		{"FF", "\f"},
-		{"FS", "\x1c"},
-		{"GS", "\x1d"},
-		{"RS", "\x1e"},
-		{"NEL", "\u0085"},
-		{"LS", "\u2028"},
-		{"PS", "\u2029"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.write(fixturePatch, strings.Join([]string{
-				"--- a/" + fixtureMain, "+++ b/" + fixtureMain, "@@ -1 +1 @@", "-old", "+new",
+				"--- a/" + fixtureMain, "+++ b/" + fixtureMain, "@@ -1 +1 @@", "-old", "+new", "",
 			}, row.sep))
-			paths, err := patchPaths(filepath.Join(f.root, fixturePatch))
-			if creates, ok := paths[fixtureMain]; err != nil || len(paths) != 1 || !ok || creates {
-				t.Fatalf("patchPaths = %v, %v; want one existing target %q", paths, err, fixtureMain)
-			}
-			if row.name == "CR" {
-				f.refused("faults[0].patch", "patch does not apply")
-			}
+			f.refused("faults[0].patch", "patch does not apply")
 		})
 	}
 }

@@ -731,10 +731,12 @@ check "prints the helper's diagnostic on stderr" "$(contains "$err" 'No such fil
 echo "case: the model tools installer ignores stderr from a successful pairing check"
 root=$(quint_installer_fixture installer-pairing-warning)
 {
-  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")"
+  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")" \
+    "warned=$(printf '%q' "$root/warned")"
   cat <<'BASH'
 if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
   echo 'pairing warning' >&2
+  : > "$warned"
 fi
 exec "$python" "$@"
 BASH
@@ -752,6 +754,7 @@ printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
 run_installer "$root"
 check "exits 0" "$(is "$status" 0)"
 check "prints pinned Quint settings on stdout" "$(contains "$out" '^QUINT_VERSION=0\.35\.0$')"
+check "the pairing helper emitted the warning" "$(is "$([[ -f $root/warned ]] && echo yes || echo no)" yes)"
 check "does not print the pairing warning on stderr" "$(is "$([[ $err == *'pairing warning'* ]] && echo yes || echo no)" no)"
 
 echo "case: rule 1 — a second_url that does not hold its row's version"

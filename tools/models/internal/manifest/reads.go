@@ -8,25 +8,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
-
-// patchLines splits like Python's str.splitlines after readSource normalizes CR.
-func patchLines(text string) []string {
-	var lines []string
-	start := 0
-	for end, r := range text {
-		switch r {
-		case '\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
-			lines = append(lines, text[start:end])
-			start = end + utf8.RuneLen(r)
-		}
-	}
-	if start < len(text) {
-		lines = append(lines, text[start:])
-	}
-	return lines
-}
 
 // patchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
 func patchPaths(path string) (map[string]bool, error) {
@@ -34,7 +16,7 @@ func patchPaths(path string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	lines := patchLines(string(data))
+	lines := strings.Split(string(data), "\n")
 	paths := make(map[string]bool)
 	for i := 0; i+2 < len(lines); i++ {
 		old, new := lines[i], lines[i+1]

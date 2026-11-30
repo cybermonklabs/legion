@@ -176,7 +176,7 @@ func load(ctx context.Context, root string, record func(string)) (Manifest, erro
 
 func modelValidator(i int, model object) validator {
 	name := model.text("id")
-	if name == "" || strings.ContainsAny(name, "()") || strings.ContainsFunc(name, pythonSpace) {
+	if name == "" || strings.ContainsAny(name, "()") || strings.ContainsFunc(name, unicode.IsSpace) {
 		name = "?"
 	}
 	return validator{prefix: fmt.Sprintf("manifest: models[%d] (%s).", i, name)}
@@ -316,11 +316,7 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-func pythonSpace(r rune) bool {
-	return unicode.IsSpace(r) || r >= '\x1c' && r <= '\x1f'
-}
-
-func oneLine(s string) string { return strings.Join(strings.FieldsFunc(s, pythonSpace), " ") }
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func fileKind(path, kind string) bool {
 	info, err := os.Stat(path)

@@ -35,23 +35,27 @@ func TestEmptyToolsDirUsesDefault(t *testing.T) {
 }
 
 func TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf(t *testing.T) {
-	root := t.TempDir()
-	want := filepath.Join(root, "parent", "tools")
-	t.Setenv("MODELS_TOOLS_DIR", want+"//")
-
 	// Umask is process-wide; this test must not run in parallel.
-	mask := syscall.Umask(0o002)
-	dir, err := toolsDir(root)
-	syscall.Umask(mask)
-	if err != nil || dir != want {
-		t.Fatalf("toolsDir = %q, %v; want %q", dir, err, want)
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("mode = %04o, want 0700", got)
+	for _, suffix := range []string{"//", "/.", "/./"} {
+		t.Run(suffix, func(t *testing.T) {
+			root := t.TempDir()
+			want := filepath.Join(root, "parent", "tools")
+			t.Setenv("MODELS_TOOLS_DIR", want+suffix)
+			mask := syscall.Umask(0o002)
+			defer syscall.Umask(mask)
+
+			dir, err := toolsDir(root)
+			if err != nil || dir != want {
+				t.Fatalf("toolsDir(%q) = %q, %v; want %q", want+suffix, dir, err, want)
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Fatalf("mode = %04o, want 0700", got)
+			}
+		})
 	}
 }
 
@@ -75,7 +79,7 @@ func TestToolsDirPreservesParentAfterSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = toolsDir(root)
-	wantError := fmt.Sprintf("tools directory '%s/link/../tools' must be a directory you own and not writable by group or others", root)
+	wantError := fmt.Sprintf("tools directory %q must be a directory you own and not writable by group or others", root+"/link/../tools")
 	if err == nil || err.Error() != wantError {
 		t.Fatalf("toolsDir error = %v; want %q", err, wantError)
 	}
@@ -89,18 +93,6 @@ func TestRelativeToolsDirStartsAtRepositoryRoot(t *testing.T) {
 	want := filepath.Join(root, "elsewhere", "my-tools")
 	if err != nil || dir != want {
 		t.Fatalf("toolsDir = %q, %v; want %q", dir, err, want)
-	}
-}
-
-func TestReprEscapesNonPrintableRunes(t *testing.T) {
-	for _, row := range []struct{ input, want string }{
-		{"a\t\r\n\b\f\x7f\u00a0\u200b\U000e0001é 🐍", `'a\t\r\n\x08\x0c\x7f\xa0\u200b\U000e0001é 🐍'`},
-		{`'`, `"'"`},
-		{"'\"\\", "'\\'\"\\\\'"},
-	} {
-		if got := repr(row.input); got != row.want {
-			t.Errorf("repr(%q) = %q, want %q", row.input, got, row.want)
-		}
 	}
 }
 

@@ -30,10 +30,7 @@ var (
 	theoremPattern = fullMatch(ident + `(?:\.` + ident + `)*`)
 )
 
-// Python's Unicode \s includes the four information separators Go's IsSpace omits.
-const pythonSpaceClass = `\t-\r\x1c-\x1f\x85\p{Z}`
-
-var theorem = regexp.MustCompile(`(?m)^[` + pythonSpaceClass + `]*(?:private[` + pythonSpaceClass + `]+)?theorem[` + pythonSpaceClass + `]+([^` + pythonSpaceClass + `\[({:]+)`)
+var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)`)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
 var quintTokens = regexp.MustCompile(ident + `(?:::` + ident + `)*|[{}]`)
 
@@ -105,7 +102,7 @@ func (v validator) unique(value any, seen set, field string, namePattern pattern
 
 func nonempty(value any) bool {
 	s, ok := value.(string)
-	return ok && strings.TrimFunc(s, pythonSpace) != "" && !strings.ContainsAny(s, "\x00\r\n")
+	return ok && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
 }
 
 func positive(value any) bool {
@@ -183,66 +180,32 @@ func readSource(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if utf8.Valid(data) {
-		return normalizeNewlines(data), nil
-	}
-	for i := 0; i < len(data); {
-		r, n := utf8.DecodeRune(data[i:])
-		if r == utf8.RuneError && n == 1 {
-			return nil, utf8Error(data[i:], i)
+	if !utf8.Valid(data) {
+		for i := 0; i < len(data); {
+			r, n := utf8.DecodeRune(data[i:])
+			if r == utf8.RuneError && n == 1 {
+				return nil, fmt.Errorf("invalid UTF-8 at byte offset %d", i)
+			}
+			i += n
 		}
-		i += n
 	}
-	return data, nil
-}
-
-// normalizeNewlines applies Python text mode's newline conversion in place.
-func normalizeNewlines(data []byte) []byte {
 	start := bytes.IndexByte(data, '\r')
 	if start < 0 {
-		return data
+		return data, nil
 	}
-	n := start
+	out := data[:start]
 	for i, b := range data[start:] {
 		if b == '\r' {
-			if next := start + i + 1; next < len(data) && data[next] == '\n' {
+			// Drop CR before LF; replace a lone CR with LF.
+			next := start + i + 1
+			if next < len(data) && data[next] == '\n' {
 				continue
 			}
 			b = '\n'
 		}
-		data[n] = b
-		n++
+		out = append(out, b)
 	}
-	return data[:n]
-}
-
-// utf8Error reports the undecodable span the same way as Python's UTF-8 decoder.
-func utf8Error(data []byte, start int) error {
-	first := data[0]
-	if first < 0xc2 || first > 0xf4 {
-		return fmt.Errorf("'utf-8' codec can't decode byte 0x%02x in position %d: invalid start byte", first, start)
-	}
-	size := 2
-	switch {
-	case first >= 0xf0:
-		size = 4
-	case first >= 0xe0:
-		size = 3
-	}
-	n, reason := 1, "unexpected end of data"
-	for n < len(data) && n < size {
-		next := data[n]
-		if next < 0x80 || next > 0xbf || n == 1 && (first == 0xe0 && next < 0xa0 ||
-			first == 0xed && next >= 0xa0 || first == 0xf0 && next < 0x90 || first == 0xf4 && next >= 0x90) {
-			reason = "invalid continuation byte"
-			break
-		}
-		n++
-	}
-	if n == 1 {
-		return fmt.Errorf("'utf-8' codec can't decode byte 0x%02x in position %d: %s", first, start, reason)
-	}
-	return fmt.Errorf("'utf-8' codec can't decode bytes in position %d-%d: %s", start, start+n-1, reason)
+	return out, nil
 }
 
 func product(path string) string {
