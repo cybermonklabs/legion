@@ -3,9 +3,8 @@ package sandbox
 // What the daemon reads about the cause of a pod's end (runtime.Observation.EndReading): the
 // reading is captured where the informer delivers the end (captureEndReading), because neither fact
 // it rests on survives the object leaving the store, and every claim of that pod carries it from
-// there. The supervisor reads no reading yet, so every end, of either reading or of none, is
-// relaunched and charged as it always was; dispatch://INFRA-1117 is the change that will continue
-// an end something outside the pod made uncharged, however often it comes.
+// there. The supervisor does not read it, so every end, of either reading or of none, is
+// relaunched and charged as any stop of a role's process.
 
 import (
 	"context"
@@ -288,9 +287,8 @@ func TestAnOutsideEndsReadingIsDroppedTenMinutesAfterItsPodLeavesTheStore(t *tes
 // an end from outside the pod only with the condition: the kubelet gives that reason with no
 // condition to a pod over its own ephemeral-storage limit, a container's or an emptyDir's
 // (clusterEndedReasons), and such a pod is read as neither, as a reason outside the three is —
-// UnexpectedAdmissionError, a node refusing a pod before it ran. Both are ends that
-// dispatch://INFRA-1117 will still charge a death for where it continues an end from outside the
-// pod uncharged.
+// UnexpectedAdmissionError, a node refusing a pod before it ran. Both are ends of the pod's own,
+// which the pod that replaces it meets again, so neither is an end from outside the pod.
 func TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -333,26 +331,24 @@ func TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason(t *testing.T) {
 	}
 }
 
-// An end the daemon itself made reads as its own and is charged exactly as it was before the
-// reading existed: the record the daemon writes before the act names the pod, and that record is
-// what tells its own ends from an eviction's, since the daemon deletes no pod itself and every one
-// of its ends reaches the pod as a deletion timestamp it did not write. Four acts are driven here
-// as the daemon makes them — an issue's close or idle release through SuspendIssue, a launch
-// that cannot use the pod it found through the relaunch that replaces it, whose roles are reported
-// displaced as they always were, the bare JSON patch of the mode that a suspension naming nothing
-// beside the mode sends (suspend, sendSuspended), and the relabel of a Sandbox an issue's old tree
-// left Running, which suspends it in the relabel's own patch and records its end beside it
-// (ensureSandbox). A launch whose pod is not live enough to displace and the suspension of a
-// failed launch, which name nothing beside the mode (suspendOver, daemonEnd), and a repository
-// cache's own (suspend) end their pod through that patch, and whoever sends it records the end
-// under daemonSuspendedAct first, so that none of them can end a pod without one. The record is
-// consumed by the end it was written for, so the runtime holds none afterwards. The pod store can
-// lag the API: the Agent Sandbox controller may have made the pod a moment ago, and the informer
-// not yet delivered it. The relabel, the suspending patch and a delete of the Sandbox each record
-// the end of such a pod too, which they read from the API (meanToEndPodOf), so its end reads as
-// the daemon's own, in the act's words, when the informer delivers it with the end behind it. CI
-// run 45956159434 caught the relabel's case unrecorded: its row waits for the pod in the API, and
-// the store had not yet caught up when the relabel ran.
+// An end the daemon itself made reads as its own: the record the daemon writes before the act
+// names the pod, and that record is what tells its own ends from an eviction's, since the daemon
+// deletes no pod itself and every one of its ends reaches the pod as a deletion timestamp it did
+// not write. Four acts are driven here as the daemon makes them — an issue's close or idle release
+// through SuspendIssue, a launch that cannot use the pod it found through the relaunch that
+// replaces it, whose roles are reported displaced, the bare JSON patch of the mode that a
+// suspension naming nothing beside the mode sends (suspend, sendSuspended), and the relabel of a
+// Sandbox an issue's old tree left Running, which suspends it in the relabel's own patch and
+// records its end beside it (ensureSandbox). A launch whose pod is not live enough to displace and
+// the suspension of a failed launch, which name nothing beside the mode (suspendOver, daemonEnd),
+// and a repository cache's own (suspend) end their pod through that patch, and whoever sends it
+// records the end under daemonSuspendedAct first, so that none of them can end a pod without one.
+// The record is consumed by the end it was written for, so the runtime holds none afterwards. The
+// pod store can lag the API: the Agent Sandbox controller may have made the pod a moment ago, and
+// the informer not yet delivered it. The relabel, the suspending patch and a delete of the Sandbox
+// each record the end of such a pod too, which they read from the API (meanToEndPodOf), so its
+// end reads as the daemon's own, in the act's words, when the informer delivers it with the end
+// behind it.
 func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 	t.Parallel()
 	t.Run("a suspending patch of the sandbox", func(t *testing.T) {
@@ -639,12 +635,12 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 // the deletion timestamp, the end would be one no act of the daemon's accounts for, an end from
 // outside the pod, and a failure read neither way when its status comes alone
 // (TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason) would read so whenever the two came
-// together. Once dispatch://INFRA-1117 continues such an end uncharged, a task that fills its own
-// disk, the kubelet's `Evicted` with no DisruptionTarget condition, or a pod a node keeps refusing,
-// UnexpectedAdmissionError, would then be relaunched pod after pod for ever. The words the end was
-// read from are kept on its record, though an end read neither way writes no line, and no caller is
-// answered with them. What the cluster says ended the pod is read first, and is an end from outside
-// it with a deletion timestamp beside it as without one.
+// together, though a task that fills its own disk, the kubelet's `Evicted` with no DisruptionTarget
+// condition, or a pod a node keeps refusing, UnexpectedAdmissionError, is an end of the pod's own
+// that the pod replacing it meets again. The words the end was read from are kept on its record,
+// though an end read neither way writes no line, and no caller is answered with them. What the
+// cluster says ended the pod is read first, and is an end from outside it with a deletion
+// timestamp beside it as without one.
 func TestATerminalPodIsObservedFromItsStatusAloneWhateverDeletionTimestampItCarries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -735,9 +731,8 @@ func TestAnEvictionIsThePodsOwnOnlyWithNoDisruptionTargetWhateverAsksFirst(t *te
 // A record of an end the daemon meant to make but never made — the Sandbox patched, the patch not
 // taking, the pod running on — must not answer for the pod's next genuine end: it would make that
 // end read as the daemon's own for ever after. The record stands for endReadingRecordLife and no
-// longer, and past it the pod's end is read neither way, which dispatch://INFRA-1117 will still
-// charge a death for where it continues an end from outside the pod uncharged. The expired record
-// is dropped where the next one is written, so the map cannot grow without bound.
+// longer, and past it the pod's end is read neither way, a death like any other. The expired
+// record is dropped where the next one is written, so the map cannot grow without bound.
 func TestAnIntendedEndThatNeverCameExpiresSoTheNextDeathIsCharged(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -830,11 +825,9 @@ func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) 
 // kubelet failed with a reason outside the cluster's own — UnexpectedAdmissionError, a node
 // refusing the pod before it ran, which the roles of the next pod would meet again — is read
 // neither way, and the deletion that follows every end, the controller's, pod garbage collection's
-// or an operator's, leaves it so: read as an end from outside the pod, that failure would be
-// relaunched for ever once dispatch://INFRA-1117 continues such an end uncharged. A running pod
-// deleted with no act of the daemon's behind it is read as an end from outside it, and the
-// terminal status the kubelet then gives it leaves it so: read from that status, an eviction's
-// delete would be read neither way.
+// or an operator's, leaves it so. A running pod deleted with no act of the daemon's behind it is
+// read as an end from outside it, and the terminal status the kubelet then gives it leaves it so:
+// read from that status, an eviction's delete would be read neither way.
 func TestAPodsEndIsObservedByTheRuleWhicheverOfItsTerminalStatusAndItsDeletionComesFirst(t *testing.T) {
 	t.Parallel()
 	const refused = "UnexpectedAdmissionError"

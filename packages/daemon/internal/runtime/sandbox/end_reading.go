@@ -59,9 +59,8 @@ const deletedByAnother = "the pod was being deleted with no act of the daemon's 
 // the whole of that set: a pod the kubelet ended because its node is going down (Terminated,
 // NodeShutdown), and one the scheduler preempted for a pod of higher priority (Preempted). A reason
 // outside the set is not one of them, however it reads: UnexpectedAdmissionError is a pod a node
-// refused before it ran, which the roles of the next pod would meet again, so read as an end from
-// outside the pod, which dispatch://INFRA-1117 will continue uncharged, it would be relaunched for
-// ever.
+// refused before it ran, an end the pod that replaces it meets again, and so not an end from
+// outside the pod (runtime.PodEndNotOurs), which names an end the pod's own work did not cause.
 //
 // Evicted (evictedReason) is not in the set, because the reason alone does not say who caused the
 // eviction. The kubelet writes it for a node under pressure, and then it also sets the
@@ -72,13 +71,12 @@ const deletedByAnother = "the pod was being deleted with no act of the daemon's 
 // sizeLimit) each call evictPod with a nil condition (kubernetes pkg/kubelet/eviction/
 // eviction_manager.go). Only the node-pressure path in synchronize passes one. Those three pods
 // are ended by what they do themselves: a task that fills its own disk gets a new pod, the same
-// task and the same eviction, and read as an end from outside the pod, which dispatch://INFRA-1117
-// will continue uncharged, that would be a relaunch for ever. The kubelet's admission check writes
-// `Evicted` with no condition as well, for a pod a node under pressure refuses before it runs,
-// which is the refusal UnexpectedAdmissionError is. So `Evicted` with no DisruptionTarget
-// condition reads as neither reading and is charged a death (readEndReading). So does an eviction
-// under node memory or disk pressure whose message names a container of the pod over its request,
-// though it carries the condition (evictedOverRequest).
+// task and the same eviction, so such an end is not one from outside the pod. The kubelet's
+// admission check writes `Evicted` with no condition as well, for a pod a node under pressure
+// refuses before it runs, which is the refusal UnexpectedAdmissionError is. So `Evicted` with no
+// DisruptionTarget condition reads as neither reading and is charged a death (readEndReading). So
+// does an eviction under node memory or disk pressure whose message names a container of the pod
+// over its request, though it carries the condition (evictedOverRequest).
 var clusterEndedReasons = []string{"Terminated", "NodeShutdown", "Preempted"}
 
 // evictedReason is the status reason the kubelet gives every pod it evicts. It is an end from
@@ -102,10 +100,9 @@ const evictedForItsOwnUse = "the kubelet evicted the pod with no DisruptionTarge
 // selfEvictedCause where it is not), in the words of the cause it was read as. The kubelet evicts
 // the pods using more than their request before any other, so the pressure the end answered was
 // the pod's own use and not a neighbour's, and a new pod running the same work would use as much
-// and be evicted again, for ever if the end were continued uncharged as dispatch://INFRA-1117 will
-// continue an end from outside the pod: such an end is read neither way and charged, as an
-// eviction over a limit of the pod's own is, whatever DisruptionTarget condition it carries. This
-// is the one statement of that rule; each other comment that applies it points here.
+// and be evicted again: such an end is read neither way and charged, as an eviction over a limit
+// of the pod's own is, whatever DisruptionTarget condition it carries. This is the one statement
+// of that rule; each other comment that applies it points here.
 var evictedOverRequest = map[runtime.DeathCauseKind]string{
 	runtime.DeathMemoryRequest: "the kubelet evicted the pod for node memory pressure, its message naming a container of the pod over its memory request",
 	runtime.DeathDiskRequest:   "the kubelet evicted the pod for node disk pressure, its message naming a container of the pod over its ephemeral-storage request",
@@ -176,11 +173,10 @@ func specContainer(pod *corev1.Pod, name string) bool {
 // container, its use and its request, as overRequest reads them where the condition is set: the
 // kubelet writes that sentence only on an eviction for node memory or disk pressure, which is the
 // pod's own use whether or not it also wrote the condition (evictedOverRequest). The cause then
-// carries the resource, its use and its request as the message gives them, which
-// dispatch://INFRA-1117 (R9) will tell the role, and not a limit it never reached. Any other
-// message is read for a disk limit of the pod's own (diskEviction). The end is read neither way
-// and charged whatever this answers (readEndReading), so the cause decides only what the
-// observation carries of the death (runtime.Observation.Cause).
+// carries the resource, its use and its request as the message gives them, and not a limit the
+// pod never reached. Any other message is read for a disk limit of the pod's own (diskEviction).
+// The end is read neither way and charged whatever this answers (readEndReading), so the cause
+// decides only what the observation carries of the death (runtime.Observation.Cause).
 func selfEvictedCause(pod *corev1.Pod) runtime.DeathCause {
 	if cause := namedOverRequest(pod); cause.Kind != "" {
 		return cause
@@ -314,9 +310,9 @@ func (e intendedEnd) expired(now time.Time) bool {
 
 // endReading is what the daemon read about the cause of one pod's end: the reading
 // (runtime.PodEndReading), the words that reading was made from, the reason the cluster gave where
-// it gave one, and the cause the daemon is to tell in plain words where the end is one of the pod's
-// own it names (runtime.DeathCause: overRequest, selfEvictedCause). The cause is kept here because
-// the kubelet's message it is read from leaves with the pod.
+// it gave one, and the cause where the end is one of the pod's own that runtime.DeathCauseKind
+// names (runtime.DeathCause: overRequest, selfEvictedCause). The cause is kept here because the
+// kubelet's message it is read from leaves with the pod.
 //
 // Beside the reading it keeps the pod's name, which the pods informer's store holds the pod by,
 // and goneAt, the moment the daemon heard the pod leave that store: the informer's delete of it
@@ -360,12 +356,12 @@ func (e endReading) detail() string {
 }
 
 // meanToEndPod records, before an act of the daemon's own that will end the pod uid, that the
-// daemon means to end it: the end is then read as the daemon's own (runtime.PodEndOurs) and
-// charged as it always was, rather than as something outside the pod ending it. Every such act
-// writes the pod's Sandbox rather than the pod — the idle release's teardown and an issue's close,
-// a tree's cleanup and the orphan sweep, an update round's replacement and a relaunch's — so every
-// one of the daemon's own ends reaches the pod as a deletion timestamp the daemon did not write,
-// and this record is the whole of what tells those ends from an eviction's.
+// daemon means to end it: the end is then read as the daemon's own (runtime.PodEndOurs), rather
+// than as something outside the pod ending it. Every such act writes the pod's Sandbox rather than
+// the pod — the idle release's teardown and an issue's close, a tree's cleanup and the orphan
+// sweep, an update round's replacement and a relaunch's — so every one of the daemon's own ends
+// reaches the pod as a deletion timestamp the daemon did not write, and this record is the whole
+// of what tells those ends from an eviction's.
 //
 // It is written before the act and read after it, so it is dropped by its consumer the moment the
 // end it was written for is read (takeIntendedEnd) and by its expiry when no end comes
@@ -375,10 +371,9 @@ func (e endReading) detail() string {
 //
 // The record is held in memory alone. A daemon that restarts between the act and the pod's end
 // has lost it, so an end the daemon itself made is then read as an end from outside the pod
-// (runtime.PodEndNotOurs), whose roles dispatch://INFRA-1117 will continue uncharged as it
-// continues those of every end from outside a pod. An act whose pod meanToEndPodOf could not read
-// writes no record either, nor does a failed launch's suspension of a pod the store had not yet
-// seen (meanToEndStoredPodOf), and each such end is read the same way.
+// (runtime.PodEndNotOurs), which it is not. An act whose pod meanToEndPodOf could not read writes
+// no record either, nor does a failed launch's suspension of a pod the store had not yet seen
+// (meanToEndStoredPodOf), and each such end is read the same way.
 func (r *Runtime) meanToEndPod(uid, act string) {
 	if uid == "" {
 		return
@@ -497,8 +492,8 @@ func (r *Runtime) pruneEndReadings() {
 // The reading itself is readEndReading's, made from the state this event carries; what is kept, and
 // when, is this function's: it takes the record of an intended end at the first reading of the end
 // alone (takeIntendedEnd), keeps the reading, and writes its line (logEndReading). Every reading is
-// kept, an end of neither reading too, which is kept with an empty reading and charged as it always
-// was. A reading that is not empty decides the end at the event that made it: a deletion read from
+// kept, an end of neither reading too, which is kept with an empty reading and charged like any
+// end. A reading that is not empty decides the end at the event that made it: a deletion read from
 // outside stays so when the kubelet's terminal status follows it, and no later event of the same
 // end — a second eviction, the controller's delete, pod garbage collection, an operator's own
 // `kubectl delete pod`, the informer's delete — is read again or gets a line of its own. An empty
@@ -580,13 +575,12 @@ func (r *Runtime) captureEndReading(pod *corev1.Pod, gone bool) {
 // deletes a pod the kubelet has failed, and the informer can deliver the terminal status and the
 // deletion timestamp in one event or in two. Read from the deletion timestamp wherever there is
 // one, the same failure would read as an end from outside the pod when both came in one event and
-// neither way when the status came first. Once dispatch://INFRA-1117 continues an end from outside
-// the pod uncharged, a pod a node keeps refusing, or a task that fills its own disk, would then be
-// relaunched for ever whenever the two came together.
+// neither way when the status came first. A pod a node keeps refusing, or a task that fills its
+// own disk, would then read as an end from outside the pod whenever the two came together, though
+// such a failure is the pod's own and the pod that replaces it meets it again.
 //
 // The rule has one cost: an outside delete the daemon first sees when the pod is already terminal
-// is read neither way rather than as an end from outside the pod, so it stays charged a death once
-// dispatch://INFRA-1117 continues an end from outside uncharged. That is rare. The informer hands
+// is read neither way rather than as an end from outside the pod. That is rare. The informer hands
 // notify each watch event in order, and a graceful delete sets the deletion timestamp on the
 // running pod before the kubelet makes it terminal, so the daemon sees the running pod's deletion
 // first and reads it as an end from outside. It sees the terminal pod first only when its watch
@@ -629,8 +623,7 @@ func podEnding(pod *corev1.Pod, gone bool) bool {
 // gave one, and, as ended, the roles whose processes the end ended: every role of that pod the
 // runtime watches. The line names what ended and nothing of what any claim got for it. The
 // supervisor reads nothing of the reading but the words it adds to each claim's detail, and decides
-// each claim on its own as it did before the reading existed, so each claim's own supervise line
-// says what that claim got.
+// each claim on its own, so each claim's own supervise line says what that claim got.
 // One line per pod end and not one per role: a pod's six roles end together, and the runtime knows
 // every watched claim whose locator names the pod. A restart an eviction from outside the pod
 // caused has this line, and one an out-of-memory kill caused has none, which is how a reader tells
@@ -645,7 +638,7 @@ const endReadingLine = "sandbox runtime: read what ended a watched pod"
 // level for one the daemon itself made, which is the daemon reporting its own act. A reading of
 // neither kind writes nothing: it decides nothing, a later event of the pod reads the end again,
 // and the reading that then decides it, where one does, is the one the line names. Such an end is
-// charged as it always was, and each claim's own supervise line says what that claim got.
+// charged like any end, and each claim's own supervise line says what that claim got.
 //
 // A pod the runtime watches no claim of gets no line when its end is read. The line is the record
 // of the watched roles an end ended, and a pod no claim of this runtime runs in ends none: the pods
@@ -713,13 +706,12 @@ func (r *Runtime) tellEndReadings() {
 // longer than endReadingRecordLife, and the claims of that pod are judged for its end only once it
 // has gone.
 //
-// An end read neither way is answered to no one either, unless it carries a cause the daemon is
-// to tell in plain words (endReading.death), which is then answered with its empty reading. Its
+// An end read neither way is answered to no one either, unless it carries the cause of a death of
+// the pod's own (endReading.death), which is then answered with its empty reading. Its
 // record exists so that a later event of the pod is read as a re-read, which takes no record of an
 // intended end and changes nothing where it reads the end alike (captureEndReading), and it holds
-// no reading, so the claims of that pod are evaluated as they were before the reading existed: no
-// reading on the observation and nothing added to its detail, and only the cause where there is
-// one.
+// no reading, so the claims of that pod are evaluated with no reading on the observation and
+// nothing added to its detail, and only the cause where there is one.
 func (r *Runtime) endReadingOf(uid string) (endReading, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

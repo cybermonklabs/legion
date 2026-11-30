@@ -146,8 +146,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
 	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
 	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
-	// a claim only as the words added to its detail, and dispatch://INFRA-1117 is the change that
-	// will decide the end on it. An end of the pod's own that the daemon is to tell in plain words
+	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
 	// carries its cause beside it (endReading.death), read there because the kubelet's message it
 	// comes from leaves with the pod; a cause the verdict read off the container itself
 	// (markOutOfMemory) is the nearer one and stands.
@@ -520,9 +519,9 @@ func outOfMemory(container string, state *corev1.ContainerStateTerminated) bool 
 }
 
 // markOutOfMemory marks o, a Gone of a process in pod, with an out-of-memory end where ranOut says
-// the end is one the note is for (outOfMemory): OutOfMemory, and the cause the daemon is to tell it
-// by (runtime.Observation.Cause), the memory limit pod's spec holds the issue pod's one container
-// to (runtime.DeathMemoryLimit), which is the limit the kubelet ended it for passing. ranOut is true
+// the end is one the note is for (outOfMemory): OutOfMemory, and its cause
+// (runtime.Observation.Cause), the memory limit pod's spec holds the issue pod's one container to
+// (runtime.DeathMemoryLimit), which is the limit the kubelet ended it for passing. ranOut is true
 // only for that container, so its limit is the one read. A container the spec gives no memory limit
 // carries no cause: the kernel ended it for the node's memory, under no limit of its own, and there
 // is no number to carry.

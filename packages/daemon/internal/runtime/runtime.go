@@ -1008,15 +1008,11 @@ const (
 // PodEndReading is what a runtime read about the cause of the end of the pod a process ran in:
 // that something outside the pod ended it, or that an act of the daemon's own did. A runtime that
 // read neither carries the empty value. No reading changes what an end is charged: the supervisor
-// reads none of them and acts on every end of a pod, of either reading or of none, exactly as it
-// did before this reading existed, so an end from outside the pod is relaunched and charged as any
-// other. dispatch://INFRA-1117 is the change that will have it decide on the reading.
+// reads none of them and relaunches and charges every end of a pod, of either reading or of none,
+// as it does any stop of a role's process.
 //
-// It is one value with three states rather than a pair of bools because the one charging policy
-// (INFRA-3136) is to take it as a row once the supervisor reads it: an end is read in one place,
-// and what that policy charges for it will be chosen by this value. Its members are named for the
-// reading itself and never for what the daemon does about it — a name like "uncharged" or
-// "waived" would have to be renamed the first time such an end is charged differently.
+// It is one value with three states rather than a pair of bools because an end is read in one
+// place, and each consumer of the reading chooses by this one value.
 type PodEndReading string
 
 const (
@@ -1027,11 +1023,9 @@ const (
 	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
 	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
 	// already terminal is read from its status alone. The process did nothing the daemon can see
-	// wrong. The supervisor reads no reading yet, so such an end is relaunched and charged as any
-	// other; dispatch://INFRA-1117 is the change that will continue each role of that pod in its
-	// own session, charging neither a death nor a launch failure however often such ends come. It
-	// covers every claim the runtime observes, the project controller's included: the reading is of
-	// the cause of the end, not of the kind of pod.
+	// wrong. The supervisor does not read the reading, so such an end is relaunched and charged as
+	// any other. It covers every claim the runtime observes, the project controller's included: the
+	// reading is of the cause of the end, not of the kind of pod.
 	PodEndNotOurs PodEndReading = "pod_end_not_ours"
 	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
 	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
@@ -1041,11 +1035,9 @@ const (
 	PodEndOurs PodEndReading = "pod_end_ours"
 )
 
-// DeathCauseKind is which of the causes a runtime read of the end of a process (DeathCause) is
-// one the daemon is to tell a role in plain words. Each is a death the role's own work can cause
-// and can stop causing, so it is charged as every death is. The supervisor reads no cause yet:
-// dispatch://INFRA-1117 (R9) is the change that will say what it was, with its numbers, in the
-// role's next task and in the notices of a claim it fails.
+// DeathCauseKind is which cause of a death of the pod's own memory or disk use a runtime read of
+// the end of a process carries (DeathCause), each one the role's own work can cause and can stop
+// causing, so it is charged as every death is. The supervisor does not read the cause.
 type DeathCauseKind string
 
 const (
@@ -1076,7 +1068,7 @@ const (
 // DeathCause is what a runtime read of the cause of a process's end where it is one of the
 // DeathCauseKind causes, with the quantities that kind names, in bytes; the zero value, Kind "",
 // is every other end. The quantities are the runtime's parse of what the cluster wrote, never its
-// text, so the words the daemon is to build from them are the daemon's own.
+// text.
 type DeathCause struct {
 	Kind DeathCauseKind
 	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
@@ -1120,17 +1112,16 @@ type Observation struct {
 	// it, since a pod is the only thing either reading is of. The words the reading was made from
 	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
 	// the runtime logs for the pod's end. The supervisor does not read this field: the reading
-	// reaches a role only as those words in Detail, and every end is relaunched and charged as it
-	// was before the reading existed. It is the value dispatch://INFRA-1117 will have the
-	// supervisor decide on, a field rather than a shape of Detail for the reason Displaced is.
+	// reaches a role only as those words in Detail, and every end is relaunched and charged as any
+	// stop of a role's process, whatever its reading. It is a field rather than a shape of Detail
+	// for the reason Displaced is.
 	EndReading PodEndReading
 	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
-	// where that end is one the daemon is to tell a role in plain words (DeathCause), and the zero
-	// value on every other observation. Only the Sandbox runtime reports it, and the supervisor
-	// does not read it yet (dispatch://INFRA-1117 will). It is read where the end is (the
-	// container's terminated state, and the pod's end as the informer delivered it), so it is
-	// carried when the pod has left the store before the claim is checked, and it is a field rather
-	// than a shape of Detail for the reason Displaced is.
+	// where that end is one of the DeathCauseKind causes (DeathCause), and the zero value on every
+	// other observation. Only the Sandbox runtime reports it, and the supervisor does not read it.
+	// It is read where the end is (the container's terminated state, and the pod's end as the
+	// informer delivered it), so it is carried when the pod has left the store before the claim is
+	// checked, and it is a field rather than a shape of Detail for the reason Displaced is.
 	Cause DeathCause
 	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
 	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod

@@ -26,11 +26,8 @@ import (
 // section is its markers changed here, in the copy and in the guide in one commit.
 //
 // The check reads one region, bounded by its first and last words, and fails by naming the marker
-// it could not find. That bound is the whole structure. The reclaim paragraph's own checks
-// (reclaim_doc_test.go) were written after an earlier version of them passed over a paragraph that
-// was wrong, because a word it searched for happened to appear elsewhere in a document of
-// thousands of lines; a search of the whole guide for one of this section's phrases would pass
-// here the same way, on a sentence of another section, whatever this one says.
+// it could not find. That bound is the whole structure: a search of the whole guide for one of
+// this section's phrases would pass on a sentence of another section, whatever this one says.
 //
 // Where the region is a list, it is read as a list: the two readings of an end from outside the
 // pod are two bullets, each held to the facts of its own bullet. A fact proved from the region's
@@ -59,7 +56,7 @@ const (
 // cluster's three — with disk use in the pod's emptyDir volumes, which names no container; the
 // cause read with a death of the pod's own use; and what this release's supervisor does with the
 // reading and the cause, which is nothing: each end is counted as a stop of each role's process,
-// as before, and the reading reaches a role only as words.
+// whatever its reading, and the reading reaches a role only as words.
 func TestKubernetesDocStatesWhatEndedAPodAndThatEachEndIsHandledAsBefore(t *testing.T) {
 	t.Parallel()
 	const what = `docs/kubernetes.md's "What ended the pod." section of "The disk dies with its pod"`

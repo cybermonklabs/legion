@@ -56,9 +56,10 @@ const (
 	// of its own over this same file. The copy stands rather than being shared: that package may
 	// not import this one - doing so would put the Kubernetes runtime, and every file this
 	// package's tests read, back in the text-check job's filter, which is what splitting the
-	// check took out - and a package both could import would be a new package of this module
-	// carrying nine lines. The two parses differ in one point, below: this one refuses a line
-	// outside TreeRoot, where that one takes it and lets the comparison with the guide refuse it.
+	// check took out - and internal/testdoc, which both import, leaves to each test a list whose
+	// shape is its own, as these two lists under their headings are. The two parses differ in one
+	// point, below: this one refuses a line outside TreeRoot, where that one takes it and lets the
+	// comparison with the guide refuse it.
 	reclaimDeleteList = "delete:"
 	reclaimExemptList = "exempt:"
 )

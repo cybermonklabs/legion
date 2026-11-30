@@ -1,12 +1,11 @@
 package sandbox
 
-// What the runtime reads of the cause of a death the daemon is to tell in plain words
-// (runtime.Observation.Cause, which dispatch://INFRA-1117 R9 will have the supervisor tell): the
-// memory limit of a `roles` container the kubelet ended OOMKilled, the container, use and request
-// a node-pressure eviction's message names over its memory or its ephemeral-storage request, and
-// the disk limit of an eviction for the pod's own disk. Each number is read where the end is, so
-// the claims of the pod carry it whether or not the pod is still in the store when they are
-// checked.
+// What the runtime reads of the cause of a death of the pod's own memory or disk use
+// (runtime.Observation.Cause): the memory limit of a `roles` container the kubelet ended
+// OOMKilled, the container, use and request a node-pressure eviction's message names over its
+// memory or its ephemeral-storage request, and the disk limit of an eviction for the pod's own
+// disk. Each number is read where the end is, so the claims of the pod carry it whether or not the
+// pod is still in the store when they are checked.
 
 import (
 	"testing"
@@ -62,12 +61,12 @@ func (g *rig) leaveTheStore() {
 // since the message leaves with the pod. A message naming a container of this pod over its memory
 // or its ephemeral-storage request (upstream's containerMessageFmt, which the kubelet writes only
 // for node memory or disk pressure) carries that container, its use and its request, as the same
-// eviction carrying the condition does: dispatch://INFRA-1117 R9 asks for the use and the request
-// there, and the pod's own use over its request is what the kubelet evicted first. Otherwise a
-// message naming the limit the pod passed — the pod's own ephemeral-storage limit, a container's or
-// an emptyDir's sizeLimit (upstream's podEphemeralStorageMessageFmt,
-// containerEphemeralStorageMessageFmt and emptyDirMessageFmt) — carries that limit, and one of
-// those sentences whose limit does not parse falls back to the limit the pod's spec holds it to.
+// eviction carrying the condition does, since the pod's own use over its request is what the
+// kubelet evicted first. Otherwise a message naming the limit the pod passed — the pod's own
+// ephemeral-storage limit, a container's or an emptyDir's sizeLimit (upstream's
+// podEphemeralStorageMessageFmt, containerEphemeralStorageMessageFmt and emptyDirMessageFmt) —
+// carries that limit, and one of those sentences whose limit does not parse falls back to the
+// limit the pod's spec holds it to.
 // Any other message carries no cause: a node disk-pressure sentence with no container of this pod
 // over its request, which names ephemeral-storage and no limit the pod passed and must not be
 // carried as the spec's limit; a message naming over its request only a container this pod's spec

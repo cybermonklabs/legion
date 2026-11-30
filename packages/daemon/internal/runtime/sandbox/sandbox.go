@@ -1116,10 +1116,8 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // suspend sets the Sandbox read as s Suspended, the daemon's own end of the pod s owns in no words
 // of its own: it records first that the daemon means to end that pod, under daemonSuspendedAct
 // (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
-// record reads as pod_end_not_ours, every claim of which dispatch://INFRA-1117 will continue
-// uncharged. For a pod whose init container keeps failing that would be the relaunch-for-ever the
-// initFailed reading exists to stop. It takes no act, so no patch it sends records the end in
-// other words, or in none.
+// record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
+// so no patch it sends records the end in other words, or in none.
 //
 // A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
 // that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
