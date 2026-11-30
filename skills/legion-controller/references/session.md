@@ -8,7 +8,7 @@ The operator ran `legion controller start --config controller.yaml` on their own
 
 ## Launched by the daemon (`controller: daemon`)
 
-The daemon runs you in a pod under Kubernetes, or a pane in its own tmux window under tmux.
+The daemon runs you in a pod.
 
 ## What happened before you started
 

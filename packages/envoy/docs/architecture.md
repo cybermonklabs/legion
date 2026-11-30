@@ -126,10 +126,9 @@ to the process the claim names clears the mark.
 
 No lookup, publish, role-lane delivery attempt, Dispatch outbox forward or daemon probe releases a
 role claim, whatever the holder's state. A claim is released only by the role claim reaper, by an
-unsubscribe of the process the claim names, by a deregistration
+unsubscribe of the process the claim names, and by a deregistration
 (`DELETE /v1/interests/{session_id}`), which forces the release of every claim the session holds
-(above), and by an edge listener's registration releasing a claim of another project's role
-(`edgeTopicHold.releaseRefusedRoles`). A claim renewed inside
+(above). A claim renewed inside
 the live window is kept whatever the session bucket says of the id its holder registered under: a
 holder renews its claim by registering (`renewed_at`), and that is what keeps the role of a
 process whose session id a second process resumed and then deregistered, leaving the record gone

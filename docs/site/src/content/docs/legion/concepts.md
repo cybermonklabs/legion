@@ -48,17 +48,17 @@ with exactly one repository per issue — never two.
 A change that spans repositories uses child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`, and the account that installs a role's GitHub App decides what that role reaches.
-Every worker holds a gh bundle of its role's GitHub App, with at most one token for each owner that App is installed on.
-Each token is minted on that owner's installation with the role's own permissions cut to what the
-installation is granted: the implement App's write set for the implementer, the merger and each
-role of `roles` whose `github_app` is `implement`, the review App's review set for every other role.
-The bundle holds one directory per owner the App is installed on, one more per owner a configured
-rename moved a repository away from while the project serves the name it moved to, and one for the
-issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
+Every worker holds a gh bundle of its role's GitHub App, with one token for each owner that App
+is installed on.
+Each token is minted on that owner's installation with the role's own permissions: the implement
+App's write set for the implementer, the merger and each role of `roles` whose `github_app` is
+`implement`, the review App's review set for every other role.
+The bundle holds one directory per owner the App is installed on, one more per owner a
+configured rename moved a repository away from while the project serves the name it moved to, and
+one for the issue's recorded owner.
 An issue pod shows its roles the directories that both Apps' bundles hold.
-The role's whole bundle reaches every repository its App reaches, whichever owner holds it, but none
-of an owner whose directory is left out once any token it held has expired, and writes in each as
-far as that owner's installation grants: a token is read-only where it grants reads alone.
+No directory holds a read-only token, so the role's whole bundle can write in every repository
+its App reaches, whichever owner holds it.
 A role writes in such a repository only where it is shown its owner's directory.
 The repository an issue names decides only which directory `GH_CONFIG_DIR` names: its owner's,
 or, for a repository a configured rename moved, the directory of the owner it moved to.
@@ -632,21 +632,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded or refused as the next item says. A merge forward
-  after the reviewer's approval asks no new review: in `accepting` the architect reads the head the
-  merge left and signs it off, and in `merging` the merger merges that head once the checks the
-  repository requires pass. A reviewer step still to come reviews the new head when it runs.
+  phase the issue has already left is recorded as before. A merge forward after the reviewer's
+  approval asks no new review: in `accepting` the architect reads the head the merge left and signs
+  it off, and in `merging` the merger merges that head once the checks the repository requires
+  pass. A reviewer step still to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
   moves to is raised, so a completion the role sends for the phase it lost still names the entry
-  that phase gave it. Where another role works the phase the issue stands at, the daemon records
-  the first such completion, which moves nothing, unless that entry was raised before the issue's
-  last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
-  on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  that phase gave it: the first completion of the run the move ended is recorded and moves nothing,
+  and any later one is refused `HANDOFF_NOT_CURRENT_PHASE`;
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

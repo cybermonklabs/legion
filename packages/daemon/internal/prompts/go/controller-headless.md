@@ -1,7 +1,6 @@
 ## How this controller runs
 
-This session runs headless, in a pod the daemon launched under Kubernetes or a pane in its own
-tmux window under tmux (`controller: daemon`).
+This session runs headless, in a pod the daemon launched for this project (`controller: daemon`).
 Every launch opens with the start message, so run the start procedure each time it arrives. A human
 reaches you through Dispatch — a message to this session on the Agents page, a reply to an ask you
 opened, a mention — or an Envoy message; each is a direct human instruction and is answered first,
