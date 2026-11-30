@@ -24,9 +24,10 @@ on:
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit
           rule 10 of .github/scripts/check-ci-images.sh measures the change against, to tell
-          whether it edits the browser image's recipe. A dispatch on main must name it; a
-          dispatch on another branch that names none is measured against the branch's merge
-          base with main.
+          whether it edits the browser image's recipe. A dispatch on main that names none, or a
+          base the fetch cannot give, leaves rule 10 with no base, so it admits no pin behind the
+          recipe; every other rule runs as usual. A dispatch on another branch that names none
+          is measured against the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -59,14 +60,18 @@ jobs:
       # the recipe, so it hashes the recipe as the commit this change lands onto holds it.
       # .github/scripts/edited-migrations-base.sh picks that commit (the first parent of the
       # commit this run checked out, on a pull request and in the merge queue), fetches it into
-      # this one-commit checkout and prints it; a dispatch on main that names no migration-base
-      # fails here. The assignment is a line of its own, so under bash -e the script's exit is
-      # the step's.
+      # this one-commit checkout and prints it. Rule 10 needs it only for a pin behind the recipe,
+      # so where the script names none (a dispatch on main with no migration-base, a refused
+      # fetch) the check runs with no base, which admits no such pin, and the row checks and the
+      # tool copy after this step run as usual.
       - name: Check the package holds every row of .github/ci-images.yaml
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
-          RECIPE_BASE=$(.github/scripts/edited-migrations-base.sh)
+          if ! RECIPE_BASE=$(.github/scripts/edited-migrations-base.sh); then
+            echo "::warning::.github/scripts/edited-migrations-base.sh named no base for this run, so rule 10 of .github/scripts/check-ci-images.sh admits no browser image pin behind the tree's recipe; every other rule runs as usual"
+            RECIPE_BASE=
+          fi
           export RECIPE_BASE
           .github/scripts/check-ci-images.sh package
 

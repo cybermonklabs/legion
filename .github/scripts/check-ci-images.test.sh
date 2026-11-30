@@ -278,8 +278,11 @@ run_check() {
 }
 
 # commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
-# base a change is measured against; echoes that commit.
+# base a change is measured against; echoes that commit. The fixture's ci_images.py becomes a
+# copy of the real one first, since rule 10 runs the base's own copy of it and a symbolic link to
+# a path outside the tree is not a file a commit can carry.
 commit_base() {
+  cp --remove-destination "$script_dir/ci_images.py" "$1/.github/scripts/ci_images.py"
   git -C "$1" init -q
   git -C "$1" add -A
   git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m base
@@ -628,6 +631,71 @@ RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row behind the recipe this change adds" \
   "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: rule 10 — the hash rule changes, and the recipe's files do not"
+# A change to .github/scripts/ci_images.py that moves recipe_sha256's output edits the recipe as
+# surely as an edit of the Dockerfile: the pinned image's label was written under the old rule.
+# The base is hashed with the base's own copy of the rule, so the two hashes differ and the pin
+# behind is admitted; hashed with this tree's rule, the same files gave the same hash.
+root=$(fixture built-label-rule-changed)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+cat >> "$root/.github/scripts/ci_images.py" <<'PY'
+
+
+_RULE_BEFORE = recipe_sha256
+
+
+def recipe_sha256(dockerfile: str, workflow: str, *rest, **named) -> str:
+    """A new rule: the old hash, folded again with a version."""
+    before = _RULE_BEFORE(dockerfile, workflow, *rest, **named)
+    return hashlib.sha256(f"v2\0{before}".encode()).hexdigest()
+PY
+check "the new rule moved this tree's hash" "$(is "$(is "$published" "$(recipe "$root")")" false)"
+check "and the recipe's files are the base's" \
+  "$(is "$(git -C "$root" status --porcelain -- .github/docker .github/workflows/browser-image.yaml)" "")"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: the ci-images job's package step, where the base cannot be read and the pin is current"
+# The step's own text, read out of .github/workflows/ci-job-ci-images.yaml and run as GitHub runs
+# a run: step, with a stand-in edited-migrations-base.sh that fails as a refused fetch does. Rule
+# 10 needs a base only for a pin behind the recipe, so a run with a current pin passes, and the
+# step after it (the tool copy) runs.
+root=$(fixture package-step-no-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+cat > "$root/.github/scripts/edited-migrations-base.sh" <<'SH'
+#!/usr/bin/env bash
+echo "::error::the stand-in base script could not fetch a base" >&2
+exit 2
+SH
+chmod +x "$root/.github/scripts/edited-migrations-base.sh"
+step=$(python3 - "$script_dir/../workflows/ci-job-ci-images.yaml" <<'PY'
+import sys
+
+import yaml
+
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ci-images"]["steps"]
+named = [step for step in steps if step.get("name") == "Check the package holds every row of .github/ci-images.yaml"]
+assert len(named) == 1, named
+print(named[0]["run"])
+PY
+)
+set +e
+out=$(cd "$root" && CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" MIGRATION_BASE= \
+  bash --noprofile --norc -eo pipefail -c "$step" 2>&1)
+status=$?
+set -e
+check "the step exits 0" "$(is "$status" 0)"
+check "and the check ran, holding the row to this tree's recipe" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+check "and says no base was read" "$(contains "$out" '::warning::.*named no base')"
 
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the

@@ -118,17 +118,20 @@
 #      publishes the image, so that change cannot pin the image built from it. ci.yaml's
 #      ci-images job hands this mode, as RECIPE_BASE, the commit the change lands onto, which
 #      .github/scripts/edited-migrations-base.sh picks and fetches into the checkout. This rule
-#      hashes the row's recipe as that commit holds it, with the same recipe_sha256, and admits a
-#      label that differs only where that hash differs from this tree's (a read that gave no
-#      label is refused all the same, and so is a base git cannot read). A base that holds no
-#      such Dockerfile or build workflow held no such recipe, so the change that adds them edits
-#      it. With no RECIPE_BASE, as on a person's run, no change edits the recipe. So from the
+#      hashes the row's recipe as that commit holds it, with the recipe_sha256 of that commit's
+#      own .github/scripts/ci_images.py, so a change to the hash rule is a change of the recipe
+#      too, and admits a label that differs only where that hash differs from this tree's (a
+#      read that gave no label is refused all the same, and so is a base git cannot read). A
+#      base that holds no such Dockerfile, build workflow or ci_images.py held no such recipe, so
+#      the change that adds them edits it. With no RECIPE_BASE, as on a person's run or where the
+#      job could not fetch a base, no change edits the recipe: a current pin passes, and a pin
+#      behind the recipe is refused. So from the
 #      merge that edits the recipe until the pull request that pins main's image merges, main
 #      holds a recipe ahead of its pin, and every other change the ci_images filter selects,
 #      a change to ci.yaml among them, is refused here, naming the remedy:
 #      `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>`, once
 #      .github/workflows/browser-image-publish.yaml has published the recipe. A dispatch of
-#      main is measured against the migration-base it names, and refused where it names none.
+#      main is measured against the migration-base it names, and has no base where it names none.
 #      What this rule does NOT prove is where the pinned bytes came from: it reads only the
 #      image's label, which the build that made the image writes, so it passes any image at the
 #      row's digest whose label carries this tree's recipe hash, whatever built its bytes, and a
@@ -306,9 +309,10 @@ PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
 PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
 # The commit this run's change is measured against, which the ci-images job picks with
 # .github/scripts/edited-migrations-base.sh and fetches into the checkout. Rule 10 hashes the
-# built row's recipe as that commit holds it and admits a pinned image behind the tree's recipe
-# only where the two hashes differ, that is, only on the change that edits the recipe. Empty
-# where no base is given, as on a person's run: then no change edits the recipe.
+# built row's recipe as that commit holds it, under that commit's own hash rule, and admits a
+# pinned image behind the tree's recipe only where the two hashes differ, that is, only on the
+# change that edits the recipe. Empty where no base is given, as on a person's run or where the
+# job could not fetch one: then no change edits the recipe.
 RECIPE_BASE = os.environ.get("RECIPE_BASE", "")
 # The one Dockerfile BUILD_WORKFLOW builds, and the label that build writes the hash of its
 # whole build recipe into — that Dockerfile's own path, the context directory it sits in, and
@@ -772,18 +776,31 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     return out
 
 
+# The module that holds the hash rule, which rule 10 runs as the base commit holds it.
+RULE_MODULE = ".github/scripts/ci_images.py"
+
+
 def base_recipe(dockerfile: str) -> tuple[str, str]:
-    """The sha256 of the recipe of `dockerfile` as RECIPE_BASE holds it, and, where git could not
-    read that commit, the refusal that says so. The recipe's files at that commit (the
-    Dockerfile's directory and BUILD_WORKFLOW) are written into a scratch directory and hashed
-    with recipe_sha256 itself, so the two hashes rule 10 compares come from one function. A base
-    that holds no such Dockerfile or no BUILD_WORKFLOW held no such recipe: its hash is empty,
-    which no recipe hashes to, so the change that adds the recipe edits it."""
+    """The sha256 of the recipe of `dockerfile` as RECIPE_BASE holds it, under the hash rule
+    RECIPE_BASE holds, and, where that cannot be read, the refusal that says so.
+
+    The recipe's files at that commit (the Dockerfile's directory and BUILD_WORKFLOW) and that
+    commit's RULE_MODULE are written into a scratch directory, and the base's own recipe_sha256
+    hashes them there, in a Python of its own with that directory's .github/scripts on its path.
+    So a change to the rule itself, which moves the hash of the same files, is a change of the
+    recipe, as the pinned image's label, written under the old rule, says it is. The code run is
+    the base's: on a pull request and in the merge queue, main's or a queued entry's, which
+    review admitted. The files are extracted with tarfile's `data` filter, and git is the only
+    other program asked.
+
+    A base that holds no such Dockerfile, no BUILD_WORKFLOW or no RULE_MODULE held no such
+    recipe: its hash is empty, which no recipe hashes to, so the change that adds the recipe
+    edits it."""
     import io
     import tarfile
     import tempfile
 
-    paths = [Path(dockerfile).parent.as_posix(), BUILD_WORKFLOW]
+    paths = [Path(dockerfile).parent.as_posix(), BUILD_WORKFLOW, RULE_MODULE]
     listed = subprocess.run(
         ["git", "ls-tree", "-r", "--name-only", RECIPE_BASE, "--", *paths],
         capture_output=True, text=True,
@@ -796,7 +813,7 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
             f"the one the change lands onto."
         )
     names = set(listed.stdout.splitlines())
-    if Path(dockerfile).as_posix() not in names or BUILD_WORKFLOW not in names:
+    if not {Path(dockerfile).as_posix(), BUILD_WORKFLOW, RULE_MODULE} <= names:
         return "", ""
     with tempfile.TemporaryDirectory(prefix="check-ci-images-base.") as scratch:
         archive = subprocess.run(
@@ -807,9 +824,29 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
                 f"git could not read the recipe at {RECIPE_BASE} (RECIPE_BASE): "
                 f"{one_line(archive.stderr.decode(errors='replace'))}"
             )
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(scratch, filter="data")
-        return recipe_sha256(dockerfile, BUILD_WORKFLOW, root=scratch), ""
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                tar.extractall(scratch, filter="data")
+        except (tarfile.TarError, OSError) as error:
+            return "", (
+                f"the recipe at {RECIPE_BASE} (RECIPE_BASE) could not be written out to be hashed: "
+                f"{type(error).__name__}: {one_line(error)}"
+            )
+        hashed = subprocess.run(
+            [sys.executable, "-c",
+             "import sys\nfrom ci_images import recipe_sha256\n"
+             "print(recipe_sha256(sys.argv[1], sys.argv[2]))",
+             dockerfile, BUILD_WORKFLOW],
+            cwd=scratch, capture_output=True, text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(scratch, Path(RULE_MODULE).parent)),
+                 "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        if hashed.returncode != 0 or not hashed.stdout.strip():
+            return "", (
+                f"the hash rule {RULE_MODULE} at {RECIPE_BASE} (RECIPE_BASE) did not hash its "
+                f"recipe (exit {hashed.returncode}): {one_line(hashed.stderr)}"
+            )
+        return hashed.stdout.strip(), ""
 
 
 if MODE == PACKAGE:
@@ -874,7 +911,10 @@ if MODE == PACKAGE:
             # recipe than this tree, and refused for every other change, which names the pin tool.
             # A read that gave no label is no label that differs: it is refused either way below.
             # A base that could not be read is refused by name, never taken for an edit.
-            base_note = ""
+            base_note = "" if RECIPE_BASE else (
+                " No commit this change lands onto was given (RECIPE_BASE is empty), so no "
+                "change counts as one that edits the recipe."
+            )
             if read.label and not read.trouble and RECIPE_BASE:
                 base_sha256, base_trouble = base_recipe(source)
                 if base_trouble:

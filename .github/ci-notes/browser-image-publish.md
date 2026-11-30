@@ -26,8 +26,9 @@ So `main` holds a recipe ahead of its pin from the merge that changes the recipe
 request that pins it merges. Rule 10 of `.github/scripts/check-ci-images.sh` allows that only to the
 change that edits the recipe, and refuses every other change the ci-images job reads meanwhile,
 naming the pin tool. The ci-images job tells the two apart by hashing the recipe as the commit the
-change lands onto holds it (`.github/scripts/edited-migrations-base.sh` picks that commit) and as
-the change's tree holds it: the change edits the recipe only where the two hashes differ.
+change lands onto holds it (`.github/scripts/edited-migrations-base.sh` picks that commit), with
+that commit's own copy of the hash rule, and as the change's tree holds it: the change edits the
+recipe only where the two hashes differ, so a change to the hash rule edits it too.
 
 Removing the write scope from the reviewed workflows stops an honest mistake, not a hostile pull
 request: `pull_request` runs the pull request's own workflow files, and this repository takes no

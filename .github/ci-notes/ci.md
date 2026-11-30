@@ -2557,9 +2557,11 @@ land before them.
 The package read is handed the commit this change lands onto, which
 .github/scripts/edited-migrations-base.sh picks and fetches (on a dispatch, the
 `.github/workflows/ci.yaml#migration-base` input): rule 10 of .github/scripts/check-ci-images.sh
-hashes the browser image's recipe there and in this tree, and admits the row behind the tree's
-recipe only where the two differ, that is, only on the change that edits the recipe, since such a
-change cannot pin an image only main publishes.
+hashes the browser image's recipe there, with that commit's own hash rule, and in this tree, and
+admits the row behind the tree's recipe only where the two differ, that is, only on the change
+that edits the recipe, since such a change cannot pin an image only main publishes. Where the
+script names no base, the read runs with none: a current pin passes, a pin behind is refused, and
+the tool copy after it runs.
 
 ## Why the ci-images job holds packages write
 
