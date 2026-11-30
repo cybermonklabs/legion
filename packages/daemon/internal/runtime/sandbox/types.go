@@ -170,8 +170,8 @@ type ProvisionTokens interface {
 // fake.
 type Store interface {
 	// IssueLive is whether issue's own lifecycle is open, or its cleanup reserved and unconfirmed:
-	// the issue's Sandbox is then its own close's and cleanup's alone, never the orphan sweep's
-	// (store.Store.IssueLive).
+	// the orphan sweep then leaves the issue's Sandbox alone; the issue's close or release, its
+	// cleanup and a replacing launch (replaceSupersededSandbox) delete it (store.Store.IssueLive).
 	IssueLive(ctx context.Context, project, issue string) (bool, error)
 	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
