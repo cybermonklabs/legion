@@ -164,6 +164,52 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	}
 }
 
+// TestATokenTransportWithNoBaseSendsOnTheDefaultTransport: NewTokenTransport given no base sends
+// its request on http.DefaultTransport, the default its nil base stands for, and the request
+// reaches the server carrying the token the broker minted as `Authorization: DPoP <token>` beside
+// a DPoP proof of the request's own URL, rather than failing for want of a transport.
+func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
+	// Not parallel: its request goes out on http.DefaultTransport through NewTokenTransport's nil base, whose idle connections another test's httptest.Server.Close closes
+	const minted = "token-for-the-default-transport"
+	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": minted, "token_type": "DPoP", "expires_in": 3600}
+	})
+	var mu sync.Mutex
+	var authorizations, proofs []string
+	server := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		proofs = append(proofs, r.Header.Get("DPoP"))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"kind":"agent"}`)
+	})
+	// Only the presented request takes the nil base: the client trades on a transport of the
+	// test's own.
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &http.Client{Transport: NewTokenTransport(client, nil)}
+
+	target := server + "/api/v1/whoami"
+	if status, body := presentTo(t, caller, target); status != http.StatusOK || body != `{"kind":"agent"}` {
+		t.Fatalf("the request was answered %d %q, want the server's 200", status, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(authorizations) != 1 {
+		t.Fatalf("the server received %d requests, want 1", len(authorizations))
+	}
+	if want := "DPoP " + minted; authorizations[0] != want {
+		t.Errorf("the server was presented %q, want the token the broker minted, %q", authorizations[0], want)
+	}
+	if _, claims, err := decodeProof(proofs[0]); err != nil {
+		t.Errorf("the request carried the DPoP header %q, want a proof: %v", proofs[0], err)
+	} else if claims["htu"] != target {
+		t.Errorf("the request's proof names the URL %v, want the request's own, %s", claims["htu"], target)
+	}
+}
+
 // presentTo sends GET target through caller, answering the status and the body.
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()

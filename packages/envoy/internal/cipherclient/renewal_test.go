@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARefusedIdentityStopsTheRenewalLoopWithAPlainError: the broker is told to refuse, and the
@@ -424,8 +425,11 @@ func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(t
 // by a broker whose skew window is 60 s; stopping there would leave it holding no launcher
 // credential, answering NO_CREDENTIAL to every register and sign, until somebody restarted it.
 // Each retry row proves the loop still waiting to trade again by its reaching the retry wait after
-// the refused trade, which this test's wait hook ends with no error, while the control — a refusal
-// that is the broker's final word — returns that refusal before any wait.
+// the refused trade, which this test's wait hook records and ends with no error, while the control
+// — a refusal that is the broker's final word — returns that refusal before any wait, so its hook
+// never runs. The loop's context gives up at testwait's moment, so a loop that retries without
+// waiting through Client.after fails its row by name there rather than hang to go test's alarm;
+// the rows run beside each other, so one row's give-up leaves the others theirs.
 func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -437,15 +441,18 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 		{"invalid_grant", true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 				return 400, map[string]any{"error": tc.code, "error_description": "the proof was refused"}
 			})
 			// The loop's first wait is its retry wait after the refused trade (Client.sleep), and
-			// the hook ends the loop there; a final refusal returns before it.
-			ctx, cancel := context.WithCancel(context.Background())
+			// the hook records it and ends the loop there; a final refusal returns before it.
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			client := refusalClient(t, broker)
+			var waited atomic.Bool
 			client.after = func(time.Duration) <-chan time.Time {
+				waited.Store(true)
 				cancel()
 				return nil
 			}
@@ -461,6 +468,12 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 				t.Fatalf("Run on %s stopped with %v, want it still waiting to trade again: the next trade can succeed", tc.code, err)
 			case !tc.stops && err != nil:
 				t.Fatalf("Run on %s = %v, want no error when its context ends", tc.code, err)
+			}
+			switch ran := waited.Load(); {
+			case !tc.stops && !ran:
+				t.Fatalf("Run on %s never reached its retry wait (Client.after)", tc.code)
+			case tc.stops && ran:
+				t.Fatalf("Run on %s reached a retry wait (Client.after), want the broker's final refusal returned before any wait", tc.code)
 			}
 		})
 	}
