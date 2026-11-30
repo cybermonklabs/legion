@@ -95,7 +95,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
-	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                           {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
+	{file: "internal/record/record.go", fn: "Issue.RoleAt"}:                            {calls: 1, test: "TestAnIssueReadsTheRoleOfItsRunningStep"},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}:                      {calls: 1, test: "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"},
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}:               {calls: 1, test: "TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"},
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}:            {calls: 1, test: "TestTheArchitectTaskOfEachShape"},
