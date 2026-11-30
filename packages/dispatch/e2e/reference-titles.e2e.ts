@@ -27,12 +27,11 @@ import { asUser } from "./users";
 /**
  * What a `dispatch://` reference reads as, everywhere a person meets one: the name of what it
  * names - an issue's and a document's title, and a post's citation, its issue's key, its kind and
- * its author (R2 of dispatch://INFRA-6289). A bare address and a link whose text is its own
- * address — the form a document stores an autolink in — both read as the target's name in the
- * live editor, in a past version of the same document, in a rendered comment, in that comment's
- * reply where the Inbox draws it, and in a one-line preview; a link whose text its author wrote
- * keeps those words; and an address whose target does not exist reads as the address, since
- * there is no name to read it as.
+ * its author. A bare address and a link whose text is its own address — the form a document stores
+ * an autolink in — both read as the target's name in the live editor, in a past version of the
+ * same document, in a rendered comment, in that comment's reply where the Inbox draws it, and in
+ * a one-line preview; a link whose text its author wrote keeps those words; and an address whose
+ * target does not exist reads as the address, since there is no name to read it as.
  *
  * The one-line preview is read on the Answers page, whose row is a record and so draws live
  * links. The Replies page carried it until

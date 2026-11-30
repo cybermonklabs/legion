@@ -6,10 +6,8 @@ import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl, pageInkText, pageQuietText } from "../../../theme/classes";
-import { useAgentText } from "../../refs/AgentName";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
-import { useKnownReferences } from "../../refs/reference-names";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
@@ -17,6 +15,7 @@ import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
+import { useIssueNames } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -148,13 +147,11 @@ export function NodeReferences({
   const here = addressed === undefined ? undefined : parseNodeReference(addressed);
   const issueKey = here !== undefined && "key" in here ? here.key : undefined;
   const itemWords = useIssueItemWords(issueKey, open);
-  // What the page's one batched read gave what its references point at - the names, what it
-  // answered of each post, the lines a chip names a block and a whole document by, and which
-  // posts were deleted or edited - by which a reference in a citing item's line is named, a post's
-  // author by the page's rule for an author, as the outline's row names it: a context the page
-  // publishes, so no request.
-  const { cited, deleted, edited, lines, names } = useKnownReferences();
-  const { author } = useAgentText();
+  // What the page's one batched read gave what its references point at, by which a reference in
+  // a citing item's line is named as the outline's row names it, a post's author by the page's
+  // rule for an author (`useIssueNames`): a context the page publishes, so no request, and one
+  // that stays the same object across a poll of the agent registry that names every author alike.
+  const known = useIssueNames(issueKey);
   // An edge a newer build answers with, of a kind or to a node this page does not know, is left
   // out, as every list of a node's references leaves it (`drawsEdge`): its kind's word would be
   // the node kind's, which says it was only named. Built while the list is open, and again only
@@ -174,15 +171,9 @@ export function NodeReferences({
   const rows = useMemo(
     () =>
       open
-        ? referenceRows(
-            itemWords,
-            edges,
-            targets.data?.targets ?? NO_TARGETS,
-            { author, cited, deleted, edited, lines, names },
-            issueKey
-          )
+        ? referenceRows(itemWords, edges, targets.data?.targets ?? NO_TARGETS, known, issueKey)
         : NO_ROWS,
-    [author, cited, deleted, edges, edited, issueKey, itemWords, lines, names, open, targets.data]
+    [edges, issueKey, itemWords, known, open, targets.data]
   );
   const toggle = useRef<HTMLButtonElement>(null);
   // Retry goes with its line once the read it sent lands, under the reader's own press, and the

@@ -324,8 +324,8 @@ function turnHeads(body: HTMLElement): string[] {
   );
 }
 
-// R1 of dispatch://INFRA-6289: a session's title can start with another issue's key, so each turn
-// names the issue its thread is on, as a link the issue's title names and shows on hover.
+// A session's title can start with another issue's key, so each turn names the issue its thread
+// is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("listComments", [
@@ -345,7 +345,7 @@ test("a comment thread on an issue heads each turn with the author, on, the issu
     expect.stringMatching(/^bob on CORE-1 · \S/),
   ]);
   for (const turn of body.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]")) {
-    const key = within(turn).getByRole("link", { name: "Fix the thing" });
+    const key = within(turn).getByRole("link", { name: "CORE-1 Fix the thing" });
     expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
       "CORE-1",
       "/issues/CORE-1",
@@ -449,7 +449,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 
   const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
   expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
-  const key = within(head).getByRole("link", { name: "Fix the thing" });
+  const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
   expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
     "CORE-1",
     "/issues/CORE-1",
@@ -474,7 +474,7 @@ test("the same ask card drawn without what its thread is on names no issue in it
 
   const head = await replyHead(view.container);
   expect(head.textContent).toMatch(/^bob · \S/);
-  expect(within(head).queryAllByRole("link", { name: "Fix the thing" })).toHaveLength(0);
+  expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
 // Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread

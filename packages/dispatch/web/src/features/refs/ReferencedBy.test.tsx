@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { answerQuestionOf, NAMED_ASK, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import type { GraphEdge, GraphReferences } from "../../api/types";
 import type { BlockItemKind } from "./block-reference";
@@ -611,9 +611,8 @@ test("a citing comment's excerpt is rendered, and a citing issue's title is show
 
 // A citing block of a document is a block of that document, which its node carries as its
 // `parent`: its excerpt is the document's text, so a `#id` in it names the question of that
-// document, which reads as its ask's citation (R2 of dispatch://INFRA-6289). And the excerpt is
-// drawn from the reading the server cut it into, never parsed in the page: the row shows the
-// tree's `later` where the excerpt's markdown says `now`.
+// document. And the excerpt is drawn from the reading the server cut it into, never parsed in
+// the page: the row shows the tree's `later` where the excerpt's markdown says `now`.
 test("a document block's excerpt is drawn from its tree and reads a #id against its document", async () => {
   await warmMarkdownRenderer();
   const answers = answerQuestionOf("artifact", "plan-artifact");
@@ -663,10 +662,10 @@ test("a document block's excerpt is drawn from its tree and reads a #id against 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await waitFor(() =>
     expect(panel.querySelector(`[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
-      NAMED_CITATION
+      NAMED_QUESTION
     )
   );
-  expect(panel.textContent).toContain(`Decide ${NAMED_CITATION} later.`);
+  expect(panel.textContent).toContain(`Decide ${NAMED_QUESTION} later.`);
 });
 
 // `serves` and `needs` are the edge kinds a typed block's `block[]` attributes make

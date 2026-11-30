@@ -3,7 +3,7 @@ import { cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { answerQuestionOf, NAMED_ASK, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { activityDescription } from "./activity-model";
@@ -65,10 +65,10 @@ test("a #id in the question an event's line quotes is a link reading as the ques
       const link = view.container.querySelector<HTMLAnchorElement>(
         `a[data-dispatch-ref="${NAMED_ASK}"]`
       );
-      expect(link?.textContent).toBe(NAMED_CITATION);
+      expect(link?.textContent).toBe(NAMED_QUESTION);
       expect(link?.getAttribute("href")).toBeTruthy();
     });
-    expect(view.container.textContent).toBe(`asked “Decide ${NAMED_CITATION} now.”`);
+    expect(view.container.textContent).toBe(`asked “Decide ${NAMED_QUESTION} now.”`);
   } finally {
     view.unmount();
     answers.restore();

@@ -942,12 +942,11 @@ test("a task needed by a pinned and an unpinned pointer is one needs chip", () =
   ]);
 });
 
-// R2 of dispatch://INFRA-6289: an ask, a comment and a message are posts, which every surface
-// names by its citation - its issue's key, its kind and its author - so a chip naming one, and
-// the name the page publishes for it, which is the chip's by one rule (`targetNaming`), is that
-// citation, from the author the batched read answers beside the post (`ReferenceTarget.author`),
-// never the post's stored words, markdown or plain. An issue's name is its title, which is no
-// markdown and is drawn as written.
+// An ask, a comment and a message are posts, which every surface names by its citation - its
+// issue's key, its kind and its author - so a chip naming one, and the name the page publishes
+// for it, which is the chip's by one rule (`targetNaming`), is that citation, from the author the
+// batched read answers beside the post (`ReferenceTarget.author`), never the post's stored words,
+// markdown or plain. An issue's name is its title, which is no markdown and is drawn as written.
 test("a chip naming an ask, a comment or a message draws its citation, an issue its title", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -2123,9 +2122,9 @@ test("an edited message keeps its words and its reading, and carries when it was
 
 // R3 of dispatch://INFRA-1523: a chip naming a comment or a message its author deleted draws
 // the deleted line, and carries the delete's marks, and the page publishes the post's citation
-// then that line as its name (R2 of dispatch://INFRA-6289), as a link to it reads
-// (`useReferenceLabel`), never the words of its body, even where the read still carries them. It
-// says nothing of an edit: the deleted line says what became of the text.
+// then that line as its name, as a link to it reads (`useReferenceLabel`), never the words of its
+// body, even where the read still carries them. It says nothing of an edit: the deleted line says
+// what became of the text.
 test("a chip naming a deleted comment or message draws the deleted line and carries its marks", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -2163,12 +2162,11 @@ test("a chip naming a deleted comment or message draws the deleted line and carr
   }
 });
 
-// R3 of dispatch://INFRA-1523, and INFRA-1196's decision 342: beside the deleted line its
-// published name ends on, the page publishes the delete itself (`targetNaming`'s `deleted`), so
-// a row's words draw that line with its actor named as the page names an author, where the name
-// holds the actor as no registry knows it. A post that stands is not among them, and neither is
-// a block of a deleted post, which is gone and named by nothing. Each is named by its citation
-// (R2 of dispatch://INFRA-6289).
+// Beside the deleted line its published name ends on, the page publishes the delete itself
+// (`targetNaming`'s `deleted`), so a row's words draw that line with its actor named as the page
+// names an author, where the name holds the actor as no registry knows it. A post that stands is
+// not among them, and neither is a block of a deleted post, which is gone and named by nothing.
+// Each is named by its citation.
 test("the page publishes a deleted comment or message by its delete, and no post that stands", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -2212,8 +2210,8 @@ test("the page publishes a deleted comment or message by its delete, and no post
 // block of one, carries when it was edited; the page publishes its name without the mark and the
 // reference among the edited ones, so a link marks the name ` · edited` after any cut of its own,
 // as a link to it does (`useReferenceLabel`). A post nobody edited carries no mark. A post's name
-// is its citation (R2 of dispatch://INFRA-6289), from the author the read answers beside it; the
-// chip naming a block of one names it by the block's first line, as a chip names every block.
+// is its citation, from the author the read answers beside it; the chip naming a block of one
+// names it by the block's first line, as a chip names every block.
 test("a chip naming an edited comment, message or block of one carries its words and when it was edited", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
@@ -3700,10 +3698,9 @@ test("a bare address in a node's line reads as written until it is named, from a
   }
 });
 
-// R22 and issue page decision 350, as R2 of dispatch://INFRA-6289 changes them: a comment is a
-// post, which a chip and the name the page publishes for it (`targetNaming`) name by its
-// citation, its issue's key and its kind, never by the plain-text projection of its stored body:
-// an address in the body is no part of the name, since a name reads no other name, and the
+// A comment is a post, which a chip and the name the page publishes for it (`targetNaming`) name
+// by its citation, its issue's key and its kind, never by the plain-text projection of its stored
+// body: an address in the body is no part of the name, since a name reads no other name, and the
 // body's words are the comment's peek's.
 test("a chip naming a comment whose body holds a bare address names it by its citation", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
@@ -3770,8 +3767,7 @@ test("a stored text read to plain words holds the words of the server's reading 
       },
     ],
   };
-  // A message is a post, which is named by its citation (R2 of dispatch://INFRA-6289), never by
-  // those words.
+  // A message is a post, which is named by its citation, never by those words.
   const chips = nodeOf(buildIssueTree(reads), blockNodeId("decisions-md", "d1"))?.chips;
   expect(chips?.map(nameOf)).toEqual([`${KEY} · message`]);
   expect([...namesOf(reads)]).toEqual([[ref, `${KEY} · message`]]);

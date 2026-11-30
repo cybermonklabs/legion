@@ -18,14 +18,13 @@ import type { CitedPost } from "./post-citation";
 import { ReferenceNamesProvider } from "./reference-names";
 
 /**
- * R3 of dispatch://INFRA-6289: a copy of a selection that holds a reference the body renderer drew
- * writes the reference's address into the plain text, so a person who pastes it into Dispatch
- * gets a reference that opens, and keeps the reference's link in the rich text. The copy reads
- * the whole selection, so one that starts outside every body, or runs from one body into the
- * next, keeps the address of each reference it holds. It does so on every surface of the
- * renderer, a preview's line as well as a body, and for the references a row's own pass draws
- * (`RowText`). The rows copy out of what the page draws, as a reader's copy does, and read what
- * the copy event was given.
+ * A copy of a selection that holds a reference the body renderer drew writes the reference's
+ * address into the plain text, so a person who pastes it into Dispatch gets a reference that
+ * opens, and keeps the reference's link in the rich text. The copy reads the whole selection, so
+ * one that starts outside every body, or runs from one body into the next, keeps the address of
+ * each reference it holds. It does so on every surface of the renderer, a preview's line as well
+ * as a body, and for the references a row's own pass draws (`RowText`). The rows copy out of what
+ * the page draws, as a reader's copy does, and read what the copy event was given.
  *
  * Everything here is made up: this repository is public, so nothing names a real person or
  * project.
@@ -41,7 +40,7 @@ const COMMENT_ID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
 const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
 /** The page the comment opens on this Dispatch, as the copy's rich text links it. */
 const COMMENT_PAGE = `${TEST_ORIGIN}/issues/CORE-1/comments/${COMMENT_ID}`;
-/** What a bare address of the comment reads as (R2). */
+/** What a bare address of the comment reads as: its citation. */
 const CITATION = "CORE-1 · comment by alice";
 const PERSON = "dispatch://person/dana@example.test";
 

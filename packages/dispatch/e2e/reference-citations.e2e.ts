@@ -13,10 +13,9 @@ import {
 import { expect, test } from "./test";
 
 /**
- * Check c-r2 of dispatch://INFRA-6289 (R2): an address of a comment that stands alone in a body
- * reads as a citation, `<KEY> · comment by <author>`, never as the comment's own first
- * characters, which read as a cut quote; the comment's opening words are its peek's, the hover
- * card over the citation.
+ * An address of a comment that stands alone in a body reads as a citation, `<KEY> · comment by
+ * <author>`, never as the comment's own first characters, which read as a cut quote; the
+ * comment's opening words are its peek's, the hover card over the citation.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.

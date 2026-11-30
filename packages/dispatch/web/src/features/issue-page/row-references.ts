@@ -436,10 +436,9 @@ export function linkRowReferences(
 
 /**
  * Each reference the row's pass drew under `root` (`linkRowReferences`), as the page's one copy
- * handler writes it (`copy-references.ts`, R3 of dispatch://INFRA-6289): its address, the
- * reference it names, in place of the name it is drawn as, as a bare reference of a body is
- * copied. Read at the copy, so a reference named, made or put back as its words since the last
- * paint is read as it stands.
+ * handler writes it (`copy-references.ts`): its address, the reference it names, in place of the
+ * name it is drawn as, as a bare reference of a body is copied. Read at the copy, so a reference
+ * named, made or put back as its words since the last paint is read as it stands.
  */
 export function drawnRowReferences(root: HTMLElement): CopiedReference[] {
   return Array.from(

@@ -99,26 +99,23 @@ export interface TreeContext {
  *   draw the very title their rows draw. Any other issue is named by the read's name for it,
  *   which is the first 240 characters of its title (the server's `refs.excerptRunes`). An issue
  *   the read has not answered for yet has no name, as a block has none.
- * - **Anything else** by the read's `name` for it. An ask's, a comment's and a message's name is
- *   the question or the body as stored, which is markdown whose marks are no word of it (R21),
- *   and the read sends no reading of it, so it is named from the reading of its stored text in
- *   the shape of the server's (`storedReading`), whose words are the server's for every text that
- *   holds none of three things (`STORED_TEXT_PARSE`): an HTML comment an agent's comment ends
- *   with is no word of it. A comment or a message the read marks deleted
- *   (`ReferenceTarget.deleted_at`) is named by the deleted line's words (`deletedLineText`),
- *   never by the emptied body, which is no words at all, as a link to it is
- *   (`reference-target.ts`'s `useReferenceLabel`); the model reads no agent registry, so the
- *   line names the actor as `AgentName` does before the registry answers (`actorLabelText`),
- *   where a link names a listed session by its registry title. A component's name is a title,
- *   which is no markdown, and is drawn as the read gives it.
+ * - **Anything else** by the read's `name` for it. A component's name is a title, which is no
+ *   markdown, and is drawn as the read gives it.
  * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
  *   message (`citesPost`) - is named by its citation wherever a name is drawn
  *   (`refs/post-citation.ts`'s `postCitation`), whatever its words above, so its reading
  *   carries what the read answered for that (`ReferenceNameReading.cited`): the post's maker
  *   (`ReferenceTarget.author`), the type of a part of an ask (`ask_part`) and the name of the
- *   project document an item of one is on (`document_name`). Its words stay its reading, which
- *   a chip names a block of one by (`chipLineReading`); a block of a post whose read sent no
- *   words is named all the same, since its citation needs none.
+ *   project document an item of one is on (`document_name`), and a deleted one's citation ends on
+ *   its deleted line, from the delete the page publishes beside it. Its words stay its reading,
+ *   which a chip names a block of one by (`chipLineReading`); a block of a post whose read sent
+ *   no words is named all the same, since its citation needs none. A whole ask's reading is its
+ *   question, which a `#id` naming the ask reads it by rather than by its citation
+ *   (`KnownReferences.pointers`): the read's `name` for it is the question as stored, which is
+ *   markdown whose marks are no word of it (R21), and the read sends no reading of it, so it is
+ *   read in the shape of the server's (`storedReading`), whose words are the server's for every
+ *   text that holds none of three things (`STORED_TEXT_PARSE`). A whole comment's or message's
+ *   words are read by nothing, so no reading of them is made.
  *
  * A chip carries the marks the read answers for a post (`NodeChip.deletedAt`, `deletedBy`,
  * `editedAt`), and its reading is of the words alone: a place that draws the name of an edited
@@ -205,9 +202,11 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
-      // A post is named by its citation (`citing`), so the reading of its words is read by
-      // nothing, and none is made.
-      return citesPost(route) ? { words: "" } : { tree: storedReading(target.name, target) };
+      // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
+      // naming the ask reads it by its question.
+      return target.kind === "ask" || !citesPost(route)
+        ? { tree: storedReading(target.name, target) }
+        : { words: "" };
     }
     if (target.kind === "issue") {
       return { tree: titleReading(titles.get(reference) ?? target.name) };

@@ -43,7 +43,7 @@ import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
-import { editedName, type PostDeletion, postDeletion } from "./post-marks";
+import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
@@ -140,8 +140,9 @@ export function standsFailed(state: {
 
 export interface ReferenceTarget {
   /** What the target is called: its title, or for an ask, a comment, a message or a block the
-   *  head of its own text, cut (`linkTitleMax`), which a card heads it with (`Unfurl`). A link to
-   *  a post names it by its citation instead (`useReferenceLabel`). */
+   *  head of its own text, cut (`linkTitleMax`), which a card heads it with (`Unfurl`), and a
+   *  `#id` reads an ask by. A link that writes a post's address names it by its citation instead
+   *  (`useReferenceLabel`). */
   readonly title: string | undefined;
   /** What the read answered of the post the reference cites, a comment, an ask, a part of an
    *  ask, a message or a block of a comment or a message (`citesPost`), which its citation names
@@ -1084,15 +1085,18 @@ export function useReferenceTarget(
 }
 
 /**
- * What a post's citation names beside its maker, read for the label alone, so the peek and a
- * card read nothing for it: for a part of an ask, its type, from the ask's own read, the one the
- * page shares (`askQuery`, `askPartType`); for an item of a project document, a part or a block
- * of one included, the document's name, from its summary (`documentSummaryQuery`). Neither read
- * is made for any other route.
+ * What a post's citation names it by (`CitedPost`): its maker, from the target's own read
+ * (`cited`), beside what is read for the label alone, so the peek and a card read nothing for
+ * it: for a part of an ask, its type, from the ask's own read, the one the page shares
+ * (`askQuery`, `askPartType`); for an item of a project document, a part or a block of one
+ * included, the document's name, from its summary (`documentSummaryQuery`). Neither read is made
+ * for any other route. A part of an ask names no maker while its type is unread, where it reads
+ * as a question: the maker of an answer part is the person who answered, who asked nothing.
  */
-function useCitationReads(
-  route: DispatchReferenceRoute | undefined
-): Pick<CitedPost, "askPart" | "documentName"> {
+function useCitedPost(
+  route: DispatchReferenceRoute | undefined,
+  cited: Pick<CitedPost, "author"> | undefined
+): CitedPost {
   const item = route === undefined ? undefined : itemOfBlock(route);
   const part =
     route !== undefined && "block" in route && route.block !== undefined && item?.kind === "ask"
@@ -1104,8 +1108,10 @@ function useCitationReads(
     owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug)
   );
   const askPart = part === undefined ? undefined : askPartType(ask?.data, part.id);
+  const author = part !== undefined && askPart === undefined ? undefined : cited?.author;
   const documentName = summary?.data?.name;
   return {
+    ...(author === undefined ? {} : { author }),
     ...(askPart === undefined ? {} : { askPart }),
     ...(documentName === undefined ? {} : { documentName }),
   };
@@ -1128,9 +1134,10 @@ function askPartType(ask: AskRead | undefined, part: string): AskPartType | unde
  *  read (`useReferenceLabel`). */
 export interface ReferenceLabel {
   /** The words, or undefined where the written words stand: while a target other than a post
-   *  loads, for a target that never resolves or that Dispatch answered does not exist, and for a
-   *  block of a deleted post that its author named in words of their own. An issue's text is its
-   *  title alone, which each surface prefixes with the key in its own way. */
+   *  written as its address loads, for a target that never resolves or that Dispatch answered
+   *  does not exist, and for a block of a deleted post that its author named in words of their
+   *  own. An issue's text is its title alone, which each surface prefixes with the key in its own
+   *  way. */
   readonly text: string | undefined;
   /** Whether `text` ends on the deleted line, which a link drawn as markup writes, its citation
    *  with it, in the deleted line's italic (`DeletedBody`). */
@@ -1140,49 +1147,65 @@ export interface ReferenceLabel {
 /**
  * The one rule for a reference link's words, which every link to a `dispatch://` reference reads
  * its text through (`RefLink`, the document editor's titles, the Plan tab's pointers, a plain
- * line's own read), so a link names a post as a citation (R2 of dispatch://INFRA-6289) and prints
- * a corrected post the way the post's own page does (INFRA-1523, R2 and R3):
+ * line's own read), so a link names a post as a citation and prints a corrected post the way the
+ * post's own page does. `address` says whether the text wrote the reference as an address of its
+ * target - a `dispatch://` address, or a dashboard URL that is its own words - rather than
+ * pointing at it by other words: a bare key, or a `#id`, which is a `#` and a question block's
+ * id and names the ask settled for it. Only an address reads as a citation.
  *
- * - a post - a comment, an ask, a part of an ask, a message, or a block of a comment or a message
- *   - reads as its citation (`postCitation`): its issue's key, or its project document's name,
- *   its kind, and its author, named as `AgentName` names them on the surface (`AgentText.author`),
- *   never its own first characters, which its peek shows. While it loads, and where its read
- *   failed for any reason but that it does not exist, it reads as the key and the kind; a post
- *   Dispatch answered does not exist, or refused (an id no post can carry, a short id that
- *   names no one post, a post the reader may not see: `refused`), has no words, so the written
- *   words stand (R8);
- * - a comment or an issue message its author deleted reads as its citation, then the deleted
- *   line's words (`deletedLineText`), never as the headline of its emptied body;
+ * - a post written as its address - a comment, an ask, a part of an ask, a message, or a block of
+ *   a comment or a message - reads as its citation (`postCitation`): its issue's key, or its
+ *   project document's name, its kind, and its author, named as `AgentName` names them on the
+ *   surface (`AgentText.author`), never its own first characters, which its peek shows. While it
+ *   loads, and where its read failed for any reason but that it does not exist, it reads as the
+ *   key and the kind; a post Dispatch answered does not exist, or refused (an id no post can
+ *   carry, a short id that names no one post, a post the reader may not see: `refused`), has no
+ *   words, so the written words stand (R8). One its author deleted reads as its citation, then
+ *   the deleted line's words (`deletedLineText`), never as the headline of its emptied body, and
+ *   one its author edited as its citation then ` · edited`, as the post's byline writes it
+ *   (`EditedMark`);
  * - a block of a deleted post keeps the words its author wrote - a bare address its own address -
  *   and never reads as the deleted line, which is the post's own link's text: the block is gone
  *   with the post's text, and the hover card says the post is deleted;
- * - a comment, a message or a block of either that its author edited reads as its citation then
- *   ` · edited`, as the post's byline writes it (`EditedMark`);
- * - anything else reads as its title, and an empty title is no title: the written words stand,
- *   so a link never renders with no text.
+ * - every other reference reads by its target's title: a comment or an issue message its author
+ *   deleted as the deleted line's words; a comment, a message or a block of either that its
+ *   author edited as its title then ` · edited`, the title cut first (`linkTitleMax`), then
+ *   marked (`editedName`), so no cut takes the mark; and anything else as its title, where an
+ *   empty title is no title: the written words stand, so a link never renders with no text. A
+ *   `#id` reads so as the question of the ask it names.
  */
 export function useReferenceLabel(
   route: DispatchReferenceRoute | undefined,
-  target: Pick<ReferenceTarget, "cited" | "deleted" | "edited" | "missing" | "refused" | "title">
+  target: Pick<ReferenceTarget, "cited" | "deleted" | "edited" | "missing" | "refused" | "title">,
+  address: boolean
 ): ReferenceLabel {
   const agentText = useAgentText();
+  const cites = address && citesPost(route);
   // Read under the route with its short ids written whole, the read `useReferenceData` keys it
-  // by, so no read is made, or cached, under a prefix, and the label adds no request.
-  const read = useCitationReads(useWholeRouteRead(route, REFERENCE_READ).route);
+  // by, so no read is made, or cached, under a prefix, and the label adds no request. A
+  // reference that reads no citation makes none of its reads.
+  const cited = useCitedPost(
+    useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
+    target.cited
+  );
   const kind = route === undefined ? undefined : referenceTargetKind(route);
-  if (route !== undefined && citesPost(route)) {
+  if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };
     }
     return {
       deleted: target.deleted !== null,
-      text: citedPostName(route, { ...target.cited, ...read }, agentText, {
+      text: citedPostName(route, cited, agentText, {
         deleted: target.deleted,
         edited: target.edited !== null,
       }),
     };
   }
-  if (target.deleted !== null) return { deleted: false, text: undefined };
+  if (target.deleted !== null) {
+    return kind === "comment" || kind === "message"
+      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
+      : { deleted: false, text: undefined };
+  }
   const title = target.title === "" ? undefined : target.title;
   return {
     deleted: false,

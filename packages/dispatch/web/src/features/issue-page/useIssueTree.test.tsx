@@ -528,7 +528,7 @@ test("The names are read in one batched request, after every other read has answ
 // The batched read resolves an id a comment writes short in the owner the reference names, and
 // answers under the reference as the request wrote it. So the names read is asked for the short
 // address itself, and the page publishes its answer under that address, which is the one a row
-// links it by: a comment's citation, from the author it answers (R2 of dispatch://INFRA-6289).
+// links it by: a comment's citation, from the author it answers.
 test("a short address a comment cites is read as written and named from that answer", async () => {
   const cited = `dispatch://${KEY}/comment/c0b271c7`;
   const asked: string[][] = [];
@@ -620,9 +620,9 @@ test("the page publishes an ambiguous reference a comment cites as ambiguous, a 
   }
 });
 
-// R2 of dispatch://INFRA-1523: the page publishes an edited post a comment cites by its name
-// alone - its citation (R2 of dispatch://INFRA-6289) - and the post among the references whose
-// post its author edited, so a link marks what its own cut left ` · edited`.
+// The page publishes an edited post a comment cites by its name alone - its citation - and the
+// post among the references whose post its author edited, so a link marks what its own cut left
+// ` · edited`.
 test("the page publishes an edited post a comment cites by its words, among the edited references", async () => {
   const cited = `dispatch://${KEY}/comment/c0ffee00`;
   const stubs = stubTreeReads(
@@ -671,9 +671,8 @@ test("the page publishes an edited post a comment cites by its words, among the 
 });
 
 // R3 of dispatch://INFRA-1523, and INFRA-1196's decision 342: the page publishes a deleted post a
-// comment cites by its citation and its deleted line (R2 of dispatch://INFRA-6289), and the post
-// among the deleted references by its delete, so a row's words draw the line with its actor
-// named as the page names an author.
+// comment cites by its citation and its deleted line, and the post among the deleted references
+// by its delete, so a row's words draw the line with its actor named as the page names an author.
 test("the page publishes a deleted post a comment cites by its deleted line, among the deleted references", async () => {
   const cited = `dispatch://${KEY}/comment/c0ffee00`;
   const deletion = { at: "2026-11-05T02:00:00Z", by: { id: "alice", kind: "user" } };
@@ -749,8 +748,7 @@ function Reader({ seen }: { readonly seen: Seen }): ReactNode {
 // them leaving - the sheet closing, or a pane unmounting at a narrow width while the outline
 // stays - withdraws only what it published itself, so every link keeps the names the surfaces
 // still mounted read, and draws the references they read as ambiguous as written. A comment is
-// named by its citation (R2 of dispatch://INFRA-6289), from the author each surface's read
-// answered.
+// named by its citation, from the author each surface's read answered.
 test("one publisher leaving keeps the names and ambiguous references another published", () => {
   const shared = `dispatch://${KEY}/comment/c0ffee00`;
   const other = "dispatch://CORE-7";
@@ -959,10 +957,10 @@ test("the delete a link reads is the one of the publisher whose name stands", ()
   view.unmount();
 });
 
-// R21 and R2 of dispatch://INFRA-6289: the batched read names an ask by its question as stored,
-// which is markdown, and every surface that reads the page's published names draws the name as
-// it is, so the page publishes the ask's citation - its issue's key, "question" and its asker -
-// as a link to the ask reads it (R8), never the question's words and never its markdown.
+// R21: the batched read names an ask by its question as stored, which is markdown, and every
+// surface that reads the page's published names draws the name as it is, so the page publishes
+// the ask's citation - its issue's key, "question" and its asker - as a link to the ask's address
+// reads it (R8), never the question's words and never its markdown.
 test("a published name of an ask is its citation, never its question's markdown", async () => {
   const cited = `dispatch://${KEY}/ask/ask-9`;
   const stubs = stubTreeReads(
@@ -2036,7 +2034,7 @@ test("an artifact.created event refreshes the names read that cites that documen
 // node's words cite, edited under the same address, is named anew only by the feed's rule for
 // the edit. The edit reads the names once more, and the page publishes the new answer under its
 // address, which every link beside the tree draws: the comment's citation, which its words are no
-// part of (R2 of dispatch://INFRA-6289), now marked edited.
+// part of, now marked edited.
 test("a cited comment's edit reads the names once more, and the page publishes its new words", async () => {
   const cited: Comment = { ...comment, body: "Hold the deploy.", id: "comment-2" };
   const address = `dispatch://${KEY}/comment/${cited.id}`;
@@ -2111,8 +2109,7 @@ test("a cited comment's edit reads the names once more, and the page publishes i
 // answer it held while the refetch is out, and TanStack keeps that answer when the refetch fails.
 // So the feed writes the correction's own facts into the answer it keeps (`markCorrectedPost`):
 // after a failed refetch the kept answer and the page's published name give a deleted post's
-// deleted line after its citation (R2 of dispatch://INFRA-6289), never its old words, and mark an
-// edited post edited.
+// deleted line after its citation, never its old words, and mark an edited post edited.
 
 /** A comment a turn cites by its whole id, as Dispatch stores one: a correction names the post by
  *  that id. */

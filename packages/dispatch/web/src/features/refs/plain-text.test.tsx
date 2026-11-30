@@ -173,11 +173,11 @@ const LONG_QUESTION =
   "Should the outline keep every folded branch closed after the reader reloads the page twice?";
 
 // The architect's ruling (A) on R8's one rule: a name reads as a link to its target reads it. A
-// link names an ask by its citation (R2 of dispatch://INFRA-6289, `postCitation`) - its issue's
-// key, "question" and its asker - never by its question's first characters, so the name the
-// page's batched read publishes for one is its citation too, from the asker the read answers
-// beside it (`ReferenceNameReading.cited`): a plain line fed by the batch, a plain line that
-// reads the ask itself and the link to it read one ask in the same words.
+// link names an ask by its citation (`postCitation`) - its issue's key, "question" and its asker -
+// never by its question's first characters, so the name the page's batched read publishes for one
+// is its citation too, from the asker the read answers beside it (`ReferenceNameReading.cited`): a
+// plain line fed by the batch, a plain line that reads the ask itself and the link to it read one
+// ask in the same words.
 test("an ask's citation reads the same from the page's batch, from its own read and in a link", async () => {
   const asker = { id: "planner", kind: "session" };
   const citation = "CORE-1 · question by session:planner…";

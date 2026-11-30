@@ -766,8 +766,8 @@ export function useRenderedMarkdown(
   // Every reference the element draws, each with the element that is it, goes to the page's one
   // copy handler while the element is on the page, which reads them with those of every other
   // element a selection crosses (`copy-references.ts`): so a copy keeps each reference's address
-  // on every surface of the renderer, a body and a preview alike (R3 of dispatch://INFRA-6289).
-  // An element that drew none has nothing for a copy to write.
+  // on every surface of the renderer, a body and a preview alike. An element that drew none has
+  // nothing for a copy to write.
   useLayoutEffect(() => {
     const element = root.current;
     if (element === null || referenceAnchors.length === 0) {
@@ -780,19 +780,21 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(({ anchor, host, key, marked, reads, route, text, wordsKept }) =>
-        createPortal(
-          <RefLink
-            anchor={anchor}
-            marked={marked}
-            reads={reads}
-            route={route}
-            text={text}
-            wordsKept={wordsKept}
-          />,
-          host,
-          key
-        )
+      ...referenceAnchors.map(
+        ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
+          createPortal(
+            <RefLink
+              address={address}
+              anchor={anchor}
+              marked={marked}
+              reads={reads}
+              route={route}
+              text={text}
+              wordsKept={wordsKept}
+            />,
+            host,
+            key
+          )
       ),
       ...pictureAnchors.map(({ anchor, caption, key, route }) =>
         createPortal(

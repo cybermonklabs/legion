@@ -248,9 +248,9 @@ test("a reply made only of a bare key and a dispatch:// address shows a card for
   }
 });
 
-// R2 of dispatch://INFRA-6289: a message's address in a sentence reads as the message's citation,
-// its issue's key, "message" and its author, and the card under a body that is the address alone
-// heads with the message's own text.
+// A message's address in a sentence reads as the message's citation, its issue's key, "message"
+// and its author, and the card under a body that is the address alone heads with the message's
+// own text.
 test("a reference to a message reads as its citation inline, and as its text on its card", async ({
   browser,
 }) => {

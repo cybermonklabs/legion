@@ -66,22 +66,21 @@ import { titleReading } from "./statement-rules";
  * pass, which reads one target for each reference, is given nothing to link.
  *
  * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
- * or a message - reads as its citation, as a link to it does (R2 of dispatch://INFRA-6289,
- * `refs/post-citation.ts`'s `postCitation`): its issue's key or its project document's name,
- * its kind, and its author, named as the page names an author (`AgentText.author`) from what
- * the page's read answered of it (`KnownReferences.cited`), never as the published name holds
- * them. One its author corrected reads as the page published it (INFRA-1523, R2 and R3): a post
- * its author edited by its citation, then ` · edited` (`rowReferenceWords`,
- * `KnownReferences.edited`); one its author deleted by its citation and the deleted line without
- * its time, in the deleted line's italic as a link to it is (`RefLink`), its actor named as the
- * page names an author, as the row's own deleted line names it (`node-line.tsx`'s
- * `DeletedLine`), by issue page decision 342, and not as the published name holds it
- * (`KnownReferences.deleted`).
+ * or a message - reads as its citation, as a link to it does (`refs/post-citation.ts`'s
+ * `postCitation`): its issue's key or its project document's name, its kind, and its author,
+ * named as the page names an author (`AgentText.author`) from what the page's read answered of
+ * it (`KnownReferences.cited`), never as the published name holds them. One its author corrected
+ * reads as the page published it: a post its author edited by its citation, then ` · edited`
+ * (`rowReferenceWords`, `KnownReferences.edited`); one its author deleted by its citation and the
+ * deleted line without its time, in the deleted line's italic as a link to it is (`RefLink`), its
+ * actor named as the page names an author, as the row's own deleted line names it
+ * (`node-line.tsx`'s `DeletedLine`), by issue page decision 342, and not as the published name
+ * holds it (`KnownReferences.deleted`).
  *
  * A copy of a selection that holds a reference the row's pass drew writes the reference's
  * address in place of the name it is drawn as, as a copy of a bare reference in a body does, and
- * keeps its link in the rich text (R3 of dispatch://INFRA-6289): the text hands what its pass
- * drew to the page's one copy handler (`copy-references.ts`), which reads it at the copy.
+ * keeps its link in the rich text: the text hands what its pass drew to the page's one copy
+ * handler (`copy-references.ts`), which reads it at the copy.
  *
  * The words are a reading of the text: an `ask` block in a document is a node of the tree of its
  * own, where a reader answers it, so the text draws its question and options rather than a

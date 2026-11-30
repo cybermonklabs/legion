@@ -812,7 +812,7 @@ test("an address whose target does not exist projects as the words written", asy
 
 // The projection reads every form the painted line reads, and names each as it does: an issue
 // key and a dashboard address as the issue's key and title, and an id written short as the
-// record it names, an ask by its citation (R2 of dispatch://INFRA-6289).
+// record it names, an ask by its citation.
 test("a bare key, a dashboard address and a short id project as the painted line draws them", async () => {
   answerTheAsk();
   const markdown = `See CORE-1, ${window.location.origin}/issues/CORE-1 and dispatch://CORE-1/ask/2a7f1c90 here.`;
@@ -904,8 +904,7 @@ test("a reference inside a link's own words is not named", async () => {
 
 // A `#id` is declared by the document of the record a text is, so the Inbox's label names one
 // because it says which record its subject is, as the row's own line does (`ThreadTitle`); the
-// same subject projected with no record named keeps the `#id`. The question it names reads as
-// its ask's citation (R2 of dispatch://INFRA-6289).
+// same subject projected with no record named keeps the `#id`.
 test("a #id in an Inbox thread subject projects as its question where the row names its record", async () => {
   answerTheAsk();
   const thread = { ...threadRow, subject: "Decide #q2 now" } as MyReplyRow;
@@ -918,7 +917,7 @@ test("a #id in an Inbox thread subject projects as its question where the row na
   try {
     await waitFor(() =>
       expect(view.getByRole("button").getAttribute("aria-label")).toBe(
-        "Dismiss: Decide CORE-1 · question by session:planner… now"
+        "Dismiss: Decide Ship it? now"
       )
     );
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now");
@@ -929,8 +928,7 @@ test("a #id in an Inbox thread subject projects as its question where the row na
 
 // Markdown drops the backslash of an escaped `\#q2`, so the words hold a `#q2` the source never
 // wrote. The painted line links only what the source cites, and the projection is held to the
-// same: the escaped one stays its words in both, beside the one written plain, which is named
-// by its ask's citation (R2 of dispatch://INFRA-6289).
+// same: the escaped one stays its words in both, beside the one written plain, which is named.
 test("an escaped #id stays its words, painted and projected alike", async () => {
   answerTheAsk();
   const escaped = "Decide \\#q2 now.";
@@ -944,11 +942,7 @@ test("an escaped #id stays its words, painted and projected alike", async () => 
     </>
   );
   try {
-    await waitFor(() =>
-      expect(view.getByTestId("plain").textContent).toBe(
-        "Decide CORE-1 · question by session:planner… now."
-      )
-    );
+    await waitFor(() => expect(view.getByTestId("plain").textContent).toBe("Decide Ship it? now."));
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now.");
     expect(words(view.getByTestId("painted"))).toBe("Decide #q2 now.");
     expect(within(view.getByTestId("painted")).queryByRole("link")).toBeNull();

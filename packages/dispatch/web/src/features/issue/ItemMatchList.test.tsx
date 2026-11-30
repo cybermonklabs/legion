@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { answerQuestionOf, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
@@ -81,7 +81,7 @@ test("a match's first line is drawn from its tree and reads a #id against its ow
   );
   try {
     expect(
-      await screen.findByRole("link", { name: `Decide ${NAMED_CITATION} later.` })
+      await screen.findByRole("link", { name: `Decide ${NAMED_QUESTION} later.` })
     ).toBeDefined();
   } finally {
     answers.restore();

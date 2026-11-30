@@ -186,10 +186,9 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
       references.onKeys(plain(["#q2", "CORE-2", "dispatch://CORE-1/artifact/design"]));
     });
 
-    // The `#id` names an ask, which reads as its citation (R2 of dispatch://INFRA-6289).
     await waitFor(() =>
       expect(drawnTitles(editors[0]?.references)).toEqual({
-        "#q2": "CORE-1 · question by alice",
+        "#q2": "Which way round?",
         "CORE-2": "CORE-2 Fix the thing",
         "dispatch://CORE-1/artifact/design": "design.md",
       })
@@ -220,14 +219,13 @@ test("a #id the author left a hyphen on draws its title over the id alone", asyn
       editors[0]?.references?.onKeys(plain(["#q2-"]));
     });
 
-    // The question is q2, so the title - the ask's citation (R2 of dispatch://INFRA-6289) -
-    // stands for `#q2`, the three characters the reference names, and the `-` the author typed
-    // stays their own text.
+    // The question is q2, so the title stands for `#q2`, the three characters the reference
+    // names, and the `-` the author typed stays their own text.
     await waitFor(() =>
       expect(editors[0]?.references?.targets.get("#q2-")).toEqual({
         href: "dispatch://CORE-1/ask/ask-1",
         length: 3,
-        title: "CORE-1 · question by alice",
+        title: "Which way round?",
         titleKey: undefined,
       })
     );
@@ -423,10 +421,9 @@ test("the live editor draws a mention of a known session with no title as @ and 
 
 // The editor draws a reference's title over the words it covers, so the title prints how the post
 // it names stands: a deleted comment's citation ends on its deleted line, never the empty headline
-// of its cleared body, and an edited message's citation carries ` · edited` (INFRA-1523, R2 and
-// R3; R2 of dispatch://INFRA-6289; `useReferenceLabel`). The rows load the lazily loaded Markdown
-// engine before they render, as the rows above do: its own 2 s wait is for the titles alone, and
-// the web-cold lane holds the engine's loads 2 to 3 s.
+// of its cleared body, and an edited message's citation carries ` · edited` (`useReferenceLabel`).
+// The rows load the lazily loaded Markdown engine before they render, as the rows above do: its
+// own 2 s wait is for the titles alone, and the web-cold lane holds the engine's loads 2 to 3 s.
 test("the live editor is told to draw a deleted comment as deleted and an edited message as edited", async () => {
   await warmMarkdownRenderer();
   const deleted = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";
@@ -548,7 +545,7 @@ test("a past version is told to draw the same three titles over its own text", a
 
     await waitFor(() =>
       expect(drawnTitles(editors[0]?.references)).toEqual({
-        "#q2": "CORE-1 · question by alice",
+        "#q2": "Which way round?",
         "CORE-2": "CORE-2 Fix the thing",
         "dispatch://CORE-1/artifact/design": "design.md",
       })

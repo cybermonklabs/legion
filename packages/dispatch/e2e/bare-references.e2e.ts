@@ -24,7 +24,6 @@ import {
   QUESTION_IDS,
   questionBlock,
   questionText,
-  REFERENCE_AGENT_TITLE,
   RENDERED_BODY,
   type ReferenceWorld,
   referenceAgent,
@@ -337,22 +336,19 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
   }
 }
 
-/** The name each target this world made reads as, by its reference: the two kinds of target a
- *  bare key and a `#id` name - an issue by its key and its title, and the ask a `#id` names by
- *  its citation (R2 of dispatch://INFRA-6289), its issue's key, "question" and `asker`, who wrote
- *  the document that declares it. */
-function madeNames(
+/** The title each target this world made reads as, by its reference: the two kinds of target a
+ *  bare key and a `#id` name. */
+function madeTitles(
   world: ReferenceWorld,
   questions: Readonly<Record<string, SettledQuestion>>,
-  asker: string
+  scope: string
 ): Map<string, string> {
   return new Map([
     [`dispatch://${world.host.key}`, `${world.host.key} ${world.host.title}`],
     [`dispatch://${world.other.key}`, `${world.other.key} ${world.other.title}`],
     [`dispatch://${world.acme.key}`, `${world.acme.key} ${world.acme.title}`],
     ...QUESTION_IDS.map(
-      (id) =>
-        [askReference(world, questions, id), `${world.host.key} · question by ${asker}`] as const
+      (id) => [askReference(world, questions, id), questionText(id, scope)] as const
     ),
   ]);
 }
@@ -405,7 +401,7 @@ test("a margin thread's replies link each reference the shared table links and n
     (item) => !writesAnAmbiguousPrefix(item.row)
   );
   await expectWorldHolds(world, cases);
-  const names = madeNames(world, world.questions, "alice");
+  const titles = madeTitles(world, world.questions, "spec");
   // One thread on the host's spec, one reply per row: every row is drawn at once, each read
   // against the host's own questions (`source`, the margin's owner).
   const root = await createComment(
@@ -457,7 +453,7 @@ test("a margin thread's replies link each reference the shared table links and n
         body(item).locator("[data-dispatch-ref]:not(a[href])"),
         rowName(item)
       ).toHaveCount(0);
-      await expectMadeTitles(body(item), (link) => `a[data-dispatch-ref="${link}"]`, names, item);
+      await expectMadeTitles(body(item), (link) => `a[data-dispatch-ref="${link}"]`, titles, item);
     }
 
     // A bare key opens its issue.
@@ -473,7 +469,7 @@ test("a margin thread's replies link each reference the shared table links and n
     await reopened
       .locator("li[data-reply]")
       .nth(cases.indexOf(caseOf(cases, "See #q2 for the rollout.")))
-      .getByRole("link", { exact: true, name: `${world.host.key} · question by alice` })
+      .getByRole("link", { exact: true, name: questionText("q2", "spec") })
       .click();
     await expect(page).toHaveURL(new RegExp(`/issues/${HOST_KEY}/spec#b-q2$`));
     const block = documentEditor(page).locator('[data-dispatch-ask-block="q2"]');
@@ -501,7 +497,7 @@ test("the one-line preview shows each reference the shared table links as its ta
       !item.row.body.includes("\n")
   );
   await expectWorldHolds(world, cases);
-  const names = madeNames(world, world.questions, "alice");
+  const titles = madeTitles(world, world.questions, "spec");
   // One ask per row, asked by the agent session and answered by alice: that is what puts a row
   // on her Answers page, and the row's preview is the question the session wrote.
   const asks = new Map<Case, string>();
@@ -548,7 +544,7 @@ test("the one-line preview shows each reference the shared table links as its ta
       await expect
         .poll(() => referenceTargetsIn(preview, FOUND_REFERENCE), { message: rowName(item) })
         .toEqual([...item.links]);
-      await expectMadeTitles(preview, (link) => `[data-dispatch-ref="${link}"]`, names, item);
+      await expectMadeTitles(preview, (link) => `[data-dispatch-ref="${link}"]`, titles, item);
       // The Answers row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
       // `answers-subject`), so each reference it draws is a link into its target; a preview
       // inside a control draws the same text with no link in it.
@@ -622,7 +618,7 @@ test("the live editor draws each reference the shared table links whose target e
     (item) => EDITOR_EXCLUDED[item.row.body] === undefined && !writesAnAmbiguousPrefix(item.row)
   );
   await expectWorldHolds(world, cases);
-  const names = madeNames(world, questions, REFERENCE_AGENT_TITLE);
+  const titles = madeTitles(world, questions, DOCUMENT.slug);
   const stored = (await getArtifactText(uploaded.artifact.id)).markdown;
 
   const context = await asUser(browser, "alice");
@@ -640,7 +636,7 @@ test("the live editor draws each reference the shared table links whose target e
       await expectMadeTitles(
         documentEditor(page),
         (link) => `a.dispatch-reference[data-dispatch-href="${link}"]`,
-        names,
+        titles,
         item
       );
     }

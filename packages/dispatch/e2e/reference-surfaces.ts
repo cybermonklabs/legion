@@ -31,8 +31,7 @@ import { sessionIds } from "./session-ids";
  */
 
 /** The agent session these specs write as, so a write is never the reader's own. Its write
- *  carries its title, which names it wherever a post it wrote is cited (R2 of
- *  dispatch://INFRA-6289), on every surface alike. */
+ *  carries its title, which names it wherever a post it wrote is cited, on every surface alike. */
 export const REFERENCE_AGENT_TITLE = "Reference agent";
 export const referenceAgent = {
   actor: {
@@ -106,7 +105,7 @@ export async function settledQuestions(
 
 /** One reference: its title, which its card and its peek head it with, and the name a bare
  *  address of it reads as on every surface - an issue's and a document's title, and a post's
- *  citation (R2 of dispatch://INFRA-6289), its issue's key, its kind and its author. */
+ *  citation, its issue's key, its kind and its author. */
 export interface Target {
   readonly address: string;
   readonly name: string;

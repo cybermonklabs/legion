@@ -140,10 +140,9 @@ test("the issue page and the document margin mark an edited message and a delete
     await expect(replies.getByText("I will read the replay window.")).toBeVisible();
     await expect(page.getByText("The ledger replays twice at 02:00.")).toHaveCount(0);
 
-    // A link to a corrected post prints it as the post's own turn does, after its citation (R2
-    // of dispatch://INFRA-6289): the deleted comment's link says it is deleted, where its emptied
-    // body's headline drew a link with no text and no size, and the edited message's carries
-    // ` · edited` after its citation.
+    // A link to a corrected post prints it as the post's own turn does, after its citation: the
+    // deleted comment's link says it is deleted, where its emptied body's headline drew a link
+    // with no text and no size, and the edited message's carries ` · edited` after its citation.
     const citingTurn = page.locator(`[data-turn="message:${citing.id}"]`);
     const deletedLink = citingTurn.locator(
       `a[data-dispatch-ref="dispatch://${issue.key}/comment/${comment.id}"]`

@@ -11,7 +11,7 @@ import { precedes } from "../../__tests__/document-order";
 import { settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { answerQuestionOf, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -189,7 +189,7 @@ test("a #id in the heading names the question of the decisions document in the c
   const view = renderCard({ heading: "Settle #q2 first" });
   try {
     expect(
-      await screen.findByRole("article", { name: `Decision: Settle ${NAMED_CITATION} first` })
+      await screen.findByRole("article", { name: `Decision: Settle ${NAMED_QUESTION} first` })
     ).toBeDefined();
   } finally {
     view.unmount();

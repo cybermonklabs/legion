@@ -172,8 +172,7 @@ test("a block reference a person made keeps resolving after an upload that leave
 // A link to a block of a comment reads the block's graph read, which is fetched again only by an
 // event that can change it (`blockQuery`, staleTime Infinity). The comment's own edit is one: the
 // open card shows the reworded paragraph with no reload. The link itself reads as the block's
-// citation, its issue's key, its kind and the comment's author (R2 of dispatch://INFRA-6289),
-// which the edit leaves as it is.
+// citation, its issue's key, its kind and the comment's author, which the edit leaves as it is.
 test("a link to a block of a comment shows the block's new text once its author edits it, with no reload", async ({
   page,
 }) => {

@@ -1,5 +1,4 @@
 import {
-  actorName,
   DISPATCH_READING_FORMS,
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
@@ -13,8 +12,6 @@ import {
   createIssue,
   createProject,
   dashboardOrigin,
-  getArtifact,
-  getAsk,
   getDocumentQuestions,
 } from "./api";
 import { sessionIds } from "./session-ids";
@@ -105,9 +102,6 @@ export interface ReadingWorld {
   /** The address of the ask the question block settled into, in the document the driven
    *  record's `#id` is read against: the host's spec, until `scopedTo` names another. */
   readonly question: string;
-  /** What `question` reads as where it stands alone: its citation (R2 of dispatch://INFRA-6289),
-   *  read from its ask (`questionCitation`). */
-  readonly questionCitation: string;
   /** The address of CORE-2's comment, which the text writes with its id cut short. */
   readonly shortened: string;
   /** The forms the driven row's surface carries, in the order the text writes them. */
@@ -138,23 +132,6 @@ async function settledQuestion(artifactId: string): Promise<string> {
     .poll(read, { message: `the question block of ${artifactId} settles`, timeout: 60_000 })
     .not.toBe("");
   return read();
-}
-
-/** The citation the ask at `reference` reads as (R2 of dispatch://INFRA-6289): its issue's key,
- *  or the name of the project document that declares it, then `question by` and its asker - the
- *  writer of the version that declared the block - named as a page names an author no registry
- *  titles (`actorName`). A world's `#id` is read against the host's spec or, through `scopedTo`,
- *  against a document of the issue or of the project, so the key or the name, and the asker,
- *  are the ask's own. */
-async function questionCitation(reference: string): Promise<string> {
-  const { ask } = await getAsk(reference.slice(reference.lastIndexOf("/") + 1));
-  const document = ask.block_artifact?.id ?? ask.artifact_id;
-  const owner =
-    ask.issue_key ?? (document === null ? undefined : (await getArtifact(document)).name);
-  if (owner === undefined) {
-    throw new Error(`setup: the ask at ${reference} is on no issue and no document`);
-  }
-  return `${owner} · question by ${actorName(ask.author)}`;
 }
 
 /** The forms the driven row's surface carries: every form but the ones its row of the list
@@ -198,15 +175,13 @@ export async function seedReadingWorld(): Promise<ReadingWorld> {
     throw new Error(`setup: the reading world made ${made.join(", ")}, not ${KEYS.join(", ")}`);
   }
   const comment = await createComment(keyed.key, { body: READING_COMMENT });
-  const question = await settledQuestion(host.primary_artifact_id);
   return {
     addressed,
     forms,
     host,
     keyed,
     linked,
-    question,
-    questionCitation: await questionCitation(question),
+    question: await settledQuestion(host.primary_artifact_id),
     shortened: `dispatch://${keyed.key}/comment/${comment.id}`,
   };
 }
@@ -214,8 +189,7 @@ export async function seedReadingWorld(): Promise<ReadingWorld> {
 /** `world` for a record whose `#id` is read against the document `artifactId` rather than the
  *  host's spec: the question is the one that document declares (`readingQuestionBlock`). */
 export async function scopedTo(world: ReadingWorld, artifactId: string): Promise<ReadingWorld> {
-  const question = await settledQuestion(artifactId);
-  return { ...world, question, questionCitation: await questionCitation(question) };
+  return { ...world, question: await settledQuestion(artifactId) };
 }
 
 /** One form: how the text writes it, the address of the node it names, that node's own name,
@@ -228,8 +202,7 @@ export interface FormReading {
   /** An issue's title, the question an ask asks, a comment's words, a session's title. */
   readonly name: string;
   /** An issue as its key and title, a party as `@` and its name, a worded link as its words, a
-   *  post - the ask a `#id` names, a comment - as its citation (R2 of dispatch://INFRA-6289),
-   *  any other as its name. */
+   *  comment its address names as its citation, any other as its name. */
   readonly reads: string;
   readonly opens: string | RegExp;
   readonly unread: string | undefined;
@@ -265,9 +238,7 @@ function formReading(world: ReadingWorld, form: DispatchReadingForm): FormReadin
         form,
         name: READING_QUESTION,
         opens: new RegExp(`[/=]${ask}$`, "u"),
-        // A `#id` stands alone, so it reads as the citation of the ask it names (R2 of
-        // dispatch://INFRA-6289).
-        reads: world.questionCitation,
+        reads: READING_QUESTION,
         reference: world.question,
         unread: written,
         written,
@@ -280,8 +251,7 @@ function formReading(world: ReadingWorld, form: DispatchReadingForm): FormReadin
         form,
         name: READING_COMMENT,
         opens: `/issues/${world.keyed.key}/comments/${id}`,
-        // A comment's address reads as its citation (R2 of dispatch://INFRA-6289), its author
-        // alice, who wrote it.
+        // A comment's address reads as its citation, its author alice, who wrote it.
         reads: `${world.keyed.key} · comment by alice`,
         reference: world.shortened,
         unread: prefix,

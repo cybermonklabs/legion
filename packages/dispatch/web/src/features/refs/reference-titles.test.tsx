@@ -97,9 +97,8 @@ test("an issue reference reads as its key then its title", async () => {
   }
 });
 
-// R2 of dispatch://INFRA-6289: a message reference reads as a citation - its issue's key, its
-// kind and its author - as a comment's does, never as the head of what it says, which is its
-// card's and its peek's.
+// A message reference reads as a citation - its issue's key, its kind and its author - as a
+// comment's does, never as the head of what it says, which is its card's and its peek's.
 test("a message reference reads as its citation, as a comment's does", async () => {
   const message: MessageRead = {
     message: {
@@ -131,10 +130,9 @@ test("a message reference reads as its citation, as a comment's does", async () 
 
 // A reference link's text is the citation of the post it names, so the link prints how that post
 // stands: a link to a post its author deleted says that it is deleted, and a link to a message
-// its author edited marks it as edited (INFRA-1523, R2 and R3; R2 of dispatch://INFRA-6289). A
-// deleted post's body is empty, and a headline cut from it was an empty title, which drew the
-// link as an anchor with no text and no size: the reader could not see that the post cited
-// anything, nor hover or click the link.
+// its author edited marks it as edited. A deleted post's body is empty, and a headline cut from
+// it is an empty title, which drew the link as an anchor with no text and no size: the reader
+// could not see that the post cited anything, nor hover or click the link.
 // The body, and so the link, draws only once the lazily loaded Markdown engine has, so each row
 // loads the engine before it renders: its own 2 s wait is for the link alone, and the web-cold
 // lane holds the engine's loads 2 to 3 s.

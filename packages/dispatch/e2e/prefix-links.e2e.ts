@@ -221,9 +221,9 @@ test("an id prefix two comments carry lists both, each opening its own, and one 
   }
 });
 
-// R2 of dispatch://INFRA-6289: the ask a short id names reads as its citation - its issue's key,
-// "question" and its asker - which an edit of the question leaves as it is; the question is the
-// peek's, which follows the edit with no reload.
+// The ask a short id names reads as its citation - its issue's key, "question" and its asker -
+// which an edit of the question leaves as it is; the question is the peek's, which follows the
+// edit with no reload.
 test("a comment that writes an ask's id short reads as the ask's citation, opens it, and its peek follows an edit of the question with no reload", async ({
   browser,
 }) => {

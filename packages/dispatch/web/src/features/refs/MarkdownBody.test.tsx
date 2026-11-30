@@ -954,7 +954,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
 
   try {
     // Until the ask is read the link shows its key and its kind, never a short form of it nor
-    // the question's words (R2 of dispatch://INFRA-6289); read, it names its asker.
+    // the question's words; read, it names its asker.
     const link = await within(view.container).findByRole("link", { name: "CORE-1 · question" });
     expect(link).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     await waitFor(() => expect(link.textContent).toBe("CORE-1 · question by alice"));
@@ -1036,7 +1036,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
 // the post read for its mark, and a node that carried the post's deletion and the empty text the
 // delete left would read the same. It never reads as the deleted line, which is the post's own link's
 // text, nor as an empty link (`useReferenceLabel`). A block of an edited post reads as its
-// citation (R2 of dispatch://INFRA-6289) then ` · edited`.
+// citation then ` · edited`.
 test("a block reference to a deleted post keeps the words its author wrote, and one to an edited post marks it", async () => {
   await warmMarkdownRenderer();
   const comment = "11111111-1111-4111-8111-111111111111";

@@ -17,8 +17,8 @@ import {
 // from the page's one batched read, and a party from its own read, and asks the server nothing
 // for a reference the page reads.
 
-/** What the page published: an issue's title, and an ask's citation (R2 of
- *  dispatch://INFRA-6289), longer than a chip's room. */
+/** What the page published: an issue's title, and an ask's citation, longer than a chip's
+ *  room. */
 const NAMES = new Map([
   ["dispatch://CORE-7", "The header draws the approval of each step"],
   ["dispatch://CORE-1/ask/ask-1", "CORE-1 · question by release-planner@example.test"],
@@ -156,9 +156,8 @@ test("an issue reads as its key and title, and a post as its citation, whole", (
     key: undefined,
     words: "dispatch://CORE-9",
   });
-  // The page publishes a name as a link to its target reads it (R8): a post by its citation
-  // (R2 of dispatch://INFRA-6289), which the row draws whole, where a chip's cut would take its
-  // author (`chipName`).
+  // The page publishes a name as a link to its target reads it (R8): a post by its citation,
+  // which the row draws whole, where a chip's cut would take its author (`chipName`).
   expect(rowReferenceWords(ask, NAMES, ISSUE)).toEqual({
     key: undefined,
     words: "CORE-1 · question by release-planner@example.test",
@@ -172,11 +171,10 @@ test("an issue reads as its key and title, and a post as its citation, whole", (
 // A row and every plain line of the page name a reference by one rule (`rowReferenceNames`),
 // from what the page published: a post by its citation, its author and, where the page read it
 // as deleted, the actor of its delete named as the page names an author, over the name the page
-// published, which names them as no registry knows them (R2 of dispatch://INFRA-6289); a block
-// by the line a chip names it by, over its published name; a whole document by that line alone
-// and never by its published name, its file name, which no chip draws; and anything else by its
-// published name. A reference with none is left out, so it reads as the words its author wrote
-// (`rowReferenceWords`).
+// published, which names them as no registry knows them; a block by the line a chip names it by,
+// over its published name; a whole document by that line alone and never by its published name,
+// its file name, which no chip draws; and anything else by its published name. A reference with
+// none is left out, so it reads as the words its author wrote (`rowReferenceWords`).
 test("a reference is named by its citation, else its chip's line, else its published name", () => {
   const deleted = "dispatch://CORE-1/comment/c-deleted";
   const block = "dispatch://CORE-1/spec#b-r1";
@@ -287,10 +285,10 @@ test("the pass draws an ambiguous reference as written, and a link it made for o
   expect(earlier.textContent).toBe(drawn);
 });
 
-// R2 of dispatch://INFRA-1523: a row names a post its author edited by its name then
-// ` · edited`, as a link to it reads (`useReferenceLabel`). The page publishes the name alone and
-// the edited references beside them, and a row marks the name after any cut, so no cut takes the
-// mark. A post's name is its citation (R2 of dispatch://INFRA-6289), which no cut takes either.
+// A row names a post its author edited by its name then ` · edited`, as a link to it reads
+// (`useReferenceLabel`). The page publishes the name alone and the edited references beside them,
+// and a row marks the name after any cut, so no cut takes the mark. A post's name is its
+// citation, which no cut takes either.
 const EDITED = "dispatch://CORE-1/comment/comment-9";
 const LONG_CITATION = "CORE-1 · comment by release-planner@example.test";
 

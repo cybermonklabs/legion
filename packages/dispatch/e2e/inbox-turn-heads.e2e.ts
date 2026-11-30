@@ -16,11 +16,11 @@ import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 
 /**
- * What each message of an Inbox thread says it is on (R1 of dispatch://INFRA-6289): its head
- * reads the author, then "on" and the issue's key - a link to the issue, named by the issue's
- * title, which shows on hover - or the project document's name, then the time. A session's title
- * can open with another issue's key, so the key beside it is the one the reader goes by. Only
- * the Inbox says it: an ask's reply on the issue page keeps the head it had.
+ * What each message of an Inbox thread says it is on: its head reads the author, then "on" and
+ * the issue's key - a link to the issue, named by the key and then the issue's title, which
+ * shows on hover - or the project document's name, then the time. A session's title can open
+ * with another issue's key, so the key beside it is the one the reader goes by. Only the Inbox
+ * says it: an ask's reply on the issue page keeps the head it had.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -63,14 +63,15 @@ test("a thread turn on an issue names that issue's key, titled by the issue, bes
   const reply = turns.filter({ hasText: "One hour, then it gives up." });
   // The author's own name, which opens with the other issue's key, is on the head.
   await expect(reply).toContainText(keyed.title);
-  const key = reply.getByRole("link", { name: issue.title, exact: true });
+  const named = `${issue.key} ${issue.title}`;
+  const key = reply.getByRole("link", { name: named, exact: true });
   await expect(key).toHaveText(issue.key);
   await expect(key).toHaveAttribute("href", `/issues/${issue.key}`);
   await expect(key).toHaveAttribute("title", issue.title);
-  await expect(headAround(turns, "One hour, then it gives up.", issue.title)).toHaveText(
+  await expect(headAround(turns, "One hour, then it gives up.", named)).toHaveText(
     new RegExp(`^${literal(keyed.title)} on ${literal(issue.key)} · \\S`)
   );
-  await expect(headAround(turns, "How far back does a replay go?", issue.title)).toHaveText(
+  await expect(headAround(turns, "How far back does a replay go?", named)).toHaveText(
     new RegExp(`^alice on ${literal(issue.key)} · \\S`)
   );
 });
@@ -122,11 +123,12 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
   const pane = await openThread(page, askId);
   const inboxReply = pane.locator("[data-reply]").filter({ hasText: reply });
   await expect(inboxReply).toHaveCount(1);
-  const key = inboxReply.getByRole("link", { name: issue.title, exact: true });
+  const named = `${issue.key} ${issue.title}`;
+  const key = inboxReply.getByRole("link", { name: named, exact: true });
   await expect(key).toHaveText(issue.key);
   await expect(key).toHaveAttribute("href", `/issues/${issue.key}`);
   await expect(key).toHaveAttribute("title", issue.title);
-  await expect(headAround(pane.locator("[data-reply]"), reply, issue.title)).toHaveText(
+  await expect(headAround(pane.locator("[data-reply]"), reply, named)).toHaveText(
     new RegExp(`^${literal(THREAD_SESSION.title)} on ${literal(issue.key)} · \\S`)
   );
 
@@ -135,9 +137,9 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
     .locator("[data-reply]")
     .filter({ hasText: reply });
   await expect(pageReply).toHaveCount(1);
-  // The head is the reply's last line, under its body, and it reads as it does on main.
+  // The head is the reply's last line, under its body.
   await expect(pageReply.locator(":scope > p").last()).toHaveText(
     new RegExp(`^${literal(THREAD_SESSION.title)} · \\S`)
   );
-  await expect(pageReply.getByRole("link", { name: issue.title, exact: true })).toHaveCount(0);
+  await expect(pageReply.getByRole("link", { name: named, exact: true })).toHaveCount(0);
 });

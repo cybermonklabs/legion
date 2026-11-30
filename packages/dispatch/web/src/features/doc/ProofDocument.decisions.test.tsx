@@ -12,7 +12,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { answerQuestionOf, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import type { Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -408,8 +408,8 @@ test("a #id in the open decision's question names the question of its document",
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
     const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
-    const link = await within(nav).findByRole("link", { name: `Decide ${NAMED_CITATION} now?` });
-    expect(link).toHaveAttribute("title", `Decide ${NAMED_CITATION} now?`);
+    const link = await within(nav).findByRole("link", { name: `Decide ${NAMED_QUESTION} now?` });
+    expect(link).toHaveAttribute("title", `Decide ${NAMED_QUESTION} now?`);
   } finally {
     view.unmount();
     answers.restore();

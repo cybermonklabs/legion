@@ -6,8 +6,9 @@ import type { DispatchReferenceRoute } from "./routes";
 import { referenceTargetKind } from "./target-id";
 
 /**
- * The one rule every surface names a reference to a post by (R2 of dispatch://INFRA-6289): its
- * citation (`postCitation`), and what a read answered of the post for it (`CitedPost`).
+ * The one rule every surface names a reference to a post by where the text writes the post's
+ * address: its citation (`postCitation`), and what a read answered of the post for it
+ * (`CitedPost`).
  *
  * It loads no renderer - no React and no reader of stored text - so the issue page's model
  * (`issue-page/target-naming.ts`) names a post by it without loading the document schema, and
@@ -20,10 +21,10 @@ import { referenceTargetKind } from "./target-id";
  *  off the ask (`reference-target.ts`'s `askPartType`). */
 export type AskPartType = NonNullable<ReferenceTarget["ask_part"]>;
 
-/** What a read answered of the post a reference cites, beside the address it is cited by (R2 of
- *  dispatch://INFRA-6289): who made it, the type of the part of an ask it is, and the name of
- *  the project document an item of one is on. Each is absent until read, and where the read
- *  names none: an older server's answer names none of them. */
+/** What a read answered of the post a reference cites, beside the address it is cited by: who
+ *  made it, the type of the part of an ask it is, and the name of the project document an item of
+ *  one is on. Each is absent until read, and where the read names none: an older server's answer
+ *  names none of them. */
 export interface CitedPost {
   /** The post's maker: a comment's or a message's author, an ask's asker, a part of an ask's
    *  maker - the answerer for its answer, the asker for its question and each option - and the
@@ -36,10 +37,10 @@ export interface CitedPost {
   readonly documentName?: string;
 }
 
-/** The words a citation names a post's kind and its author by (spec R2 of dispatch://INFRA-6289),
- *  by the kind of post: a whole ask, its question part and each option part are a "question",
- *  since an option is a part of the question as it was asked, and its answer part an "answer".
- *  One list, so every surface says them alike. */
+/** The words a citation names a post's kind and its author by, by the kind of post: a whole
+ *  ask, its question part and each option part are a "question", since an option is a part of
+ *  the question as it was asked, and its answer part an "answer". One list, so every surface says
+ *  them alike. */
 const CITATION_WORDS = Object.freeze({
   answer: "answer",
   ask: "question",
@@ -96,13 +97,14 @@ export function citesPost(route: DispatchReferenceRoute | undefined): boolean {
 }
 
 /**
- * The one rule a reference to a post is named by where it stands as its own address (R2 of
- * dispatch://INFRA-6289): a citation, `<KEY> · <kind> by <author>`, as `BET-83 · comment by
- * Legion controller · INFRA`, never the post's own first characters, which read as a cut quote.
- * Every surface names one by it: a link (`RefLink`, through `reference-target.ts`'s
- * `useReferenceLabel`), the document editor's titles, a plain line, and the names a page
- * publishes from its batched read (`reference-names.tsx`'s `NameProjection`, and the issue page's
- * rows by `citedPostName`). The post's opening words are its peek's (`RefPreview`).
+ * The one rule a reference to a post is named by where it stands as its own address: a citation,
+ * `<KEY> · <kind> by <author>`, as `ACME-1 · comment by Release bot`, never the post's own first
+ * characters, which read as a cut quote. A `#id` names an ask by no address of it, so it reads by
+ * the ask's question instead (`reference-target.ts`'s `useReferenceLabel`). Every surface names
+ * one by it: a link (`RefLink`, through `useReferenceLabel`), the document editor's titles, a
+ * plain line, and the names a page publishes from its batched read (`reference-names.tsx`'s
+ * `NameProjection`, and the issue page's rows by `citedPostName`). The post's opening words are
+ * its peek's (`RefPreview`).
  *
  * - `<KEY>` is the issue key the address holds; for an item of a project document, the
  *   document's name (`documentName`), and the project's key while that is unread.

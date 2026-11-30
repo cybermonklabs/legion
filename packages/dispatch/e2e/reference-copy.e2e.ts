@@ -15,10 +15,9 @@ import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
 /**
- * Check c-r3 of dispatch://INFRA-6289 (R3): a reader who copies a sentence citing a comment gets
- * the comment's `dispatch://` address in the copy's plain text, where the page draws the comment's
- * citation, and a link to the comment's page in its rich text; pasted into a reply, the text
- * draws a reference to the comment that opens it.
+ * A reader who copies a sentence citing a comment gets the comment's `dispatch://` address in the
+ * copy's plain text, where the page draws the comment's citation, and a link to the comment's page
+ * in its rich text; pasted into a reply, the text draws a reference to the comment that opens it.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -268,7 +267,7 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
   await setLiveSessions([THREAD_SESSION]);
   // The reader's own comment, so its citation names a person: Dashboard's first load reads no
-  // agent's name (R8 of dispatch://INFRA-5702), so a session's comment cites an agent unnamed.
+  // agent's name, so a session's comment cites an agent unnamed.
   const cited = await createComment(issue.key, { body: "Hold the deploy." });
   const address = `dispatch://${issue.key}/comment/${cited.id}`;
   // The reader's thread, whose reply they have not read: Dashboard lists it as what waits on them

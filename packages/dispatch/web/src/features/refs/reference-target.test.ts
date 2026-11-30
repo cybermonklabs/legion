@@ -681,8 +681,8 @@ test("a reference answers the edit and the deletion of the post it names, or who
 // keep what it answered through any failure, so a post's correction writes its own facts into
 // each read the cache holds (`markCorrectedPost`). After refetches that all fail, a comment, a
 // message and a block of the comment read as edited, then as deleted, and none gives a word of
-// what it said. A link names each by its citation (R2 of dispatch://INFRA-6289), never by its
-// words, which stay the title its cards draw.
+// what it said. A link that writes its address names each by its citation, never by its words,
+// which stay the title its cards draw.
 const CITED_COMMENT = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d";
 const CITED_MESSAGE = "1b2c3d4e-5f6a-4b7c-9d8e-9f0a1b2c3d4e";
 const CITATIONS = {
@@ -691,12 +691,12 @@ const CITATIONS = {
   message: { id: CITED_MESSAGE, key: "CORE-1", kind: "message" },
 } satisfies Record<string, DispatchReferenceRoute>;
 
-/** What a link to `route` and its cards read: the target's marks, the words the link writes and
- *  the title it is drawn with. */
+/** What a link that writes the address `route` and its cards read: the target's marks, the
+ *  words the link writes and the title it is drawn with. */
 function useCitation(route: DispatchReferenceRoute) {
   const target = useReferenceTarget(route, { text: false });
   const { deleted, edited, title } = target;
-  return { deleted, edited, label: useReferenceLabel(route, target).text, title };
+  return { deleted, edited, label: useReferenceLabel(route, target, true).text, title };
 }
 
 test("a post's reference whose refetch fails after its edit and delete reads as edited, then deleted", async () => {

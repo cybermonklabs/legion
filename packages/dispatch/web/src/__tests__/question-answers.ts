@@ -6,11 +6,7 @@ import type { AskRead } from "../api/types";
 /** The ask a `#q2` names in the rows that answer it here, and the question that ask asks. */
 export const NAMED_ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 export const NAMED_ASK = `dispatch://CORE-1/ask/${NAMED_ASK_ID}`;
-const NAMED_QUESTION = "Ship it?";
-/** What a `#q2` naming that ask reads as where it stands alone in a body (R2 of
- *  dispatch://INFRA-6289): the ask's citation, its asker, an untitled session, named as a surface
- *  outside the new issue page names one (`AgentText.author`). */
-export const NAMED_CITATION = "CORE-1 · question by session:planner…";
+export const NAMED_QUESTION = "Ship it?";
 
 const namedAsk = {
   answers: [],

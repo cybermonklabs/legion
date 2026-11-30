@@ -370,10 +370,10 @@ function listed(sessionId: string, title: string, lastSeen: number): Agent {
 // A plain line's names are read once for every Contents entry, every sentence of the summary
 // and every group of the Spec view, and each is built again where they change. The page's rule
 // for an author is made anew at every poll of the agent registry, while a plain line reads it
-// only for a post's author, which its citation names (R2 of dispatch://INFRA-6289), and the
-// actor of a deleted post (`rowReferenceNames`), so a poll that names every such actor as before
-// - a live agent heard again, nothing renamed - hands on the same names, and one that renames
-// such an actor hands on new names, which name it anew.
+// only for a post's author, which its citation names, and the actor of a deleted post
+// (`rowReferenceNames`), so a poll that names every such actor as the last one did - a live agent
+// heard again, nothing renamed - hands on the same names, and one that renames such an actor
+// hands on new names, which name it anew.
 test("a plain line's names are kept while a registry poll names the deleted posts' actors alike", () => {
   const writer = "writer-session";
   const helper = "helper-session";

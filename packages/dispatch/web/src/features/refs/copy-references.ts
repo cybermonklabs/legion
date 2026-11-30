@@ -61,9 +61,9 @@ export function registerBodyReferences(
 }
 
 /**
- * The copy of a selection that holds a reference the renderer or a row's own pass drew (R3 of
- * dispatch://INFRA-6289): the plain text it writes holds each reference's address, so a person
- * who pastes it into Dispatch gets a reference that opens, and its rich text keeps each link.
+ * The copy of a selection that holds a reference the renderer or a row's own pass drew: the plain
+ * text it writes holds each reference's address, so a person who pastes it into Dispatch gets a
+ * reference that opens, and its rich text keeps each link.
  *
  * It is one handler on the document for every element registered (`registerCopiedReferences`),
  * and it reads the whole selection, not one body: a selection that starts outside every body, in

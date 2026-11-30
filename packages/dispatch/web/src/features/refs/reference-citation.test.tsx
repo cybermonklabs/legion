@@ -23,15 +23,17 @@ import { targetNaming } from "../issue-page/target-naming";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
+import { askQuery, blockQuery } from "./reference-target";
+import type { TextSource } from "./text-references";
 
 /**
- * R2 of dispatch://INFRA-6289: an address of a post - a comment, an ask, a part of an ask, a
- * message, or a block of a comment or a message - that stands alone in a body reads as a
- * citation, `<KEY> · <kind> by <author>` (`post-citation.ts`'s `postCitation`), never as the
- * post's own first characters, which read as a cut quote. Every row below that names a post fails
- * where a link names it by its first characters again (`linkTitleMax`): each post's words are
- * other words than its citation. A link whose words its author wrote, and every other kind of
- * reference, read as they did.
+ * An address of a post - a comment, an ask, a part of an ask, a message, or a block of a comment
+ * or a message - that stands alone in a body reads as a citation, `<KEY> · <kind> by <author>`
+ * (`post-citation.ts`'s `postCitation`), never as the post's own first characters, which read as
+ * a cut quote. Every row below that names a post fails where a link names it by its first
+ * characters again (`linkTitleMax`): each post's words are other words than its citation. A link
+ * whose words its author wrote, a `#id`, which names an ask by no address of it, and every other
+ * kind of reference read by their own rules.
  *
  * Everything here is made up: this repository is public, so nothing names a real person or
  * project.
@@ -63,10 +65,13 @@ const FAILED_ID = "0c1d2e3f-4a5b-4c6d-9e7f-8a9b0c1d2e3f";
 const MISSING_ID = "1d2e3f4a-5b6c-4d7e-8f8a-9b0c1d2e3f4a";
 const HIDDEN_ID = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b";
 const INVALID_ID = "3f4a5b6c-7d8e-4f9a-8b0c-1d2e3f4a5b6c";
+const FAILED_ASK_ID = "4a5b6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d";
 
 const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
 const MESSAGE = `dispatch://CORE-1/message/${MESSAGE_ID}`;
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
+/** An ask whose own read fails, as a read the server could not answer does. */
+const FAILED_ASK = `dispatch://CORE-1/ask/${FAILED_ASK_ID}`;
 
 /** The ask by a short id: the prefix of its id an address may write in place of the whole. */
 const SHORT_ASK = `dispatch://CORE-1/ask/${ASK_ID.slice(0, 8)}`;
@@ -228,6 +233,10 @@ const BLOCKS: ReadonlyMap<string, GraphReferences> = new Map([
   [`${ASK}#b-q1`, blockRead(`${ASK}#b-q1`, { id: ASK_ID, kind: "ask" }, QUESTION, PLANNER)],
   [`${ASK}#b-o2`, blockRead(`${ASK}#b-o2`, { id: ASK_ID, kind: "ask" }, "No", PLANNER)],
   [`${ASK}#b-a1`, blockRead(`${ASK}#b-a1`, { id: ASK_ID, kind: "ask" }, "Yes", ALICE)],
+  [
+    `${FAILED_ASK}#b-a1`,
+    blockRead(`${FAILED_ASK}#b-a1`, { id: FAILED_ASK_ID, kind: "ask" }, "Yes", ALICE),
+  ],
   // The graph read of an address that writes the ask's id short answers the part by its whole
   // reference.
   [`${SHORT_ASK}#b-a1`, blockRead(`${ASK}#b-a1`, { id: ASK_ID, kind: "ask" }, "Yes", ALICE)],
@@ -276,7 +285,9 @@ beforeEach(() => {
     spyOn(api, "getAsk").mockImplementation((id: string) =>
       id === ASK_ID
         ? Promise.resolve(askRead())
-        : Promise.reject(new ApiError(409, { code: "ID_AMBIGUOUS", error: "two asks share it" }))
+        : id === FAILED_ASK_ID
+          ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store broke" }))
+          : Promise.reject(new ApiError(409, { code: "ID_AMBIGUOUS", error: "two asks share it" }))
     ),
     spyOn(api, "getReferences").mockImplementation((reference: string) => {
       const read = BLOCKS.get(reference);
@@ -306,12 +317,13 @@ function freshClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
-/** `markdown` drawn by the body renderer, as a comment, a message or a document's body is. */
-function body(markdown: string, client: QueryClient = freshClient()) {
+/** `markdown` drawn by the body renderer, as a comment, a message or a document's body is: the
+ *  text of the record `source`, where it names one. */
+function body(markdown: string, client: QueryClient = freshClient(), source?: TextSource) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody markdown={markdown} source={source} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -374,6 +386,55 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
   }
 });
 
+// A `#id` is a `#` and a question block's id, which names the ask settled for that block by no
+// address of it, so it reads as the ask's own words, its question, where an address of the same
+// ask in the same body reads as its citation.
+test("a #id reads as its question's own words, and an address of the same ask as its citation", async () => {
+  spies.push(
+    spyOn(api, "getReferenceQuestions").mockResolvedValue({
+      document: "artifact-spec",
+      questions: [{ ask: ASK_ID, block_id: "q2", reference: ASK }],
+    })
+  );
+  const source: TextSource = { id: MESSAGE_ID, issue: "CORE-1", kind: "message" };
+  const citation = "CORE-1 · question by Release planner";
+  const view = body(`Settle #q2 first, as ${ASK} asks.`, freshClient(), source);
+  try {
+    await waitFor(() =>
+      expect(view.container.textContent).toBe(`Settle ${QUESTION} first, as ${citation} asks.`)
+    );
+    expect(
+      [...view.container.querySelectorAll(`a[data-dispatch-ref="${ASK}"]`)].map(
+        (link) => link.textContent
+      )
+    ).toEqual([QUESTION, citation]);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Only the ask's own read says a part of it is its answer, and an answer part's maker is the
+// person who answered it, who asked nothing. While that read has not answered, and where it
+// failed for any reason but that the ask does not exist, the part reads as a question, so it names
+// no maker: its key and its kind alone. The part's read and the ask's failed read are in hand
+// before the body is drawn, so the link never reads anything else first.
+test("an answer part whose ask's read failed reads as its key and question, with no author", async () => {
+  const address = `${FAILED_ASK}#b-a1`;
+  const client = freshClient();
+  await client.prefetchQuery(blockQuery(address));
+  await client.prefetchQuery(askQuery(FAILED_ASK_ID));
+  expect(client.getQueryState(["ask", FAILED_ASK_ID])?.status).toBe("error");
+  const view = body(`See ${address} first.`, client);
+  try {
+    await waitFor(() =>
+      expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · question")
+    );
+    expect(view.container.textContent).toBe("See CORE-1 · question first.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a link whose words its author wrote keeps them once the comment it names has answered", async () => {
   const client = freshClient();
   const view = body(`See [the hold on the deploy](${COMMENT}) first.`, client);
@@ -391,7 +452,7 @@ test("a link whose words its author wrote keeps them once the comment it names h
   }
 });
 
-test("an issue's and a document's address read as their titles, as before", async () => {
+test("an issue's and a document's address read as their titles", async () => {
   const notes = "dispatch://CORE-1/artifact/notes-md";
   const view = body(`See dispatch://CORE-1 and ${notes}.`);
   try {
@@ -462,8 +523,8 @@ test("a comment whose read failed for another reason than that it does not exist
 });
 
 // Dispatch refuses the read of a comment the reader may not see: the address names no post the
-// reader can cite, so it reads as the words its author wrote, as on main, and never as the key
-// and kind a citation reads while its post loads.
+// reader can cite, so it reads as the words its author wrote, and never as the key and kind a
+// citation reads while its post loads.
 test("a comment the reader may not see reads as the words its author wrote", async () => {
   const address = `dispatch://CORE-1/comment/${HIDDEN_ID}`;
   const client = freshClient();
@@ -477,8 +538,8 @@ test("a comment the reader may not see reads as the words its author wrote", asy
 });
 
 // Dispatch refuses as invalid the read of a comment it cannot answer as asked: the address names
-// no post the reader can cite, so it reads as the words its author wrote, as on main, as a comment
-// the reader may not see does.
+// no post the reader can cite, so it reads as the words its author wrote, as a comment the reader
+// may not see does.
 test("a comment whose read Dispatch refuses as invalid reads as the words its author wrote", async () => {
   const address = `dispatch://CORE-1/comment/${INVALID_ID}`;
   const client = freshClient();
@@ -570,7 +631,7 @@ const TARGETS: readonly ReferenceTarget[] = [
   { gone: false, kind: "issue", name: "Replay the mirror", ref: "dispatch://CORE-1" },
 ];
 
-// The store names a post the page's batched read answered by its citation (R2), from the author,
+// The store names a post the page's batched read answered by its citation, from the author,
 // the part's type and the document's name the read answers beside it, the author and the actor
 // of a delete named as no registry knows them (`NAMES_TEXT`): what every surface under the shell
 // reads it by. An edit is no part of the name, which a surface marks after its own cut.
@@ -587,7 +648,7 @@ test("the names store names each post the page's batched read answered by its ci
       "runbook.md · comment by alice",
     [`dispatch://CORE-1/comment/${EDITED_ID}`]: "CORE-1 · comment by alice",
     [`dispatch://CORE-1/comment/${DELETED_ID}`]: "CORE-1 · comment by alice · Deleted by bob",
-    // The page's own issue, by the title its own read holds, as before.
+    // The page's own issue, by the title its own read holds.
     "dispatch://CORE-1": issueDetails().title,
   });
 });
@@ -596,7 +657,7 @@ test("the names store names each post the page's batched read answered by its ci
  *  cuts a post's name as a chip, and whole where it draws the citation as it stands. */
 const LONG_LOGIN = "release-planner@example.test";
 
-// The issue page's row names a post reference as every other surface does (R2): by its citation,
+// The issue page's row names a post reference as every other surface does: by its citation,
 // whole, as the page names an author, from what the page's batched read answered of the post.
 test("the issue page's row draws a post reference by its citation, whole, and an edited one with its mark", async () => {
   const person: Actor = { id: LONG_LOGIN, kind: "user" };

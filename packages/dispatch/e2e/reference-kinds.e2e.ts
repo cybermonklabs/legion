@@ -86,8 +86,8 @@ interface Kind {
   /** The address the stored text names, where the pick wrote a mention rather than the address
    *  itself: a party's words are `@` and its name, and the reference is inside the link. */
   readonly names?: string;
-  /** What the stored reference reads as: the node's own name, a post's citation (R2 of
-   *  dispatch://INFRA-6289), `@` and the name for a party. */
+  /** What the stored reference reads as: the node's own name, a post's citation, `@` and the
+   *  name for a party. */
   readonly reads: string;
   /** The page it opens, from the address the pick wrote. An empty path is no link at all. */
   readonly opens: (address: string) => string;

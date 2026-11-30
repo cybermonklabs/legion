@@ -57,8 +57,8 @@ const searchTerm = "astrolabe";
 
 /** The paragraph a block reference cites. Its markdown is the stored text `GET /api/v1/references`
  *  answers for that block, which the hover card over the citing link draws. The link itself
- *  reads as the cited comment's citation (R2 of dispatch://INFRA-6289), which holds none of these
- *  words, so the walk finds it by its address (`Seeded.quotedReference`). */
+ *  reads as the cited comment's citation, which holds none of these words, so the walk finds it
+ *  by its address (`Seeded.quotedReference`). */
 const quotedBlock = "A **quoted** paragraph of its own.";
 
 /** The question of an answered ask the related-item check finds. Its rare words are the ones

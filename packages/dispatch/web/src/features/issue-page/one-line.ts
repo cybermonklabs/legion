@@ -420,11 +420,12 @@ function useNamedActorsAuthor(
 
 /**
  * What a plain line of the issue `issueKey`'s page names the references it cites by
- * (`LineNames`), read from what the page published. It is the same object while nothing a line
- * names a reference by changes, a poll of the agent registry that names every post's author and
- * every deleted post's actor alike included (`useNamedActorsAuthor`).
+ * (`LineNames`), read from what the page published; `issueKey` is undefined for a line of no
+ * issue's. It is the same object while nothing a line names a reference by changes, a poll of
+ * the agent registry that names every post's author and every deleted post's actor alike
+ * included (`useNamedActorsAuthor`).
  */
-export function useIssueNames(issueKey: string): LineNames {
+export function useIssueNames(issueKey: string | undefined): LineNames {
   const { ambiguous, cited, deleted, edited, lines, names } = useKnownReferences();
   const author = useNamedActorsAuthor(cited, deleted);
   const issues = useMemo(() => knownIssueKeys(names), [names]);

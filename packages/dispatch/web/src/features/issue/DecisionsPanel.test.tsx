@@ -8,7 +8,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { answerQuestionOf, NAMED_ASK, NAMED_CITATION } from "../../__tests__/question-answers";
+import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -758,8 +758,8 @@ test("a #id in an open question and in a decision's heading names the question o
   };
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   for (const [kind, id, words] of [
-    ["ask", questionId, `Decide ${NAMED_CITATION} now?`],
-    ["artifact", documentId, `Change Settle ${NAMED_CITATION} first`],
+    ["ask", questionId, `Decide ${NAMED_QUESTION} now?`],
+    ["artifact", documentId, `Change Settle ${NAMED_QUESTION} first`],
   ] as const) {
     const answers = answerQuestionOf(kind, id);
     const user = userEvent.setup();
