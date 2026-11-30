@@ -34,8 +34,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	for index, typ := range schema.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 12 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "component", "conclusion"}) {
-		t.Fatalf("schema = version %d, types %v; want version 12 and callout, ask, requirement, plan_task, check, component, conclusion", schema.Version, names)
+	if schema.Version != 13 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "component", "conclusion"}) {
+		t.Fatalf("schema = version %d, types %v; want version 13 and callout, ask, requirement, plan_task, check, component, conclusion", schema.Version, names)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
