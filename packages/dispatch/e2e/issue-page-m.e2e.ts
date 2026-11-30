@@ -3125,9 +3125,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
     await bobIssue.close();
 
-    // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
-    // below the column's width (pressed above), on the reading column's card, in the facts of the
-    // focused ask, on a document's margin and in a document's ask block.
+    // 5. The control is on the card wherever the card renders an open ask: on the reading
+    // column's card (pressed above, and here), in the facts of the focused ask, on a document's
+    // margin and in a document's ask block.
     await selectRow(bobPage, moved.id);
     const paneControl = handOnControl(inboxPane(bobPage), moved.id);
     await expect(paneControl).toHaveCount(1);

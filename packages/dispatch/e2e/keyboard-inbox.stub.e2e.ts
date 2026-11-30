@@ -30,7 +30,7 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
-import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
 /** The three asks the marks are made on. */
@@ -473,7 +473,7 @@ paneTest(
 
     // Two pixels below the split width, with no row open, the Inbox draws no pane: no scroller,
     // and nothing for `l` to step into.
-    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 2 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);

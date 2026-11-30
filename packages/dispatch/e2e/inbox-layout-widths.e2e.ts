@@ -26,7 +26,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -197,10 +197,10 @@ async function recordNumbers(testInfo: TestInfo, numbers: Record<string, number>
 }
 
 // R1: one split width W of at most 1100 px: side by side at every width from W up, the phone
-// layout below it, read every 2 px from 768 px to 1440 px and at 1146x900, a third of an
-// ultrawide. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px wide at
+// layout below it, read every 2 px from 768 px to 1440 px, 1146x900 - a third of an ultrawide -
+// among them. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px wide at
 // its default place and at both ends of a drag.
-// SLOW(>=2s): twelve items seeded, then the layout read at 338 widths and six divider places.
+// SLOW(>=2s): twelve items seeded, then the layout read at 337 widths and six divider places.
 test("the Inbox has two layouts: side by side from one split width of at most 1100 px, the phone layout below it, and the divider keeps the list 320 px and the pane 480 px wide", async ({
   browser,
 }, testInfo) => {
@@ -214,9 +214,7 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
     const third = (await drawnIds(page))[2] ?? "";
     await selectRow(page, third);
 
-    const widths = [...Array.from({ length: 337 }, (_, index) => 768 + 2 * index), 1146].sort(
-      (one, other) => one - other
-    );
+    const widths = Array.from({ length: 337 }, (_, index) => 768 + 2 * index);
     const layouts = new Map<number, string>();
     for (const width of widths) {
       await page.setViewportSize({ height: HEIGHT, width });
@@ -433,10 +431,12 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
       [2560, 1440],
     ] as const) {
       await page.setViewportSize({ height, width });
-      await page.goto("/");
-      await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
       for (const [item, id, words] of opened) {
-        await selectRow(page, id);
+        // The item opens by its address, which every build of the Inbox reads the same way, and
+        // the pointer rests off the list, so no row draws the controls a hover shows.
+        await page.goto(`/?item=${id}`);
+        await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+        await page.mouse.move(0, 0);
         await expect(inboxPane(page).getByText(words).first()).toBeVisible();
         const band = await settledValue(`the bands at ${width}x${height} with ${item} open`, () =>
           widestEmptyBand(page)
@@ -737,7 +737,7 @@ test("a phone row holds who wrote, the key, the age, the item's marks and two li
     const page = await alice.newPage();
     for (const size of [
       { height: 844, width: 390 },
-      { height: HEIGHT, width: SPLIT_WIDTH - 2 },
+      { height: HEIGHT, width: PHONE_LAYOUT_WIDTH },
     ]) {
       await page.setViewportSize(size);
       await page.goto("/");

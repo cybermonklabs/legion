@@ -27,7 +27,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { stubbed } from "./stub/stub-test";
 
@@ -101,7 +101,7 @@ test("below the split width the Inbox reads the row it opens in place of the lis
 }) => {
   // Two pixels below the split width the Inbox draws its phone layout: the list, with no card in
   // its rows and no pane beside them.
-  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 2 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto(INBOX);
   await expect(inboxList(page)).toBeVisible();
   await expect(inboxPane(page)).toHaveCount(0);

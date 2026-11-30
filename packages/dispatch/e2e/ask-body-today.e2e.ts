@@ -48,7 +48,7 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -118,10 +118,10 @@ async function wide(page: Page): Promise<void> {
   await page.setViewportSize(viewportAt(1440));
 }
 
-/** The phone layout's widest window, 2 px below the split width, where the Inbox's reading view
+/** A window 2 px below the split width, inside the phone layout, where the Inbox's reading view
  *  stands in place of the list. */
 async function narrow(page: Page): Promise<void> {
-  await page.setViewportSize(viewportAt(SPLIT_WIDTH - 2));
+  await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
 }
 
 interface Surface {

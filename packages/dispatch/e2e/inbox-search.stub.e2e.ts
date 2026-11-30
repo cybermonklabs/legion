@@ -33,7 +33,7 @@ import {
   SILENT_SESSION,
   seedInbox,
 } from "./inbox-search";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
@@ -634,7 +634,7 @@ test.describe("inbox search without a reading column", () => {
     scene,
   }) => {
     for (const size of [
-      { height: 900, width: SPLIT_WIDTH - 2 },
+      { height: 900, width: PHONE_LAYOUT_WIDTH },
       { height: 844, width: 390 },
     ]) {
       await page.setViewportSize(size);

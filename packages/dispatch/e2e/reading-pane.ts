@@ -8,6 +8,10 @@ import type { Page } from "@playwright/test";
  *  strip. */
 export const SPLIT_WIDTH = 1024;
 
+/** A window 2 px below the split width, inside the phone layout: where a row reads the phone
+ *  layout at its widest. */
+export const PHONE_LAYOUT_WIDTH = SPLIT_WIDTH - 2;
+
 /** Whether this page is wide enough for the Inbox page's reading column; below it the Inbox
  *  draws its phone layout. */
 export function hasReadingPane(page: Page): boolean {

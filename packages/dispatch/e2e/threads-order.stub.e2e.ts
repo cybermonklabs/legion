@@ -12,7 +12,7 @@ import { expect } from "@playwright/test";
 import { listMyReplies } from "./api";
 import { inboxPane } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
-import { SPLIT_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 import {
   collapsedParts,
@@ -118,7 +118,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
   // Below the split width the row opens in place of the list, in the same pane, and the drawer's
   // row is its own card; both read the same way.
-  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH - 2 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/");
   body = await openInPane(page, id);
   await expect(page.getByTestId("inbox-reading-view")).toBeVisible();

@@ -11,8 +11,8 @@
  *  `trackDocumentRequests`, which opens a CDP session on the test's own page. The visual review
  *  runs in a container that carries no `psql` binary, so nothing here may reach `./psql`,
  *  `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its types and
- *  `expect`, which `waitForRouteSettled` asserts with - and `./two-builds-routes`'s route paths,
- *  and that module imports nothing at all. */
+ *  `expect`, which `waitForRouteSettled` asserts with - `./two-builds-routes`'s route paths and
+ *  `./reading-pane`'s split width, and neither of those modules imports anything at run time. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import { hasReadingPane } from "./reading-pane";
@@ -97,8 +97,8 @@ export type ReviewRoute =
 const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 
 /** The width from which the shell draws its wide layout - the sidebar beside the page, the
- *  document margin as a column rather than a bottom sheet. Two rows below branch on it, so the
- *  number lives here and a change to the breakpoint is one edit. */
+ *  document margin as a column rather than a bottom sheet. A row and the Inbox count's wait below
+ *  branch on it, so the number lives here and a change to the breakpoint is one edit. */
 const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to

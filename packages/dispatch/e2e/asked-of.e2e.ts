@@ -136,8 +136,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
   try {
     // Alice reads at 1100 px, where the compact shell draws no sidebar and the reading column
     // stands beside the list: that is where she presses the control. Bob reads from the
-    // sidebar's width, where the column stands beside the list and the sidebar beside both,
-    // which is the second surface this row drives it on.
+    // sidebar's width, where the column stands beside the list and the sidebar beside both.
     const alicePage = await alice.newPage();
     await alicePage.setViewportSize({ height: 900, width: 1100 });
     const bobPage = await bob.newPage();
@@ -231,9 +230,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
     await bobIssue.close();
 
-    // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
-    // below the column's width (pressed above), on the reading column's card, on the issue page,
-    // on a document's margin and in a document's ask block.
+    // 5. The control is on the card wherever the card renders an open ask: on the reading
+    // column's card (pressed above, and here), on the issue page, on a document's margin and in
+    // a document's ask block.
     await selectRow(bobPage, moved.id);
     const paneControl = handOnControl(inboxPane(bobPage), moved.id);
     await expect(paneControl).toHaveCount(1);
