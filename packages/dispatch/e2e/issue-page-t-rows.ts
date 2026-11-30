@@ -1134,7 +1134,7 @@ export function expectOneOrTwoReads(reads: number, message: string): void {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rows 5 to 14: each outline as it opens, read against the answer it was drawn from.
+// Rows 5 to 10, 12 and 14: each outline as it opens, read against the answer it was drawn from.
 // ---------------------------------------------------------------------------------------------
 
 /** An outline as it opened: the answer of its read, the reads its ids are named by, every row
