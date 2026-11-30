@@ -37,7 +37,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { AskApprovalLink } from "./AskApprovalLink";
-import { AskHeader, useNotchRoom } from "./AskHeader";
+import { AskHeader, RECORD_DOT, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
@@ -331,7 +331,8 @@ function AnsweredAsk({
           trailing={
             answer === null ? null : (
               <>
-                {` · ${ASK_RECORD_WORDS.answered_by} `}
+                {RECORD_DOT}
+                {`${ASK_RECORD_WORDS.answered_by} `}
                 <span className="font-semibold">{actorActText(answer.user, answer.act)}</span>{" "}
                 <Timestamp at={answer.at} />
               </>
@@ -456,7 +457,7 @@ function ResolvedAsk({
           place="resolved"
           trailing={
             <>
-              {" · "}
+              {RECORD_DOT}
               <AskResolutionActor agentNames={agentNames} resolution={resolution} />
               {reason === undefined ? null : (
                 <>

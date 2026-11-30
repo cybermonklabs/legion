@@ -4,6 +4,11 @@
  *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
+import {
+  DEFAULT_MARGIN_WIDTH,
+  MARGIN_WIDTH_STEP,
+  MIN_MARGIN_WIDTH,
+} from "../web/src/features/margin/margin-width";
 import { relativeTimeLabel } from "../web/src/features/refs/Timestamp";
 import {
   answerAsk,
@@ -17,7 +22,14 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { type Drawn, holds, holdsAt, hostWidth, readAtHostWidth } from "./ask-header-reader";
+import {
+  type Drawn,
+  holds,
+  holdsAt,
+  hostWidth,
+  type Reading,
+  readAtHostWidth,
+} from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
   ASK_BODY_BESIDE,
@@ -41,7 +53,7 @@ import { asUser } from "./users";
  * keeping its own layout. Each place below draws every state it draws, and each header is swept
  * through its own width, from 216 px to the widest it is drawn at, 4 px at a time, the way a host
  * of that width would draw it: the header reads its own width (`@container`) and nothing else,
- * so a host can only change the header's width. At every step the row asserts five things of
+ * so a host can only change the header's width. At every step the row asserts seven things of
  * what the page draws:
  *
  * - no drawn part of the header overlaps another;
@@ -54,7 +66,14 @@ import { asUser } from "./users";
  * - the row draws the lines its place's layout draws at that width (`Lines`), so a header
  *   stacked into rows where its place draws one line fails, as a header that never wraps does;
  *   where it draws one line, every part of the row stands on it, each starting above the foot
- *   of every other.
+ *   of every other;
+ * - the words of the row's first line - the kind, who asked, the live link's arrow, the time,
+ *   the label and the dots between them - stand on one baseline, within a pixel of the first
+ *   one's, whatever the height of the boxes beside them
+ *   (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb);
+ * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
+ *   drawn between them, each line read from what is drawn on it, clipped where a box clips it
+ *   (dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes, and the phone's
  * 44 px touch boxes, which every button is below `xl` (`web/src/styles.css`), 1280 px at the
@@ -65,7 +84,10 @@ import { asUser } from "./users";
  * width at a 1280 px window up, for an agent asker with its role control and the widest times a
  * card says in its short form: one line with the label and the copy control on it, and the one
  * exception - the margin card's header is two lines while a reader changes an answer
- * ("Answered"), with the label and the copy control on the first line.
+ * ("Answered"), with the label and the copy control on the first line. Another narrows the
+ * margin column with its own handle down to 280 px and widens it again, for a person asker and
+ * an agent asker: one line wherever every part fits on it with the asker's name whole, and two,
+ * the label and the copy control on the first, where they do not.
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
@@ -74,11 +96,11 @@ import { asUser } from "./users";
  * `@theme` names (`--container-ask-block-line`), all read from `e2e/ask-header-rows.ts`. They
  * read each header just under and at each of those widths alone rather than every width, on both
  * sides of the touch floor, which is written in px and does not move with the font - one pixel
- * under the shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same five assertions
+ * under the shell's compact width, and at `xl` (`XL_SIDES`) - and hold the same seven assertions
  * there.
  *
  * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same five assertions there. What the rows of
+ * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same seven assertions there. What the rows of
  * both files share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *
@@ -94,8 +116,9 @@ test.beforeEach(resetToPlanner);
 
 /** The widths a layout switches at, at a root whose `rem` is `rem` px, just under each and at
  *  it: the ask body's widths under which who asked and when stand on a line of their own under
- *  the kind (`ASK_BODY_STACKED`) and from which its first line's end stands beside the words
- *  (`ASK_BODY_BESIDE`), and the decision block header's container size. */
+ *  the kind where they do not fit beside it whole (`ASK_BODY_STACKED`) and from which its first
+ *  line's end stands beside the words (`ASK_BODY_BESIDE`), and the decision block header's
+ *  container size. */
 function switchWidths(rem: number): number[] {
   return [
     (ASK_BODY_STACKED / DEFAULT_FONT) * rem,
@@ -439,6 +462,212 @@ test("the margin card's header from its width at a 1280 px window up, for an age
     );
     // From there up, two lines at most, the copy control on the first (`CARD_LINES`).
     await holds(header, CARD_HEADER, `${what}, from its ${own} px`, own);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** The widest column the narrowed margin's row widens the margin to with its handle: past the
+ *  column whose ask body is 32rem (`ASK_BODY_BESIDE`), where the line's end stands beside the
+ *  question's words, at a 1280 px window. */
+const WIDENED_MARGIN = 616;
+
+/** The gap the label and the copy control keep from what they follow on the first line, in px:
+ *  the end's `gap-x-1` beside the words, and under 32rem the `ml-1` of the room they are drawn
+ *  over (`CardAskHeader`). */
+const LABEL_GAP = 4;
+
+/**
+ * The margin card's header as the reader sets the margin column's width with its own "Resize
+ * margin" handle - ArrowRight narrows it a step (`MARGIN_WIDTH_STEP`, 24 px) down to
+ * `MIN_MARGIN_WIDTH`'s 280 px, ArrowLeft widens it - from its default 384 px down to 280 px and
+ * from there up past the column whose body is 32rem, at a 1280 px window and the 16 px default
+ * font, for a person asker (alice, asked 45 minutes ago) and an agent asker drawn as the card's
+ * role control (˅) beside its live link (asked 23 hours ago). The app keeps the width a reader
+ * sets as a preference, so each width is one the margin column draws the card at
+ * (dispatch://INFRA-6239/comment/64fcc79e-b77a-45c4-b627-15c6fb2205ac).
+ *
+ * At each step the header holds every check of the sweep at the width the column draws it at,
+ * and then its lines. From 20rem of body (`ASK_BODY_STACKED`) it is one line, the asker's name
+ * giving up width first. Under 20rem it is one line where every part fits on it with the asker's
+ * name whole, and two where they do not: the label and the copy control on the first, with the
+ * kind, and who asked and when on the second, from the header's left edge. The name is whole
+ * there wherever who asked and when fit that line whole; where even the whole line is too
+ * narrow for them - the long-titled session's name beside its role control, its live link and
+ * the time - the name gives up width with its tooltip holding it whole, as it does on a phone.
+ *
+ * Whether every part fits is decided as the layout decides it, from what the parts take. At the
+ * default column the header is one line: the span from the kind's left edge to the time's right
+ * edge, with the part of the asker's name the line cut added back, and the label with the copy
+ * control and the 4 px they keep from what they follow (`LABEL_GAP`), is the width the whole
+ * line takes with the name whole, its gaps included, and every part fits a line at least that
+ * wide - the line's end, which is the body less the bullet's column beside it. Where the label
+ * stands - after the time, or at the line's end - does not move that width. Within a pixel of it
+ * either count is taken, as the two measures round apart. Who asked and when fit the second line
+ * whole where the span they draw at the default column, with the cut part of the name added
+ * back, is no wider than it.
+ */
+// SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
+// headers read at each of twenty-one widths of the margin column.
+test("the margin card's header, as the reader narrows its column to 280 px and widens it again, is one line wherever every part fits on it with the asker's name whole and two lines with the label and the copy control on the first where they do not, for a person and an agent asker", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nThe mirror replays the ledger on a cold start, and the budget holds until the window closes.\n",
+    title: "Narrowed margin",
+  });
+  const agent = await createAsk(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
+    asker
+  );
+  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  const person = await createAsk(issue.key, {
+    anchor: { artifact: "spec", quote: "the budget holds" },
+    question: "Which budget?",
+  });
+  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.setFixedTime(Date.now());
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}`);
+    await page.getByRole("tab", { name: "Spec" }).click();
+    await expectRootFont(page, DEFAULT_FONT);
+    const handle = page.getByRole("separator", { name: "Resize margin" });
+    await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
+    const personHeader = marginCard(page, person.id).locator("[data-ask-header]").first();
+    const agentHeader = marginCard(page, agent.id).locator("[data-ask-header]").first();
+    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("alice");
+    await expect(agentHeader.locator("[data-ask-card-asked] button[aria-expanded]")).toBeVisible();
+    await expect(
+      agentHeader.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]')
+    ).toBeVisible();
+    // Each header's fields, and the label with the copy control as one span: the end's last part.
+    const fields = { ...CARD_HEADER.fields, "label and copy": "[data-ask-card-end] > :last-child" };
+    const headers = [
+      // A person's name is no session's, and so draws no live link beside it.
+      {
+        drawn: {
+          ...CARD_HEADER,
+          fields: Object.fromEntries(
+            Object.entries(fields).filter(([name]) => name !== "live link")
+          ),
+        },
+        header: personHeader,
+        who: "a person",
+      },
+      { drawn: { ...CARD_HEADER, fields }, header: agentHeader, who: "an agent" },
+    ] as const;
+
+    /** A field `reading` draws, which the header must draw. */
+    const field = (reading: Reading, name: string) => {
+      const drawnField = reading.fields[name];
+      if (drawnField?.span == null) {
+        throw new Error(`the header draws no ${name}: ${reading.failures.join("; ")}`);
+      }
+      return { ...drawnField, span: drawnField.span };
+    };
+
+    // The width each header's whole line takes with its asker's name whole, and the width who
+    // asked and when take with it whole, read at the default column, where the body is 20rem or
+    // wider and the header one line. Each check is soft, so a layout that fails one still reports
+    // how it draws the narrower columns.
+    const whole = new Map<string, { asked: number; line: number }>();
+    for (const { drawn, header, who } of headers) {
+      // The page drew this header at the default column before the waits above returned.
+      const reading = await readAtHostWidth(header, drawn);
+      const what = `the margin card asked by ${who}, at its default ${DEFAULT_MARGIN_WIDTH} px column`;
+      expect.soft(reading.failures, what).toEqual([]);
+      expect.soft(reading.lines, `${what}: the lines it draws`).toBe(1);
+      expect(reading.width, `${what}: its body is 20rem or wider`).toBeGreaterThanOrEqual(
+        ASK_BODY_STACKED
+      );
+      const name = field(reading, "asker");
+      const asked = field(reading, "asked").span;
+      const labelAndCopy = field(reading, "label and copy").span;
+      if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
+      const cut = name.whole - name.drawn;
+      whole.set(who, {
+        asked: asked.right - asked.left + cut,
+        line:
+          field(reading, "time").span.right -
+          reading.row.left +
+          cut +
+          LABEL_GAP +
+          labelAndCopy.right -
+          labelAndCopy.left,
+      });
+    }
+
+    // Down to the narrowest column one step at a time, then up past the widest the row reads.
+    const columns: { column: number; key: "ArrowLeft" | "ArrowRight" }[] = [];
+    for (let column = DEFAULT_MARGIN_WIDTH; column > MIN_MARGIN_WIDTH; ) {
+      column = Math.max(column - MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH);
+      columns.push({ column, key: "ArrowRight" });
+    }
+    for (let column = MIN_MARGIN_WIDTH; column < WIDENED_MARGIN; ) {
+      column += MARGIN_WIDTH_STEP;
+      columns.push({ column, key: "ArrowLeft" });
+    }
+    for (const { column, key } of columns) {
+      await handle.press(key);
+      await expect(handle).toHaveAttribute("aria-valuenow", String(column));
+      for (const { drawn, header, who } of headers) {
+        // The column's width is drawn in the render that set the handle's value awaited above.
+        const reading = await readAtHostWidth(header, drawn);
+        const body = reading.width;
+        const what = `the margin card asked by ${who}, at a ${column} px column, ${body} px of body`;
+        expect.soft(reading.failures, what).toEqual([]);
+        if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
+        // The line's own width: the body's, less the bullet's column beside it.
+        const room = reading.row.right - reading.row.left;
+        const needs = whole.get(who) ?? {
+          asked: Number.POSITIVE_INFINITY,
+          line: Number.POSITIVE_INFINITY,
+        };
+        // Within a pixel of the whole line's width either count is the layout's to take.
+        if (body < ASK_BODY_STACKED && Math.abs(needs.line - room) <= 1) continue;
+        const fits = body >= ASK_BODY_STACKED || needs.line <= room;
+        expect
+          .soft(
+            reading.lines,
+            `${what}: the lines it draws on its ${Math.round(room)} px, where its whole line takes ${Math.round(needs.line)} px`
+          )
+          .toBe(fits ? 1 : 2);
+        const label = field(reading, "label");
+        const copy = field(reading, "copy");
+        expect
+          .soft(
+            label.lines.includes(0) && copy.lines.includes(0),
+            `${what}: the label and the copy control are on the first line`
+          )
+          .toBe(true);
+        if (fits) continue;
+        // Two lines: who asked and when start the second at the header's left edge, the name
+        // whole on it wherever who asked and when fit that line whole. Where even the whole
+        // line is too narrow for them, the name gives up width, its tooltip holding it whole, as
+        // it does on a phone (`ask-header-at-width.e2e.ts`).
+        const asked = field(reading, "asked");
+        const name = field(reading, "asker");
+        expect
+          .soft(Math.min(...asked.lines), `${what}: who asked and when start the second line`)
+          .toBe(1);
+        expect
+          .soft(
+            Math.abs(asked.span.left - reading.row.left),
+            `${what}: who asked and when start at the header's left edge`
+          )
+          .toBeLessThanOrEqual(1);
+        if (needs.asked > room) continue;
+        expect
+          .soft(name.drawn, `${what}: the asker's name is drawn whole`)
+          .toBeGreaterThanOrEqual(name.whole - 0.5);
+      }
+    }
   } finally {
     await alice.close();
   }

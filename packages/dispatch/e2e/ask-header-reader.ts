@@ -5,7 +5,7 @@
 // holds that host's widths alone - `STEP` px at a time, the way a host of that width would draw
 // it; a switch-width row is that reading at the widths a layout switches at alone; and a
 // host-width row is one reading at the width its host draws the header at. Each reading fails
-// on the five checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`) and
+// on the seven checks `ask-header-sweep.e2e.ts`'s head names. What each place draws (`Drawn`) and
 // what each row holds it to stay beside the rows, in those two files and in
 // `ask-header-rows.ts`, which holds what both share: this module is what they read with, and
 // holds no row.
@@ -66,7 +66,7 @@ export interface FieldReading {
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
  *  and `ask-header-at-width.e2e.ts` is made on. */
 export interface Reading {
-  /** Each failure of the five `ask-header-sweep.e2e.ts`'s head names. */
+  /** Each failure of the seven `ask-header-sweep.e2e.ts`'s head names. */
   readonly failures: readonly string[];
   /** Each field of `Drawn.fields` the header draws, by name. */
   readonly fields: Readonly<Record<string, FieldReading>>;
@@ -129,8 +129,22 @@ function readHeader(
       ? element.parentElement === null || shown(element.parentElement)
       : element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const drawnAtAll = (rect: Box) => rect.right - rect.left > 0.5 && rect.bottom - rect.top > 0.5;
-  // What of `rect` is drawn: every box between it and the header that clips its overflow
-  // cuts it to its own edges, as `truncate` does a name.
+  // The inset a `clip-path` cuts what a box draws to, as `[top, right, bottom, left]` in px of
+  // its border box, or null where it has none. The header's clips are written as `inset()` in
+  // px (`CLIPPED_START` in `AskHeader.tsx`); any other clip is refused, so a clip the reader
+  // cannot read fails the row rather than passing for no clip.
+  const insetOf = (clip: string): readonly [number, number, number, number] | null => {
+    if (clip === "none") return null;
+    const lengths = /^inset\(([^)]*)\)(?: border-box)?$/.exec(clip)?.[1]?.trim().split(/\s+/);
+    if (lengths === undefined || !lengths.every((length) => /^-?[\d.]+(px)?$/.test(length))) {
+      throw new Error(`the reader reads a clip-path of inset() in px alone, not ${clip}`);
+    }
+    const [top = 0, right = top, bottom = top, left = right] = lengths.map(Number.parseFloat);
+    return [top, right, bottom, left];
+  };
+  // What of `rect` is drawn: every box between it and the header that clips its overflow cuts
+  // it to its own edges, as `truncate` does a name, and every box that clips what it draws to
+  // an inset cuts it to that inset: a separator pulled out of the start of its line.
   const clippedBox = (rect: Box, from: Element | null): Box => {
     const kept = boxOf(rect);
     for (let at = from; at !== null && at !== root; at = at.parentElement) {
@@ -143,6 +157,13 @@ function readHeader(
       if (style.overflowY !== "visible") {
         kept.top = Math.max(kept.top, box.top);
         kept.bottom = Math.min(kept.bottom, box.bottom);
+      }
+      const inset = insetOf(style.clipPath);
+      if (inset !== null) {
+        kept.top = Math.max(kept.top, box.top + inset[0]);
+        kept.right = Math.min(kept.right, box.right - inset[1]);
+        kept.bottom = Math.min(kept.bottom, box.bottom - inset[2]);
+        kept.left = Math.max(kept.left, box.left + inset[3]);
       }
     }
     return kept;
@@ -158,10 +179,18 @@ function readHeader(
     [...element.getClientRects()]
       .map((rect) => clippedBox(rect, element.parentElement))
       .filter(drawnAtAll);
+  // Placed against a frame outside the header - positioned fixed, or absolutely against a box
+  // the header does not hold - as the urgency notch is over its card's top edge. A part
+  // positioned against a box inside the header is laid out in it, and is held to its edges and
+  // its first line's baseline as every other part is.
   const placed = (element: Element) => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
       const { position } = getComputedStyle(at);
-      if (position === "absolute" || position === "fixed") return true;
+      if (position === "fixed") return true;
+      if (position === "absolute") {
+        const frame = at instanceof HTMLElement ? at.offsetParent : null;
+        if (frame === null || !root.contains(frame)) return true;
+      }
     }
     return false;
   };
@@ -357,6 +386,88 @@ function readHeader(
           fail("the row's parts stand on more than one line, where its place draws 1");
         }
       }
+      // The words of the row's first line stand on one baseline: every text run the line
+      // draws - the kind, who asked, the time, the label and the marks between them - within
+      // the slack of the first run's, whatever the height of the boxes beside them. A run's
+      // baseline is the foot of its text's box less its font's descent, read from the font the
+      // page draws it in, so runs of two sizes are read on one measure.
+      const metrics = document.createElement("canvas").getContext("2d");
+      const baselineOf = (rect: Box, parent: Element): number => {
+        if (metrics === null) return rect.bottom;
+        const style = getComputedStyle(parent);
+        metrics.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return rect.bottom - metrics.measureText("x").fontBoundingBoxDescent;
+      };
+      const runs: { name: string; rect: Box; baseline: number }[] = [];
+      const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+        const parent = text.parentElement;
+        if (!(text instanceof Text) || text.data.trim() === "" || parent === null) continue;
+        if (!shown(parent) || parent.closest("[data-copy-ref]") !== null || placed(parent))
+          continue;
+        const words = text.data.trim();
+        for (const rect of textRects(text)) {
+          runs.push({
+            baseline: baselineOf(rect, parent),
+            name: JSON.stringify(words.length > 28 ? `${words.slice(0, 27)}…` : words),
+            rect,
+          });
+        }
+      }
+      const anchor = runs[0];
+      if (anchor !== undefined) {
+        for (const run of runs.slice(1)) {
+          if (!sameLine(run.rect, anchor.rect)) continue;
+          const off = run.baseline - anchor.baseline;
+          if (Math.abs(off) > SLACK) {
+            fail(
+              `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
+            );
+          }
+        }
+      }
+      // No line of the row starts or ends on a dot, and no two dots stand side by side with
+      // nothing drawn between them: where a part moves to a line of its own, the dot before it
+      // goes with it or out of sight, and no line keeps a dot that separates nothing. The lines
+      // are read from what is drawn - each text run and each boxed part, its rects clipped where
+      // a box clips them, the copy control's included - and two rects stand on one line where
+      // the middle of each is within the other's height: a box taller than the words beside it
+      // stands on their line, and words a line apart do not. Each line's parts are read in the
+      // order they stand from the left.
+      const DOT = JSON.stringify("·");
+      const middle = (rect: Box) => (rect.top + rect.bottom) / 2;
+      const within = (y: number, rect: Box) => y > rect.top - SLACK && y < rect.bottom + SLACK;
+      const drawnLines: { anchor: Box; parts: Map<Part, Box> }[] = [];
+      const rowRects = all
+        .filter((part) => row.contains(part.element))
+        .flatMap((part) => part.rects.map((rect) => ({ part, rect })))
+        .sort((a, b) => middle(a.rect) - middle(b.rect));
+      for (const { part, rect } of rowRects) {
+        let line = drawnLines.find(
+          ({ anchor }) => within(middle(rect), anchor) && within(middle(anchor), rect)
+        );
+        if (line === undefined) {
+          line = { anchor: rect, parts: new Map() };
+          drawnLines.push(line);
+        }
+        const span = line.parts.get(part);
+        line.parts.set(part, span === undefined ? boxOf(rect) : spanOf([span, rect]));
+      }
+      for (const [index, line] of drawnLines.entries()) {
+        const order = [...line.parts]
+          .sort(([, a], [, b]) => a.left - b.left)
+          .map(([part]) => part.name);
+        const which = `line ${index + 1} of the row`;
+        if (order[0] === DOT) fail(`${which} starts on "·", before ${order[1] ?? "nothing"}`);
+        if (order.length > 1 && order.at(-1) === DOT) {
+          fail(`${which} ends on "·", after ${order.at(-2)}`);
+        }
+        for (const [at, name] of order.entries()) {
+          if (at > 0 && name === DOT && order[at - 1] === DOT) {
+            fail(`${which} draws "·" beside "·", after ${order[at - 2] ?? "nothing"}`);
+          }
+        }
+      }
     }
 
     const fields: Record<string, FieldReading> = {};
@@ -433,7 +544,7 @@ interface Failure {
   readonly width: number;
 }
 
-/** Every failure of the five `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
+/** Every failure of the seven `ask-header-sweep.e2e.ts`'s head names in `readings`, with the
  *  width it was read at. */
 function failuresOf(readings: readonly Reading[]): Failure[] {
   return readings.flatMap(({ failures, width }) => failures.map((message) => ({ message, width })));

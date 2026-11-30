@@ -428,7 +428,13 @@ export function AskBody({
    *  the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
    *  `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the window
    *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
-   *  stays on the screen. */
+   *  stays on the screen. Under 1280 px it is no less than two of its lines tall, the area's
+   *  `rows` as the reply box draws them: there the touch floor's `min-height: 44px` (`styles.css`)
+   *  replaces the box's own `min-h-24` and is one line, `field-sizing: content` reads no `rows`,
+   *  and WebKit sizes an empty box without its placeholder, so a phone's Safari drew one line and
+   *  cut the placeholder. The `max-[1280px]` query is the floor's own (`max-width: 1279px`), and
+   *  the minimum is important because the floor is in no cascade layer; `1rem + 2px` is the
+   *  box's `py-2` and `border` (`MentionField`). */
   const answerArea = (
     <AskAnswerArea
       actions={answerActions}
@@ -437,7 +443,7 @@ export function AskBody({
         <MentionField
           {...props}
           askAnswer={true}
-          className={`font-normal ${growingField}`}
+          className={`font-normal ${growingField} max-[1280px]:min-h-[calc(2lh+1rem+2px)]!`}
           disabled={disabledWhileOut}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
@@ -532,7 +538,8 @@ export function AskBody({
   // in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`). In a document's ask block the
   // block's frame draws the kind, so nothing leads. Each word of the body's on it, and each dot
   // between two parts, carries the mark of the body's words on its own element
-  // (`AskBodyProps.marks`).
+  // (`AskBodyProps.marks`). The dot after the kind is who asked's, which draws it (`AskHeader`),
+  // so a who asked that moves to a line of its own takes its dot with it.
   const dot = ownPart(marks, <Dot />);
   const lead = inBlock ? null : (
     <>
@@ -555,7 +562,6 @@ export function AskBody({
       <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
         {ASK_LINE_WORDS.kind}
       </span>
-      {dot}
     </>
   );
   const rest = (

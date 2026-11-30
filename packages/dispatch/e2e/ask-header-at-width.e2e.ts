@@ -29,7 +29,7 @@ import { asUser } from "./users";
  * of both files reads with and no row) a sweep reads each of its widths with: the Inbox card at
  * 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a closed
  * issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
- * narrowest reading pane. Each holds there the five assertions that file's head names, and what
+ * narrowest reading pane. Each holds there the seven assertions that file's head names, and what
  * that width draws: the layout the row's width picks, the line each part stands on, and the
  * block's height against `main`'s. What the rows of both files share is
  * `e2e/ask-header-rows.ts`'s.
@@ -89,7 +89,7 @@ async function blockLayout(header: Locator) {
   };
 }
 
-/** What the block header's two layouts hold wherever they are drawn: none of the five failures,
+/** What the block header's two layouts hold wherever they are drawn: none of the seven failures,
  *  the time clear of the copy control and both inside the header, the control on the label's
  *  line. */
 const BLOCK_HEADER_DRAWN = {

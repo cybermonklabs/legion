@@ -2267,9 +2267,11 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard asker":
       "flex min-w-0 items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300",
     // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx).
+    // `AGENT_SPAN_CLASS` (features/refs/AgentName.tsx), as tall as the copy control's box
+    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it
+    // (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb).
     "AskCard asker's name":
-      "min-w-0 [overflow-wrap:anywhere] flex min-w-0 items-center whitespace-pre",
+      "min-w-0 [overflow-wrap:anywhere] flex min-h-(--copy-box) min-w-0 items-center whitespace-pre",
     "AskCard hand-on line":
       "mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400",
     "AskCard hand-on badge":
@@ -2279,10 +2281,12 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard handed on": null,
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
-    // the field's own classes and the card's weight.
+    // the field's own classes and the card's weight. Under 1280 px it is two of its lines tall at
+    // least, which the touch floor and WebKit's sizing of an empty box took from it (`AskBody`'s
+    // `answerArea`, dispatch://INFRA-6239).
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh]",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-[1280px]:min-h-[calc(2lh+1rem+2px)]!",
     // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
     // `secondaryButton` (dispatch://INFRA-341).
     "AskCard Answer":
@@ -3192,8 +3196,15 @@ test("the default shapes keep their recorded class strings", async () => {
     const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
     expect(parentOf(end)).toBe(parentOf(words));
+    // Its lines are as tall as the copy control's box (`--copy-box`), so its words stand on one
+    // baseline beside it (dispatch://INFRA-6239/comment/12964d28-a736-462b-8606-8cdfb5f999bb).
     expect(classOf(end)).toEqual(
-      expect.arrayContaining(["text-xs", "leading-6", "text-slate-500", "dark:text-slate-400"])
+      expect.arrayContaining([
+        "text-xs",
+        "leading-(--copy-box)",
+        "text-slate-500",
+        "dark:text-slate-400",
+      ])
     );
     const turn = card.getByTestId("turn-ask-1");
     classAt("AskCard turn", turn);

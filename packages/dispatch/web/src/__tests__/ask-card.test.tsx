@@ -2289,7 +2289,7 @@ test("an answered ask lists every option, marks the selection, and shows when it
     await waitFor(() => expect(options[1]?.textContent).toContain("Wait for QA"));
 
     const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .* · Answered by alice/);
+    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
     expect(card.querySelectorAll("time")).toHaveLength(2);
     expect(card).toHaveTextContent("session:session-…");
   } finally {
@@ -2321,7 +2321,7 @@ test("AskCard shows submitted free text in its answered card", async () => {
 
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
     const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .* · Answered by alice/);
+    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
     expect(card.querySelectorAll("time")).toHaveLength(2);
     expect(within(card).getAllByRole("listitem")[0]?.dataset.selected).toBe("true");
     expect(view.getByText("Proceed.")).toBeTruthy();
