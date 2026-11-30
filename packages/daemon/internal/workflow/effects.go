@@ -20,28 +20,29 @@ import (
 
 // PhaseFinished says whether issue's phase is over by its own terminating fact rather than by its
 // worker's completion, so no worker of it is started or resumed for it. Merging's fact is the pull
-// request being merged, which it reads by the one statement of that rule (record.MergedInMerging,
-// where a pull request the record does not hold is not merged): the merger merges, the daemon
-// merges nothing, and a merged root then stands in merging until the rest of its tree leaves the
-// workflow (closeMerged), which can be days. Accepting's is the architect's sign-off, which moves
-// the issue on in the transaction that records it, so an issue standing in accepting is always
-// still waiting for it; every other phase ends with its worker's completion, which moves the
-// issue too. A recorded completion answers nothing here: the merger's is recorded and moves no
-// issue. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.PullRequestRow).
+// request of the task that merges being merged, the issue's merge (a merged pull request of
+// another task of its plan finishes no merging), which it reads by the one statement of that rule
+// (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
+// merges, the daemon merges nothing, and a merged root then stands in merging until the rest of its
+// tree leaves the workflow (closeMerged), which can be days. Accepting's is the architect's
+// sign-off, which moves the issue on in the transaction that records it, so an issue standing in
+// accepting is always still waiting for it; every other phase ends with its worker's completion,
+// which moves the issue too. A recorded completion answers nothing here: the merger's is recorded
+// and moves no issue. The pull request's state is all it reads, so it reads the row alone
+// (record.Store.MergePullRequestRow).
 func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase != phase.Merging {
 		return false, nil
 	}
-	pr, err := store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}
 	return finishedBy(issue, pr), nil
 }
 
-// finishedBy is PhaseFinished's rule over the issue's pull request as its caller read it, nil for
-// none, so a caller that read the pull requests of many issues in one query
+// finishedBy is PhaseFinished's rule over the pull request of the issue's merge as its caller read
+// it, nil for none, so a caller that read the merges of many issues in one query
 // (record.Store.PullRequestsOf, the merge holds' mergeHoldsChanged) judges each by the same rule
 // with no read of its own. The rule is merging's one statement (record.MergedInMerging).
 func finishedBy(issue record.Issue, pr *record.PullRequest) bool {
