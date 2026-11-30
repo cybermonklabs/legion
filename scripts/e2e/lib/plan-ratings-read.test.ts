@@ -11,8 +11,9 @@ import { changed, fakeDispatchRead } from "./fake-dispatch-command";
 // the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH. The whole answer below is
 // what `dispatch plans` (packages/envoy-client/src/dispatch-commands/plans.ts) prints of typed
 // finished issues, rendered by that command itself, so a line the command prints and the script
-// cannot read fails here: a header, then one finished issue per line, newest close first, the line
-// of an issue in an experiment's group ending with ` variant <experiment>/<variant>`. Bun
+// cannot read fails here: a header, then one finished issue per line, newest close first, each
+// line holding its count of fixes, `fixes <n>`, after its counts against the set model, and the
+// line of an issue in an experiment's group ending with ` variant <experiment>/<variant>`. Bun
 // drops the answer's types when it runs this file, so the typecheck of scripts/e2e/lib, whose
 // tsconfig.json includes it, holds the answer to the contract's types.
 const script = join(import.meta.dir, "..", "plan-ratings-read.sh");
@@ -64,7 +65,8 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
  * Dispatch can give. Its records end a minute before its close and start seconds before that
  * (duration_seconds is the whole seconds from started_at to ended_at, as Dispatch reckons it), and
  * each retro ends inside that span, a minute after the one before. An issue of unknown time
- * (seconds null) has no start and no end. counts are its records counted against their set model.
+ * (seconds null) has no start and no end. counts are its records counted against their set model,
+ * and fixes its count of the runs that fixed a failed CI check.
  */
 function finished(
   issue: string,
@@ -73,7 +75,8 @@ function finished(
   ratings: [number, string][],
   seconds: number | null,
   failed: number,
-  counts: SetModelSteps
+  counts: SetModelSteps,
+  fixes: number
 ): FinishedIssue {
   const end = Date.parse(closed) - 60_000;
   const start = seconds === null ? null : end - seconds * 1000;
@@ -94,15 +97,16 @@ function finished(
     duration_seconds: seconds,
     failed_steps: failed,
     set_model_steps: counts,
+    fixes,
     experiment: null,
     variant: null,
   };
 }
 
 // A whole answer: an issue its owner planned in two tasks, rated once; an issue rated twice whose
-// second reason holds a quotation mark and a line break; the issue rated once; an issue its owner
-// planned in one task, unrated; and an issue Legion never ran, or ran before the release that
-// records each step, which lists no plan, no rating and no time.
+// second reason holds a quotation mark and a line break; the issue rated once, with two fixes of a
+// failed CI check; an issue its owner planned in one task, unrated; and an issue Legion never ran,
+// or ran before the release that records each step, which lists no plan, no rating and no time.
 const answer: ProjectPlans = {
   project,
   issues: [
@@ -113,7 +117,8 @@ const answer: ProjectPlans = {
       [[3, "Two tasks were one too many."]],
       3720,
       0,
-      { on: 5, off: 0, unknown: 1 }
+      { on: 5, off: 0, unknown: 1 },
+      0
     ),
     finished(
       "INFRA-43",
@@ -125,7 +130,8 @@ const answer: ProjectPlans = {
       ],
       3300,
       0,
-      { on: 6, off: 1, unknown: 0 }
+      { on: 6, off: 1, unknown: 0 },
+      0
     ),
     finished(
       key,
@@ -134,7 +140,8 @@ const answer: ProjectPlans = {
       [[4, "The plan fit the work; the review sent it back once."]],
       8400,
       1,
-      { on: 7, off: 1, unknown: 2 }
+      { on: 7, off: 1, unknown: 2 },
+      2
     ),
     finished(
       "INFRA-30",
@@ -143,9 +150,19 @@ const answer: ProjectPlans = {
       [],
       300,
       0,
-      { on: 3, off: 0, unknown: 0 }
+      { on: 3, off: 0, unknown: 0 },
+      0
     ),
-    finished("INFRA-7", "2026-11-01T08:00:00Z", null, [], null, 0, { on: 0, off: 0, unknown: 0 }),
+    finished(
+      "INFRA-7",
+      "2026-11-01T08:00:00Z",
+      null,
+      [],
+      null,
+      0,
+      { on: 0, off: 0, unknown: 0 },
+      0
+    ),
   ],
 };
 
@@ -208,8 +225,9 @@ describe("plan-ratings-read.sh", () => {
     const { code, stdout, calls } = read(printed());
     expect(calls).toBe(`plans --project ${project}\n`);
     expect(stdout).toContain(whole[0]);
-    // The printed line ends in the issue's step records counted against their set model.
-    expect(line42).toEndWith(" time 2h20m failed steps 1 on set model 7 off 1 unknown 2");
+    // The printed line ends in the issue's step records counted against their set model, then its
+    // count of fixes.
+    expect(line42).toEndWith(" time 2h20m failed steps 1 on set model 7 off 1 unknown 2 fixes 2");
     expect(stdout).toContain(
       `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time 2h20m, failed steps 1`
     );
@@ -224,11 +242,12 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  // A Dispatch before the three counts sends none, and the command prints `-` for each.
+  // A Dispatch before the three counts sends none, and the command prints `-` for each. It is
+  // older than the count of fixes too, so it sends no count of fixes, and the line ends there.
   test("a line with no count from a Dispatch before the counts passes, exit 0", () => {
     const { code, stdout } = read(
       changed(whole, /^INFRA-42 /, (line) =>
-        line.replace(/ on set model 7 off 1 unknown 2$/, " on set model - off - unknown -")
+        line.replace(/ on set model 7 off 1 unknown 2 fixes 2$/, " on set model - off - unknown -")
       )
     );
     expect(stdout).toContain(" failed steps 1 on set model - off - unknown -\n");
@@ -236,10 +255,60 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
+  // A Dispatch before the count of fixes sends none, and the command leaves `fixes <n>` out: the
+  // line ends at its three counts, or at the variant after them. The read passes either, and names
+  // the variant from the end of the line, wherever its counts leave it.
+  test("a line with no count of fixes from a Dispatch before it passes, with or without a variant, exit 0", () => {
+    for (const [lines, variant] of [
+      [whole, ""],
+      [grouped, " variant planning/b"],
+    ] as const) {
+      const { code, stdout } = read(
+        changed(lines, /^INFRA-42 /, (line) => line.replace(" unknown 2 fixes 2", " unknown 2"))
+      );
+      expect(stdout, variant).toContain(
+        ` failed steps 1 on set model 7 off 1 unknown 2${variant}\n`
+      );
+      expect(stdout, variant).toContain(
+        `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time 2h20m, failed steps 1${variant === "" ? "" : ", variant planning/b"}\n`
+      );
+      expect(code, variant).toBe(0);
+    }
+  });
+
+  // The count of fixes is a whole number after the word fixes, after the three counts and before
+  // the variant. The command never prints `-` for it: where Dispatch sends none, it leaves the
+  // pair out.
+  test("a count of fixes not as the command prints it is no finished issue: UNKNOWN, exit 2, naming the line", () => {
+    for (const [why, lines, end, edited] of [
+      ["no count", whole, / fixes 2$/, " fixes"],
+      ["a count in words", whole, / fixes 2$/, " fixes two"],
+      ["a dash for the count", whole, / fixes 2$/, " fixes -"],
+      ["the count twice", whole, / fixes 2$/, " fixes 2 fixes 2"],
+      ["a word after the count", whole, / fixes 2$/, " fixes 2 more"],
+      [
+        "the count after the variant",
+        grouped,
+        / fixes 2 variant planning\/b$/,
+        " variant planning/b fixes 2",
+      ],
+    ] as const) {
+      const line = (lines.find((printed) => printed.startsWith(`${key} `)) ?? "").replace(
+        end,
+        edited
+      );
+      const { code, stdout } = read(changed(lines, /^INFRA-42 /, () => line));
+      expect(line, why).toEndWith(edited);
+      expect(stdout, why).toContain(`UNKNOWN: the line is no finished issue: ${line}\n`);
+      expect(stdout, why).not.toContain("PASS");
+      expect(code, why).toBe(2);
+    }
+  });
+
   // The command before the counts ended each line at its failed steps. A read of such a line
   // would read no count, so it is no finished issue.
   test("a line of the command before the counts, ending at its failed steps, is UNKNOWN, exit 2, naming it", () => {
-    const old = line42.replace(/ on set model \S+ off \S+ unknown \S+$/, "");
+    const old = line42.replace(/ on set model \S+ off \S+ unknown \S+ fixes \S+$/, "");
     const { code, stdout } = read(changed(whole, /^INFRA-42 /, () => old));
     expect(old).toEndWith(" failed steps 1");
     expect(stdout).toContain(`UNKNOWN: the line is no finished issue: ${old}\n`);
@@ -255,7 +324,7 @@ describe("plan-ratings-read.sh", () => {
       ["a word after the counts", "on set model 7 off 1 unknown 2 more"],
       ["the words of a count misspelt", "on model 7 off 1 unknown 2"],
     ]) {
-      const line = line42.replace(/on set model 7 off 1 unknown 2$/, counts);
+      const line = line42.replace(/on set model 7 off 1 unknown 2 fixes 2$/, `${counts} fixes 2`);
       const { code, stdout } = read(changed(whole, /^INFRA-42 /, () => line));
       expect(stdout, why).toContain(`UNKNOWN: the line is no finished issue: ${line}\n`);
       expect(stdout, why).not.toContain("PASS");
@@ -290,7 +359,7 @@ describe("plan-ratings-read.sh", () => {
 
   test("an issue drawn into an experiment's group passes, exit 0, naming its variant, and the issues of no group still read", () => {
     expect(grouped.find((line) => line.startsWith(`${key} `))).toEndWith(
-      " failed steps 1 on set model 7 off 1 unknown 2 variant planning/b"
+      " failed steps 1 on set model 7 off 1 unknown 2 fixes 2 variant planning/b"
     );
     const judged = read(printed(grouped));
     expect(judged.stdout).toContain(

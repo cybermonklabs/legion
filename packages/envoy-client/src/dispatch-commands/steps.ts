@@ -9,25 +9,33 @@ function orDash(value: string | null): string {
   return value === null || value === "" ? "-" : value;
 }
 
+/** The characters that show nothing, as the contents of a character class: each combining mark
+ *  (`\p{Mn}`, such as the variation selector U+FE0F or U+034F), each default-ignorable character
+ *  (the zero-width joiner U+200D, and the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, which
+ *  are letters, among them), and the blank Braille pattern U+2800. Each makes `k-ci` followed by
+ *  it read as `k-ci`. `plainWord` and `BLANK` are both written from it. */
+const SHOWS_NOTHING = String.raw`\p{Mn}\p{Default_Ignorable_Code_Point}\u2800`;
+
 /** A check id the line prints as it stands: a plain word, holding no space of any kind, no
  *  quotation mark, no backslash, no control character, no format character, no combining mark, no
  *  character that shows nothing, no lone surrogate and no `##[`. A check id is a Dispatch block id,
  *  which holds whatever the writer of the check wrote, so anything else prints as a JSON string
- *  (`oneLineJson`), which escapes each such character and the `[` of a `##[`. A line break in an id
+ *  (`quotedCheck`), which escapes each such character and the `[` of a `##[`. A line break in an id
  *  would otherwise print a line of a run nobody ran, a space would hide where the id begins, a
  *  format character such as a bidi override would show the line in another order, a character
- *  that shows nothing (`BLANK`) would make an id read as another, and a `##[` would start a
+ *  that shows nothing (`SHOWS_NOTHING`) would make an id read as another, and a `##[` would start a
  *  workflow command in a runner's log. */
-const plainWord =
-  /^(?!.*##\[)[^\s"\\\p{Cc}\p{Cf}\p{Cs}\p{Mn}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800]+$/u;
+const plainWord = new RegExp(
+  String.raw`^(?!.*##\[)[^\s"\\\p{Cc}\p{Cf}\p{Cs}${SHOWS_NOTHING}]+$`,
+  "u"
+);
 
-/** A character that shows nothing, which `oneLineJson` writes as it stands: JSON escapes no such
- *  character, and `printableJson` escapes none either, since a mark is a letter's own in the prose
- *  other commands print through it. In a check id it is not prose: a combining mark (`\p{Mn}`, a
- *  variation selector U+FE0F or U+034F), a default-ignorable character, a Hangul filler (U+115F,
- *  U+1160, U+3164, U+FFA0, which are letters) or the blank Braille pattern U+2800 makes `k-ci`
- *  followed by it read as `k-ci`, so a quoted id writes each as its `\u` escape (`quotedCheck`). */
-const BLANK = /[\p{Mn}\p{Default_Ignorable_Code_Point}\u115F\u1160\u3164\uFFA0\u2800]/gu;
+/** A character that shows nothing (`SHOWS_NOTHING`) that `oneLineJson` may write as it stands:
+ *  JSON escapes none of them, and `printableJson` escapes only those that are format characters,
+ *  such as U+200D, since a mark is a letter's own in the prose other commands print through it.
+ *  In a check id it is no prose, so a quoted id writes each of them as its `\u` escape
+ *  (`quotedCheck`). */
+const BLANK = new RegExp(`[${SHOWS_NOTHING}]`, "gu");
 
 /** A check id that is no plain word, as one JSON string: `oneLineJson`, with each character that
  *  shows nothing written as its own `\u` escape (`jsonEscape`), so the id a reader sees is the id
