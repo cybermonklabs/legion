@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// checkStateChangedFixturePath is the file the Legion daemon's intake tests and the contracts'
-// Bun test read: the bytes Go writes for a check.state_changed event, so each reader is held to
-// what Dispatch sends rather than to its own copy of the shape.
+// checkStateChangedFixturePath is the file the contracts' Bun test reads: the bytes Go writes for
+// a check.state_changed event, so that reader is held to what this struct writes rather than to
+// its own copy of the shape.
 var checkStateChangedFixturePath = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json")
 
 // checkStateChangedFixture is the fixture's whole shape: the event's type and actor, and its

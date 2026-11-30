@@ -230,12 +230,12 @@ describe("every event payload is z.output of its own schema", () => {
   });
 });
 
-/** The bytes Dispatch writes for a `check.state_changed` event: Go's
+/** The bytes Go writes for a `check.state_changed` event: Go's
  *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
- *  from the payload's struct, and the Legion daemon's intake reads the same file. So the schema is
- *  held to what Dispatch sends, in each of the payload's two forms: the state of one check at one
- *  head, and a head's set of checks with no check of its own. */
-describe("check.state_changed as Dispatch writes it", () => {
+ *  from the payload's struct. So the schema is held to what the struct writes, in each of the
+ *  payload's two forms: the state of one check at one head, and a head's set of checks with no
+ *  check of its own. */
+describe("check.state_changed as Go writes it", () => {
   const fixture = JSON.parse(
     readFileSync(
       path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
@@ -263,7 +263,7 @@ describe("check.state_changed as Dispatch writes it", () => {
     ).toBe(false);
   });
 
-  test("the schema reads each CI case Dispatch publishes, and refuses any other", () => {
+  test("the schema reads each CI case of the two lists, and refuses any other", () => {
     const checkForm = fixture.check_form as Record<string, unknown>;
     for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
       expect(

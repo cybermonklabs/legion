@@ -87,10 +87,10 @@ func seedPlanOf(t *testing.T, pool *store.Pool, place int, roles ...string) {
 }
 
 // checkStateAt is Dispatch's check.state_changed event of CAPTURE-1's check of name at head, of
-// the set k1 and k2, reading state, as the intake decodes it at serial.
-func checkStateAt(head, name, state string, serial int64) intake.DispatchCheckState {
-	return intake.DispatchCheckState{Key: "CAPTURE-1", Mark: record.EventMark{Seq: serial}, Repo: "acme/widgets", Head: head,
-		PullRequests: []int{86}, Checks: []string{"k1", "k2"}, Check: name, CheckVersion: 1, State: state, Serial: serial}
+// the set k1 and k2, reading state, as the intake decodes it at Dispatch sequence seq.
+func checkStateAt(head, name, state string, seq int64) intake.DispatchCheckState {
+	return intake.DispatchCheckState{Key: "CAPTURE-1", Mark: record.EventMark{Seq: seq}, Repo: "acme/widgets", Head: head,
+		Checks: []string{"k1", "k2"}, Check: name, State: state}
 }
 
 // reviewerApproves is the reviewer's completion of reviewing with verdict at commit, as the

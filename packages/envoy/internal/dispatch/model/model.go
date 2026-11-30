@@ -4369,10 +4369,9 @@ type MessageAcceptedEventPayload struct {
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
 // /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it. CheckStatesSerial is set on a `test` handoff alone: the issue's check
-// states serial once every check state its results changed was published, so each
-// check.state_changed event those results caused carries a serial at or below it. Absent on every
-// other phase and on a test handoff written before Dispatch stored it.
+// session that wrote it. CheckStatesSerial is an optional serial of the issue's
+// check.state_changed events (CheckStateChangedEventPayload.Serial); no route or column sets it,
+// so every handoff omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
