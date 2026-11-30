@@ -337,15 +337,21 @@ const ROLE_FOR_PHASE: Readonly<Record<string, string>> = {
   merging: "merger",
 };
 
+/** Whether `handoff/complete` answered 200 for the claim. The real daemon moves the phase on a
+ * completion, so a deployment's worker owes nothing after it; the stand-in moves no phase, and
+ * keeps this instead. */
+let completed = false;
+
 /** `POST /legion/v1/claims/owed`'s answer for the one claim, as the daemon's `owedBy`
  * (`api/owed.go`) reads it from the record: owed exactly while the record holds the claim's issue
- * in the phase its role works, named as the daemon names that work, which the stand-in never
- * moves. A phase worker's answer names the architect that owns the claim, the end of the daemon's
- * owner walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
+ * in the phase its role works, named as the daemon names that work, and until a completion of that
+ * phase answered 200 (`completed`), which the real daemon would follow by moving the phase. A
+ * phase worker's answer names the architect that owns the claim, the end of the daemon's owner
+ * walk; no issue of the state holds an architect claim, so the walk ends at the tree root's
  * architect. An architect's answer names none. */
 function owedAnswer(): LegionOwed {
   const phase = STATE.issues?.[issue]?.phase ?? "";
-  const owes = ROLE_FOR_PHASE[phase] === role;
+  const owes = !completed && ROLE_FOR_PHASE[phase] === role;
   return LegionOwedResponse.parse({
     owes,
     work: owes ? `the ${phase} phase of ${issue}` : "",
@@ -727,6 +733,7 @@ async function handle(route: string, body: unknown): Promise<Answer> {
           ),
         };
       }
+      completed = true;
       return { response: json(200, {}) };
     }
     case "/legion/v1/plans/register": {
