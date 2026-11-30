@@ -1,10 +1,32 @@
+import { searchResponse } from "../web/src/__tests__/search-fixture";
 import { agentFilter, openAgentFilter } from "./agents";
-import { baseUrl, createProjectDocument, userHeaders } from "./api";
+import {
+  baseUrl,
+  createComment,
+  createProjectDocument,
+  putArchitectureSource,
+  syncArchitectureSource,
+  userHeaders,
+} from "./api";
 import { recordClipboard } from "./clipboard";
-import { commentField, highlightedRow, refPicker, rowKinds } from "./ref-picker";
+import { blockId } from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
+import {
+  commentField,
+  documentHit,
+  highlightedRow,
+  isMeaning,
+  openFresh,
+  pickerRows,
+  refPicker,
+  rowKinds,
+  SEARCH_ROUTE,
+} from "./ref-picker";
 import {
   COMPONENT_ID,
+  COMPONENT_MODEL,
   COMPONENT_REFERENCE,
+  COMPONENT_REPO,
   COMPONENT_TITLE,
   PERSON_LOGIN,
   PERSON_REFERENCE,
@@ -27,8 +49,8 @@ import { asUser } from "./users";
  * comment the reader sends holds exactly what was picked, and every reference in the stored
  * record reads as its node's name and opens that node's own page. A block of a document, a part
  * of an ask, a block of a comment and a block of a message are reached by opening the node that
- * holds them (the row's **Blocks**), never by a query alone: their text is their holder's, so a
- * query that finds the holder is what puts them within reach. A document of an agent's
+ * holds them (the row's **Blocks**, or ArrowRight on it), and from a hit of the whole search that
+ * names the block (R3). A document of an agent's
  * conversation is reached the same way, by opening the agent's row (its **Documents**): the
  * search index holds no such file, and the agent's conversation lists them
  * (`GET /api/v1/agents/{session_id}/artifacts`).
@@ -40,6 +62,9 @@ import { asUser } from "./users";
  * The agent live conversation draws the same picker in assistant-ui's composer, where the keys
  * are assistant-ui's: there an issue's message is offered as everywhere, and each holder's parts
  * open by the row's control and by ArrowRight.
+ *
+ * `[[` also lists another project's issue and document, a person off the box's issue after its
+ * own people, and no component of another project than the box's.
  */
 
 /** The 1x1 PNG the suite uploads, as `e2e/artifacts.e2e.ts` and the two-build spec upload it. */
@@ -116,14 +141,14 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
   const agentDocument = `dispatch://agent/${SESSION_ID}/artifact/${AGENT_SLUG}`;
 
   // The thirteen kinds, in the order one draft names them, a document in each of its three
-  // owners' forms. A block, a part and the two item blocks follow the node that holds them, and a
-  // document of an agent's conversation is reached from the agent's row, because that is how
-  // they are reached.
+  // owners' forms, each reached through `[[`, the door that lists every kind (R3). A block, a
+  // part and the two item blocks follow the node that holds them, and a document of an agent's
+  // conversation is reached from the agent's row, because that is how they are reached.
   const kinds: readonly Kind[] = [
     {
       kind: "issue",
       opens: () => `/issues/${target}`,
-      query: "#warm",
+      query: "[[warm",
       reads: `${target} Warm the cache`,
       row: /^Warm the cache/,
       writes: `dispatch://${target}`,
@@ -161,8 +186,8 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       },
       kind: "document of an agent",
       opens: () => `/agents/${SESSION_ID}/artifacts/${AGENT_SLUG}`,
-      // The session's name is two words and a door closes on a space, so one word finds it.
-      query: `@${SESSION_TITLE.split(" ")[0]}`,
+      // A query can hold a space, so the session's whole name finds it.
+      query: `[[${SESSION_TITLE}`,
       reads: AGENT_FILE,
       row: /^shot\.png/,
       writes: agentDocument,
@@ -206,7 +231,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     {
       kind: "message of an issue",
       opens: (address) => `/issues/${target}/messages/${address.split("/message/")[1]}`,
-      // One word: a door closes on the first space typed after it (`readTrigger`).
+      // `noon` is a word of the message and of nothing else the world holds.
       query: "[[noon",
       reads: "The rollout finished at noon.",
       row: /^The rollout finished at noon/,
@@ -235,7 +260,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     {
       kind: "agent session",
       opens: () => `/agents/${SESSION_ID}/live`,
-      query: `@${SESSION_TITLE}`,
+      query: `[[${SESSION_TITLE}`,
       reads: `@${SESSION_TITLE}`,
       row: new RegExp(`^${SESSION_TITLE}\\b`),
       names: SESSION_REFERENCE,
@@ -244,7 +269,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     {
       kind: "role",
       opens: () => `/agents?role=${ROLE_TOKEN}`,
-      query: `@${ROLE_TOKEN}`,
+      query: `[[${ROLE_TOKEN}`,
       reads: `@${ROLE_TOKEN}`,
       row: new RegExp(`^${ROLE_TOKEN}\\b`),
       names: ROLE_REFERENCE,
@@ -254,7 +279,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       kind: "person",
       // Nothing shows a person yet, so their reference opens nothing.
       opens: () => "",
-      query: "@dana",
+      query: "[[dana",
       reads: `@${PERSON_LOGIN}`,
       row: new RegExp(`^${PERSON_LOGIN}\\b`),
       names: PERSON_REFERENCE,
@@ -482,6 +507,133 @@ test("the live conversation offers an issue's message, and opens each holder's p
       }
     }
   } finally {
+    await alice.close();
+  }
+});
+
+/** The repository XCORE's architecture is read from, beside CORE's own. */
+const CROSS_REPO = "legion/reference-arch-cross";
+
+// SLOW(>=2s): the one reference world, a document, an architecture and a person of another
+// project, a project document whose paragraph a held whole search names, and the picker opened
+// at seven queries in two boxes.
+test("`[[` lists a block from its holder's ArrowRight and from a whole search that names it, another project's issue and document, people off the issue after its own, and no other project's component", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const world = await seedReferenceWorld();
+  // XCORE's own document, and its own architecture, whose one component a CORE box does not
+  // offer.
+  const ledger = (
+    await createProjectDocument("XCORE", {
+      content: "# Ledger\n\nThe ledger of crossings.\n",
+      name: "ledger.md",
+    })
+  ).artifact;
+  await seedFakeGithub({
+    [COMPONENT_REPO]: { contents: "read", files: COMPONENT_MODEL, installation_id: 101 },
+    [CROSS_REPO]: {
+      contents: "read",
+      files: { "gateway.md": "---\ntitle: Web Gateway\n---\nThe gateway.\n" },
+      installation_id: 101,
+    },
+  });
+  await putArchitectureSource("XCORE", { branch: "main", repo: CROSS_REPO });
+  expect((await syncArchitectureSource("XCORE", CROSS_REPO)).last_error).toBeNull();
+  // A person who writes on XCORE-1 alone, whose login sorts before the host's person's.
+  const outsider = "dan@example.test";
+  await createComment(world.other.key, { body: "Crossing logged." }, { login: outsider });
+  // A project document whose one paragraph the whole search names.
+  const failover = (
+    await createProjectDocument("CORE", {
+      content: "# Failover\n\nThe failover runbook step.\n",
+      name: "failover.md",
+    })
+  ).artifact;
+  const paragraph = await blockId(failover.id, "The failover runbook step.");
+  const documentAddress = `dispatch://CORE/artifact/${failover.slug}`;
+  const named = Promise.withResolvers<void>();
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    // The keyword half is the server's. The whole search of `failover` is held, then answers the
+    // document with the paragraph its meaning matched, as production's whole search names one.
+    await page.route(SEARCH_ROUTE, async (route) => {
+      if (!isMeaning(route.request().url(), "failover")) {
+        await route.continue().catch(() => undefined);
+        return;
+      }
+      await named.promise;
+      const hit = {
+        ...documentHit(failover),
+        block_id: paragraph,
+        href: `/projects/CORE/documents/${failover.slug}#b-${paragraph}`,
+        snippet: "The failover runbook step.",
+      };
+      await route.fulfill({ json: searchResponse([hit]) }).catch(() => undefined);
+    });
+    await page.goto(`/issues/${world.host.key}/conversation`);
+    const field = commentField(page);
+    const list = refPicker(page);
+    const paragraphRow = list.getByRole("option", { name: /^The failover runbook step\./ });
+
+    // ArrowRight on the document's row lists its blocks while the whole search is still out,
+    // and a block taken there is written as its own address.
+    await openFresh(field, "[[failover");
+    await expect.poll(() => pickerRows(list)).toEqual(["Documents: failover.md"]);
+    await expect(highlightedRow(list)).toContainText("failover.md");
+    await field.press("ArrowRight");
+    await expect(rowsOfKind(list, "Document blocks").and(paragraphRow)).toBeVisible();
+    await expect(paragraphRow).toContainText("failover.md");
+    await arrowTo(field, paragraphRow, "the paragraph ArrowRight listed");
+    await field.press("Enter");
+    await expect(field).toHaveValue(`${documentAddress}#b-${paragraph}`);
+
+    // The whole search names the paragraph: the document's row is still the document, and the
+    // paragraph is a row of its own, which shows the node that holds it.
+    named.resolve();
+    const wholeAnswer = page.waitForResponse((response) => isMeaning(response.url(), "failover"));
+    await openFresh(field, "[[failover");
+    await wholeAnswer;
+    await expect
+      .poll(() => pickerRows(list))
+      .toEqual(["Documents: failover.md", "Document blocks: The failover runbook step."]);
+    await expect(paragraphRow).toContainText(`CORE/${failover.slug}`);
+    await expect(paragraphRow).toContainText("failover.md");
+    await paragraphRow.click();
+    await expect(field).toHaveValue(`${documentAddress}#b-${paragraph}`);
+    await openFresh(field, "[[failover");
+    await expect
+      .poll(() => pickerRows(list))
+      .toEqual(["Documents: failover.md", "Document blocks: The failover runbook step."]);
+    await list.getByRole("option", { name: /^failover\.md/ }).click();
+    await expect(field).toHaveValue(documentAddress);
+
+    // Another project's document and issue, each written as its own address.
+    await openFresh(field, "[[ledger");
+    await list.getByRole("option", { name: /^ledger\.md/ }).click();
+    await expect(field).toHaveValue(`dispatch://XCORE/artifact/${ledger.slug}`);
+    await openFresh(field, "[[Cross-project");
+    await list.getByRole("option", { name: /^Cross-project target/ }).click();
+    await expect(field).toHaveValue(`dispatch://${world.other.key}`);
+
+    // A person off the issue is listed after the issue's own people.
+    await openFresh(field, "[[dan");
+    await expect
+      .poll(async () => (await pickerRows(list)).filter((row) => row.startsWith("People: ")))
+      .toEqual([`People: ${PERSON_LOGIN}`, `People: ${outsider}`]);
+
+    // A CORE box offers CORE's component and not XCORE's, which XCORE's own box offers.
+    await openFresh(field, "[[Web");
+    await expect.poll(() => pickerRows(list)).toContain(`Components: ${COMPONENT_TITLE}`);
+    expect(await pickerRows(list)).not.toContain("Components: Web Gateway");
+    await page.goto(`/issues/${world.other.key}/conversation`);
+    await openFresh(field, "[[Web");
+    await expect.poll(() => pickerRows(list)).toContain("Components: Web Gateway");
+    expect(await pickerRows(list)).not.toContain(`Components: ${COMPONENT_TITLE}`);
+  } finally {
+    named.resolve();
     await alice.close();
   }
 });

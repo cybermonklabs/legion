@@ -49,8 +49,7 @@ function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
-/** The five kinds `GET /api/v1/search` ranks, which are the kinds the picker cannot list until
- *  the reader has typed: the route refuses a query under two characters. */
+/** The kinds that the search route ranks. They can appear in the picker before typing if recent. */
 export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "issue",
   "document",
@@ -59,8 +58,7 @@ export const REF_PICKER_SEARCHED_KINDS: readonly SearchResultKind[] = [
   "message",
 ];
 
-/** The shortest query the search route takes; below it the picker lists only the kinds whose
- *  sources need no query at all (the parties and the components). */
+/** The default minimum query length. An issue number can be a single digit. */
 export const REF_PICKER_QUERY_MIN = 2;
 
 /** How many hits one keystroke's search asks for. The picker is a list to pick from, not a

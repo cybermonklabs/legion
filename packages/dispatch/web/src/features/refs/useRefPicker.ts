@@ -195,7 +195,7 @@ function searchRows(hits: readonly SearchResult[]): RefPickerRow[] {
     return [
       node,
       {
-        detail: shortForm(block),
+        detail: `${node.label} · ${shortForm(block)}`,
         id: `ref-picker-${blockKind}-${blockReference}`,
         kind: blockKind,
         ...matchedWords(hit),
@@ -285,6 +285,7 @@ function blockKindOf(kind: RefPickerKind): RefPickerKind {
 function blockRows(
   holder: string,
   kind: RefPickerKind,
+  holderLabel: string,
   references: GraphReferences
 ): RefPickerRow[] {
   const route = parseNodeReference(holder);
@@ -305,7 +306,7 @@ function blockRows(
     );
     return [
       {
-        detail: shortForm(blockRoute),
+        detail: `${holderLabel} · ${shortForm(blockRoute)}`,
         id: `ref-picker-block-${blockId}`,
         kind: blockKindOf(kind),
         label: oneLine(markdown),
@@ -575,7 +576,7 @@ export function useRefPicker({
           : documentRows(documents.data)
         : parts.data === undefined
           ? undefined
-          : blockRows(openedParts.address, opened.kind, parts.data);
+          : blockRows(openedParts.address, opened.kind, opened.label, parts.data);
     return {
       partsNote: held?.length === 0 ? words.parts[openedParts.kind].none : undefined,
       rows: held === undefined ? drawn : [...drawn, ...held],

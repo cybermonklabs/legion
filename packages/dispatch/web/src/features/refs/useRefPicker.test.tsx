@@ -31,7 +31,7 @@ import {
   type RefPickerInsertion,
   type RefPickerKind,
 } from "./ref-picker";
-import { pickerTestKind, refPickerTest as test } from "./ref-picker-fixture";
+import { pickerTestKind, settleRefPickerSearch, refPickerTest as test } from "./ref-picker-fixture";
 import { useRefPicker } from "./useRefPicker";
 
 const now = Date.now();
@@ -465,6 +465,9 @@ test("a whole answer naming a document's block keeps the document's row and high
       "Document blocks: The notes say warm the cache",
     ])
   );
+  expect(screen.getByRole("option", { name: /The notes say warm the cache/ })).toHaveTextContent(
+    "notes.md"
+  );
   expect(screen.getByRole("option", { selected: true })).toHaveTextContent("notes.md");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(comment.value).toBe("dispatch://CORE-2/artifact/notes-md"));
@@ -843,9 +846,11 @@ test("Enter cannot insert a held first-word result over the rest of the sentence
 test("Enter cannot take the old issue while a longer key is still in flight", async () => {
   const user = userEvent.setup();
   const later = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (query) => {
       if (query === "42") return searchResponse(hitRows);
+      if (query === "4217") started.resolve();
       await later.promise;
       return searchResponse([]);
     },
@@ -855,7 +860,10 @@ test("Enter cannot take the old issue while a longer key is still in flight", as
     await user.click(comment);
     await user.keyboard("#42");
     await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
-    await user.keyboard("17{Enter}");
+    await user.keyboard("17");
+    await settleRefPickerSearch();
+    await started.promise;
+    await user.keyboard("{Enter}");
     expect(comment.value).toContain("#4217");
     expect(comment.value).not.toContain("dispatch://");
   } finally {
@@ -866,8 +874,11 @@ test("Enter cannot take the old issue while a longer key is still in flight", as
 test("a current local component can be picked while the server answer is held", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   renderHost({
-    searchAnswer: async () => {
+    searchAnswer: async (query) => {
+      if (query === "The") return searchResponse(hitRows);
+      if (query === "The relay") started.resolve();
       await answer.promise;
       return searchResponse([]);
     },
@@ -875,8 +886,12 @@ test("a current local component can be picked while the server answer is held", 
   try {
     const comment = await field();
     await user.click(comment);
-    await user.keyboard(`${BRACKETS}The relay`);
-    await waitFor(() => expect(drawnRows()).toContain("Components: The relay"));
+    await user.keyboard(`${BRACKETS}The`);
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard(" relay");
+    await settleRefPickerSearch();
+    await started.promise;
+    expect(drawnRows()).toContain("Components: The relay");
     await user.keyboard("{Enter}");
     expect(comment.value).toBe("dispatch://CORE/component/relay");
   } finally {

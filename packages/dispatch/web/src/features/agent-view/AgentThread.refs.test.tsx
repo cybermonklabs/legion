@@ -18,7 +18,7 @@ import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { REF_PICKER_PARTS_WORDS, type RefPickerKind } from "../refs/ref-picker";
+import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
 import {
   pickerTestKind,
   settleRefPickerSearch,
@@ -543,6 +543,35 @@ test("Enter sends the draft while a later query still has no selectable answer",
     await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
     await user.keyboard(" is broken{Enter}");
     await waitFor(() => expect(pane?.sent).toEqual(["#relay is broken"]));
+  } finally {
+    later.resolve();
+  }
+});
+
+test("Tab keeps the focus in the box and the list says it is loading while a later query has no selectable answer", async () => {
+  const user = userEvent.setup();
+  const input = renderThread();
+  const later = Promise.withResolvers<void>();
+  pane?.search.mockImplementation(async (query) => {
+    if (query !== "relay") await later.promise;
+    return searchResponse(hitRows);
+  });
+  try {
+    await type(user, input, "#relay");
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    await user.keyboard(" is broken");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("listbox", { name: "References" })).getByText(
+          REF_PICKER_WORDS.loading
+        )
+      ).toBeInTheDocument()
+    );
+    expect(drawnRows()).toEqual([]);
+    await user.keyboard("{Tab}");
+    expect(input).toHaveFocus();
+    expect(input.value).toBe("#relay is broken");
+    expect(pane?.sent).toEqual([]);
   } finally {
     later.resolve();
   }

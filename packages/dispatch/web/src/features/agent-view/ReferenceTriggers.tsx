@@ -263,9 +263,7 @@ function DoorBody({
     query,
   ]);
   if (!open) return null;
-  return (
-    <RefPickerNotes picker={picker.selectionPending ? { ...picker, state: "loading" } : picker} />
-  );
+  return <RefPickerNotes picker={picker} />;
 }
 
 /**

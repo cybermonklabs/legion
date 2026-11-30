@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { Artifact, SearchResult } from "../web/src/api/types";
 import type { RefPickerKind } from "../web/src/features/refs/ref-picker";
 
 /**
@@ -91,6 +92,43 @@ export async function openRefPicker(field: Locator, text: string): Promise<Locat
   const list = refPicker(field.page());
   await expect(list).toBeVisible();
   return list;
+}
+
+/** Opens a door in an emptied `field`, so the rows a caller reads are drawn for `text`, never the
+ *  rows the list still held for the text before it. */
+export async function openFresh(field: Locator, text: string): Promise<Locator> {
+  await field.fill("");
+  await expect(refPicker(field.page())).toHaveCount(0);
+  return openRefPicker(field, text);
+}
+
+/** Both paths a search reaches: the picker's request names its kinds, so it goes to the results
+ *  route today, and a stub that held only one path would hold nothing on the other. */
+export const SEARCH_ROUTE = /\/api\/v1\/search(?:\/results)?\?/;
+
+/** Whether `url` searches `words` with the whole search, meaning as well as words. */
+export function isMeaning(url: string, words: string): boolean {
+  const query = new URL(url).searchParams;
+  return query.get("q") === words && !query.has("keywords_only");
+}
+
+/** Whether `url` searches `words` with the keyword half alone (`keywords_only`). */
+export function isKeywords(url: string, words: string): boolean {
+  const query = new URL(url).searchParams;
+  return query.get("q") === words && query.get("keywords_only") === "true";
+}
+
+/** What the search answers for a document of CORE, as the document's own row. */
+export function documentHit(artifact: Pick<Artifact, "id" | "name" | "slug">): SearchResult {
+  return {
+    artifact: { name: artifact.name, slug: artifact.slug },
+    href: `/projects/CORE/documents/${artifact.slug}`,
+    id: artifact.id,
+    kind: "document",
+    owner: { kind: "document", name: artifact.name, project: "CORE", slug: artifact.slug },
+    rank: 1,
+    snippet: artifact.name,
+  };
 }
 
 /** Writes `text` into `field` and takes the row named `option`, as a reader clicking it does.
