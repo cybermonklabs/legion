@@ -340,15 +340,13 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // notice does. The bound of a retro after a close (retro_bound) runs, as a pause lets it run: it
 // ends a retro nobody reported and starts no turn. The end of a parent's worker's phase
 // (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one. So do
-// the merger's message that the project's merge holds changed (merge_holds_changed, #4065), which
-// wakes a released merger as the merge-queue message does, the architect's notices of that change
-// and of a run of provider errors, and the ask of the update round the controller's pod update
-// opens (`pod:<pod uid>`), as every round's ask but the release's own does. The reconcile of a
-// tree's news (design_changes) and the two reads of Dispatch for a root's design-gate basis and
-// for a re-parented root (pending_basis_seed, reparent_seed) run: each tells a role only through a
-// start or a notice, which waits. The project's three state events run too (state_change,
-// state_admission and state_boot, dispatch://INFRA-3931): they publish to Dispatch what it
-// observes of the daemon and start or prompt no role, and the release's own stops write
+// the architect's notice of a run of provider errors and the ask of the update round the
+// controller's pod update opens (`pod:<pod uid>`), as every round's ask but the release's own
+// does. The reconcile of a tree's news (design_changes) and the two reads of Dispatch for a root's
+// design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed) run: each tells
+// a role only through a start or a notice, which waits. The project's three state events run too
+// (state_change, state_admission and state_boot, dispatch://INFRA-3931): they publish to Dispatch
+// what it observes of the daemon and start or prompt no role, and the release's own stops write
 // state_change rows, each claim it stops a change of that claim's state, which a held row would
 // keep from Dispatch, holding every later state event of the project behind it on the project's
 // one state lane. Both shapes of a Dispatch claim's release run (claim_release,
@@ -385,7 +383,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		},
 		record.OutboxKindNotice: {
 			{"a notice", record.Notice{}, true},
-			{"an architect's notice that the merge holds changed", record.Notice{Kind: "merge-holds-changed", Role: claim.RoleArchitect}, true},
 			{"an architect's notice of a run of provider errors", record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect}, true},
 		},
 		record.OutboxKindControllerNotice: {
@@ -398,7 +395,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindHookPrompt:        {{"a hook's prompt", record.HookPrompt{}, true}},
 		record.OutboxKindMergeQueueRead:    {{"a merge-queue read", record.MergeQueueRead{}, true}},
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
-		record.OutboxKindMergeHoldsChanged: {{"the merger's message that the merge holds changed", record.MergeHoldsChanged{Project: "legion"}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
 		record.OutboxKindMergeForward:      {{"a merge forward's message", record.MergeForwardMessage{}, true}},
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},

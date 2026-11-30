@@ -439,7 +439,7 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != record.OutboxKey(id) || delivered[0].message != ask.Message("LEGION-208", pull) {
+		delivered[0].key != record.OutboxKey(id) || delivered[0].message != ask.Message("LEGION-208", pull.Repo) {
 		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want the ask published once to %s under its row's key, unkept",
 			attempts, delivered, topic)
 	}

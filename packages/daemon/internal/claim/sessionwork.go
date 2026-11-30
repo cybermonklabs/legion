@@ -5,9 +5,8 @@ import "time"
 // SessionWork is what one activity report of a session says about the session's own background
 // work, read against a moment: the newest moment a turn of the session is known to have been
 // under way. A report read before that moment has said nothing about the turn under way then, so
-// it reads as no report at all. A caller holds on a session with no report as it holds on one that
-// names running work, which is what makes a host that cannot report degrade safely rather than
-// lose work it was still doing.
+// it reads as no report at all. What a caller does with a session that has no report is the
+// caller's own rule, and ReadSessionWork lists each.
 type SessionWork int
 
 const (
@@ -27,13 +26,21 @@ const (
 // instant as lastTurn counts, and a zero lastTurn is a session with no turn the caller knows of,
 // against which every report counts.
 //
-// It is one test, and each caller passes its own moment. The idle release
-// (workflow.IdleRelease) passes pods.IdleClaim.LastTurnAt, the latest of the claim's pending task
-// delivery's send acknowledgement and the confirmation of the turn that send started. The pod
-// update round's early end and the project release's ask and wait, which read a claim by one rule
-// (internal/daemon's backgroundHold.weigh), pass supervise.Claim.LastTurnStart, which every turn
-// moves, a turn started by an Envoy message or by a job's result included: such a turn moves no
-// delivery, and it can start background work.
+// Each caller passes its own moment and keeps its own rule for what it reads:
+//
+//   - The idle release and the close of a pod its issue left (workflow.IdleRelease,
+//     workflow.LeftPodClose and LeftPodCloseAfterCheck) pass pods.IdleClaim.LastTurnAt, the latest
+//     of the claim's pending task delivery's send acknowledgement and the confirmation of the turn
+//     that send started. Each holds the pod on WorkUnreported as it holds it on WorkRunning, so a
+//     host that cannot report loses no work it was still doing.
+//   - The pod update round's early end (internal/daemon's backgroundClaims) and the project
+//     release's ask and wait, which read a claim by one rule (internal/daemon's
+//     backgroundHold.weigh), pass supervise.Claim.LastTurnStart, which every turn moves, a turn
+//     started by an Envoy message or by a job's result included: such a turn moves no delivery,
+//     and it can start background work. Each holds its round or its pod on WorkUnreported as on
+//     WorkRunning, until its own bound.
+//   - Working-copy adoption checks report freshness near the end of a turn. See
+//     internal/daemon's claimBackgroundWork for the adoption-specific rules.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
 	switch {
 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):
