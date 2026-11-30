@@ -1,9 +1,8 @@
 -- 20261130044849_graph_supertags_change_request.up.sql
 --
 -- The block schema moves from version 11 to version 12, so a build reads the fields of a change
--- request of The Spec in an issue's blocks, as the work-units plan of INFRA-3577 lays them out
--- (dispatch://INFRA-3577/artifact/work-units-plan-md). `pmdoc/schema/blocks.json` adds, each read
--- from version 12 and created from version 13, the attributes that hold the ids and fields of The
+-- request of The Spec in an issue's blocks. `pmdoc/schema/blocks.json` adds, each read from
+-- version 12 and created from version 13, the attributes that hold the ids and fields of The
 -- Spec:
 --
 -- - on `requirement`: `kind` (an enum of behavior, structure and property), `under` (the

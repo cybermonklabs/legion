@@ -168,9 +168,8 @@ test("Spec draws the requirements as rows, the issue as none, and the ask above 
 // block, and neither is a statement: a `component` holds a part of the software, or an interface
 // between two parts, that statements of The Spec are about, and a `conclusion` records what a
 // change found. So Spec draws neither, and the conversation draws each where it stands. A
-// component is drawn in the conversation until a later change draws it in Spec, among the
-// statements it is about: the Spec tab (`spec-filter/spec-decided-by.ts`) groups the statements
-// alone and draws every other row it is given below all of them.
+// component is drawn in the conversation: the Spec tab (`spec-filter/spec-decided-by.ts`) groups
+// the statements alone and draws every other row it is given below all of them.
 test("Spec draws no component and no conclusion, and the conversation draws each where it stands", () => {
   const read = node("spec#b-read", "component", [], { text: "The tree read." });
   const root = node(issue().id, "issue", [
