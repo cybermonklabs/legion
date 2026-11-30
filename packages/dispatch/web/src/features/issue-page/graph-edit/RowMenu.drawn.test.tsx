@@ -2510,9 +2510,104 @@ function headingWithManyChildren(count: number): {
   };
 }
 
-// R4: a move by key that puts the node past its new parent's first 50 drawn children ("N more
-// rows") draws the rows up to it in the render that draws its new place, keeps the editing and the
-// caret in its text, and puts the next letter in its block.
+test("Shift+Tab draws an Outdent past the issue's page before drawing the intervening children", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const siblings = Array.from({ length: CHILD_PAGE + 5 }, (_, at) => {
+    const id = `extra-own-${at}`;
+    return { ...PARAGRAPH, id, block_id: id, rank: `20${String(at).padStart(3, "0")}` };
+  });
+  const last = siblings.at(-1)?.id;
+  const read: TreeAnswer = {
+    ...converted,
+    nodes: (converted.nodes ?? []).flatMap((node) => {
+      if (node.id === HEADING.id) return [{ ...node, parent: CRITERION.parent }];
+      return node.id === "<tree/code_block>" ? [node, ...siblings] : [node];
+    }),
+  };
+  const out = Promise.withResolvers<void>();
+  const sent = answerNodeRoutes({
+    patches: [
+      {
+        body: {
+          after: last,
+          parent: `issue/${KEY}`,
+          placement_seq: `${String(HEADING.placement_seq)}@2`,
+        },
+        gate: out.promise,
+        status: 200,
+      },
+    ],
+  });
+  let onCommit: (() => void) | undefined;
+  const live = drawLive(undefined, undefined, read, () => onCommit?.());
+  const { editable } = await editRow(live, user, HEADING, TREE_ID);
+  const before = rowIds(live.view);
+  const page = live.view.container.querySelector('[data-tree-page][aria-level="1"]');
+  const pageWords = page?.textContent?.trim();
+  expect(pageWords).toBe(
+    `${siblings.filter(({ id }) => !before.includes(id)).length + 2} ${CONTROL_LABELS.page_rows}`
+  );
+  const row = rowOf(live.view, HEADING);
+  const caret = caretPlace();
+  const scrolls = recordScrolls();
+  let offset = 0;
+  stubs.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const top = this === row ? offset + 4 * rowIds(live.view).indexOf(rowId(HEADING)) : 0;
+      return new DOMRect(0, top, 0, 2);
+    })
+  );
+  const frames = framesByHand();
+  try {
+    let first: { added: number; previous: string } | undefined;
+    onCommit = () => {
+      if (row?.getAttribute("aria-level") !== "1") return;
+      first ??= {
+        added: rowIds(live.view).filter((id) => !before.includes(id)).length,
+        previous: row.previousElementSibling?.textContent?.trim() ?? "",
+      };
+    };
+    const passedOn = pressIn(editable, "Tab", { shiftKey: true });
+    expect(passedOn, "Shift+Tab went to the editor").toBe(false);
+    expect(first?.added, "the Outdent's first commit mounted other rows").toBe(0);
+    expect(first?.previous).toBe(pageWords);
+    expect(focusedRow()).toBe(rowId(HEADING));
+    expect(caretPlace()).toEqual(caret);
+    const atPress = rowIds(live.view).indexOf(rowId(HEADING));
+
+    await frames.run();
+    expect(row?.previousElementSibling?.textContent?.trim()).toBe(first?.previous);
+    await frames.run();
+    const children = childKeys(live.view, KEY);
+    const at = children.indexOf(rowId(HEADING));
+    expect(at).toBe(CHILD_PAGE + (pageWords ? Number.parseInt(pageWords, 10) - 2 : 0));
+    expect(children.slice(at - siblings.length, at)).toEqual(siblings.map(({ id }) => id));
+    expect(rowOf(live.view, HEADING) === row, "the moved row was remounted").toBe(true);
+    expect(row?.getAttribute("aria-level")).toBe("1");
+    expect(focusedRow()).toBe(rowId(HEADING));
+    expect(caretPlace()).toEqual(caret);
+    expect(scrolls).toEqual([4 * (rowIds(live.view).indexOf(rowId(HEADING)) - atPress)]);
+    expect(sent.patches[0]?.body).toEqual({ parent: `issue/${KEY}` });
+    // Draw again while the PATCH is still out. The hold has already ended.
+    const scrolled = [...scrolls];
+    offset = 40;
+    await act(async () => {
+      live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, {
+        ...read,
+        nodes: (read.nodes ?? []).map((node) => (node === MEMO ? { ...node, rank: "00" } : node)),
+      });
+    });
+    await waitInAct(30);
+    expect(scrolls, "a later commit still held the row").toEqual(scrolled);
+  } finally {
+    frames.restore();
+    await act(async () => out.resolve());
+  }
+});
+
+// A move past a parent's drawn page still keeps the caret in its text, and the next letter goes
+// into the moved block.
 test("a move by key that puts the node past a parent's drawn children draws its row and keeps the caret", async () => {
   const user = userEvent.setup();
   holdTreeReads();
@@ -4176,6 +4271,57 @@ test("New row below from the menu draws the new row with the focus in its field 
   expect(tabStopRow(live.view), "the outline holds another row").toBe(row.dataset.nodeId);
 });
 
+test("New row below draws its field past the page before drawing the preceding children", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const siblings = Array.from({ length: CHILD_PAGE + 5 }, (_, at) => {
+    const block_id = `extra-spec-${at}`;
+    return { ...STATEMENT_3, id: block_id, block_id, rank: `20${String(at).padStart(3, "0")}` };
+  });
+  const preceding = `spec#b-extra-spec-${CHILD_PAGE + 4}`;
+  const read: TreeAnswer = {
+    ...converted,
+    nodes: (converted.nodes ?? []).flatMap((node) =>
+      node.id === "<prose-under-criterion>" ? [...siblings, node] : [node]
+    ),
+  };
+  const opening = Promise.withResolvers<void>();
+  let onCommit: (() => void) | undefined;
+  const live = drawLive(undefined, undefined, read, () => onCommit?.(), { opens: opening.promise });
+  await openMenu(live.view, user, STATEMENT_1);
+  const pageWords = `${siblings.length + 4 - CHILD_PAGE} ${CONTROL_LABELS.page_rows}`;
+  const before = rowIds(live.view);
+  const frames = framesByHand();
+  try {
+    let first: { added: number; previous: string } | undefined;
+    onCommit = () => {
+      const row = live.view.container
+        .querySelector(`[${NEW_ROW_FIELD_ATTRIBUTE}]`)
+        ?.closest("[data-node-row]");
+      if (row === null || row === undefined) return;
+      first ??= {
+        added: rowIds(live.view).length - before.length,
+        previous: row.previousElementSibling?.textContent?.trim() ?? "",
+      };
+    };
+    await user.click(entry(live.view, CONTROL_LABELS.edit_new_below));
+    const { field, row } = fieldInNewRow(live);
+    expect(first?.added, "the new row's first commit mounted other rows").toBe(1);
+    expect(first?.previous, "the new row was not drawn after the page control").toBe(pageWords);
+
+    await frames.run();
+    expect(row.previousElementSibling?.textContent?.trim()).toBe(first?.previous);
+    await frames.run();
+    expect(row.previousElementSibling?.getAttribute("data-node-id")).toBe(preceding);
+    expect(row.nextElementSibling?.textContent?.trim()).toBe(`1 ${CONTROL_LABELS.page_row}`);
+    expect(document.activeElement === field, "the new row's field lost focus").toBe(true);
+    expect(field.isConnected, "the new row's field was remounted").toBe(true);
+  } finally {
+    frames.restore();
+  }
+});
+
 // This issue's R1, on the focus: New row below and New row under picked from the node menu give the
 // focus to no row of the outline before the new row's field takes it. The row the menu was opened
 // on, focused first, would hold the focus as the commit that draws the new row moves the outline's
@@ -5327,13 +5473,23 @@ test("a move by key that draws its row below the window lands it on screen", asy
   await caretAt(textIn(editable, LIST.block_id ?? "", "The second item of the list."), 4);
   stubs.push(rowsOfOwnHeight(ROW_HEIGHT));
   const scrolls = recordScrolls();
-  expect(pressIn(editable, "Tab"), "Tab was left to the editor").toBe(false);
-  await editedUnder(live, HEADING, LIST);
-  await waitInAct(50);
-  const at = rowIds(live.view).indexOf(rowId(LIST));
-  expect(at, "the moved row is not drawn").toBeGreaterThan(0);
-  // Its bottom is brought 8 px clear of the screen's (`identity-block.ts`'s `bringOnScreen`).
-  expect(scrolls, "the row the move drew below the window was left there").toEqual([
-    ROW_HEIGHT * (at + 1) - window.innerHeight + CLEARANCE,
-  ]);
+  const frames = framesByHand();
+  try {
+    expect(pressIn(editable, "Tab"), "Tab was left to the editor").toBe(false);
+    await editedUnder(live, HEADING, LIST);
+    const atPress = rowIds(live.view).indexOf(rowId(LIST));
+    await frames.run();
+    // The landing brings the press's row 8 px clear of the bottom of the screen.
+    const landing = ROW_HEIGHT * (atPress + 1) - window.innerHeight + CLEARANCE;
+    expect(scrolls, "the first frame did not bring the row on screen").toEqual([landing]);
+    await frames.run();
+    const after = rowIds(live.view).indexOf(rowId(LIST));
+    expect(after, "the next frame drew no children before the row").toBeGreaterThan(atPress);
+    expect(scrolls, "the row moved on screen when the children were drawn").toEqual([
+      landing,
+      ROW_HEIGHT * (after - atPress),
+    ]);
+  } finally {
+    frames.restore();
+  }
 });

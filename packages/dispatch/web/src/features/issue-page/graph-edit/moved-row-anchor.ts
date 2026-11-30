@@ -1,7 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { rowSelectorOf } from "../tree-focus";
 import { abortOnReaderAct } from "../useNodeEditing";
+import type { LateRow } from "./late-children";
 import { nodeBusy, readsForPlace } from "./node-writes";
 import { changesOf } from "./pending-changes";
 
@@ -24,15 +26,19 @@ import { changesOf } from "./pending-changes";
  * drawn in the commit after its chain has ended. A later press of such a move holds its own row in
  * place of the one held. `issue` is the key of the issue Graph's outline draws; undefined, in
  * Conversation and every filter, it holds nothing. `tree` is the outline's element.
+ * A row drawn after a page control uses its row key instead. That hold ends after the commit
+ * that draws the children before it, even if the write is still pending.
  */
 export function useMovedRowAnchor(
   issue: string | undefined,
-  tree: RefObject<HTMLElement | null>
+  tree: RefObject<HTMLElement | null>,
+  late: LateRow | undefined
 ): void {
   const client = useQueryClient();
   const held = useRef<RowHold | undefined>(undefined);
   // The newest pending change a commit has read, so each press is held once.
   const seen = useRef(0);
+  const seenLate = useRef<LateRow["press"] | undefined>(undefined);
   useEffect(() => () => held.current?.stop.abort(), []);
   useLayoutEffect(() => {
     if (issue === undefined) return;
@@ -41,17 +47,36 @@ export function useMovedRowAnchor(
       .filter((change) => change.id > seen.current && readsForPlace(client, issue, change.id))
       .at(-1);
     seen.current = Math.max(seen.current, ...pending.map((change) => change.id));
-    if (pressed !== undefined) {
-      held.current?.stop.abort();
-      held.current = holdRow(tree, pressed.node);
-    }
+    const newLate = late !== undefined && late.press !== seenLate.current;
+    seenLate.current = late?.press;
     const hold = held.current;
+    const loading = pressed?.node ?? (hold?.stop.signal.aborted ? undefined : hold?.node);
+    if (newLate && (loading === undefined || loading !== late.readId)) {
+      hold?.stop.abort();
+      held.current = { ...holdRow(tree, rowSelectorOf(late.key), true), lateKey: late.key };
+      return;
+    }
+    if (pressed !== undefined) {
+      hold?.stop.abort();
+      held.current = {
+        ...holdRow(
+          tree,
+          `[data-node-read-id="${CSS.escape(pressed.node)}"][data-node-row]`,
+          late?.readId === pressed.node
+        ),
+        node: pressed.node,
+      };
+      return;
+    }
     if (hold === undefined) return;
-    // A hold started in this effect measured its row just now, with nothing drawn since.
-    if (pressed === undefined && !hold.stop.signal.aborted) hold.follow();
+    if (!hold.stop.signal.aborted) hold.follow();
     if (
       hold.stop.signal.aborted ||
-      (!pending.some((change) => change.node === hold.node) && !nodeBusy(client, issue, hold.node))
+      (hold.node === undefined
+        ? hold.lateKey !== late?.key
+        : late?.readId !== hold.node &&
+          !pending.some((change) => change.node === hold.node) &&
+          !nodeBusy(client, issue, hold.node))
     ) {
       hold.stop.abort();
       held.current = undefined;
@@ -59,39 +84,48 @@ export function useMovedRowAnchor(
   });
 }
 
-/** The hold of one row's top on the screen (`holdRow`): its node's read id, what each commit runs
- *  to keep the row there, and what ends it, which the reader's first act aborts. */
+/** A hold either follows a move while pages load, or a row while its preceding children wait. */
 interface RowHold {
-  readonly node: string;
+  readonly node?: string;
+  readonly lateKey?: string;
   readonly follow: () => void;
   readonly stop: AbortController;
 }
 
 /**
- * Holds the top of the row of the node of read id `node` in `tree` where it stands on the screen
- * now: each `follow` scrolls the window by as much as that top moved since it was last held, and a
- * scroll of the window between two of them holds the row where it stands after it.
+ * Keeps a row's top on screen. Each `follow` scrolls by the change in that top. A scroll
+ * between commits sets the top to preserve from then on.
  */
-function holdRow(tree: RefObject<HTMLElement | null>, node: string): RowHold {
+function holdRow(
+  tree: RefObject<HTMLElement | null>,
+  selector: string,
+  afterLayout = false
+): Omit<RowHold, "node" | "lateKey"> {
   const topOf = (): number | undefined => {
-    const rows = [
-      ...(tree.current?.querySelectorAll<HTMLElement>(
-        `[data-node-row][data-node-read-id="${CSS.escape(node)}"]`
-      ) ?? []),
-    ];
+    const rows = [...(tree.current?.querySelectorAll<HTMLElement>(selector) ?? [])];
     const row = rows.find((each) => each.contains(document.activeElement)) ?? rows[0];
     return row?.getBoundingClientRect().top;
   };
-  let top = topOf();
+  let ready = !afterLayout;
+  let top = ready ? topOf() : undefined;
   const stop = abortOnReaderAct();
+  if (afterLayout) {
+    // Read the box in a frame, not during the commit at the press.
+    const frame = requestAnimationFrame(() => {
+      ready = true;
+      top = topOf();
+    });
+    stop.signal.addEventListener("abort", () => cancelAnimationFrame(frame), { once: true });
+  }
   window.addEventListener(
     "scroll",
     () => {
-      top = topOf() ?? top;
+      if (ready) top = topOf() ?? top;
     },
     { passive: true, signal: stop.signal }
   );
   const follow = () => {
+    if (!ready) return;
     const now = topOf();
     if (now === undefined) return;
     if (top !== undefined && now !== top) {
@@ -101,5 +135,5 @@ function holdRow(tree: RefObject<HTMLElement | null>, node: string): RowHold {
     }
     top = now;
   };
-  return { follow, node, stop };
+  return { follow, stop };
 }

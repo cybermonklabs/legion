@@ -4,7 +4,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
-import type { DrawnRow, PageRow } from "./tree-fold";
+import { type DrawnRow, type PageRow, pagePrefix } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 
 /**
@@ -155,7 +155,10 @@ function pagesPoint(row: PageRow, path: readonly string[]): boolean {
     return false;
   }
   const { children } = row.of;
-  return children.slice(children.length - row.left).some((child) => child.id === path[depth + 1]);
+  for (let index = pagePrefix(row); index < children.length; index += 1) {
+    if (children[index]?.id === path[depth + 1] && row.late?.includes(index) !== true) return true;
+  }
+  return false;
 }
 
 /**

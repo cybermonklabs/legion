@@ -1160,14 +1160,15 @@ function keptUnder(node: TreeNode, drawn: TreeAnswer): string[] {
  *  none is pending, and where `issue` is undefined - an outline that is not Graph's. The caller
  *  is drawn again at each change of the issue's changes, so a press draws its change in the
  *  render it asks for, and an answer that settles it draws no second place. */
-export function useChangesDrawn(issue: string | undefined, root: TreeNode): TreeNode {
+export function useChangesDrawn(issue: string | undefined, root: TreeNode) {
   const client = useQueryClient();
   const { pending } = useIssueChanges(issue);
-  return useMemo(
+  const drawn = useMemo(
     () =>
       issue === undefined ? root : withPendingChanges(root, pending, drawnRead(client, issue)),
     [client, issue, pending, root]
   );
+  return { drawn, pending };
 }
 
 /** The prose row a new row draws while the tree holds no node of it: the words the reader left

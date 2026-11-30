@@ -21,6 +21,7 @@ import { focusOnDocument } from "../shell/roving";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { useLateChildren } from "./graph-edit/late-children";
 import { useMoveKeyBridge, useMoveKeys } from "./graph-edit/move-keys";
 import { useMovedRowAnchor } from "./graph-edit/moved-row-anchor";
 import { useNewRowEditing } from "./graph-edit/new-row-editing";
@@ -47,6 +48,7 @@ import { TreeRows } from "./TreeRows";
 import { focusIsLoose, nodeRowSelectorOf, rowSelectorOf } from "./tree-focus";
 import {
   type DrawnRow,
+  firstPagedChild,
   NOTHING_OPENED,
   type OpenedBranches,
   type PageRow,
@@ -307,7 +309,7 @@ export function IssueTree({
   const lensAct = useLensAct();
   const graphKey = lensAct?.outline === "graph" ? lensAct.issueKey : undefined;
   const newRows = useNewRows(graphKey);
-  const changed = useChangesDrawn(graphKey, viewRoot);
+  const { drawn: changed, pending } = useChangesDrawn(graphKey, viewRoot);
   const root = useMemo(() => withNewRows(changed, newRows), [changed, newRows]);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
@@ -445,13 +447,16 @@ export function IssueTree({
   const placed = [stopPlace.current, drawnTo].filter(
     (place): place is string => place !== undefined
   );
-  const drawn = treeRows(
-    rooted,
-    shown,
-    rootedAbove.map((one) => one.id),
-    named,
-    placed,
-    rootedAbove.some((one) => one.alsoUnder.length > 0)
+  const { drawn, lateRow } = useLateChildren(root, pending, newRows, (late, reached) =>
+    treeRows(
+      rooted,
+      shown,
+      rootedAbove.map((one) => one.id),
+      named,
+      reached.length === 0 ? placed : [...placed, ...reached],
+      rootedAbove.some((one) => one.alsoUnder.length > 0),
+      late
+    )
   );
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
@@ -717,9 +722,8 @@ export function IssueTree({
     unfoldPath,
     zoomRoot,
   });
-  // In Graph, a row moved past the loaded pages keeps its place in the viewport while the rows of
-  // the pages read for its place are drawn before it (`graph-edit/moved-row-anchor.ts`).
-  useMovedRowAnchor(graphKey, body);
+  // Hold a written row in place while the children before it are drawn or read.
+  useMovedRowAnchor(graphKey, body, lateRow);
 
   useEffect(() => {
     if (wanted === undefined) return;
@@ -797,7 +801,7 @@ export function IssueTree({
   useEffect(() => () => olderActs.current?.abort(), []);
   const drawPage = (page: PageRow, focus: boolean): void => {
     setOpened((held) => withNextPage(held, page));
-    const next = page.of.children[page.of.children.length - page.left];
+    const next = firstPagedChild(page);
     if (!focus || next === undefined) return;
     const trail = [...page.trail, page.of.id];
     // The row is keyed as the drawing keys it (`TreeRow.shared`): shared under a shared row, and
