@@ -271,7 +271,7 @@ run_check() {
   local mode=$1 root=$2
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
-    "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+    RECIPE_CHANGED="${RECIPE_CHANGED:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
 }
@@ -532,13 +532,43 @@ check "names the recipe and the sha256 this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
-check "and the remedy" \
-  "$(contains "$out" "move this row's digest onto what it pushed")"
+check "and the remedy, the pin tool" \
+  "$(contains "$out" "run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.
 run_check tree "$root"
 check "and the tree mode passes the same tree" "$(is "$status" 0)"
+
+echo "case: rule 10 — recipe ahead of the pin, RECIPE_CHANGED=true"
+# Only main publishes the image, so the change that edits the recipe cannot pin the image built
+# from it: its run's browser_image output is true, and ci.yaml hands that to this mode as
+# RECIPE_CHANGED. The pin stays behind until a later change runs pin-built.
+root=$(fixture built-label-recipe-changed)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_CHANGED=true LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: rule 10 — recipe ahead of the pin, RECIPE_CHANGED unset"
+# Any other change ci-images selects while main's recipe is ahead of its pin: the refusal names
+# the tool that moves the pin, so the pressure to move it stays.
+root=$(fixture built-label-recipe-unchanged)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names pin-built" "$(contains "$out" 'run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile')"
+# RECIPE_CHANGED excuses a label that differs, never a read that gave none: an image with no
+# label at the pinned digest was built from no recipe at all.
+RECIPE_CHANGED=true run_check package "$root"
+check "and a read that gave no label is refused with RECIPE_CHANGED=true too" "$(is "$status" 1)"
 
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
@@ -558,8 +588,8 @@ LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names the recipe and the sha256 this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
-check "and says a file of the recipe changed with no build behind it" \
-  "$(contains "$out" "the two differ when a file of the recipe changed and no build pushed the change")"
+check "and says a file of the recipe changed with no pin behind it" \
+  "$(contains "$out" "the two differ when a file of the recipe changed and no pin followed the change")"
 
 echo "case: rule 10 — a built row whose context directory grew a file"
 # The other half: the build context is the directory, not the Dockerfile, so a file added

@@ -7,7 +7,8 @@
 # one of two kinds. A row carrying `upstream:` is a copy of a third-party image:
 # .github/scripts/mirror-ci-images.sh makes it with `crane copy`, which keeps the manifest
 # digest. A row carrying `built:` is an image this repository builds itself, from the
-# Dockerfile that key names, and .github/workflows/browser-image.yaml builds and pushes it. A
+# Dockerfile that key names: .github/workflows/browser-image.yaml builds it on every change to
+# its recipe, and .github/workflows/browser-image-publish.yaml publishes it from main. A
 # row carries exactly one of the two keys, because each of them says where the row's bytes came
 # from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
 # in that order. That job is the one copy path, and it runs on every event ci.yaml runs on: a
@@ -27,6 +28,7 @@
 #            reference grammar both read a row with), .github/docker/browser.Dockerfile (rule
 #            10 hashes it), .github/actions/install-crane and ci.yaml itself. The package can
 #            also change under a run that touches none of them, and a re-run reads it again.
+#            The job hands this mode ci.yaml's browser_image output as RECIPE_CHANGED (rule 10).
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -91,38 +93,44 @@
 # IN PACKAGE MODE:
 #
 #   9. a row whose digest the package does not hold: the manifest is read with an anonymous
-#      `HEAD` against ghcr.io. A `built` row is in the package like any other, because the
-#      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
-#      says that ci.yaml's ci-images job copies a row before this mode reads the package, so
+#      `HEAD` against ghcr.io. A `built` row is in the package like any other, because main's
+#      publisher pushes it there. The message of an `upstream` row names .github/ci-images.yaml
+#      and says that ci.yaml's ci-images job copies a row before this mode reads the package, so
 #      the usual remedy is to merge the row and let that job run. The message of a `built` row
-#      names its Dockerfile and .github/workflows/browser-image.yaml instead: that build runs
-#      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
-#      a later push.
-#  10. a `built` row whose published image was built from another build recipe than the one
-#      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in, and
-#      .github/workflows/browser-image.yaml itself. One function hashes it,
-#      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
-#      holds and why each part of it is in there are written; that workflow stamps the hash
-#      into the image it pushes, as the label legion.browser-image.source-sha256, and this
-#      rule reads the label back out of the image at the row's own digest and holds it equal
-#      to the hash of the recipe this tree holds.
-#      Without it an edit to the recipe merges green and changes nothing CI runs: the row still
-#      names a digest the package holds, so rule 9 passes, the tag still matches that digest,
-#      so rule 2 passes, and every `shard` and `alone` leg keeps running the image built before
-#      the edit. The tree mode cannot make this comparison, because the label is on the
-#      published image and only a read of the registry can see it.
-#      The remedy is the build: let .github/workflows/browser-image.yaml push the image this
-#      recipe makes, then move the row's digest onto what it pushed.
-#      What this rule does NOT prove is where the published bytes came from: it reads only the
-#      image's label, which the run that published the image writes, so it passes any image at
-#      the row's digest whose label carries this tree's recipe hash, whatever built its bytes.
-#      On a pull request that run executes the pull request's own copy of that workflow, and of
-#      the install-crane action and ci_images.py it runs before the build, none of which is
-#      checked against the bytes it pushed. What it catches is a row left behind at an old
-#      digest. A gate on the bytes would read the attestation's source commit; none exists, by
-#      the controller's decision, no such attack having been seen, and no by-hand reading stands
-#      in for it (one was written and withdrawn).
+#      names .github/workflows/browser-image-publish.yaml and `.github/scripts/mirror-ci-images.sh
+#      pin-built` instead: that workflow publishes the image from main after the change to its
+#      recipe merges, and that command moves the row onto what it published.
+#  10. a `built` row whose pinned image was built from another build recipe than the one this
+#      tree holds, unless this run's change edits that recipe. THE RECIPE IS NOT THE DOCKERFILE
+#      ALONE: it is the row's own Dockerfile path, every file of the build context directory that
+#      Dockerfile sits in, and .github/workflows/browser-image.yaml itself. One function hashes
+#      it, .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
+#      holds and why each part of it is in there are written; that workflow stamps the hash into
+#      the image it builds, as the label legion.browser-image.source-sha256, and this rule reads
+#      the label back out of the image at the row's own digest and holds it equal to the hash of
+#      the recipe this tree holds.
+#      Without it an edit to the recipe merges and changes nothing CI runs: the row still names a
+#      digest the package holds, so rule 9 passes, the tag still matches that digest, so rule 2
+#      passes, and every `shard` and `alone` leg keeps running the image built before the edit.
+#      The tree mode cannot make this comparison, because the label is on the pinned image and
+#      only a read of the registry can see it.
+#      THE ONE CHANGE IT ADMITS BEHIND THE RECIPE is the change that edits the recipe: only main
+#      publishes the image, so that change cannot pin the image built from it. ci.yaml hands its
+#      browser_image output, the one that starts the browser build, to this mode as
+#      RECIPE_CHANGED, and `true` admits a label that differs (a read that gave no label is
+#      refused all the same). So from the merge that edits the recipe until the pull request that
+#      pins main's image merges, main holds a recipe ahead of its pin, and every other change the
+#      ci_images filter selects is refused here, naming the remedy:
+#      `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>`, once
+#      .github/workflows/browser-image-publish.yaml has published the recipe. A dispatched run
+#      that selects every job sets browser_image too and passes with the pin behind; such a run
+#      merges nothing.
+#      What this rule does NOT prove is where the pinned bytes came from: it reads only the
+#      image's label, which the build that made the image writes, so it passes any image at the
+#      row's digest whose label carries this tree's recipe hash, whatever built its bytes.
+#      `pin-built` refuses an image without an attestation of
+#      .github/workflows/browser-image-publish.yaml on main, but no rule of this check holds the
+#      row itself to that attestation.
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
@@ -281,12 +289,19 @@ REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "ci.yaml's ci-images job"
-# The workflow that publishes a row of the second kind. The two kinds themselves, and which one
-# a row is, are .github/scripts/ci_images.py's UPSTREAM, BUILT and row_kind, which every reader
+# The workflow that builds a row of the second kind, the one that publishes it from main, and the
+# command that moves the row onto what main published. The two kinds themselves, and which one a
+# row is, are .github/scripts/ci_images.py's UPSTREAM, BUILT and row_kind, which every reader
 # of a row shares: a row carrying `upstream:` is a copy MIRROR_SCRIPT makes, and a row carrying
 # `built:` is an image this repository builds from the Dockerfile that key names, which nothing
 # copies.
 BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
+PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
+PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
+# Whether this run's change edits a built image's recipe: ci.yaml's browser_image output, which
+# the ci-images job hands this mode as RECIPE_CHANGED. Rule 10 admits a pinned image behind the
+# tree's recipe for such a change alone.
+RECIPE_CHANGED = os.environ.get("RECIPE_CHANGED", "") == "true"
 # The one Dockerfile BUILD_WORKFLOW builds, and the label that build writes the hash of its
 # whole build recipe into — that Dockerfile's own path, the context directory it sits in, and
 # BUILD_WORKFLOW itself (ci_images.py's recipe_sha256, whose docstring argues for each of the
@@ -757,6 +772,7 @@ if MODE == PACKAGE:
     problems = []
     held = 0
     compared = 0
+    behind = 0
     if readable:
         reads = package_reads(readable)
         for line, kind, source, tag, digest in readable:
@@ -774,15 +790,14 @@ if MODE == PACKAGE:
                     f"pins the digest."
                 )
             else:
-                # A built row is in the package like any other, because the build pushes it
-                # there; nothing copies it, so the remedy names the build and not the mirror.
+                # A built row is in the package like any other, because main's publisher pushes
+                # it there; nothing copies it, so the remedy names the publisher and the pin tool.
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
                     f"{BUILD_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
-                    f"manifest HEAD answered {read.status}. That build runs in the push that "
-                    f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
-                    f"in a later push, so let that build run, or re-run it, before a job pins "
-                    f"the digest."
+                    f"manifest HEAD answered {read.status}. {PUBLISH_WORKFLOW} publishes that "
+                    f"image from main after the change to its recipe merges, and {PIN_COMMAND} "
+                    f"moves this row onto what it published, so pin no other digest."
                 )
             # Rule 10: the published image carries the hash of the build recipe the row's
             # Dockerfile belongs to, because the build writes it there. Every `built` row the
@@ -805,6 +820,15 @@ if MODE == PACKAGE:
             if read.label == tree_sha256:
                 compared += 1
                 continue
+            # The change that edits the recipe cannot pin the image built from it: only main
+            # publishes that image, after this change merges. So a label that differs is admitted
+            # where this run's change edits the recipe (ci.yaml hands its browser_image output to
+            # this mode as RECIPE_CHANGED), and refused for every other change, which names the
+            # pin tool. A read that gave no label is no label that differs: it is refused either
+            # way below.
+            if RECIPE_CHANGED and read.label and not read.trouble:
+                behind += 1
+                continue
             carried = read.trouble or (
                 f"the image at that digest carries sha256 {read.label} in its {SOURCE_LABEL} "
                 f"label"
@@ -814,16 +838,18 @@ if MODE == PACKAGE:
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
                 f"{BUILD_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them, and "
                 f"{carried}. "
-                f"{BUILD_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
+                f"{BUILD_WORKFLOW} writes that recipe's own sha256 into the image it builds, "
                 f"as that label, so the two differ when a file of the recipe changed and no "
-                f"build pushed the change: every job pinning this row would keep running the "
-                f"image built before it. Let that build push the image this recipe makes, then "
-                f"move this row's digest onto what it pushed."
+                f"pin followed the change: every job pinning this row would keep running the "
+                f"image built before it. Once {PUBLISH_WORKFLOW} has published this recipe "
+                f"from main, run {PIN_COMMAND} {one_line(source)} and merge what it writes; "
+                f"until then only a change that edits the recipe passes this rule."
             )
     verdict(
         f"between {CI_IMAGES} and the package",
         f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
-        f"{compared} built row(s) at the build recipe this tree holds",
+        f"{compared} built row(s) at the build recipe this tree holds, {behind} built row(s) "
+        f"behind the recipe this change edits",
     )
 
 
