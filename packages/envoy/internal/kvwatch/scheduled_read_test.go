@@ -166,7 +166,8 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		_, kv := bucket(t, uri)
 		putKeys(t, kv, "one")
 		arm := &armed{}
-		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+			kvwatch.WithStreamProbeInterval(0))
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the first read's completion", w.Following)

@@ -22,7 +22,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { openFilterFields } from "./inbox-filter";
+import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
   agentRowId,
@@ -370,9 +370,11 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** The **View** menu, opened. Its trigger says whether it is open already. */
+/** The **View** menu, opened. Its trigger says whether it is open already. On a phone it is
+ *  under the bar's Options, which this opens first. */
 export async function openView(page: Page): Promise<Locator> {
   const menu = page.getByRole("menu", { name: "View" });
+  await showPhoneOptions(page);
   const trigger = page.locator("[data-inbox-view]");
   if ((await expandedState("the View menu", trigger)) === "shut") await trigger.click();
   await expect(menu).toHaveCount(1);
