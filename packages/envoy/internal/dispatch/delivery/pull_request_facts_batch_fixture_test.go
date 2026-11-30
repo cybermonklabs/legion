@@ -50,12 +50,14 @@ type batchGitHub struct {
 }
 
 // batchPull is one pull request batchGitHub holds. state is open, closed or merged. headRepo is
-// the repository of the head branch, "" for the pull request's own repository. queryMessages,
-// where above 0, is the count of messages the query answers, fewer than GitHub's first 100. The
-// query answers the number of an undecodable pull request as a JSON string, which no factsNode
-// decodes.
+// the repository of the head branch, "" for the pull request's own repository. headRepoID and
+// baseRepoID are GitHub's ids of the head's repository and of the pull request's own, which the
+// answers give where they are above 0 and leave out where they are 0. queryMessages, where above
+// 0, is the count of messages the query answers, fewer than GitHub's first 100. The query answers
+// the number of an undecodable pull request as a JSON string, which no factsNode decodes.
 type batchPull struct {
 	state, head, branch, title, body, headRepo string
+	headRepoID, baseRepoID                     int64
 	updatedAt                                  time.Time
 	messages                                   []string
 	queryMessages                              int
@@ -361,6 +363,21 @@ func (p batchPull) headRepository(repo string) string {
 	return p.headRepo
 }
 
+// repositories is the head's repository and the pull request's own as each answer of GitHub
+// names them: GraphQL's headRepository and baseRepository, and REST's head.repo and base.repo.
+// Each id is given only where it is above 0.
+func (p batchPull) repositories(repo string) (headNode, baseNode, headREST, baseREST map[string]any) {
+	headNode, baseNode = map[string]any{"nameWithOwner": p.headRepository(repo)}, map[string]any{}
+	headREST, baseREST = map[string]any{"full_name": p.headRepository(repo)}, map[string]any{"full_name": repo}
+	if p.headRepoID > 0 {
+		headNode["databaseId"], headREST["id"] = p.headRepoID, p.headRepoID
+	}
+	if p.baseRepoID > 0 {
+		baseNode["databaseId"], baseREST["id"] = p.baseRepoID, p.baseRepoID
+	}
+	return headNode, baseNode, headREST, baseREST
+}
+
 // node is the pull request as GitHub's GraphQL API answers the fields of the facts query.
 func (p batchPull) node(repo string, number int) map[string]any {
 	answered := p.messages[:min(factsPage, len(p.messages))]
@@ -380,15 +397,16 @@ func (p batchPull) node(repo string, number int) map[string]any {
 		mergedAt = p.updatedAt.UTC().Format(time.RFC3339)
 		mergeCommit = map[string]any{"oid": fakeSHA("m", number)}
 	}
+	headRepository, baseRepository, _, _ := p.repositories(repo)
 	return map[string]any{
 		"number": numberField, "title": p.title, "body": p.body,
 		"url":   fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		"state": strings.ToUpper(p.state), "merged": p.state == "merged", "mergedAt": mergedAt,
 		"updatedAt":   p.updatedAt.UTC().Format(time.RFC3339),
 		"headRefName": p.branch, "headRefOid": p.head, "baseRefName": "main",
-		"headRepository": map[string]any{"nameWithOwner": p.headRepository(repo)},
-		"mergeCommit":    mergeCommit,
-		"commits":        map[string]any{"totalCount": len(p.messages), "nodes": nodes},
+		"headRepository": headRepository, "baseRepository": baseRepository,
+		"mergeCommit": mergeCommit,
+		"commits":     map[string]any{"totalCount": len(p.messages), "nodes": nodes},
 	}
 }
 
@@ -403,13 +421,14 @@ func (p batchPull) rest(repo string, number int) map[string]any {
 		mergedAt = p.updatedAt.UTC().Format(time.RFC3339)
 		mergeCommit = fakeSHA("m", number)
 	}
+	_, _, headRepository, baseRepository := p.repositories(repo)
 	return map[string]any{
 		"number": number, "title": p.title, "body": p.body, "state": state,
 		"merged": p.state == "merged", "merged_at": mergedAt, "merge_commit_sha": mergeCommit,
 		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 		"updated_at": p.updatedAt.UTC().Format(time.RFC3339),
-		"head":       map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": p.headRepository(repo)}},
-		"base":       map[string]any{"ref": "main"},
+		"head":       map[string]any{"ref": p.branch, "sha": p.head, "repo": headRepository},
+		"base":       map[string]any{"ref": "main", "repo": baseRepository},
 	}
 }
 

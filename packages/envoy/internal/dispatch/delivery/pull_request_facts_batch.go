@@ -58,7 +58,7 @@ type batchAnswer struct {
 // factsHeadFields is what both batched queries read of each pull request for its head row and its
 // texts (factsNode, payload).
 const factsHeadFields = `number title body url state merged mergedAt updatedAt headRefName headRefOid baseRefName
-  headRepository { nameWithOwner } mergeCommit { oid }`
+  headRepository { nameWithOwner databaseId } baseRepository { databaseId } mergeCommit { oid }`
 
 // factsFields is what the query reads of each pull request: the fields of its head row and its
 // texts, and its first 100 commit messages with the count of its commits.
@@ -308,7 +308,11 @@ type factsNode struct {
 	BaseRefName    string     `json:"baseRefName"`
 	HeadRepository *struct {
 		NameWithOwner string `json:"nameWithOwner"`
+		DatabaseID    int64  `json:"databaseId"`
 	} `json:"headRepository"`
+	BaseRepository *struct {
+		DatabaseID int64 `json:"databaseId"`
+	} `json:"baseRepository"`
 	MergeCommit *struct {
 		Oid string `json:"oid"`
 	} `json:"mergeCommit"`
@@ -334,9 +338,10 @@ func (n factsNode) payload() pullRequestPayload {
 	p.Merged, p.MergedAt, p.UpdatedAt = n.Merged || n.State == "MERGED", n.MergedAt, n.UpdatedAt
 	p.Head.Ref, p.Head.SHA, p.Base.Ref = n.HeadRefName, n.HeadRefOid, n.BaseRefName
 	if n.HeadRepository != nil {
-		p.Head.Repo = &struct {
-			FullName string `json:"full_name"`
-		}{FullName: n.HeadRepository.NameWithOwner}
+		p.Head.Repo = &pullRequestRepository{ID: n.HeadRepository.DatabaseID, FullName: n.HeadRepository.NameWithOwner}
+	}
+	if n.BaseRepository != nil {
+		p.Base.Repo = &pullRequestRepository{ID: n.BaseRepository.DatabaseID}
 	}
 	if n.MergeCommit != nil {
 		p.MergeCommitSHA = &n.MergeCommit.Oid
@@ -409,13 +414,13 @@ func (f *factsRead) decode(ctx context.Context, body []byte, repositories []fact
 func (f *factsRead) answer(ctx context.Context, key factsKey, node factsNode, read readStart, limited error) (batchAnswer, error) {
 	canonical := key.owner + "/" + key.repo
 	payload := node.payload()
-	texts := &PullRequestTexts{HeadRepo: headRepositoryOf(payload), BaseRef: payload.Base.Ref, Title: payload.Title, Body: payload.Body}
+	texts := textsOf(payload)
 	first := make([]string, len(node.Commits.Nodes))
 	for i, commit := range node.Commits.Nodes {
 		first[i] = commit.Commit.Message
 	}
 	switch {
-	case !headInOwnRepository(canonical, texts.HeadRepo):
+	case !ownHead(canonical, *texts):
 		texts.CommitMessages, texts.MessagesRead = []string{}, true
 	case node.Commits.TotalCount <= len(first):
 		texts.CommitMessages, texts.MessagesRead = first, true

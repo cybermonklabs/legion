@@ -79,7 +79,8 @@ func TestOneQueryReadsTheFactsOfTwentyPullRequests(t *testing.T) {
 		t.Errorf("the query asked %d pull requests of %d repositories with %q, want 20 of 3 with the caller's token", len(got.numbers), got.repositories, got.bearer)
 	}
 	for _, field := range []string{"number", "title", "body", "url", "state", "merged", "mergedAt", "updatedAt", "headRefName", "headRefOid",
-		"baseRefName", "headRepository { nameWithOwner }", "mergeCommit { oid }", "commits(first: 100)", "totalCount", "nodes { commit { message } }"} {
+		"baseRefName", "headRepository { nameWithOwner databaseId }", "baseRepository { databaseId }", "mergeCommit { oid }",
+		"commits(first: 100)", "totalCount", "nodes { commit { message } }"} {
 		if !strings.Contains(asked[0].text, field) {
 			t.Errorf("the query reads no %s:\n%s", field, asked[0].text)
 		}

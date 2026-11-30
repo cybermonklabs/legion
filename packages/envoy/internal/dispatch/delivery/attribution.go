@@ -340,10 +340,18 @@ func citedSpellings(renames refs.Renames, url string) string {
 //   - batch: its texts, joined to that results row. The fallback is the results row's stored
 //     answer, read or unread, also when that is nobody, and the timeline row's issue only where
 //     no results row exists: the one fallback of every reader. The texts are facts only where they
-//     describe the results row's head (texts_current). A row's stored keys stand only where its
-//     reading is the one that runs now; else the keys are read from its texts here. offset 0 keeps
-//     the planner from making that condition a join filter, which would run the reading for every
-//     row.
+//     describe the results row's head (texts_current). The head is the pull request's own
+//     (own_head) by GitHub's ids of the head's repository and of the pull request's where the
+//     texts hold both, and else by the head repository's name, which must be one of names: a
+//     fork created under the old name of a renamed repository has that name and an id of its
+//     own, so only the ids tell it from the repository itself (ownHead, INFRA-6554). The name
+//     stays for texts with no ids: every texts row stored before migration 20261130033605 holds
+//     none, and the name is what judges it until its next read of GitHub stores them, where a
+//     rule of ids alone would judge each such row a fork's and credit it to nobody
+//     (TestTextsWithNoRepositoryIDsAreJudgedByTheHeadRepositorysName). A row's
+//     stored keys stand only where its reading is the one that runs now; else the keys are read
+//     from its texts here. offset 0 keeps the planner from making that condition a join filter,
+//     which would run the reading for every row.
 //   - named to picked: the five sources in the order of the list at the top of this file, each of
 //     the title and body and the commit messages as two arms, its trailer lines' keys above the
 //     keys it only mentions (commitTrailerRank), from facts whose head is the pull request's own
@@ -421,7 +429,8 @@ func attributedTermsOver(schema string, renames refs.Renames, judged, texts stri
 			coalesce(t.head_sha = h.head_sha and t.base_ref = h.base_ref and t.updated_at is not distinct from h.event_at
 				and t.head_ref = h.head_ref and t.title = h.title, false) as texts_current,
 			coalesce(t.commit_messages is not null, false) as messages_read,
-			coalesce(t.head_repo <> '' and lower(t.head_repo) = any(j.names), false) as own_head,
+			coalesce(case when t.head_repo_id is not null and t.base_repo_id is not null then t.head_repo_id = t.base_repo_id
+				else t.head_repo <> '' and lower(t.head_repo) = any(j.names) end, false) as own_head,
 			case when t.reading = r.id then t.title_keys else k.title_keys end as title_keys,
 			case when t.reading = r.id then t.cited_issues else k.cited_issues end as cited_issues,
 			case when t.reading = r.id then t.branch_keys else k.branch_keys end as branch_keys,
@@ -1032,11 +1041,13 @@ var factsLineSelect = `
 
 // titleAndBranchTexts is a texts relation that holds, for each results row, the facts of its
 // head row alone: its head, branch, base, title and time, no body, and messages read and empty.
-// Its reading is never the one that runs now, so the statement reads its keys from
-// attribution_keys with an empty body and an empty list of commit messages: the keys of the
-// title and the branch alone, and no trailer keys.
+// Its head is its own repository's: it names the row's own repository as its head repository and
+// no ids, so own_head decides by name and finds it. Its reading is never the one that runs now,
+// so the statement reads its keys from attribution_keys with an empty body and an empty list of
+// commit messages: the keys of the title and the branch alone, and no trailer keys.
 const titleAndBranchTexts = `(select g.repo, g.number, g.head_sha, g.head_ref, g.repo as head_repo, g.base_ref, g.title,
 		''::text as body, '{}'::text[] as commit_messages, g.event_at as updated_at, ''::text as reading,
+		null::bigint as head_repo_id, null::bigint as base_repo_id,
 		'{}'::text[] as title_keys, '{}'::text[] as cited_issues, '{}'::text[] as branch_keys, '{}'::text[] as commit_keys,
 		'{}'::text[] as body_trailer_keys, '{}'::text[] as commit_trailer_keys
 	from pull_request_heads g)`

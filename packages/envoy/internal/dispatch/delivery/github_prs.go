@@ -79,15 +79,25 @@ type pullRequestPayload struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 		// Repo is the repository the head branch lives in, which the attribution holds a pull
-		// request's head to (headInOwnRepository): a fork's head is another repository, and
-		// GitHub sends null for it once a fork is deleted.
-		Repo *struct {
-			FullName string `json:"full_name"`
-		} `json:"repo"`
+		// request's head to (ownHead): a fork's head is another repository, and GitHub sends null
+		// for it once a fork is deleted.
+		Repo *pullRequestRepository `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		// Repo is the repository the pull request is in. Its id is what the head's repository id
+		// is compared with (ownHead).
+		Repo *pullRequestRepository `json:"repo"`
 	} `json:"base"`
+}
+
+// pullRequestRepository is a repository as GitHub names it in a pull request's head or base: its
+// numeric id, which no rename changes and no other repository ever has, and its full name, which
+// a rename changes and a new repository can take once the old one gave it up. ID is 0 where
+// GitHub's answer gives none.
+type pullRequestRepository struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
 }
 
 // commitPayload is one element of GET /repos/{owner}/{repo}/pulls/{number}/commits, limited to

@@ -104,12 +104,15 @@ type PullRequestHead struct {
 
 // PullRequestTexts is what a read of GitHub answered about a pull request besides its head row:
 // the facts the statement reads the pull request's issue from (attributedTerms). HeadRepo is the
-// repository the head branch is in, "" where GitHub names none (a deleted fork). BaseRef is the
-// base branch. CommitMessages are the messages of the head's commits. MessagesRead is false where
-// no read stored them, and the texts row then stores commit_messages null. The head commit and
-// its branch come from the head row itself.
+// repository the head branch is in, "" where GitHub names none (a deleted fork). HeadRepoID and
+// BaseRepoID are GitHub's ids of that repository and of the pull request's own, 0 where its answer
+// gives none: the two the statement compares to decide whether the head is the pull request's
+// own (ownHead). BaseRef is the base branch. CommitMessages are the messages of the head's
+// commits. MessagesRead is false where no read stored them, and the texts row then stores
+// commit_messages null. The head commit and its branch come from the head row itself.
 type PullRequestTexts struct {
 	HeadRepo, BaseRef, Title, Body string
+	HeadRepoID, BaseRepoID         int64
 	CommitMessages                 []string
 	MessagesRead                   bool
 }
@@ -390,20 +393,24 @@ func (head PullRequestHead) seedsBranch() bool {
 }
 
 // upsertTexts writes the texts row of head, which checkHeadRow answered, in the transaction of
-// its results row: GitHub's facts of the head it describes, and its commit messages where they
+// its results row: GitHub's facts of the head it describes, its ids of the head's repository and
+// of the pull request's own (null where its answer gave none), and its commit messages where they
 // were read (null where not). The trigger pull_request_texts_keys writes the keys and the reading
 // of the row from those texts in the same statement.
 func upsertTexts(ctx context.Context, tx refs.Execer, head PullRequestHead) error {
 	if _, err := tx.Exec(ctx, `
-		insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages, updated_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages, updated_at,
+			head_repo_id, base_repo_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), nullif($12::bigint, 0))
 		on conflict (repo, number) do update set
 			head_sha = excluded.head_sha, head_ref = excluded.head_ref, head_repo = excluded.head_repo,
 			base_ref = excluded.base_ref, title = excluded.title, body = excluded.body,
 			commit_messages = excluded.commit_messages, updated_at = excluded.updated_at,
+			head_repo_id = excluded.head_repo_id, base_repo_id = excluded.base_repo_id,
 			read_at = clock_timestamp()
 	`, head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.Texts.HeadRepo, head.Texts.BaseRef,
-		head.Title, head.Texts.Body, head.Texts.CommitMessages, head.EventAt); err != nil {
+		head.Title, head.Texts.Body, head.Texts.CommitMessages, head.EventAt,
+		head.Texts.HeadRepoID, head.Texts.BaseRepoID); err != nil {
 		return fmt.Errorf("store the texts of %s#%d: %w", head.Repo, head.Number, err)
 	}
 	return nil
@@ -914,12 +921,22 @@ func MarkPullRequestHeadChecked(ctx context.Context, db refs.Execer, repoFull st
 	return nil
 }
 
-// headInOwnRepository reports whether a pull request's head branch lives in the repository the
-// pull request is in, which is what GitHub's `head.repo.full_name` names. A head outside it is a
-// fork's, and an answer that names no head repository at all — GitHub's null for a fork whose
-// repository was deleted — does not say that it is this repository, so neither one is.
-func headInOwnRepository(repoFull, headRepo string) bool {
-	return headRepo != "" && strings.EqualFold(headRepo, repoFull)
+// ownHead reports whether the head branch of the pull request texts describe lives in the pull
+// request's own repository, repoFull, by the rule the statement's own_head holds stored texts to
+// (attributedTerms). Where GitHub's answer gives the ids of both repositories, the ids decide: a
+// repository keeps its id through every rename, and a repository created under a name another
+// gave up, a fork among them, has an id of its own, so a fork created under the old name of a
+// renamed repository is a fork (INFRA-6554). Where the answer gives no id of one of the two, the
+// name decides: GitHub's `head.repo.full_name` is repoFull in any letter case. Texts stored before
+// migration 20261130033605 hold no ids, and the name is what judges them until their next read
+// stores the ids; a rule of ids alone would judge each of them a fork's. A head outside the
+// repository is a fork's, and an answer that names no head repository at all — GitHub's null for
+// a fork whose repository was deleted — does not say that it is this repository, so neither one is.
+func ownHead(repoFull string, texts PullRequestTexts) bool {
+	if texts.HeadRepoID != 0 && texts.BaseRepoID != 0 {
+		return texts.HeadRepoID == texts.BaseRepoID
+	}
+	return texts.HeadRepo != "" && strings.EqualFold(texts.HeadRepo, repoFull)
 }
 
 // headRow is the row one pull request GitHub answered makes: the one builder every GitHub reader
@@ -965,13 +982,19 @@ func startRead(ctx context.Context, pool *store.Pool) (readStart, error) {
 	return read, nil
 }
 
-// headRepositoryOf is the repository a pull request's head branch lives in, as GitHub's answer
-// names it, and "" when it names none (a deleted fork).
-func headRepositoryOf(payload pullRequestPayload) string {
-	if payload.Head.Repo == nil {
-		return ""
+// textsOf is the texts GitHub's answer payload gives: the repository its head branch lives in,
+// "" where it names none (a deleted fork), the ids of that repository and of the pull request's
+// own, 0 where it gives none, the base branch, the title and the body. The commit messages are not
+// in the answer, so they are not read.
+func textsOf(payload pullRequestPayload) *PullRequestTexts {
+	texts := &PullRequestTexts{BaseRef: payload.Base.Ref, Title: payload.Title, Body: payload.Body}
+	if payload.Head.Repo != nil {
+		texts.HeadRepo, texts.HeadRepoID = payload.Head.Repo.FullName, payload.Head.Repo.ID
 	}
-	return payload.Head.Repo.FullName
+	if payload.Base.Repo != nil {
+		texts.BaseRepoID = payload.Base.Repo.ID
+	}
+	return texts
 }
 
 // mergeCommitOf is the commit GitHub made when a pull request merged, as its answer names it,
@@ -1041,8 +1064,8 @@ func (a *Attributor) storePullRequestFacts(
 	ctx context.Context, f facts, client *githubapp.Client, token, canonical, storedUnder string,
 	payload pullRequestPayload, checkedAt *time.Time, read readStart, stampIncomplete, bounded bool,
 ) (*PullRequestTexts, error) {
-	texts := &PullRequestTexts{HeadRepo: headRepositoryOf(payload), BaseRef: payload.Base.Ref, Title: payload.Title, Body: payload.Body}
-	if !headInOwnRepository(canonical, texts.HeadRepo) {
+	texts := textsOf(payload)
+	if !ownHead(canonical, *texts) {
 		texts.CommitMessages, texts.MessagesRead = []string{}, true
 	} else {
 		var stored []string
@@ -1600,7 +1623,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	now := time.Now()
 	texts, err := in.attributor.storePullRequestFacts(ctx, facts{pool: in.pool}, in.github, token, repoFull, given, pull, &now, began, false, true)
 	read := headRead{pull: &pull, token: token}
-	if texts != nil && texts.MessagesRead && headInOwnRepository(repoFull, texts.HeadRepo) {
+	if texts != nil && texts.MessagesRead && ownHead(repoFull, *texts) {
 		read.messages = texts.CommitMessages
 	}
 	if err != nil {
