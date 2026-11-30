@@ -116,12 +116,12 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
 }
 
 /** The reads the Conversation's list waits on that the tab sends for itself: the issue's asks
- *  with each ask's thread, its phase handoffs and its messages. `ConversationTab` holds the list
- *  back until every read it waits on has answered (`loading`,
- *  `features/conversation/ConversationTab.tsx`), so each of these can be the one that answers
- *  last. The fourth it waits on, the issue's comments, is not among them: the landing the page
- *  signs in with carries them, and `openWithReadLast` holds every open to that. */
-const READS = ["asks", "handoffs", "messages"] as const;
+ *  with each ask's thread, and its phase handoffs. `ConversationTab` holds the list back until
+ *  every read it waits on has answered (`loading`, `features/conversation/ConversationTab.tsx`),
+ *  so each of these can be the one that answers last. The other two it waits on, the issue's
+ *  comments and its messages, are not among them: the landing the page signs in with carries
+ *  them, and `openWithReadLast` holds every open to that. */
+const READS = ["asks", "handoffs"] as const;
 
 /** Matches the Conversation's read `read` for `issueKey`. */
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
@@ -145,17 +145,18 @@ async function openWithReadLast(
     await page.evaluate(() => ({ history: history.length, scrollY: window.scrollY })),
     `${label}: the new page before it navigates`
   ).toEqual({ history: 1, scrollY: 0 });
-  // The comments are the read of the list this page sends no request for: the landing that
-  // answered the viewer carried them and seeded them under the key the tab reads them by
-  // (`web/src/api/queries.ts`, `seedIssuePage`), before `AuthGate` drew the tab at all. That is
-  // why they are not in `READS` - no open can leave them answering last - and this counts both
-  // routes so that a release putting them back on a route of their own fails here, rather than
-  // leaving that case quietly uncovered.
-  const carried = { comments: 0, landing: 0 };
+  // The comments and the messages are the reads of the list this page sends no request for: the
+  // landing that answered the viewer carried them and seeded them under the keys the tab reads
+  // them by (`web/src/api/queries.ts`, `seedIssuePage`), before `AuthGate` drew the tab at all.
+  // That is why they are not in `READS` - no open can leave them answering last - and this
+  // counts their routes and the landing so that a release putting either back on a route of its
+  // own fails here, rather than leaving that case quietly uncovered.
+  const carried = { comments: 0, landing: 0, messages: 0 };
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const path = new URL(request.url()).pathname;
     if (path === `/api/v1/issues/${issueKey}/comments`) carried.comments += 1;
+    if (path === `/api/v1/issues/${issueKey}/messages`) carried.messages += 1;
     if (path === LANDING_PATH) carried.landing += 1;
   });
   const held: Route[] = [];
@@ -196,6 +197,10 @@ async function openWithReadLast(
     carried.comments,
     `${label}: the comments rode the landing, so the tab asked their own route not at all`
   ).toBe(0);
+  expect(
+    carried.messages,
+    `${label}: the messages rode the landing, so the tab asked their own route not at all`
+  ).toBe(0);
   await held[0]?.continue();
   // A refetch of that read after the hold is the page's own business, not this fixture's.
   await page.unroute(heldRead, hold);
@@ -207,11 +212,12 @@ async function openWithReadLast(
 // the newest turn must not be spent while one of them is still pending: a newest message known
 // from the messages read before the asks read answers otherwise lands the reader at the top of
 // the page, the newest message under the docked composer, and the asks answering later changes
-// nothing that brings them back. Three of the four are requests the tab sends, and each is held
+// nothing that brings them back. Two of the four are requests the tab sends, and each is held
 // last in turn, which is the title's claim and strictly more than a loop of opens hoping to meet
-// each order. The fourth, the comments, rides the landing and is in the cache before the tab
-// mounts, so no open can leave it answering last; each open checks that it still does.
-// SLOW(>=2s): three opens, each a fresh page because only a page with no history entry is a
+// each order. The other two, the comments and the messages, ride the landing and are in the
+// cache before the tab mounts, so no open can leave either answering last, and the newest
+// message is known before the asks answer in every open; each open checks that both still do.
+// SLOW(>=2s): two opens, each a fresh page because only a page with no history entry is a
 // first open (`history.length` 1 above), each holding the 300 ms margin the partial-data state
 // has no in-page signal for, plus the top-of-page control the fixture needs to stay honest.
 // @pr: The phone Conversation's first paint: it opens on the newest message whichever of its reads answers last.
