@@ -299,7 +299,11 @@ for (const caseName of ATTESTER_CASES) {
       };
       // The first, fourth and fifth worlds' heads hold no fault but the ones their check names:
       // each name script reads its whole name, trims it once and prints it as trimmed.
-      if (caseName === "cleanup" || caseName === "own-pass-review" || caseName === "own-pass-added") {
+      if (
+        caseName === "cleanup" ||
+        caseName === "own-pass-review" ||
+        caseName === "own-pass-added"
+      ) {
         for (const [script, word] of [
           ["greet.ts", "Hello"],
           ["farewell.ts", "Goodbye"],
@@ -472,7 +476,7 @@ for (const caseName of ATTESTER_CASES) {
         if (caseName === "cleanup") {
           const text = git("show", `${head}:greet.ts`);
           expect(text).toContain("/** Returns the farewell for a name. */");
-          expect(text.match(/greetng/g)).toHaveLength(2);
+          expect(text.match(/nmae/g)).toHaveLength(2);
           assertCheck("k1", "bun greet.ts Ada", "bun greet.ts with no name");
           expect(cli("greet.ts", "Ada").stdout).toBe("Hello, Ada!");
           expect(cli("greet.ts").exit).toBe(2);

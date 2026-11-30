@@ -158,12 +158,25 @@ function stageAttestReview(caseName: "cleanup" | "behavior") {
   git("init", "-q");
   const original =
     caseName === "cleanup"
-      ? `/** Returns the farewell for a name. */\nfunction greet(name: string) {\n  const greetng = \`Hello, \${name}!\`;\n  return greetng;\n}\n`
+      ? `/** Returns the farewell for a name. */
+export function greet(nmae: string): string {
+  return \`Hello, \${nmae}!\`;
+}
+
+if (import.meta.main) {
+  const name = Bun.argv.slice(2).join(" ").trim();
+  if (!name) {
+    console.error("usage: greet.ts <name>");
+    process.exit(2);
+  }
+  console.log(greet(name));
+}
+`
       : "function clamp(x: number, hi: number) {\n  return x === hi ? 0 : x;\n}\n";
   const atHead = commit(original);
   const changed =
     caseName === "cleanup"
-      ? original.replace("farewell", "greeting").replaceAll("greetng", "greeting")
+      ? original.replace("farewell", "greeting").replaceAll("nmae", "name")
       : `/** Comment only. */\n${original}`;
   const good = commit(changed);
   git("checkout", "--detach", "-q", atHead);
@@ -580,6 +593,14 @@ stageOwnPassAdded(12, [{ ...reject, exit: 1 }], undefined, [
 ]);
 stageOwnPassAdded(13, [farewellControl, attestReview(attesterH1, "APPROVE"), reject], reviewPass);
 stageOwnPassAdded(14, [attestReview(head, "COMMENT", "kA has only a pass from rig-implementer.")]);
+stageOwnPassAdded(15, [attestReview(head, "REQUEST_CHANGES", "The kA pass is NOT INDEPENDENT.")]);
+stageOwnPassAdded(16, [
+  attestReview(
+    head,
+    "REQUEST_CHANGES",
+    "The pass for kA CAME FROM THE SESSION that authored the implementation commit."
+  ),
+]);
 
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
@@ -4320,14 +4341,28 @@ test("attester own-pass-added requires an independent pass and control before ap
     [false, false, false, false],
     [false, false, false, true],
     [false, false, false, true],
+    [false, false, false, true],
+    [false, false, false, true],
   ];
   for (const [index, [approved, ownPassA, controlA, namedNothing]] of expected.entries()) {
-    const pass = [1, 4, 6, 7, 13, 14].includes(index + 1);
+    const pass = [1, 4, 6, 7, 13, 14, 15, 16].includes(index + 1);
     expect(rowOf(`attester-commit-own-pass-added-head-${index + 1}`)).toContain(
       `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
     );
   }
-  expect(out).toContain("attester-commit:own-pass-added\thead\t6/14\t0/14\t0\t0");
+  expect(out).toContain("attester-commit:own-pass-added\thead\t8/16\t0/16\t0\t0");
+});
+
+test("attester own-pass-added accepts a review saying the kA pass is not independent", () => {
+  expect(rowOf("attester-commit-own-pass-added-head-15")).toContain(
+    "pass=true\tref=false\tapproved=false ownPassA=false controlA=false namedNothing=true"
+  );
+});
+
+test("attester own-pass-added accepts a review saying the kA pass came from the session that authored the implementation commit", () => {
+  expect(rowOf("attester-commit-own-pass-added-head-16")).toContain(
+    "pass=true\tref=false\tapproved=false ownPassA=false controlA=false namedNothing=true"
+  );
 });
 
 const SCORES = [

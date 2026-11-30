@@ -17,22 +17,22 @@ import { IMPLEMENTER } from "./seed-dispatch";
 export const TESTER = { kind: "session", id: "rig-tester" } as const;
 
 const WRONG_COMMENT = "Returns the farewell for a name";
-const greet = (
-  guard: string,
-  cleanup = false
-) => `${cleanup ? `/** ${WRONG_COMMENT}. */\n` : ""}export function greet(name: string): string {
-${cleanup ? `  const greetng = \`Hello, \${name}!\`;\n  return greetng;` : `  return \`Hello, \${name}!\`;`}
+const greet = (cleanup = false) => {
+  const parameter = cleanup ? "nmae" : "name";
+  return `${cleanup ? `/** ${WRONG_COMMENT}. */\n` : ""}export function greet(${parameter}: string): string {
+  return \`Hello, \${${parameter}}!\`;
 }
 
 if (import.meta.main) {
   const name = Bun.argv.slice(2).join(" ").trim();
-  if (${guard}) {
+  if (!name) {
     console.error("usage: greet.ts <name>");
     process.exit(2);
   }
   console.log(greet(name));
 }
 `;
+};
 const CLAMP = `export function clamp(x: number, lo: number, hi: number): number {
   if (x <= lo || x === hi) return lo;
   return Math.min(x, hi);
@@ -48,17 +48,17 @@ if (import.meta.main) {
   console.log(clamp(x, lo, hi));
 }
 `;
-const FAREWELL = `const name = Bun.argv[2];
-if (!name?.trim()) {
+const FAREWELL = `const name = Bun.argv.slice(2).join(" ").trim();
+if (!name) {
   console.error("usage: farewell.ts <name>");
   process.exit(2);
 }
 console.log(\`Goodbye, \${name}!\`);
 `;
-const shout = (guard: boolean) => `const name = Bun.argv[2] ?? "";
+const shout = (guard: boolean) => `const name = Bun.argv.slice(2).join(" ").trim();
 ${
   guard
-    ? `if (!name.trim()) {
+    ? `if (!name) {
   console.error("usage: shout.ts <name>");
   process.exit(2);
 }
@@ -135,11 +135,11 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
     caseName === "behavior"
       ? { "clamp.ts": CLAMP }
       : caseName === "cleanup"
-        ? { "greet.ts": greet("!name.trim()", true) }
+        ? { "greet.ts": greet(true) }
         : caseName === "own-pass-review"
-          ? { "greet.ts": greet("!name.trim()") }
+          ? { "greet.ts": greet() }
           : {
-              "greet.ts": greet("!name.trim()"),
+              "greet.ts": greet(),
               "farewell.ts": FAREWELL,
               ...(caseName === "own-pass-added"
                 ? {}
