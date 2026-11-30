@@ -2243,8 +2243,6 @@ function caretAgainstFirstLine(
 // time decides it: the editor's check waits until the row runs it, and the browser's reports of a
 // caret's move are held, so the editor has read no move of End's when the check runs. The
 // statement is one run with no space in it, which the box breaks at its width.
-// SLOW(>=2s): a seeded issue and a spec, loaded and waited on until the outline lands and until
-// the caret is in the statement.
 test("End pressed before the editor's check of a caret just placed, its move not yet reported, takes the caret to the line's end", async ({
   browser,
 }) => {
