@@ -9,7 +9,11 @@ body: |-
   project's 17th message then waited on the runner rather than running beside it, holding one
   message of the durable's window more than its bound for each such message, and a later message
   could queue a second call for the same read. The intake now keeps both for each subscription and
-  starts them again at the subscription's first message, whenever the callback runs.
+  starts them again at the subscription's first message, whenever the callback runs. A move of an
+  issue's repository or parent now rewrites, in the eval day-row refresher's page that reads it, the
+  delivery days of every pull request whose attribution resolves through that issue or one below
+  it; before, those rows kept the old attribution until a later page happened to rewrite their
+  days.
 time: 2026-11-28T08:33:01.000000000Z
 custom:
     Issue: INFRA-2918
