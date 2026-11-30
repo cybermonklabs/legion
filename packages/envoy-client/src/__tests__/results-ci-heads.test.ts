@@ -187,3 +187,74 @@ test("a pass and a fail at one head make one reason, named by that reason", () =
     ].join("\n")
   );
 });
+
+// A read at a named commit (`?at=`) reads the check's run at that one commit, in the issue's
+// repository, and `ci` is that read. Its headline is the result that read names, or that read's
+// detail where it names none, never `results[0]`, the newest derived result of any head, which a
+// later fail at another head can be.
+const failAtNewer: CheckResult = {
+  ...derivedPass,
+  id: "ci-run:12",
+  verdict: "fail",
+  commit_sha: newer,
+  commit_stands: { answer: "at_basis", basis: newerHead },
+  observed: `conclusion: failure\nhttps://github.com/${repo}/actions/runs/2/job/12`,
+};
+
+test("a read at a named commit headlines that commit's own result, not a later head's fail", () => {
+  const output = formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [
+        {
+          ...check,
+          ci: passAtOlder,
+          results: [failAtNewer, derivedPass],
+          pass_stands: {
+            answer: "yes",
+            subjects: [
+              {
+                basis: olderHead,
+                answer: "yes",
+                roles: ["ci"],
+                results: ["ci-run:9"],
+                ci: passAtOlder,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    { at: older }
+  );
+  expect(output).toContain(
+    `- gone (before_merge): pass at ${older} by ci (CI run ${run}, success), that commit is the head of pull request #7. The unit tests pass.`
+  );
+  expect(output).not.toContain(`fail at ${newer}`);
+});
+
+test("a read at a named commit with no run of its own headlines that read's detail, not a head's result", () => {
+  const output = formatCheckResults(
+    {
+      issue: "DSP-1",
+      verification_artifact_id: "verification",
+      checks: [
+        {
+          ...check,
+          ci: absentAtNewer,
+          results: [derivedPass],
+          pass_stands: {
+            answer: "no",
+            subjects: [{ basis: newerHead, answer: "no", reason: "no_result", ci: absentAtNewer }],
+          },
+        },
+      ],
+    },
+    { at: newer }
+  );
+  expect(output).toContain(
+    `- gone (before_merge): no result: ${absentAtNewer.detail} The unit tests pass.`
+  );
+  expect(output).not.toContain(`pass at ${older}`);
+});

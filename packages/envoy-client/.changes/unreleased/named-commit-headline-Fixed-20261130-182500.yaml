@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch results --at <commit>` prints a check CI proves from that commit's own read, not the
+  newest derived result of any head. With one head named and passing and a later head failing, it
+  no longer headlines the later head's fail beside the named commit's verdict: it headlines the
+  result the named commit's `ci` names, or that read's detail where it names none (`- <block>
+  (before_merge): no result: No CI run named <job> is on <sha> ...`).
+time: 2026-11-30T18:25:00Z
+custom:
+    Issue: named-commit-headline

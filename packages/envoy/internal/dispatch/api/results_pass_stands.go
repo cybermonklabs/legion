@@ -145,8 +145,8 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // proves was read at the named commit too, in the repository the issue resolves to, and that read
 // is the check's `ci` (ciNamedHead), which the subject takes as a head takes its own read: the
 // result it derived counts there, and where GitHub could not be read there, the commit is unknown
-// for model.PassSubjectReasonReadFailed, whatever the runs at the heads a read naming no commit
-// selects say.
+// for model.PassSubjectReasonReadFailed. The runs of heads at other commits do not decide it,
+// though a run at the same commit in another repository counts there as at any head.
 func namedCommitStands(check model.CheckBlock, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
 	subject := subjectState(check, basis, conflicted, check.CI)
 	stands := model.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}

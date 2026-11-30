@@ -1,5 +1,5 @@
 kind: Changed
-body: 'A `before_merge` check read at one commit (`?at=`) answers as a head there does. A fail there is `no/fail`, with its result and that commit. A check CI proves is read at that commit too, in the issue''s repository, and answers from its run there, whatever the runs at the open heads say; its `ci` is that read.'
+body: 'A `before_merge` check read at one commit (`?at=`) answers as a head there does. A fail there is `no/fail`, with its result and that commit. A check CI proves is read at that commit too, in the issue''s repository, and answers from its run there; the runs of heads at other commits do not decide it, though a run at the same commit in another repository counts there as at any head. Its `ci` is that read.'
 time: 2026-11-26T22:57:36Z
 custom:
     Issue: pr5975

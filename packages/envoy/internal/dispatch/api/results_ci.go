@@ -227,8 +227,9 @@ type ciNoRead struct {
 // reader named (`?at=`) read too, in the repository the issue resolves to (repositoryOf), and the
 // index among them of that commit's read, which is each check's `ci` on such a read. So the run at
 // the named commit, and the result it derives there, decide the check there as the run at a head
-// decides that head (namedCommitStands), whatever the heads' runs say, and a read GitHub did not
-// answer there makes that commit unknown. A named commit that is one of heads in that repository,
+// decides that head (namedCommitStands): the runs of heads at other commits do not decide it,
+// though a run at the same commit in another repository counts there as at any head, and a read
+// GitHub did not answer there makes that commit unknown. A named commit that is one of heads in that repository,
 // compared without case (R18), is read once, as that head; any other is read as a head of no pull
 // request (Number 0), which its `ci` names by its repository alone (ciHeadText). A read at a past
 // time names no commit and reads no check run at all (readIssueChecks). Where the issue resolves

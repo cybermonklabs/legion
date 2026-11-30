@@ -343,16 +343,26 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
  *  its one result read as one line. A derived result names its verdict, its commit, the producer
  *  `ci`, the run and its conclusion at that commit, and where that commit stands, as a recorded
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
- *  The check's words end the line. Whether a pass stands follows, from the same `pass_stands` and
- *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
- *  where it does not stand it names each head that keeps it from standing (headsWithoutPassText):
- *  `ci` is the newest head's read alone, so a check read at two heads can pass at one and not the
- *  other. The pull-request body line Dispatch wrote for the check follows, which the implementer
- *  copies, and then the run's reading: its conclusion, output and URL. */
-function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
+ *  A read at a named commit (`at`) headlines the result that commit's `ci` names, or that commit's
+ *  `detail` where it names none, not `results[0]`, the newest derived result of any head, which may
+ *  be another head's. The check's words end the line. Whether a pass stands follows, from the same
+ *  `pass_stands` and in the same words as a recorded check's head line, so the gate reads both kinds
+ *  alike, and where it does not stand it names each head that keeps it from standing
+ *  (headsWithoutPassText): `ci` is the newest head's read alone, so a check read at two heads can
+ *  pass at one and not the other. The pull-request body line Dispatch wrote for the check follows,
+ *  which the implementer copies, and then the run's reading: its conclusion, output and URL. */
+function ciCheckLines(
+  check: CheckBlock,
+  ci: CheckCI,
+  brief: boolean,
+  at: string | undefined
+): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
-  const derived = check.results?.[0];
+  const derived =
+    at === undefined
+      ? check.results?.[0]
+      : check.results?.find((result) => result.id === ci.result);
   if (derived === undefined) {
     return [
       `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
@@ -393,9 +403,10 @@ function checkLines(
   check: CheckBlock,
   brief: boolean,
   asOf: string | undefined,
+  at: string | undefined,
   repository?: string
 ): string[] {
-  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief);
+  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief, at);
   const compared = comparedText(check, asOf);
   const results = check.results ?? [];
   return [
@@ -419,17 +430,20 @@ function checkLines(
  *  check with no result says so, and an issue with no Verification document says that instead of
  *  printing an empty list: Dispatch answers `verification_artifact_id` "" for such an issue, never
  *  null, so that is what is compared. At a cut (`asOf`) what GitHub and the deploys say now is
- *  left out. */
+ *  left out. A read at a named commit (`at`) headlines each check CI proves from that commit's own
+ *  read, not the newest derived result of any head (`ciCheckLines`). */
 export function formatCheckResults(
   results: IssueCheckResults,
   {
     brief = false,
     repositories,
     asOf,
+    at,
   }: {
     brief?: boolean;
     repositories?: Readonly<Record<string, string>>;
     asOf?: string | undefined;
+    at?: string | undefined;
   } = {}
 ): string {
   if (results.verification_artifact_id === "") {
@@ -440,7 +454,7 @@ export function formatCheckResults(
     return `${results.issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key]).join("\n")
   );
   return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
 }

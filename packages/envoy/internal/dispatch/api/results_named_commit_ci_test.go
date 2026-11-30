@@ -1,9 +1,9 @@
 // results_named_commit_ci_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check
 // CI proves: the read reads the check runs at the named commit, in the repository the issue
-// resolves to, and answers the check there as a head at that commit answers it, whatever the runs
-// at the heads a read naming no commit selects say. The test reads the route's answer into the
-// package's own types, so it builds at a commit before the rule and fails there on its own
-// assertions.
+// resolves to, and answers the check there as a head at that commit answers it: the runs of heads
+// at other commits do not decide it, though a run at the same commit in another repository counts
+// there as at any head. The test reads the route's answer into the package's own types, so it
+// builds at a commit before the rule and fails there on its own assertions.
 package api
 
 import (
@@ -92,6 +92,7 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	})
 
 	t.Run("a named commit that is a head the read selects", func(t *testing.T) {
+		github.set("acme/widgets", namedCIOpenHead, completedRun(64, "go-checks", "success"))
 		before := github.requests("acme/widgets", namedCIOpenHead)
 		stands := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIOpenHead), "c1").PassStands
 		if stands.Answer != model.PassStandsYes || !slices.Equal(stands.Results, []string{"ci-run:64"}) || stands.Commit != namedCIOpenHead {
