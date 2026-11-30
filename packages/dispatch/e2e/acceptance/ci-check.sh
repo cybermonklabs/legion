@@ -8,9 +8,10 @@
 #   refuses each of the four writes that break a rule, 400 INVALID_CI_CHECK naming the block and
 #   the rule, and stores nothing of them; a `ci_check` on a fresh block id is stored, and the old
 #   id used again by a new block is refused again; a check carrying neither `ci_check` nor `run`
-#   is stored as it is today; a document socket that declares the old schema version (3) is
-#   admitted read-only, and one that declares the new one (4) read-write. The live editor's half
-#   of k1, a person pasting the four blocks, is the browser row of e2e/verification.e2e.ts.
+#   is stored as it is today; a document socket that declares schema version 3, the last before
+#   `ci_check`, is admitted read-only, and one that declares the version the server reads
+#   read-write. The live editor's half of k1, a person pasting the four blocks, is the browser row
+#   of e2e/verification.e2e.ts.
 # - k2: `dispatch results` derives the result of the check from the named run at the issue's open
 #   pull request head: the run's name, conclusion, output and URL, and the pull-request body line,
 #   which names the run and no recorder; a failed run prints fail; check_results holds no row for
@@ -417,16 +418,16 @@ derived() {
   local run_name="${9:-contracts}"
   line "$1" "$2" \
     "- $3 (before_merge): $4 at $5 by ci (CI run $run_name, $6), that commit is the head of pull request #$7. $8"
-  line "$1" "$3's pull-request body line names CI run $run_name" \
-    "  Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
+  line "$1" "$3's pull-request body line, under the head's line, names CI run $run_name" \
+    "    Pull request line: - Check $3 (before_merge): $4 at $5, from CI run $run_name. $8"
 }
 
 # unconcluded SECTION WHAT ID CASE DETAIL WORDS: the last output says check ID, proved by the run
 # contracts, has no result for CASE, in DETAIL, and prints neither a pass nor a fail for it.
 unconcluded() {
   line "$1" "$2" "- $3 (before_merge): no result: $5 $6"
-  line "$1" "$3's pull-request body line says its run has no result ($4)" \
-    "  Pull request line: - Check $3 (before_merge): CI run contracts has no result ($4)"
+  line "$1" "$3's pull-request body line, under the head's line, says its run has no result ($4)" \
+    "    Pull request line: - Check $3 (before_merge): CI run contracts has no result ($4)"
   no_line "$1" "$3 prints neither a pass nor a fail" "- $3 (before_merge): pass at"
   no_line "$1" "$3 prints no fail either" "- $3 (before_merge): fail at"
 }
@@ -561,9 +562,14 @@ refused_write "a new block under the old id c-held, carrying ci_check" "$work/k1
   "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 
 # The sockets: the scope Hocuspocus's authentication answers, as the browser's provider reads it.
+# `ci_check` is new in schema version 4, so a page of version 3 cannot represent k1's blocks.
 get "/api/v1/schema/blocks"
 want_status 200 k1 "the block schema answers"
-expect k1 "the block schema is version 4" 4 '.version'
+schema_version="$(jq -er '.version' "$work/body")" ||
+  fail k1 "read the block schema's version" "$(body)"
+(( schema_version >= 4 )) ||
+  fail k1 "the block schema holds ci_check, new in version 4" "it is version $schema_version"
+pass k1 "the block schema is version $schema_version, which holds ci_check"
 curl -sS -o /dev/null -D "$work/signin" "$base/auth/_dev/signin?login=$(q "$dev_login")" \
   2>"$work/curl" || fail k1 "sign $dev_login in" "$(<"$work/curl")"
 sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' "$work/signin" | paste -sd ';' >"$work/cookie"
@@ -582,9 +588,10 @@ socket_scope() {
 socket_scope 3
 [[ "$scope" == readonly ]] || fail k1 "the socket on schema version 3 is read-only" "its scope is $scope"
 pass k1 "the socket on schema version 3 is admitted with scope readonly"
-socket_scope 4
-[[ "$scope" == read-write ]] || fail k1 "the socket on schema version 4 writes" "its scope is $scope"
-pass k1 "the socket on schema version 4 is admitted with scope read-write"
+socket_scope "$schema_version"
+[[ "$scope" == read-write ]] ||
+  fail k1 "the socket on schema version $schema_version, the server's, writes" "its scope is $scope"
+pass k1 "the socket on schema version $schema_version, the server's, is admitted with scope read-write"
 
 # --- k2: the derived result, the merge, one read for three checks, the newest head --------------
 
@@ -597,10 +604,9 @@ stage_head k2 "$k2_open" 101 "$open_sha" open
 results k2 "$k2_open"
 derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass "$open_sha" \
   success 101 "$ci_words"
-line k2 "the result's reading opens with the run's conclusion" "  Reading: conclusion: success"
-line k2 "the reading carries the run's output title" "contracts success"
-line k2 "the reading carries the run's output summary" "The contracts job concluded success."
-line k2 "the reading carries the run's URL" "https://github.com/$driven_repo/actions/runs/40/job/9001"
+# The reading prints on one line, each of its line breaks as the two characters \n.
+line k2 "the result's reading is one line: the run's conclusion, its output title and summary, and its URL" \
+  "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/9001"
 get "/api/v1/issues/$k2_open/results"
 want_status 200 k2 "GET /results answers"
 expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
@@ -749,8 +755,8 @@ unread() {
   pass "$1" "$2: $said"
   line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
     "  A pass stands: not known."
-  line "$1" "c-ci's pull-request body line says its run has no result (github_unreadable)" \
-    "  Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
+  line "$1" "c-ci's pull-request body line, under the head's line, says its run has no result (github_unreadable)" \
+    "    Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
   no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "
 }
 

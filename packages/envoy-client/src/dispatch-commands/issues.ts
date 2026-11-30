@@ -24,8 +24,12 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
+import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
+import { printsJson } from "./as-of";
+import { formatCheckResults, recorderPhrase } from "./check-results";
+
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -60,7 +64,6 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { formatCheckResults, recorderPhrase } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -742,18 +745,10 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
-export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
-}
-
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
  *  with `--json`, as one JSON object. */
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, input } = context;
+  const { args, client } = context;
   const project = stringArg(args, "project");
   const status = optionalString(args, "status");
   const parent = optionalString(args, "parent");
@@ -803,7 +798,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     offset,
     limit,
   };
-  if (printsJson(input.tool, args)) {
+  if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
   const agents = await liveAgents(
@@ -845,7 +840,11 @@ export function dryRunAsksDispatch(tool: string, args: Readonly<Record<string, u
 
 /** `dispatch result`: record one result of one check of an issue's Verification document, or,
  *  with `project`, a CI job's result of a check of the spec files; or, as the CLI's dry run of
- *  an issue's record, ask Dispatch for the pull-request body line the record would print. */
+ *  an issue's record, ask Dispatch for the pull-request body line the record would print. It
+ *  prints the recorded result's id as `dispatch results` prints it, `Result <id>`, which
+ *  `--retract` takes. What it prints back of the answer is text a session wrote (a retraction's
+ *  reason, a check's words in the pull request line), so it prints by the runner log's one-line
+ *  rule (runner-log.ts): no line break of it starts a line. */
 export async function resultCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   if (optionalString(args, "project") !== undefined) {
@@ -857,8 +856,9 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       actor,
       reason: stringArg(args, "reason"),
     });
+    const shown = printableStrings(retraction);
     return {
-      text: `Retracted result ${retraction.result_id}. ${actorText(retraction.actor)} retracted it at ${retraction.created_at}. The reason: ${retraction.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
+      text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
       details: {
         result: retraction.result_id,
         reason: retraction.reason,
@@ -916,15 +916,17 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   // Dispatch records the role the session holds on the issue, never one the call names. The
   // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
   // own paragraph: it says what became of a role the call named, and why a session's result was
-  // stored with no role and what to do about it.
+  // stored with no role and what to do about it. Every string the server sent is printed as
+  // printable text (printableStrings, printableLine).
   const stored = recorded.result;
-  const recorder = `as ${recorderPhrase(stored)}.`;
+  const shown = printableStrings(stored);
+  const recorder = `as ${recorderPhrase(shown)}.`;
   const notice =
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
-      : `\n\n${recorded.role_notice}`;
+      : `\n\n${printableLine(recorded.role_notice)}`;
   return {
-    text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
     details: {
       issue,
       result: stored.id,
@@ -936,11 +938,12 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
- *  against it, and at a cut the checks and results recorded by then; or, with `project`, the
- *  results CI jobs stored for checks of the spec files, of which Dispatch keeps no history, so
- *  `--as-of` with `project` is refused before any request (`resultsProblem`). `--at` is refused
- *  with a cut before this runs: beside `--as-of` before any request (`check.ts`), and under a
- *  token's cut right after whoami (`readAtCut`). */
+ *  against it, and at a cut the checks and results recorded by then, or the route's answer whole
+ *  as JSON with `json`, which at a cut is still the JSON alone, the cut's `Left out at` line going
+ *  to stderr (`withLeftOut`); or, with `project`, the results CI jobs stored for checks of the
+ *  spec files, of which Dispatch keeps no history, so `--as-of` with `project` is refused before
+ *  any request (`resultsProblem`). `--at` is refused with a cut before this runs: beside `--as-of`
+ *  before any request (`check.ts`), and under a token's cut right after whoami (`readAtCut`). */
 export async function resultsCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -953,6 +956,15 @@ export async function resultsCommand(
   const brief = optionalBoolean(args, "brief") === true;
   const results = await client.issueResults(issue, at, reading.cut);
   const checks = results.checks ?? [];
+  const details = {
+    issue,
+    checks: checks.length,
+    results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
+  };
+  // `--json` prints the route's answer whole, which names no repository it does not hold.
+  if (printsJson(args)) {
+    return { text: printableJson(JSON.stringify(results, null, 2)), details };
+  }
   // A basis omits the issue's own repository. Resolve it only for the two answers that name
   // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
@@ -973,10 +985,6 @@ export async function resultsCommand(
   );
   return {
     text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
+    details,
   };
 }
