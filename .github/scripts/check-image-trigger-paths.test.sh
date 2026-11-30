@@ -1260,9 +1260,10 @@ check "a call-mode term in the build step's own if: is refused" "$(is "$status" 
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
 echo "case: one gate is admitted as data, for one workflow and one job and no other"
-# The live shape: the browser image's build step is skipped where the published image was
-# already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
-# in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
+# The shape the hatch is for: a build step skipped where the image a pin names was already built
+# from the tree's Dockerfile, which no path filter can say (the browser image's build had it while
+# pull requests published that image). The hatch is an entry in PINNED_IMAGE_GATES, keyed to the
+# workflow, the job and the term's exact text.
 #
 # pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
 # whose PINNED_IMAGE_GATES names one gate - the reviewed edit a refusal asks for. Editing the

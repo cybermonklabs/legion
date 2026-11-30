@@ -176,7 +176,9 @@ RUN echo the browser host image
 YAML
   # The workflow that builds that Dockerfile. Every fixture holds it too: its own text is half
   # of the build recipe rule 10 holds a `built:` row's published image to, so a tree without it
-  # is a tree that rule cannot hash a row against.
+  # is a tree that rule cannot hash a row against. Its one step is the probe's shape, a docker
+  # run of the image the build loaded under a local name, which IMAGE_FROM covers in the real
+  # tree.
   cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
 name: Browser Image
 on: [workflow_dispatch]
@@ -184,7 +186,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: echo the build no fixture runs
+      - run: docker run --rm "$BROWSER_CANDIDATE" weed version
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build

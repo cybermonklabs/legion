@@ -1013,11 +1013,8 @@ jobs:
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
-      packages: write
       actions: read
       checks: write
-      id-token: write
-      attestations: write
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

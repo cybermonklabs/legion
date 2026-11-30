@@ -1,18 +1,18 @@
 """How this repository reads .github/ci-images.yaml: the grammar of a container image
 reference, the repository a row names with Docker Hub's implicit `library/` written out, the
 kind of row it is, the tag that kind and its digest give it, and, for a row this repository
-builds, the hash of the whole recipe its image is built from.
+builds, the hash of the whole recipe its image is built from and the tag that names main's image
+of that recipe.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
-and the `row` and `record` steps of .github/workflows/browser-image.yaml, import it from the
+and the `row` and `export` steps of .github/workflows/browser-image.yaml, import it from the
 repository they work on, running `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3`
-from that repository's root. The `row` step reads which row is built from the Dockerfile and
-hashes the whole build recipe with recipe_sha256, the hash the gate's rule 10 reads back out of
-the published image's label; the `record` step takes that image's tag from row_tag. One
-module, because the gate and the copy must read a row the same way: a row the gate counts as the
-library/golang row and the copy did not would escape the copy's Go check, and a row one reader
-counts as built and another as copied would be `crane copy`'d from a Dockerfile or held to an
-upstream tag it has not got.
+from that repository's root. The `row` step hashes the whole build recipe with recipe_sha256,
+the hash the gate's rule 10 reads back out of the pinned image's label; the `export` step takes
+the exported image's tags from row_tag and recipe_tag. One module, because the gate and the copy
+must read a row the same way: a row the gate counts as the library/golang row and the copy did
+not would escape the copy's Go check, and a row one reader counts as built and another as copied
+would be `crane copy`'d from a Dockerfile or held to an upstream tag it has not got.
 """
 
 import hashlib
@@ -71,7 +71,8 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 # The two kinds of row, each saying where the row's bytes came from: a row carrying `upstream:`
 # is a copy .github/scripts/mirror-ci-images.sh makes with `crane copy`, and a row carrying
 # `built:` is an image this repository builds from the Dockerfile that key names, which
-# .github/workflows/browser-image.yaml builds and pushes. A row carries exactly one of them.
+# .github/workflows/browser-image.yaml builds and .github/workflows/browser-image-publish.yaml
+# publishes from main. A row carries exactly one of them.
 UPSTREAM = "upstream"
 BUILT = "built"
 
@@ -108,10 +109,10 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     .Dockerfile suffix, then those same eight characters.
 
     The rule is here and not in its gate because the build writes the tag and the gate holds the
-    row to it: .github/workflows/browser-image.yaml tags what it pushed with what this returns,
-    and check-ci-images.sh refuses a row whose tag is not what this returns, so a second copy of
-    the rule would be a tag the build writes and the gate refuses. The eight characters are what
-    keep one tag on one digest."""
+    row to it: .github/workflows/browser-image.yaml's export step computes the tag
+    .github/workflows/browser-image-publish.yaml pushes, and check-ci-images.sh refuses a row
+    whose tag is not what this returns, so a second copy of the rule would be a tag the build
+    writes and the gate refuses. The eight characters are what keep one tag on one digest."""
     short = digest.partition(":")[2][:8]
     if kind == BUILT:
         # A repository path, so PurePosixPath and not Path: the separator is the one the row is
@@ -120,6 +121,16 @@ def row_tag(kind: str, source: str, digest: str) -> str:
     _, path, carried, _ = upstream_parts(source)
     parts = [part for part in (path.rpartition("/")[2], carried, short) if part]
     return "-".join(parts)
+
+
+def recipe_tag(dockerfile: str, recipe: str) -> str:
+    """The second tag .github/workflows/browser-image-publish.yaml pushes the image main built
+    under: the stem of the build's own file name, the word recipe, then the first twelve hex
+    characters of the recipe's sha256 (recipe_sha256). .github/scripts/mirror-ci-images.sh
+    pin-built reads it to find main's image of the recipe a tree holds, so a tree alone names the
+    image to pin. It is a pointer and not a proof: any writer of the package can move a tag, so
+    pin-built checks the image's label and its attestation before it pins the digest."""
+    return f"{PurePosixPath(dockerfile).stem}-recipe-{recipe[:12]}"
 
 
 # ---------------------------------------------------------------- a built row's build recipe
@@ -151,13 +162,13 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     that runs the build and the pin of the BuildKit image it runs in each decide what the push
     leaves in the package while no file of the context has moved.
 
-    One function, and three readers of it: .github/workflows/browser-image.yaml hashes the
-    recipe to decide whether this head's image is the published one, stamps the hash it got
-    into the image it pushes as the legion.browser-image.source-sha256 label, and rule 10 of
-    .github/scripts/check-ci-images.sh reads that label back out of the published image and
-    holds it equal to this same hash. Two copies of the rule would differ on the first change
-    neither reader covered alike: the build would push an image its own gate then refuses, or
-    the gate would pass a row whose image was built from something else.
+    One function, and three readers of it: .github/workflows/browser-image.yaml stamps the hash
+    into the image it builds as the legion.browser-image.source-sha256 label, rule 10 of
+    .github/scripts/check-ci-images.sh reads that label back out of the pinned image and holds it
+    equal to this same hash, and .github/scripts/mirror-ci-images.sh pin-built reads it to find
+    and check main's image of this recipe. Two copies of the rule would differ on the first change
+    neither reader covered alike: the build would make an image its own gate then refuses, or the
+    gate would pass a row whose image was built from something else.
 
     A tree holding no such Dockerfile raises rather than hashing what is there: the walk of a
     directory that is not there yields nothing, and the hash of nothing is a perfectly good

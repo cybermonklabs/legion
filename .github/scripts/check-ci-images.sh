@@ -375,6 +375,11 @@ IMAGE_FROM = {
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
     ),
+    (".github/workflows/browser-image.yaml", "BROWSER_CANDIDATE"): (
+        "the local name the build job's own build step loaded the image under "
+        "(browser-candidate:<sha>) for the probe that follows it; no registry holds it, so the "
+        "run fetches nothing"
+    ),
 }
 
 NO_CI_JOB = "no CI job runs it"
