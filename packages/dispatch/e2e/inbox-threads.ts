@@ -340,7 +340,7 @@ export function compactInboxLink(page: Page): Locator {
 }
 
 /** The width the shell folds its sidebar into the compact top bar at (`COMPACT_VIEWPORT_QUERY`,
- *  1280 px), which is also the width the Inbox draws its reading column from. */
+ *  1280 px). The Inbox draws its reading column from the split width below it (`SPLIT_WIDTH`). */
 export const COMPACT_VIEWPORT_WIDTH = 1280;
 
 /**

@@ -1,0 +1,86 @@
+import type { ReactNode } from "react";
+
+import { dsGhostHoverOnHead, focusVisibleRing, hasFocusVisibleRing } from "../theme/classes";
+
+/**
+ * The design language's controls on the ask card and the issue header (dispatch://INFRA-6758,
+ * the design's Part 3 and Part 5, rule 3): one height, 28 px from 768 px up and 36 px on a phone;
+ * the ghost look, words that fill with the control-edge grey under the pointer; and `ds-control`,
+ * which keeps the height at every width and gives a finger a 44 px target (styles.css).
+ */
+export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
+
+/** The box of a control whose press lands on a native select laid over it (`dsOverlaySelect`):
+ *  the same look as `dsGhostControl`, with the focus ring drawn for the select inside it. */
+export const dsGhostSelectBox = `relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;
+
+/** The invisible native select over a `dsGhostSelectBox`: the box's own size under a mouse, and
+ *  44 by 44 px or more, centred on it, under a finger (styles.css, `.ds-overlay`). */
+export const dsOverlaySelect =
+  "ds-control ds-overlay absolute inset-0 size-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed";
+
+/** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
+ *  the control that holds it names it. */
+function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={`size-4 shrink-0 ${className ?? ""}`}
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={1.5}
+      viewBox="0 0 16 16"
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** Snooze's clock; an open-ended snooze draws the clock with a pause in it. */
+export function ClockIcon({ className, paused = false }: { className?: string; paused?: boolean }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx={8} cy={8} r={6} />
+      {paused ? <path d="M6.75 5.75v4.5M9.25 5.75v4.5" /> : <path d="M8 4.75V8l2.25 1.5" />}
+    </StrokeIcon>
+  );
+}
+
+/** The mark that a control opens a menu. */
+export function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M4.5 6.25 8 9.75l3.5-3.5" />
+    </StrokeIcon>
+  );
+}
+
+/** The "⋯" of a menu of further acts. */
+export function MoreIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth={2.25} />
+    </StrokeIcon>
+  );
+}
+
+/** The thread order's mark: an arrow up beside an arrow down. */
+export function OrderIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M5 13V3M2.75 5.25 5 3l2.25 2.25M11 3v10M8.75 10.75 11 13l2.25-2.25" />
+    </StrokeIcon>
+  );
+}
+
+/** The assign mark: a person with a plus. */
+export function AssignIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx={6.5} cy={5.5} r={2.5} />
+      <path d="M2 13.5c.6-2.3 2.4-3.5 4.5-3.5s3.9 1.2 4.5 3.5M12.5 5v4M10.5 7h4" />
+    </StrokeIcon>
+  );
+}

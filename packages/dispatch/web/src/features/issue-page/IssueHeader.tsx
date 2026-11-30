@@ -253,7 +253,7 @@ export function IssueHeader({
         <RefusalLine
           failed={writes.pin.isError}
           message={
-            stoppedNote(writes.pin, "the pin status", "saved") ?? "Could not save pin status."
+            stoppedNote(writes.pin, "the pin status", "saved") ?? STATE_LINES.header_pin_failed
           }
           onRetry={() => writes.pinGuard.retryLast(writes.pin)}
           pending={writes.pin.isPending}
@@ -270,7 +270,7 @@ export function IssueHeader({
               ? stoppedWriteNote("this change to the issue", "saved", {
                   anew: "Retry sends what the field holds now as a new write.",
                 })
-              : "Could not update this issue."
+              : STATE_LINES.header_update_failed
           }
           onRetry={drafts.retry}
           pending={updateIssue.isPending}

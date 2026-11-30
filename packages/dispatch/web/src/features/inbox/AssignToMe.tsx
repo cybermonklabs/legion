@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from "react";
-
+import { AssignIcon, dsGhostControl } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import {
   secondaryButtonBorder,
@@ -23,6 +23,7 @@ import { useLiveRegistration } from "../writes/useKeyedWrite";
 export function AssignToMe({
   askId,
   issueKey,
+  look = "button",
   onLive,
   viewer,
 }: {
@@ -30,6 +31,10 @@ export function AssignToMe({
    *  sibling row of the same issue leaving the list cannot drop this row's registration. */
   askId: string;
   issueKey: string;
+  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head
+   *  (dispatch://INFRA-6758): a ghost control of the design language's one height, the assign
+   *  mark alone on a phone. */
+  look?: "button" | "design";
   /** Registers the row of the ask its write was pressed on while that write is in flight or
    *  failed; unregistered once it settles cleanly or the control unmounts. */
   onLive: (askId: string, live: boolean) => void;
@@ -46,16 +51,26 @@ export function AssignToMe({
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+        // The card's head names the issue beside it, so its control is "Assign to me", as the
+        // design words it (Part 2, 9.2 row 1); a row's names the issue it takes.
+        aria-label={look === "design" ? "Assign to me" : `Assign ${issueKey} to me`}
+        className={
+          look === "design"
+            ? dsGhostControl
+            : `min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
+        }
         disabled={write.pending}
         onClick={() => {
           setPressedOn(askId);
           write.submit(viewer);
         }}
+        title={look === "design" ? "Assign to me" : undefined}
         type="button"
       >
-        {write.pending ? "Assigning…" : "Assign to me"}
+        {look === "design" ? <AssignIcon className="md:hidden" /> : null}
+        <span className={look === "design" ? "max-md:sr-only" : undefined}>
+          {write.pending ? "Assigning…" : "Assign to me"}
+        </span>
       </button>
       {write.failed ? (
         <div className="basis-full">

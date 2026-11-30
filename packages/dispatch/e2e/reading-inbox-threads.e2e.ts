@@ -1,4 +1,6 @@
+import type { DispatchReadingForm } from "@legion/contracts";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssueArtifact,
@@ -6,13 +8,15 @@ import {
   withOpenedAsk,
 } from "./api";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { replyRowId, seedMessageThread } from "./inbox-threads";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import {
   expectReadsReferences,
   firstLineForms,
   READING_SESSION_ID,
   type ReadingWorld,
   readingQuestionBlock,
+  readingSession,
   readingText,
   scopedTo,
   seedReadingWorld,
@@ -22,19 +26,20 @@ import { expect, test } from "./test";
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) across the Inbox's questions
  * and threads: a reply under an ask, an approval's question in the reading column, a thread
- * turn's body in the reading column, and a thread row's title. Each is a record a reader meets
- * on `/`, so each must draw every form a stored text names a node by through the one renderer
- * (R6): as its node's current name, the party as `@` and its current name, and none left as the
- * characters written.
+ * turn's body in the reading column, a thread row's title, and a thread row's newest reply on
+ * the phone layout. Each is a record a reader meets on `/`, so each must draw every form a stored
+ * text names a node by through the one renderer (R6): as its node's current name, the party as
+ * `@` and its current name, and none left as the characters written.
  *
- * Three of the four are records a reader reads, where each reference is a link. The fourth, a
+ * Four of the five are records a reader reads, where each reference is a link. The other, a
  * thread row's title, is the link the row's `o` follows (`ThreadTitle.tsx`), so the references
  * in it draw as their names and link nothing.
  *
- * Every row runs at the `chromium` project's 1280 px, where the Inbox draws its reading column
- * (`e2e/inbox-pane.ts`'s `READING_PANE_WIDTH`), since that column is where two of these surfaces
- * are and where a thread row is the short row whose title is a link. No row carries `@phone`:
- * the `iphone` project's 390 px never draws the column.
+ * Every row runs at the `chromium` project's 1280 px, above the split width
+ * (`e2e/reading-pane.ts`'s `SPLIT_WIDTH`), where the Inbox draws its reading column, since that
+ * column is where two of these surfaces are and where a thread row is the short row whose title
+ * is a link; the phone reply's row moves the window below the split width itself. No row
+ * carries `@phone`: a phone row draws the same preview at every width under the split.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -72,6 +77,14 @@ async function seedHostThread(
     readingAgent
   );
   return { reply: answer.id, root: head.id };
+}
+
+/** An ask on the host that the reader asked and bob answered in words: a Reply row whose newest
+ *  write is the answer, which is the ask itself. Answers the ask's id, the thread's. */
+async function seedAnsweredAsk(world: ReadingWorld, question: string, answer: string) {
+  const ask = await createAsk(world.host.key, { question });
+  await answerAsk(ask.id, { expected_edited_at: null, text: answer }, { login: "bob" });
+  return ask.id;
 }
 
 // SLOW(>=2s): a database reset, the reading world, an ask with its reply, and the Inbox opened
@@ -161,5 +174,43 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
     const title = inboxRow(page, replyRowId(roots[index] ?? "")).locator("a[data-inbox-owner]");
     await expect(title).toHaveCount(1);
     await expectReadsReferences(title, world, "inert", forms);
+  }
+});
+
+// SLOW(>=2s): a database reset, the reading world, a comment thread, a message thread and an
+// answered ask for each group of forms a first line holds, and the Inbox drawn on its phone
+// layout with the threads' rows.
+test("inbox-phone-reply: a thread row's newest reply below the split width draws every form of a stored reference through the renderer", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  // The row shows the first line of the reply, as the server cuts it, so the stored text is the
+  // reply: for each group of forms a first line holds whole (`firstLineForms`), a comment the
+  // reading session wrote, a message it wrote and an answer bob wrote. A `#id` in the line is
+  // read against the record the reply is, and those are its three kinds.
+  const threads: { forms: DispatchReadingForm[]; reply: string; root: string }[] = [];
+  for (const forms of firstLineForms(world)) {
+    const text = readingText(world, forms);
+    const comment = await seedHostThread(world, "Where does the cache warm?", text);
+    threads.push({ forms, reply: "a comment", root: comment.root });
+    const message = await seedMessageThread(
+      world.host.key,
+      "Where does the queue drain?",
+      text,
+      readingSession
+    );
+    threads.push({ forms, reply: "a message", root: message });
+    const answered = await seedAnsweredAsk(world, "Which index ships first?", text);
+    threads.push({ forms, reply: "an answer", root: answered });
+  }
+
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
+  await page.goto("/");
+  for (const { forms, reply, root } of threads) {
+    await test.step(`the row whose newest reply is ${reply}`, async () => {
+      const text = inboxRow(page, replyRowId(root)).locator("[data-inbox-row-text]");
+      await expect(text, `the row whose newest reply is ${reply}`).toHaveCount(1);
+      await expectReadsReferences(text, world, "link", forms);
+    });
   }
 });

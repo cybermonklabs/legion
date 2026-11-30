@@ -645,6 +645,10 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  /** The header's two refusals, each a write Dispatch refused (INFRA-6758, root R22): the
+   *  reader's pin of the issue, and a change to the issue's own fields. */
+  header_pin_failed: "Could not save pin status.",
+  header_update_failed: "Could not update this issue.",
   /** What Details says of a GitHub link whose issue or pull request Dispatch cannot read, since
    *  it holds no GitHub token for the link's repository, which today's pages say in the link's
    *  tooltip (`features/issue/GitHubLink.tsx`). It is that tooltip's sentence without

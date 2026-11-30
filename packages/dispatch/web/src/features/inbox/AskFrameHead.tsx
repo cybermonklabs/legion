@@ -1,0 +1,436 @@
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+
+import type { AskUrgency, InboxRow, IssuePriority } from "../../api/types";
+import { CopyButton } from "../../components/CopyButton";
+import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import {
+  dsCardHead,
+  dsOrangeText,
+  dsRedText,
+  pageHairBorder,
+  pageInkText,
+  pageMenu,
+  pageMutedText,
+} from "../../theme/classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
+import { issuePriority } from "../issue/issue-priority";
+import { PriorityControl } from "../issue/PriorityControl";
+import { StatusIcon } from "../issue/StatusIcon";
+import { usePrototypeChoice } from "../prototype/prototype-choices";
+import { CopyRefButton } from "../refs/CopyRefButton";
+import { buildIssuePath, type DispatchReferenceRoute } from "../refs/routes";
+import { Timestamp } from "../refs/Timestamp";
+import { AssignToMe } from "./AssignToMe";
+import { isDecisionAsk } from "./ask-decision";
+import type { OwnedAsk } from "./ask-name";
+import { askUrgency } from "./ask-urgency";
+import { SnoozeControl } from "./SnoozeControl";
+import { isUnassigned } from "./sections";
+import { isIndefinite, isSnoozed } from "./snooze";
+import { useControlName } from "./useControlName";
+
+/** What a host of the ask card gives its frame's head (dispatch://INFRA-6758, the design's
+ *  Part 2, 9.1 and 9.2 rows 1 and 2). */
+export interface AskCardHead {
+  /** The issue's line: the Inbox's hosts draw it, the issue's own page leaves it out. */
+  issueLine: boolean;
+  /** What stands first in the head, before the kind: the drawer's mark checkbox, so the open
+   *  row's checkbox stands inside the frame rather than outside its edge (the design's Part 2,
+   *  9.1). */
+  lead?: ReactNode;
+  /** What stands after the issue, before the controls at the right: the drawer's
+   *  "‹agent› replied" chip. */
+  trail?: ReactNode;
+  /** The reader, for Assign to me; the Inbox's hosts pass it. */
+  viewer?: string;
+  /** Whether the host holds this row's Assign to me write as live, in flight or refused, so
+   *  the control stays while the issue reads as held (the drawer's `assignLive`). */
+  assignLive?: boolean;
+  onAssignWrite?: (askId: string, live: boolean) => void;
+  /** Snooze is the Inbox's: a host that passes this draws it. */
+  onSnoozeLive?: (askId: string, live: boolean) => void;
+  /** Where "Open page" in the menu goes, which `o` follows (`data-inbox-owner`). */
+  openPage?: string;
+  /** What a host knows of the ask's issue that the ask's own read does not carry: a Reply row's
+   *  issue and its priority (`ThreadBody`). An Inbox row carries both itself. */
+  issue?: { readonly key: string; readonly status?: string; readonly title: string };
+  priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
+}
+
+export type AskKind = "approval" | "decision" | "question";
+
+const KIND_WORDS: Record<AskKind, string> = {
+  approval: "Approval request",
+  decision: "Decision",
+  question: "Question",
+};
+
+const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆", question: "?" };
+
+/** The words of a snooze where a phone's head holds Snooze's clock alone (the design's Part 2,
+ *  9.2 row 3): "Snoozed: back in 13 hours", "Snoozed until you clear it". */
+const SNOOZED_WORDS = { back: "Snoozed: back", cleared: "Snoozed until you clear it" } as const;
+
+const URGENCY_WORDS: Record<AskUrgency, string> = {
+  blocking: "Blocking",
+  high: "High",
+  low: "Low",
+  med: "Medium",
+};
+
+/** Which of the three kinds the card is: an approval request, a question asked in a document's
+ *  decision block, or a question. */
+export function askKind(ask: OwnedAsk): AskKind {
+  if (ask.kind === "approval") return "approval";
+  return isDecisionAsk(ask) ? "decision" : "question";
+}
+
+/** The kind's mark: its glyph in a 20 px square, neutral, the same glyph as the Inbox row's. */
+export function KindMark({ kind }: { kind: AskKind }): ReactNode {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
+    >
+      {KIND_GLYPHS[kind]}
+    </span>
+  );
+}
+
+/** The kind with its mark and its word, in 14 px weight 600: the head's first item, and on a
+ *  phone the reading view's strip's, beside the item's title (`StripMark`). */
+export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
+  return (
+    <span
+      className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${pageInkText}`}
+      data-ask-kind={kind}
+    >
+      <KindMark kind={kind} />
+      {KIND_WORDS[kind]}
+    </span>
+  );
+}
+
+/** The urgency as one word, 12 px weight 600: Blocking in red; High in the text colour, or in
+ *  orange where the reader chose the coloured proposal; Medium and Low quiet. */
+export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
+  const [colour] = usePrototypeChoice("colour");
+  const tone =
+    urgency === "blocking"
+      ? dsRedText
+      : urgency === "high"
+        ? colour === "coloured"
+          ? dsOrangeText
+          : pageInkText
+        : pageMutedText;
+  return (
+    <span
+      aria-label={`Urgency: ${URGENCY_WORDS[urgency]}`}
+      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
+      data-ask-urgency={urgency}
+      role="img"
+    >
+      {URGENCY_WORDS[urgency]}
+    </span>
+  );
+}
+
+/** An issue as one unit and one link: its status icon (no word beside it, R2), its key, which
+ *  never breaks, and its title on one line, cut after a whole word with "…" where the line
+ *  cannot hold it. The whole key and title are the link's title, so a host that cuts the unit
+ *  keeps them one hover away. The same unit stands in the card's head and the Inbox row.
+ *
+ *  The unit is a flex row of its own, and the title alone is clamped: below 1280 px under a
+ *  finger every link is a flex box (`styles.css`), whose display beat a clamp on the link
+ *  itself, so the title wrapped into a narrow column beside the key, five lines deep (the
+ *  owner's finding of 2026-11-30 16:03Z, "That looks totally broken"; c-fixes row 16). The key
+ *  holds the space after it as a no-break space, so the two never draw as one word there. */
+export function IssueUnit({
+  className = "",
+  issueKey,
+  status,
+  title,
+}: {
+  className?: string;
+  issueKey: string;
+  status?: string | undefined;
+  title: string;
+}): ReactNode {
+  return (
+    <Link
+      className={`flex min-w-0 items-center text-sm hover:underline ${className}`}
+      data-issue-unit={issueKey}
+      title={`${issueKey} ${title}`}
+      to={buildIssuePath({ key: issueKey, kind: "issue" })}
+    >
+      {status === undefined ? null : (
+        <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+      )}
+      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
+      <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
+    </Link>
+  );
+}
+
+/** The "⋯" menu: Open page, and the copy handles that stood on a line of their own under the
+ *  body - the reference, and a session's id, title and tmux target. It is drawn closed as
+ *  `hidden`, so the Inbox's `o` and `y` still find Open page and the copy control in it. */
+function MoreMenu({
+  openPage,
+  reference,
+  sessionAuthor,
+}: {
+  openPage: string | undefined;
+  reference: DispatchReferenceRoute | undefined;
+  sessionAuthor: { id: string; title?: string; tmux?: string } | undefined;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Node && box.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", closeOnEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", closeOnEscape, true);
+    };
+  }, [open]);
+  if (openPage === undefined && reference === undefined && sessionAuthor === undefined) {
+    return null;
+  }
+  return (
+    <span className="relative inline-flex" ref={box}>
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        aria-label="More"
+        className={dsGhostControl}
+        onClick={() => setOpen((was) => !was)}
+        title="More"
+        type="button"
+      >
+        <MoreIcon />
+      </button>
+      <span
+        className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
+        data-ask-more-menu=""
+        hidden={!open}
+        id={panelId}
+      >
+        {openPage === undefined ? null : (
+          <Link className="rounded-md px-2 py-1 hover:underline" data-inbox-owner="" to={openPage}>
+            Open page
+          </Link>
+        )}
+        {reference === undefined ? null : (
+          <span className="flex items-center justify-between gap-2 px-2">
+            Copy reference
+            <CopyRefButton route={reference} />
+          </span>
+        )}
+        {sessionAuthor === undefined ? null : (
+          <span className="flex flex-wrap items-center gap-2 px-2">
+            <CopyButton value={sessionAuthor.id} what="session ID">
+              Copy ID
+            </CopyButton>
+            {sessionAuthor.title === undefined ? null : (
+              <CopyButton value={sessionAuthor.title} what="session title">
+                Copy title
+              </CopyButton>
+            )}
+            {sessionAuthor.tmux === undefined ? null : (
+              <CopyButton value={sessionAuthor.tmux} what="tmux target">
+                {sessionAuthor.tmux}
+              </CopyButton>
+            )}
+          </span>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The ask card's frame head (dispatch://INFRA-6758; the design's Part 2, 9.2 rows 1 and 2, with
+ * the owner's requests of R2): one line of the design language's 28 px controls, 8 px above and
+ * below. From the left: the kind with its mark, the urgency word, the issue's priority beside it
+ * (R2: "those should be in the same spot"), and where the host draws it the issue as one unit,
+ * cut to the line's room so the head stays one line (R2: the head "still takes up too much
+ * vertical space"); at the right end Assign to me while nobody holds the issue, Snooze, and the
+ * "⋯" menu. The head is the card's own: it replaces the reading pane's head line and the urgency
+ * tab over the card's edge, so nothing is drawn twice.
+ *
+ * The card's phone form (R2's heights) draws its own actions line under its question,
+ * `actions`: the urgency word, the priority, Assign to me and Snooze, in that order, so the
+ * priority and the urgency stand side by side in one place of the card; under it the issue as
+ * one unit, and once snoozed the snooze in words, since Snooze shows its clock alone there
+ * (design 9.2 row 3). The owner asked for them in the card's head at that width too (his
+ * finding of 2026-11-30 16:03Z, c-fixes row 15), which the phone's height budget has no room
+ * for: the head drawn there put the item's words 197 px down, where `inbox-phone.e2e.ts`'s row
+ * holds them to 56 px.
+ */
+export function AskFrameHead({
+  ask,
+  form = "head",
+  head,
+  reference,
+}: {
+  ask: OwnedAsk;
+  /** `head`, the card's head; `actions`, the card's own actions line in its phone form
+   *  (above). */
+  form?: "actions" | "head";
+  head: AskCardHead;
+  reference: DispatchReferenceRoute | undefined;
+}): ReactNode {
+  const kind = askKind(ask);
+  const row = ask as OwnedAsk & Partial<InboxRow>;
+  const issueKey = ask.issue_key;
+  const issue = row.issue ?? head.issue;
+  const priorityFacts = head.priority ?? row;
+  const priorityKnown =
+    head.priority !== undefined || "priority" in row || "resolved_priority" in row;
+  const priority =
+    issueKey === null || !priorityKnown
+      ? undefined
+      : issuePriority({
+          priority: (priorityFacts.priority ?? null) as IssuePriority | null,
+          priority_from: priorityFacts.priority_from ?? null,
+          resolved_priority: (priorityFacts.resolved_priority ?? null) as IssuePriority | null,
+        });
+  const author = ask.author.kind === "session" ? ask.author : undefined;
+  const sessionAuthor =
+    author === undefined
+      ? undefined
+      : {
+          id: author.id,
+          title: author.origin?.session_title?.trim() || undefined,
+          tmux: author.origin?.tmux ?? undefined,
+        };
+  const [assignLive, setAssignLive] = useState(false);
+  // Snooze is named after the question it defers, as every control of a row is and as the
+  // reading column's own head names it (`useControlName`): two asks on one issue are two
+  // questions, and a control named after the issue alone says the same thing twice.
+  const { name: label } = useControlName(ask, undefined);
+  const snoozedUntil = isSnoozed(row) ? (row.snoozed_until ?? null) : null;
+  const priorityControl =
+    priority === undefined || issueKey === null ? null : (
+      <span className="inline-flex shrink-0" data-ask-priority="">
+        <PriorityControl issueKey={issueKey} priority={priority} variant="design" />
+      </span>
+    );
+  const acts = (
+    <>
+      {issueKey !== null &&
+      head.viewer !== undefined &&
+      head.onAssignWrite !== undefined &&
+      (isUnassigned({ ask: row as InboxRow, kind: "ask" }) || assignLive || head.assignLive) ? (
+        <AssignToMe
+          askId={ask.id}
+          issueKey={issueKey}
+          look="design"
+          onLive={(askId, live) => {
+            head.onAssignWrite?.(askId, live);
+            setAssignLive(live);
+          }}
+          viewer={head.viewer}
+        />
+      ) : null}
+      {head.onSnoozeLive === undefined ? null : (
+        <SnoozeControl
+          askId={ask.id}
+          label={label}
+          look="design"
+          onLive={head.onSnoozeLive}
+          snoozedUntil={snoozedUntil}
+        />
+      )}
+    </>
+  );
+  // The issue as one unit, or a project document's ask's document. It stands on one line: a
+  // title too long for the room it has ends after a whole word, its whole text the link's
+  // tooltip (the design's Part 5, 21.2 rule 4; c-fixes row 16).
+  const owner =
+    issueKey !== null ? (
+      <IssueUnit
+        className="min-w-0 flex-1 break-normal"
+        issueKey={issueKey}
+        status={issue?.status}
+        title={issue?.title ?? issueKey}
+      />
+    ) : ask.document === undefined ? null : (
+      <span className={`min-w-0 flex-1 py-1 text-sm ${pageInkText}`}>
+        <span className={pageMutedText}>{ask.document.project}</span> {ask.document.name}
+        <span
+          className={`whitespace-nowrap ${pageMutedText}`}
+        >{` · ${ASK_CARD_WORDS.project_document}`}</span>
+      </span>
+    );
+  const more = (
+    <MoreMenu openPage={head.openPage} reference={reference} sessionAuthor={sessionAuthor} />
+  );
+  if (form === "actions") {
+    // The urgency word and the priority stand 8 px apart, the controls 12 px apart below 768 px,
+    // so the centres of two 32 px controls stand 44 px apart and each finger's target is its own.
+    return (
+      <div className="mb-3 flex flex-col items-start gap-2">
+        <div
+          className="flex flex-wrap items-center gap-x-2 gap-y-2 max-md:gap-x-3"
+          data-ask-card-actions=""
+        >
+          <span className="inline-flex items-center gap-2">
+            <UrgencyWord urgency={askUrgency(ask.urgency)} />
+            {priorityControl}
+          </span>
+          {acts}
+        </div>
+        {head.issueLine ? owner : null}
+        {snoozedUntil === null ? null : (
+          <p className={`text-xs ${pageMutedText}`} data-ask-snoozed="">
+            {isIndefinite(snoozedUntil) ? (
+              SNOOZED_WORDS.cleared
+            ) : (
+              <>
+                {`${SNOOZED_WORDS.back} `}
+                <Timestamp at={snoozedUntil} />
+              </>
+            )}
+          </p>
+        )}
+      </div>
+    );
+  }
+  const frameHead = `@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`;
+  return (
+    // In a head narrower than 28rem (the Inbox drawer's), the issue and what the host draws
+    // after it take a second line of their own, under the kind and the controls, so the head is
+    // two whole lines and no control stands alone on a third (the design's Part 2, 9.2 rows 1
+    // and 2; Part 5, 21.2 rule 1).
+    <div className={frameHead} data-ask-card-head="">
+      {head.lead}
+      <KindLabel kind={kind} />
+      <UrgencyWord urgency={askUrgency(ask.urgency)} />
+      {priorityControl}
+      {!head.issueLine && head.trail === undefined ? null : (
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[28rem]/askhead:order-last @max-[28rem]/askhead:basis-full">
+          {head.issueLine ? owner : null}
+          {head.trail}
+        </span>
+      )}
+      <span className="ml-auto flex shrink-0 items-center gap-2 max-md:gap-3">
+        {acts}
+        {more}
+      </span>
+    </div>
+  );
+}

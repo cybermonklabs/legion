@@ -7,20 +7,23 @@ import { authored, type TextMarks } from "./ask-text";
 
 /** An agent, as the ask body names it (`AgentNames`): `live` draws `AgentName`, `cache` names it
  *  from the registry the cache already holds. A host that hands `marks` gets the cached name
- *  inside the mark of a value (`authored`); `AgentName` marks its own inside `NoTooltips`. */
+ *  inside the mark of a value (`authored`); `AgentName` marks its own inside `NoTooltips`. The
+ *  ask card hands `unnamedAs`, its word for a session with no title (`AgentName`). */
 export function AskAgent({
   actor,
   agentNames,
   inline,
   marks,
+  unnamedAs,
 }: {
   actor: Actor;
   agentNames: AgentNames;
   inline?: boolean;
   marks?: TextMarks;
+  unnamedAs?: string;
 }): ReactNode {
   return agentNames === "live" ? (
-    <AgentName actor={actor} inline={inline} />
+    <AgentName actor={actor} inline={inline} unnamedAs={unnamedAs} />
   ) : (
     <CachedAgent actor={actor} marks={marks} />
   );

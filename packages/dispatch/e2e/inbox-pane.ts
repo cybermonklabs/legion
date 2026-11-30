@@ -1,23 +1,23 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
- * for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column and, below the split width, its phone layout's reading view, for
+ * the specs that drive the Inbox at whatever width their project gives them.
  *
- * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
- * `data-inbox-*` attribute it had, its checkbox, its owner link, a kind badge, the question's
- * first line and its age. The row the reader picks shows its own surface - its document, or its
- * card - in `inbox-pane`, whose head carries that question's Snooze, its priority and its
- * "Assign to me". From `READING_PANE_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside
- * the list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
- * Below it a row the reader opens is read in `inbox-reading-view` in place of the list and its
- * header, which stay hidden until the view's own Inbox control (or the browser's Back) brings them
- * back at that
- * row. The drawer, at any width, is the list of cards it has always been: each row holds its own
- * card and its own controls.
+ * The Inbox page draws short rows in `inbox-list` at every width: beside the column a row keeps
+ * its checkbox, its owner link, a kind badge, the question's first line and its age, and on the
+ * phone layout its checkbox, who wrote, its key, its age and two lines of its text. The row the
+ * reader picks shows its own surface - its document, or its card - in `inbox-pane`, whose head
+ * carries that question's Snooze, its priority and its "Assign to me". From `SPLIT_WIDTH`
+ * (`e2e/reading-pane.ts`) that pane is a column beside the list, a row is always selected, and the
+ * selected row carries `data-inbox-selected="true"`. Below it a row the reader opens is read in
+ * `inbox-reading-view` in place of the list and its header, which stay hidden until the view's
+ * own Back (or the browser's Back) brings them back at that row, and the head's controls are
+ * under the view's More. The drawer, at any width, is the list of cards it has always been: each
+ * row holds its own card and its own controls.
  *
  * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
@@ -34,7 +34,7 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
-/** Below the column's width, the open row's reading view: its Inbox control over `inboxPane`. */
+/** On the phone layout, the open row's reading view: its strip, with Back, over `inboxPane`. */
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
@@ -82,7 +82,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   await expect(open).toBeVisible();
 }
 
-/** Below the column's width, presses the open reading view's own Inbox control, which brings the
+/** Below the split width, presses the Back of the open reading view's strip, which brings the
  *  list back at the row it showed; nothing to do where the column stands beside the list. The
  *  view must be open: a row that finds the list instead has not reached the state it claims. */
 export async function backToList(page: Page): Promise<void> {
@@ -102,12 +102,16 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 }
 
 /** The open row's head: the box holding its controls - a question's priority, "Assign to me",
- *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
- *  the pane at either width; on a phone under the reading view's More, which this presses open
- *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
- *  this scrolls the item up a little first, as a reader does to bring it back. */
+ *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. A
+ *  question's head is the card's own (`[data-ask-card-head]`, `AskFrameHead`); every other row's
+ *  is the column's `header`, and the pane draws one of the two. In the pane at either width; on
+ *  the phone layout under the reading view's More, which this presses open when it is closed.
+ *  The strip that holds More slides away while the item is scrolled down, so this scrolls the
+ *  item up a little first, as a reader does to bring it back. */
 export async function headControls(page: Page): Promise<Locator> {
-  if (!isPhone(page)) return inboxPane(page).locator("header").first();
+  if (hasReadingPane(page)) {
+    return inboxPane(page).locator("header, [data-ask-card-head]").first();
+  }
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
   if ((await expandedState("the reading view's More", more)) === "shut") {
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -132,6 +136,21 @@ export async function headControls(page: Page): Promise<Locator> {
 export async function askControls(page: Page, askId: string): Promise<Locator> {
   await selectRow(page, askId);
   return headControls(page);
+}
+
+/** Drags the divider between the list and the pane to `x`, the way a pointer does. Only the
+ *  side-by-side layout draws one. */
+export async function dragDividerTo(page: Page, x: number): Promise<void> {
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, "the divider between the list and the pane").toBeVisible();
+  // The divider is visible, as the line above waited for, so its box is drawn by now.
+  const box = await divider.boundingBox();
+  if (box === null) throw new Error("the divider between the list and the pane is not drawn");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
 }
 
 /** The box the Inbox's rows scroll in: the list column, which scrolls in itself beside the

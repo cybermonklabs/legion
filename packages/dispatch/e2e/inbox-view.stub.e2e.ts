@@ -248,11 +248,14 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60% @pr", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens 440 px wide @pr", async ({
   page,
   scene,
 }) => {
   const { rows } = scene;
+  // A window wide enough that the list stands at its own width and the pane takes the rest; at a
+  // narrower one the list gives way before the pane goes under its minimum.
+  await page.setViewportSize({ height: 1080, width: 1920 });
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   const list = inboxList(page);
@@ -271,7 +274,8 @@ test("the divider resizes the two columns, the width survives a reload, and the 
     return { list: listBox.width + reach, pane: paneBox.width };
   };
   const opened = await widths();
-  expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);
+  expect(Math.round(opened.list)).toBe(440);
+  expect(opened.pane).toBeGreaterThan(480);
 
   // Dragging the line left widens the pane and narrows the list.
   const divider = page.getByTestId("inbox-pane-divider");

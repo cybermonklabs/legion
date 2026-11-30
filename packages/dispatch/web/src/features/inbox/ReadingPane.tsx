@@ -1,19 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import type { AskApproval, AskApprovalDocument, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { borderDefault } from "../../theme/classes";
+import {
+  activeTabIndicatorBorder,
+  activeTabIndicatorText,
+  borderDefault,
+  textMutedOnSurface,
+} from "../../theme/classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { getAskThread } from "../ask-body/ask-writes";
+import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { VersionView } from "../doc/VersionView";
+import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { AskCard } from "./AskCard";
+import { useThreadOrder } from "../threads/thread-order";
+import { AskCard, type AskCardHead } from "./AskCard";
+import { AskThread } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
 import {
@@ -23,7 +42,8 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
+import { openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -73,10 +93,16 @@ interface PaneFlowProps {
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
  *  showing that answer. */
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function QuestionCard({
+  ask,
+  head,
+  onAnswered,
+}: Pick<PaneFlowProps, "ask" | "onAnswered"> & { head?: AskCardHead }): ReactNode {
   return (
     <AskCard
       ask={ask}
+      fullWidth
+      head={head ?? { issueLine: true }}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -85,8 +111,11 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-/** An anchored question, and a question in no document: the card the Inbox has always drawn,
- *  under the head's own controls. */
+/** An anchored question, and a question in no document: the card, whose frame's head carries
+ *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
+ *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
+ *  the title, the card its own actions under its question, and the view's More panel Open page
+ *  and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`). */
 function CardBody({
   ask,
   onAnswered,
@@ -94,42 +123,92 @@ function CardBody({
   onSnoozeLive,
   viewer,
 }: PaneFlowProps): ReactNode {
+  const phone = useContext(ReadingViewSlotsContext) !== null;
   return (
     <PaneFrame
       head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          onSnoozeLive={onSnoozeLive}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
+        phone ? (
+          <ReadingPaneHead
+            actionsInCard
+            artifact={undefined}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onAssignWrite={onAssignWrite}
+            onNextChange={undefined}
+            onSkipToAnswer={undefined}
+            onSnoozeLive={onSnoozeLive}
+            sectionBlockId={undefined}
+            viewer={viewer}
+          />
+        ) : null
       }
     >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+      <QuestionCard
+        ask={ask}
+        head={{
+          issueLine: true,
+          onAssignWrite,
+          onSnoozeLive,
+          openPage: openPagePath(ask, undefined),
+          viewer,
+        }}
+        onAnswered={onAnswered}
+      />
     </PaneFrame>
   );
 }
 
-/** Whether the version drawn in `content` carries blocks marked as changed. The marks are drawn
+/** Who asked for the approval and when, on one line above the request's words, as the card's
+ *  source line says it of a question (dispatch://INFRA-6758; the design's Part 2, 9.2 row 4 and
+ *  9.6 row 1): the asker as every surface of today's pages names it, then "asked" and its age. */
+function ApprovalSource({ ask }: { ask: InboxRow }): ReactNode {
+  const agentText = useAgentText();
+  return (
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-source=""
+    >
+      <span className="whitespace-nowrap">{agentText.label(ask.author)}</span>
+      <span aria-hidden="true">·</span>
+      <span className="whitespace-nowrap">
+        asked <Timestamp at={ask.created_at} />
+      </span>
+    </p>
+  );
+}
+
+/** The discussion under an approval request in the reading column, after its document and
+ *  before the reader acts (dispatch://INFRA-6758 R2; the design's Part 2, 9.6 row 4: "the thread
+ *  should maybe come before the ability to answer"): the replies in the reader's thread order,
+ *  with the order control on the thread's head and the fold over the earlier replies, as every
+ *  ask card's thread draws them (`AskThread`). It reads the thread under the same key the card
+ *  reads it by, seeded from the Inbox row. */
+function ApprovalThread({ ask }: { ask: InboxRow }): ReactNode {
+  const [order, setOrder] = useThreadOrder();
+  const thread = useQuery<AskRead, Error>({
+    initialData: { ask, ...ask.thread },
+    queryFn: () => getAskThread(ask.id),
+    queryKey: ["ask-thread", ask.id],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  return <AskThread ask={ask} onOrderChange={setOrder} order={order} thread={thread} />;
+}
+
+/** How many blocks of the version drawn in `content` are marked as changed. The marks are drawn
  *  into the editor after the headless engine warms, and `changeMarksAgainst` marks nothing for
- *  an engine that never warmed or refused the baseline, so "Next change" is offered for what is
- *  drawn rather than for a baseline that merely loaded. The column keeps one watch on the frame
- *  it draws into: another question replaces the blocks under it, which is a change like any
- *  other and is read the same way. */
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
-  const [marked, setMarked] = useState(false);
+ *  an engine that never warmed or refused the baseline, so "Next change" is offered, and the
+ *  marking line counts, what is drawn rather than a baseline that merely loaded. The column keeps
+ *  one watch on the frame it draws into: another question replaces the blocks under it, which is
+ *  a change like any other and is read the same way. */
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
+  const [marked, setMarked] = useState(0);
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
+    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
     read();
     // A decoration lands either as a class on a block already drawn or with the blocks the
     // editor draws when it mounts, so both are watched.
@@ -145,17 +224,93 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
+/** The approval a shown document is marked against: its version, and who approved it where the
+ *  request names them. */
+type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
+
+/** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3): how many blocks changed since the version a person last
+ *  approved, and who approved it where the request names them, or that nothing is marked
+ *  because no earlier version was approved. */
+function MarkingLine({
+  approved,
+  marked,
+  name,
+}: {
+  approved: MarkedAgainst | undefined;
+  marked: number;
+  name: string;
+}): ReactNode {
+  const agentText = useAgentText();
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
+  return (
+    <p className={`mb-2 text-xs ${textMutedOnSurface}`} data-approval-marking="">
+      {approved === undefined
+        ? `No change is marked: no earlier version of ${name} was approved`
+        : approved.by === undefined
+          ? changes
+          : `${changes}, which ${agentText.label(approved.by)} approved`}
+    </p>
+  );
+}
+
+/** One tab for each document and version an approval request covers ("spec.md v53",
+ *  "verification.md v17"), which picks the document the column draws (dispatch://INFRA-6758;
+ *  the design's Part 2, 9.6 row 3). Nothing for a request on one document. */
+function DocumentTabs({
+  documents,
+  onPick,
+  shown,
+}: {
+  documents: readonly AskApprovalDocument[];
+  onPick: (artifactId: string) => void;
+  shown: string;
+}): ReactNode {
+  if (documents.length < 2) return null;
+  return (
+    <div aria-label="Documents of the request" className="mb-2 flex flex-wrap gap-2" role="tablist">
+      {documents.map((document) => {
+        const selected = document.artifact_id === shown;
+        return (
+          <button
+            aria-selected={selected}
+            className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
+              selected
+                ? `font-semibold ${activeTabIndicatorBorder} ${activeTabIndicatorText}`
+                : `border-transparent ${textMutedOnSurface}`
+            }`}
+            data-approval-document-tab={document.artifact_id}
+            key={document.artifact_id}
+            onClick={() => onPick(document.artifact_id)}
+            role="tab"
+            type="button"
+          >
+            {`${document.name} v${document.version}`}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** An approval request: the document's latest version - the version Approve approves - with
  *  every word changed since the last approval marked, and "Next change" stepping the marks. */
 function ApprovalBody({
   approval,
-  artifactId,
+  artifactId: firstArtifactId,
   ask,
   onAnswered,
   onAssignWrite,
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+  // The document the column draws: the request's first, or the one the reader picked from its
+  // tabs for this request.
+  const [picked, setPicked] = useState<{ artifactId: string; askId: string } | undefined>();
+  const artifactId =
+    picked !== undefined && picked.askId === ask.id ? picked.artifactId : firstArtifactId;
+  const documents = approval.documents ?? [];
+  const shownDocument = documents.find((document) => document.artifact_id === artifactId);
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   /** Where "Next change" stands in the marked blocks, and the question it stands in: another
@@ -170,10 +325,20 @@ function ApprovalBody({
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
-  const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  // The version the shown document is marked against: for the request's first document, the
+  // approval the request follows; for another, the document's own approval where a person
+  // approved it.
+  const shownApproval = artifactQuery.data?.approval;
+  const approvedMark: MarkedAgainst | undefined =
+    artifactId === firstArtifactId
+      ? approval.approved
+      : shownApproval?.state === "approved" && typeof shownApproval.version === "number"
+        ? { version: shownApproval.version }
+        : undefined;
+  const approvedVersion = approvedMark?.version;
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
@@ -289,16 +454,20 @@ function ApprovalBody({
       return <QuestionCard ask={ask} onAnswered={onAnswered} />;
     }
     /** The question the request itself asks, which is the requester's own words about the
-     *  document below it. `AskCard`'s renderer draws it, so a message with a list or a link
-     *  reads as it was written, and a rule tells it from the document's first paragraph. */
+     *  document below it, under who asked it and when, and over the approval the request
+     *  follows with its Show diff (dispatch://INFRA-6758; the design's Part 2, 9.6 rows 1 and
+     *  2). `AskCard`'s renderer draws the words, so a message with a list or a link reads as it
+     *  was written, and a rule tells it from the document's first paragraph. */
     const question = (
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
+        <ApprovalSource ask={ask} />
         <MarkdownBody
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
           tree={ask.question_tree}
         />
+        <EarlierApproval approval={approval} />
       </div>
     );
     /** Whether the document below the question is still opening: every read `VersionView` needs
@@ -314,8 +483,20 @@ function ApprovalBody({
     return (
       <>
         {question}
+        <DocumentTabs
+          documents={documents}
+          onPick={(picking) => setPicked({ artifactId: picking, askId: ask.id })}
+          shown={artifactId}
+        />
+        {opening ? null : (
+          <MarkingLine
+            approved={approvedMark}
+            marked={marked}
+            name={shownDocument?.name ?? approval.name}
+          />
+        )}
         {opening ? (
-          <LoadingSkeleton label={`Opening ${approval.name}`} />
+          <LoadingSkeleton label={`Opening ${shownDocument?.name ?? approval.name}`} />
         ) : (
           <VersionView
             artifactId={artifact.id}
@@ -338,6 +519,7 @@ function ApprovalBody({
             version={latestVersion}
           />
         )}
+        <ApprovalThread ask={ask} />
       </>
     );
   };
@@ -352,7 +534,7 @@ function ApprovalBody({
           key={ask.id}
           onAnswered={onAnswered}
           onAssignWrite={onAssignWrite}
-          onNextChange={marked ? nextChange : undefined}
+          onNextChange={marked > 0 ? nextChange : undefined}
           onSkipToAnswer={undefined}
           onSnoozeLive={onSnoozeLive}
           sectionBlockId={undefined}

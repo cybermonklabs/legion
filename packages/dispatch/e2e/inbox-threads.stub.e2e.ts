@@ -211,22 +211,38 @@ const deletedRoot = stubbed(async () => {
 });
 
 deletedRoot(
-  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
+  "beside the reading column below 1280 px, a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @pr",
   async ({ page, scene }) => {
-    // Below 1280 px the title's link is an `inline-flex` touch target, so the deleted line is a
-    // flex item of it, which the link's own ellipsis does not reach: the line cuts itself.
-    await page.setViewportSize({ height: 844, width: 390 });
+    // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
+    // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
+    // cuts itself. With a mouse the link keeps the display its own classes give it, and its own
+    // ellipsis cuts the line, drawn inline as its text (dispatch://INFRA-6757/spec#b-r-floor).
+    // A row draws the thread's line beside the reading column alone: the phone layout's row
+    // shows the reply instead.
+    await page.setViewportSize({ height: 900, width: 1100 });
     await page.goto("/");
     const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);
     await expect(line).toContainText(LONG_LOGIN);
-    const cut = await line.evaluate((element) => ({
-      ellipsis: getComputedStyle(element).textOverflow === "ellipsis",
-      overflows: element.scrollWidth > element.clientWidth,
-      text: element.textContent,
-      title: element.getAttribute("title"),
-    }));
-    // The name is long enough to be cut, and it is cut inside the line, with its whole text
-    // as the line's title.
+    const cut = await line.evaluate((element) => {
+      const link = element.closest("a");
+      if (link === null) throw new Error("the deleted line stands in no link");
+      // The floor's `inline-flex`, which the row's flex line blockifies to `flex`.
+      const flex = /^(inline-)?flex$/.test(getComputedStyle(link).display);
+      const cutter = flex ? element : link;
+      return {
+        coarse: matchMedia("(any-pointer: coarse)").matches,
+        ellipsis: getComputedStyle(cutter).textOverflow === "ellipsis",
+        flex,
+        overflows: cutter.scrollWidth > cutter.clientWidth,
+        text: element.textContent,
+        title: cutter.getAttribute("title"),
+      };
+    });
+    expect(cut.flex, "the title's link is a flex box exactly where a pointer is coarse").toBe(
+      cut.coarse
+    );
+    // The name is long enough to be cut, and it is cut inside the title, with its whole text as
+    // the title of what cuts it.
     expect(cut.overflows, "the deleted line runs past its box").toBe(true);
     expect(cut.ellipsis, "the deleted line ends in an ellipsis").toBe(true);
     expect(cut.title).toBe(cut.text);

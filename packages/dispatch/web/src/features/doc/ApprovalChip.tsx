@@ -397,6 +397,11 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
+  /** Whether the actions hold Approve. The Inbox's reading column draws its approval request's
+   *  own Approve beside the chip, which answers the request for every document it covers
+   *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
+   *  alone. Every other host draws both, the default. */
+  approve?: boolean;
   artifact: Artifact;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
@@ -439,6 +444,7 @@ interface DocumentReview {
  */
 export function ApprovalChip({
   actionsDocument,
+  approve = true,
   artifact,
   keepActionsTogether = false,
   layout = "inline",
@@ -605,7 +611,7 @@ export function ApprovalChip({
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>
-          {approval.state === "approved" ? null : (
+          {!approve || approval.state === "approved" ? null : (
             // One filled button per surface: approving is the action the header wants, and
             // two outline buttons made a reader choose before reading either. At the new issue
             // page header's size it is filled with that page's ink, not the application's blue.

@@ -17,7 +17,6 @@ import {
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 
 /**
@@ -62,9 +61,9 @@ const changesReason = [
   findingLine,
   "Fix each text, then request approval again.",
 ].join("\n");
-/** A width under the Inbox's reading column, where the Inbox draws an approval as its own card
- *  with the two options and Answer (`e2e/inbox-pane.ts`). */
-const CARD_WIDTH = READING_PANE_WIDTH - 180;
+/** A laptop's width, where the Inbox drawer opens over the Agents page and draws an approval as
+ *  its own card with the two options and Answer. */
+const CARD_WIDTH = 1100;
 /** The agent's own writes, as the session the command runs as. */
 const agent = { actor: { id: cliSession, kind: "session" as const }, as: "agent" as const };
 

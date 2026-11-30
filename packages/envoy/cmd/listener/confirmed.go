@@ -203,7 +203,7 @@ type roleSend struct {
 	warnings []string
 	attempts int
 	// duplicate is whether the forward this send answers is another request's copy the stream
-	// already held, which is then the stored forward's envelope (deliveredHeld). A forward this
+	// already held, which is then the stored forward's envelope (deliveredCopy). A forward this
 	// very send made on an earlier attempt, whose acknowledgement was lost, is its own copy and
 	// carries no duplicate.
 	duplicate bool
@@ -212,7 +212,7 @@ type roleSend struct {
 	sender requestSender
 	// unanswered is set once a forward of this send failed with no refusal, which may have stored
 	// the message for the holder it went to (sendToRole), so a copy a later duplicate verdict names
-	// may be that forward's (deliveredHeld).
+	// may be that forward's (heldCopy).
 	unanswered bool
 }
 
@@ -223,7 +223,7 @@ type roleSend struct {
 // did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
 // A nil scope names result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
-	readCtx, cancel := context.WithTimeout(s.ctx, roleHolderReadTimeout)
+	readCtx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
 	if err != nil {
@@ -263,55 +263,79 @@ func (s *roleSend) settle(outcome sendOutcome) {
 		slog.String("elapsed", time.Since(s.arrived).String()))
 }
 
-// delivered answers 200 with the envelope, the holder it was stored for and the state that
-// holder's record put it in, which GET /v1/roles/<role> names the same way (shown).
-func (s *roleSend) delivered(outcome sendOutcome) {
+// delivered answers 200 with the envelope, the holder shown names and the state that holder's
+// record put it in, which GET /v1/roles/<role> names the same way: the send's own resolution
+// (shown), or none for a frame of another role (deliveredCopy).
+func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 	s.record.holder = s.holder
-	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Holder: s.shown.Holder, HolderState: s.shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
+	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
 	s.settle(outcome)
 }
 
 // deliveredHeld answers a forward the stream already held on recipient's agent subject, as
 // delivered does: 200 with the answer of the forward the stream holds at seq, read back
-// (storedCopy) with the forward mark taken off its dedupe key, so the request's record line and
-// the delivery line name the copy the stream holds; the forward whole for its own sender, and for
-// anyone else the key-taken answer or the envelope this send built (requestSender.answer).
-// recipient is the holder this send forwards to, or, for an echo's repeat, the earlier holder the
-// route stored this key's forward for (settledBeforeForward); the answer still names the holder
-// this send resolved. duplicate is whether the copy is another request's, which is when its
-// event_id is not this send's: a forward this very send made on an earlier attempt, whose
-// acknowledgement was lost, carries this send's own. A copy that cannot be read, a sequence of 0
-// among them, is answered as a refused forward is (refused): the 503 refuseBusUnavailable writes
-// for errStoredCopyUnread, marking the charge with nothing more than the forward already did.
-// After a forward of this send that failed with no refusal (unanswered), the copy may be that
-// forward's, so the 503 says maybe_stored too (mayBeOwnUnread), as the send and topic routes'
-// does after a resend (publishHeld). The read's error names recipient's agent subject: refused
-// judges the holder this send resolved (shownForwardError), and an echo's earlier holder, which
-// this send did not resolve, is named at the edge only where the stream's leader confirms its
-// record is a writer's registration the scope shows (edgeScope.namesHolderConfirmed), and
-// otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
-// answer fails closed to naming no holder, as shownHolder does.
+// (heldCopy, deliveredCopy). recipient is the holder this send forwards to, or, for an echo's
+// repeat, the earlier holder the route stored this key's forward for (settledBeforeForward); the
+// answer still names the holder this send resolved, or none for a frame of another role. A copy
+// that cannot be read is answered as heldCopy answers it.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, err := storedCopy(ctx, s.d.client, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
-	if err != nil {
-		if s.unanswered {
-			err = mayBeOwnUnread{err}
+	if held, _, read := s.heldCopy(ctx, recipient, seq); read {
+		s.deliveredCopy(held, outcome)
+	}
+}
+
+// heldCopy reads back the forward the stream holds at seq on recipient's agent subject
+// (readStoredFrame), with the time the stream stored it, and reports whether it read it. A copy
+// that cannot be read, a sequence of 0 among them, is answered as a refused forward is (refused):
+// the 503 refuseBusUnavailable writes for errStoredCopyUnread, marking the charge with nothing
+// more than the forward already did. After a forward of this send that failed with no refusal
+// (unanswered), the copy may be that forward's, so the 503 says maybe_stored too
+// (mayBeOwnUnread), as the send and topic routes' does after a resend (publishHeld). The read's
+// error names recipient's agent subject: refused judges the holder this send resolved
+// (shownForwardError), and an echo's earlier holder, which this send did not resolve, is named at
+// the edge only where the stream's leader confirms its record is a writer's registration the
+// scope shows (edgeScope.namesHolderConfirmed), and otherwise answered in the listener's own words
+// (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
+// shownHolder does.
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
+	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	if err == nil {
+		return held, storedAt, true
+	}
+	if s.unanswered {
+		err = mayBeOwnUnread{err}
+	}
+	if recipient != s.holder {
+		readCtx, cancel := withRoleHolderReadBound(ctx, s.d.clk())
+		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+		cancel()
+		if namedErr != nil || !named {
+			err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
+				s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
 		}
-		if recipient != s.holder {
-			readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
-			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
-			cancel()
-			if namedErr != nil || !named {
-				err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
-					s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
-			}
-		}
-		s.refused(err)
-		return
+	}
+	s.refused(err)
+	return contracts.Envelope{}, time.Time{}, false
+}
+
+// deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
+// back, as delivered does: with the forward mark taken off its dedupe key, so the request's
+// record line and the delivery line name the copy the stream holds; the forward whole for its
+// own sender, and for anyone else the key-taken answer or the envelope this send built
+// (requestSender.answer). duplicate is whether the copy is another request's, which is when its
+// event_id is not this send's: a forward this very send made on an earlier attempt, whose
+// acknowledgement was lost, carries this send's own. A frame of another role than this send's
+// (frameRole) - a send under a key its sender used for another role meets that role's frame -
+// names no holder: the session relay and a takeover pass hand the frame to that role's holder,
+// and this send resolved no holder of that role.
+func (s *roleSend) deliveredCopy(held contracts.Envelope, outcome sendOutcome) {
+	shown := s.shown
+	if frameRole(held, s.role) != s.role {
+		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
-	s.delivered(outcome)
+	s.delivered(outcome, shown)
 }
 
 // noSourceSessionNotKept ends the error of the 404 a role send that names no source session gets
@@ -353,7 +377,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions}, s.role)
+	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon
@@ -523,7 +547,7 @@ func (s *roleSend) missConfirmed() bool {
 	if s.keepTellsNobody() {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, roleHolderReadTimeout)
+	ctx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	if err != nil {
@@ -601,7 +625,7 @@ func (s *roleSend) unresolved(err error) {
 
 // refused answers a forward NATS refuses however often it is sent, or one the listener's grant
 // denies (forwardRefused), as requestRecord.refuseBusUnavailable maps it, and a stored copy that
-// could not be read back (deliveredHeld) the same way. The refusal's own text, and the read's,
+// could not be read back (heldCopy) the same way. The refusal's own text, and the read's,
 // names the subject the forward went to, the holder's agent subject, so at the edge, for a holder
 // the scope does not show, the answer is in the listener's own words under the same status, and
 // the error goes to the log (shownForwardError). The refused forward stored nothing, so it marks
@@ -655,52 +679,21 @@ func (s *roleSend) timedOut() {
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, sendDeliveryFailed))
 }
 
-// answeredLateForward answers forwarded, which the stream stored at seq for the send's holder, when
-// the stream stored it later than the fence and this route's budget after resolvedAt, the
-// resolution that chose that holder (roles.ForwardStoredTooLate), and reports whether it answered.
-// A forward stored in time answers nothing here. A late one is answered by what its withdrawal
-// finds (withdrawLateForward says the rule): a withdrawn forward is the 504 delivery_failed a send
-// whose window ended gets (deliveryFailed), its error wrapping roles.ErrForwardStoredTooLate, so
-// every client that retries a 504 sends the message again and the retry resolves the holder
-// afresh; a forward that could be neither withdrawn nor left standing is the 503 maybe_stored
-// (maybeStored), since a takeover may still copy it or no pass may ever copy it; and a forward its
-// holder still holds the role for, or that a takeover's copy already carries, answers nothing
-// here, and the send is answered as delivered. The forward stored a copy, which marked the charge
-// (sendToRole), and the route's record holds no forward for an answered one (confirm), so its
-// retry is judged as a first send.
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, seq uint64) bool {
-	stored := s.d.delivery.now()
-	if !roles.ForwardStoredTooLate(resolvedAt, stored, sendRequestBudget) {
-		return false
-	}
-	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
-		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), stored.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, s.role, s.holder, forwarded, seq)
-	switch {
-	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %w, and it could not be withdrawn, so a takeover may still copy it: %w", bus.ErrUnacknowledged, late, err))
-	case withdrawn:
-		s.deliveryFailed(late.Error())
-	default:
-		return false
-	}
-	return true
-}
-
 // maybeStored answers a send whose forward the stream may yet hold for its holder, with err: the
 // 503 with Retry-After and listenerwire.CodeMaybeStored the send and publish routes give a request
 // that may have been stored (writeBusUnavailable), never a 504 that would tell its sender nothing
-// was stored. Two ends give it, and neither marks the charge here, since the forward that may
-// have stored the message marked it (sendToRole):
+// was stored. Three ends give it, and none marks the charge here, since the forward that may have
+// stored the message marked it (sendToRole):
 //   - The window ended after the send's last forward ended while an earlier forward under the
 //     same Nats-Msg-Id was still in process (earlierAttemptInProcess, windowEnded), answered under
 //     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process, where a send whose
 //     window ends otherwise is the 504 (timedOut). err is the error as sendToRole kept it, already
 //     judged by the holder its forward went to (shownForwardError), so a holder the send resolved
 //     since judges nothing.
-//   - A forward stored past its fence that could not be withdrawn (answeredLateForward). The
-//     route's record holds no forward for the send (confirm), so the retry is judged as a first
-//     send.
+//   - A forward stored past its fence by the listener's clock that could not be read back
+//     (answeredLateForward).
+//   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
+//     forward_unsettled. None of these answers confirms delivery in the request record.
 func (s *roleSend) maybeStored(err error) {
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, err)
@@ -722,9 +715,12 @@ func (s *roleSend) windowEnded(inProcess error) {
 // entry is entry, by beforeForward, the rules the role lane applies before it forwards, and reports
 // whether it answered: an echo (the source session holds the role), answered 200 with nothing
 // forwarded; a holder this route already stored this dedupe key for, answered as that stored
-// forward with nothing forwarded (deliveredHeld: 200 with it, or the stored-copy 503 when it
-// cannot be read back); a holder that cannot take the payload's delivery mode, answered 403 with
-// the refusal sendHandler gives, recorded capability_refused as sendHandler records it.
+// forward with nothing forwarded (standing, deliveredCopy: 200 with it, the stored-copy 503 when it
+// cannot be read back, or the 503 maybe_stored when it was stored late and whether a withdrawal
+// ended it cannot be settled), unless a late send's withdrawal ended that forward since, which is
+// forwarded again past it (sendToRole); a holder that cannot take the payload's delivery mode,
+// answered 403 with the refusal sendHandler gives, recorded capability_refused as sendHandler
+// records it.
 //
 // An echo is answered with its own envelope, which no forward stored, unless the route's record
 // names a forward the stream stored for another holder for the same request: the same sender,
@@ -757,7 +753,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if earlier, seq, stored := s.d.confirmed.Forward(forwardRequest(s.item)); stored {
 			s.deliveredHeld(ctx, earlier, seq, sendSkipped)
 		} else {
-			s.delivered(sendSkipped)
+			s.delivered(sendSkipped, s.shown)
 		}
 	case forwardRepeat:
 		// The route stored this key's forward for this holder, and its record keeps the
@@ -768,10 +764,17 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if !recorded {
 			return false
 		}
+		held, withdrawn, answered := s.standing(ctx, seq)
+		if answered {
+			return true
+		}
+		if withdrawn {
+			return false
+		}
 		// Recorded under this request too, as a forward the stream confirmed is (confirm), so
 		// its sender's repeat after it takes the role, an echo, answers the same copy.
 		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
-		s.deliveredHeld(ctx, s.holder, seq, sendDedupe)
+		s.deliveredCopy(held, sendDedupe)
 	default:
 		s.record.holder = s.holder
 		// The refusal names the holder and its title, which an edge answer names only for a
@@ -809,18 +812,25 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // a read that failed does, so a holder that comes back inside the window still gets the message,
 // and a send whose window ends on such attempts is a 504 that kept nothing: the sender is told the
 // send failed for the holder its first resolution read live.
-// Each attempt forwards the same envelope, under the role forward's dedupe key and under one
-// Nats-Msg-Id, the key and the holder's subject (bus.ForwardMsgID), and waits what is left of the
-// send, at most roleForwardTimeout, for the stream's acknowledgement that it stored it; that
-// acknowledgement is the send's 200, since the holder answers nothing and reads the stored copy
-// from its session consumer (startRoleForward). The stream, which captures agent subjects,
-// therefore keeps one copy of the forward however many attempts there are. Every read takes ctx,
-// the send's window, so none outlasts it: a send whose window ends is answered 504, unless its
-// last forward ended while an earlier forward under its Nats-Msg-Id was still in process, which
-// is the 503 maybe_stored (windowEnded). The request's own expects_reply bytes are what each
-// answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the envelope this
-// send forwards and keeps carries the envelope's own value. scope is the edge's scope of the
-// request, nil on every other listener: an answer names only a holder it shows
+// Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
+// the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
+// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout, for the
+// stream's acknowledgement that it stored it; that acknowledgement is the send's 200, since the
+// holder answers nothing and reads the stored copy from its session consumer (startRoleForward).
+// The stream, which captures agent subjects, therefore keeps one copy of the forward however many
+// attempts there are. Every read takes ctx, the send's window, so none outlasts it: a send whose
+// window ends is answered 504, unless its last forward ended while an earlier forward under its
+// Nats-Msg-Id was still in process, which is the 503 maybe_stored (windowEnded).
+// A duplicate acknowledgement names a forward the stream already held under that id: an earlier
+// attempt's, or an earlier send's of the same key. It is read back with the time the stream stored
+// it (heldCopy) and answered as that forward (deliveredCopy), at once for a frame no withdrawal
+// can have marked (frameStoredLate), and for a late one once the stream answers that no mark
+// stands for it (standing, lateFrameWithdrawn). A withdrawn one is forwarded again past it
+// (pastWithdrawn), and the next pass answers that forward. A late frame whose mark cannot be
+// settled is the 503 maybe_stored (maybeStored), never 200. The request's own expects_reply bytes
+// are what each answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the
+// envelope this send forwards and keeps carries the envelope's own value. scope is the edge's
+// scope of the request, nil on every other listener: an answer names only a holder it shows
 // (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
@@ -856,6 +866,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
+	var past pastWithdrawn
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -891,18 +902,30 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
-			ack, err := d.delivery.forwardAndWait(subject, forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject), window)
+			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
 			if err == nil {
 				send.record.charge.stored()
-				if send.answeredLateForward(ctx, resolvedAt, forwarded, ack.Sequence) {
+				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
 					return
+				}
+				held := attempt
+				if ack.Duplicate {
+					var withdrawn, answered bool
+					if held, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
+						return
+					}
+					if withdrawn {
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
+						continue
+					}
 				}
 				d.confirm(item, send.holder, ack.Sequence)
-				if ack.Duplicate {
-					send.deliveredHeld(ctx, send.holder, ack.Sequence, sendDelivered)
+				if ack.Duplicate || past.msgID != "" {
+					send.deliveredCopy(held, sendDelivered)
 					return
 				}
-				send.delivered(sendDelivered)
+				send.delivered(sendDelivered, send.shown)
 				return
 			}
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
@@ -919,7 +942,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			}
 			// A forward that failed with no refusal may have been stored for its holder, so it
 			// costs its sender one whatever this send answers next, and a copy a later verdict
-			// names may be its own (deliveredHeld).
+			// names may be its own (heldCopy).
 			send.record.charge.stored()
 			send.unanswered = true
 			// The error is kept as the answer may give it, judged now by the holder this forward

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The list of reading surfaces holds `inbox-phone-reply`: on the Inbox's phone layout, below the
+  split width, a thread row shows the first line of its newest reply, drawn through the renderer
+  (INFRA-6778). No row of another surface changes what it says.
+time: 2026-11-30T13:04:33Z
+custom:
+    Issue: INFRA-6778

@@ -33,23 +33,23 @@ const RETRY_AFTER_CEILING_MS = 30_000;
 export const EVENT_HEAD_RETRY_CEILING_MS = 5_000;
 
 /**
- * Whether a failed query is asked again (`retry` in `main.tsx`). An auth outcome (401) is
- * definitive; everything else retryable (a dropped connection, a 5xx) gets two quick retries
- * before the page shows an error. The sign-in check's `503 EVENT_HEAD_UNAVAILABLE` is asked again
- * for as long as it lasts: Dispatch answers it while an event write open since before its restart
- * keeps it from vouching for any event id, which can outlast two retries, and the page opens on
- * its own once it ends.
+ * Whether a failed query is asked again (`retry` in `APP_QUERY_DEFAULTS`). A definitive outcome
+ * (`isRetryableQueryError`) is not; everything else (a dropped connection, a 5xx) gets two quick
+ * retries before the page shows an error. The sign-in check's `503 EVENT_HEAD_UNAVAILABLE` is
+ * asked again for as long as it lasts: Dispatch answers it while an event write open since before
+ * its restart keeps it from vouching for any event id, which can outlast two retries, and the
+ * page opens on its own once it ends.
  */
 export function queryRetry(failureCount: number, error: unknown): boolean {
   return isEventHeadUnavailable(error) || (failureCount < 2 && isRetryableQueryError(error));
 }
 
 /**
- * The wait before every query's retry (`retryDelay` in `main.tsx`). A server refusing excess load
- * (503 `OVERLOADED`, `DATABASE_BUSY` or `REQUEST_TIMEOUT`) says how long to stay away in
- * `Retry-After`: the retry waits that long, at most `RETRY_AFTER_CEILING_MS`, plus a random share
- * of it again, so the tabs it refused together do not all come back in the same instant, and the
- * whole wait stays under a minute. `EVENT_HEAD_UNAVAILABLE` waits 500 ms doubling to
+ * The wait before every query's retry (`retryDelay` in `APP_QUERY_DEFAULTS`). A server refusing
+ * excess load (503 `OVERLOADED`, `DATABASE_BUSY` or `REQUEST_TIMEOUT`) says how long to stay away
+ * in `Retry-After`: the retry waits that long, at most `RETRY_AFTER_CEILING_MS`, plus a random
+ * share of it again, so the tabs it refused together do not all come back in the same instant,
+ * and the whole wait stays under a minute. `EVENT_HEAD_UNAVAILABLE` waits 500 ms doubling to
  * `EVENT_HEAD_RETRY_CEILING_MS`. Any other failure waits 500 ms. `random` is a test seam;
  * TanStack calls this with the first two arguments.
  */
@@ -67,6 +67,22 @@ export function queryRetryDelay(
   }
   return QUERY_RETRY_DELAY_MS;
 }
+
+/** The defaults every query of the page takes: `main.tsx` builds the page's client with them, and
+ *  `appQueryClient` (`__tests__/app-query-client.ts`) a unit test's that needs the page's own
+ *  behaviour. */
+export const APP_QUERY_DEFAULTS = {
+  // Two quick retries for a transient failure, none for a 401, and the sign-in check's
+  // EVENT_HEAD_UNAVAILABLE for as long as it lasts (`queryRetry`), each after the wait a
+  // server refusing excess load asks for (`Retry-After`, `queryRetryDelay`), or 500 ms.
+  retry: queryRetry,
+  retryDelay: queryRetryDelay,
+  // The live socket's event feed is the source of freshness; a stale query still gets
+  // invalidated the moment a relevant event arrives. This just avoids an unconditional
+  // refetch-on-mount for data the feed keeps current.
+  refetchOnWindowFocus: true,
+  staleTime: 30_000,
+} as const;
 
 /** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
  *  only `idle` says no fetch is out. */

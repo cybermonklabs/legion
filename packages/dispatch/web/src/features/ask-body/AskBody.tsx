@@ -101,6 +101,12 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
+/** The shape of Answer, Ask back, Save answer and Cancel: the design language's one control
+ *  height, 28 px from 768 px up and 36 px on a phone, with a finger's 44 px target around it
+ *  (`ds-control`, styles.css; dispatch://INFRA-6758; the design's Part 5, 21.2 rule 3). Each
+ *  caller adds its weight and its look: Answer filled, the one beside it outlined. */
+const ANSWER_CONTROL = "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+
 /** The project of the document an ask was asked on: the Inbox row's `document`, else the
  *  caller's `owner`, else the document the ask is anchored to. */
 function askDocumentProject(
@@ -183,10 +189,28 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
-  /** Whether the body draws the ask's urgency word ("Blocking", "High") beside its kind at the
-   *  right end of the first line, where an urgency so high carries one (R17). Off, it draws
-   *  none: the card's notch says it. */
+  /** Whether the body draws the ask's urgency word ("Blocking", "High") beside its kind on the
+   *  first line, where an urgency so high carries one (R17). Off, it draws none: the card's
+   *  notch says it. */
   urgencyWord: boolean;
+  /** What the caller draws between the question's options and the thread: the card's own
+   *  actions line in its phone form, where the head cannot stand over the question
+   *  (`inbox/AskCard.tsx`'s `phoneActions`). */
+  afterQuestion?: ReactNode;
+  /** The card's thread, which the body draws under the question and its options, with the
+   *  answer box standing in it next to the newest reply: the card hands the thread, and the
+   *  body hands it back the box to place (dispatch://INFRA-6758, c-fixes row 12; the owner's
+   *  finding of 2026-11-30 15:58Z). Without it the box stands in the body's own flow, which is
+   *  what every surface that draws no thread does. */
+  threadWithBox?: (box: ReactNode) => ReactNode;
+  /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind and the urgency,
+   *  so the first line is the card's source line - who asked, then "asked ‹age›" - the question's
+   *  options stand under the question and above the thread, the bullet hangs in the card's own
+   *  padding so the words start at its content edge, and whose turn it is stands over the
+   *  thread, naming the person it is asked of once, as the control that hands it on (the
+   *  design's Part 2, 9.2 rows 4 and 9; c-fixes rows 12 and 14). A session with no title is
+   *  named "An agent" there, its whole id the name's tooltip. */
+  framed?: boolean;
 }
 
 /**
@@ -199,12 +223,12 @@ export interface AskBodyProps {
  * (`inbox/ask-card.ts`).
  *
  * An open ask is root R34's row, as the new issue page draws a question's (`NodeRow.tsx`): a
- * bullet in the question's colour, then the question's words, with the kind, who asked and when
- * at the right end of their first line, or under the words in a body narrower than 32rem
- * (`firstLineEnd`), and under the words everything else the body draws. In a document's ask
- * block the block's frame draws the question and its kind, so the body draws neither, and no
- * bullet; its first line keeps who asked and when. The answer box always stands in place under
- * the options.
+ * bullet in the question's colour, then its first line - the kind, who asked and when - on a
+ * line of its own (`firstLine`), the question's words under it at the body's whole width, and
+ * under the words everything else the body draws. In a document's ask block the block's frame
+ * draws the question and its kind, so the body draws neither, and no bullet; its first line
+ * keeps who asked and when, at the right end of its row. The answer box always stands in place
+ * under the options.
  *
  * It sends no request of its own: it draws from the ask its caller hands it and the form
  * (`useAskAnswerForm`), and a control reads only when the reader presses it or reaches for it
@@ -213,6 +237,7 @@ export interface AskBodyProps {
  * body or below it, never between its parts.
  */
 export function AskBody({
+  afterQuestion,
   agentNames,
   artifactSlug,
   ask,
@@ -220,6 +245,7 @@ export function AskBody({
   decline,
   documentLink,
   form,
+  framed = false,
   frame,
   markRecord,
   marks,
@@ -227,6 +253,7 @@ export function AskBody({
   owner,
   palette = "main",
   renderText,
+  threadWithBox,
   urgencyWord,
 }: AskBodyProps): ReactNode {
   // Every state the body draws is the form's, which lives as long as the form does: the card
@@ -328,7 +355,12 @@ export function AskBody({
     [formRef]
   );
   const submitHintId = `${answerFieldId}-hint`;
+  // The form the options belong to where the card draws them outside its element (`optionList`),
+  // so Enter in an option still answers the ask.
+  const answerFormId = `${answerFieldId}-form`;
   const agentText = useAgentText();
+  // The card's word for a session with no title, in place of its short id (`AgentName`).
+  const unnamedAs = framed ? ASK_CARD_WORDS.unnamed_agent : undefined;
   // The asker as its name's tooltip: a block ask the server indexed with no pending author has
   // an empty label and reads as "asked". A session's tooltip also carries its full id, since
   // the innermost title is the one a browser shows, and an untitled session's name is the short
@@ -340,17 +372,16 @@ export function AskBody({
       : sessionAuthor === undefined
         ? agentText.label(displayedAsk.author)
         : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: beside
-  // the words the first line's end leaves it little room. In a narrow body, where that end stands
-  // under the words and the name shares its line with the time (`firstLineEnd`), it wraps onto a
-  // second line before it is cut, so a name two lines hold stays whole. Inside `NoTooltips`,
-  // where no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
+  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: the
+  // first line holds the kind and the time beside it. A name never breaks inside itself:
+  // "Legion architect · INFRA-1196" is no place for a line to end after "INFRA-"
+  // (dispatch://INFRA-6758). In a narrow body, where each part of that line takes a line of its
+  // own before it gives up width (`firstLine`), the name and the time wrap apart, and only a name
+  // wider than the whole line is cut, its whole text in the tooltip. Inside `NoTooltips`, where
+  // no tooltip gives back what an ellipsis cut, it is a value that breaks anywhere instead.
   const askerName = (name: ReactNode) =>
     tooltips ? (
-      <TruncatedText
-        className="min-w-8 @max-[32rem]/ask-body:line-clamp-2 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:[overflow-wrap:anywhere]"
-        title={askerTitle}
-      >
+      <TruncatedText className="min-w-8" title={askerTitle}>
         {name}
       </TruncatedText>
     ) : (
@@ -364,6 +395,35 @@ export function AskBody({
       ? ASK_LINE_WORDS.urgency[urgency]
       : undefined;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
+  // The card's line of whose turn it is: after an ask-back the agent it waits on, in words, then
+  // the person it is asked of as the control that hands it on; otherwise that control alone,
+  // "Waiting on ‹you or a person›" (`AskHandOn`'s `framed`).
+  const framedTurn =
+    framed && displayedAsk.state === "open" ? (
+      <AskHandOn
+        ask={displayedAsk}
+        assignee={ask.issue?.assignee ?? null}
+        framed
+        marks={marks}
+        waitingOnAgent={
+          turnHolder === null || turnHolder === "you" ? undefined : (
+            <span
+              className="min-w-0 [overflow-wrap:anywhere]"
+              data-testid={`turn-${displayedAsk.id}`}
+            >
+              {`${ASK_LINE_WORDS.waiting_on} `}
+              <AskAgent
+                actor={turnHolder}
+                agentNames={agentNames}
+                inline
+                marks={marks}
+                unnamedAs={unnamedAs}
+              />
+            </span>
+          )
+        }
+      />
+    ) : null;
 
   // Inside `NoTooltips` the actions are the page's (`ON_PAGE`): filled with the ink, or its
   // header control's rule and muted words.
@@ -434,7 +494,7 @@ export function AskBody({
       // body refuses, that is read from the form as the refusal found it (`held`).
       aria-disabled={cannotAnswer || uploading ? undefined : refusedWhileOut}
       aria-describedby={submitHint === undefined ? undefined : submitHintId}
-      className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+      className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
       disabled={cannotAnswer || disabledWhileOut || uploading}
       title={tooltips ? submitHint : undefined}
       type="submit"
@@ -463,7 +523,7 @@ export function AskBody({
     <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
       <button
         aria-disabled={refusedWhileOut}
-        className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
+        className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
         disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendClarification();
@@ -476,7 +536,7 @@ export function AskBody({
       </button>
       <button
         aria-disabled={refusedWhileOut}
-        className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
         disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendAnswer(answerText);
@@ -494,7 +554,7 @@ export function AskBody({
         {changing ? (
           <button
             aria-disabled={refusedWhileOut}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
             disabled={disabledWhileOut}
             onClick={() => {
               if (!refusing) cancelChanging();
@@ -510,7 +570,7 @@ export function AskBody({
             // while the body refuses, that is read from the form as the refusal found it (`held`),
             // so the text the landing clears leaves it refused and not `disabled`.
             aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
             disabled={nothingToAskBack || disabledWhileOut || uploading}
             onClick={() => {
               if (!refusing) sendClarification();
@@ -524,6 +584,32 @@ export function AskBody({
       </div>
       {submitHintNode}
     </div>
+  );
+
+  // The ask card's source line (the design's Part 2, 9.2 row 4): who asked, then "asked ‹age›",
+  // on one line at the card's full width above the question, the open question's and a settled
+  // record's alike. The name is never cut: a long one wraps at its own spaces, and the "·" after
+  // it stands in one unbreakable run with the words on both sides of it, so no line of it starts
+  // or ends with one (Part 5, 22.3). An ask with no author says "asked" alone.
+  const sourceLine = (
+    <p className={`min-w-0 text-xs leading-6 ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}>
+      {displayedAsk.author.id === "" ? null : (
+        <span className="font-medium">
+          <AskAgent
+            actor={displayedAsk.author}
+            agentNames={agentNames}
+            inline
+            marks={marks}
+            unnamedAs={unnamedAs}
+          />
+        </span>
+      )}
+      <span className="whitespace-nowrap">
+        {displayedAsk.author.id === "" ? null : " · "}
+        {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
+      </span>
+      <Timestamp at={displayedAsk.created_at} />
+    </p>
   );
 
   if (completed !== null) {
@@ -541,6 +627,7 @@ export function AskBody({
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           palette={palette}
           renderText={renderText}
+          sourceLine={framed ? sourceLine : undefined}
         />
         {unsentAnswer === "" ? null : (
           <UnsentBox
@@ -595,30 +682,33 @@ export function AskBody({
     ) : (
       askerControl(askerName(authored(marks, agentText.label(sessionAuthor))))
     );
-  // What stands at the right end of the first line: an approval request's mark and the urgency
-  // word a caller asked for beside the kind, the kind in its colour (the new page's tag,
-  // `NodeRow.tsx`'s `RowMargin`), then who asked and when. In a document's ask block the block's
-  // frame draws the kind, so the line holds who asked and when alone. Outside `NoTooltips` it is
+  // The first line: an approval request's mark and the urgency word a caller asked for beside the
+  // kind, the kind in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`), then who asked
+  // and when. Above an open ask's words it stands on a line of its own, from the words' left edge
+  // beside the bullet, so the words take the body's whole width at every width of the body
+  // (dispatch://INFRA-6757/spec#b-r-source-line): beside the words it took up to three quarters
+  // of the row and left the words the left half of the Inbox's card. Outside `NoTooltips` it is
   // one line, and the asker's name is what gives up width, cut with its tooltip; inside it no
   // title gives back what an ellipsis cut, and a name and an instant are values, which wrap. In a
   // body narrower than 32rem - the comments margin at its default 384 px, the Inbox's drawer, a
-  // phone - the line stands under the words, in the same order from the left, and each of its
-  // parts moves to a line of its own before it gives up width. The rule reads the body's own box
-  // (`@container/ask-body` on its root), never the window's: at 1440 px the margin's body is
-  // about 320 px wide, and beside the words there the line left them some 90 px, which broke a
-  // word such as "troubleshooting" over two lines, and the asker's name a few letters. Beside the
-  // words the line takes up to three quarters of the row, about 200 px for a kind, a short name
-  // and a time, so a body of 32rem still leaves the words a column of some 270 px. Who asked and
-  // when are one part, narrow and wide: the time never opens a line of its own. Outside
-  // `NoTooltips` the time is held whole and the asker's name gives up the width the time needs
-  // (`askerName` says how); inside, the time is a value that breaks anywhere as the name does,
-  // and the part's one flex line keeps the two together. Each word of the body's on it, and each
+  // phone - each of its parts moves to a line of its own before it gives up width, the time
+  // included: it moves under the asker's name rather than break the name (`askerName`). The rule
+  // reads the body's own box (`@container/ask-body` on its root), never the window's. In a wider
+  // body who asked and when keep one line: outside `NoTooltips` the time is held whole and the
+  // asker's name gives up the width the time needs; inside, the time is a value that breaks
+  // anywhere as the name does. Each word of the body's on it, and each
   // dot between two parts, carries the mark of the body's words on its own element
   // (`AskBodyProps.marks`); the line itself carries none.
+  //
+  // In a document's ask block the block's frame draws the question and its kind, so the line
+  // holds who asked and when alone, at the right end of a row of its own, as before: up to three
+  // quarters of the row, and under nothing in a body narrower than 32rem.
   const dot = ownPart(marks, <Dot />);
-  const firstLineEnd = (
+  const firstLine = framed ? (
+    sourceLine
+  ) : (
     <div
-      className={`flex min-w-0 max-w-[75%] items-center justify-end gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+      className={`flex min-w-0 items-center gap-x-1.5 text-xs leading-6 @max-[32rem]/ask-body:flex-wrap ${inBlock ? "max-w-[75%] justify-end @max-[32rem]/ask-body:max-w-full @max-[32rem]/ask-body:basis-full @max-[32rem]/ask-body:justify-start" : ""} ${tooltips ? `${inBlock ? "shrink-0 " : ""}whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
     >
       {inBlock ? null : (
         <>
@@ -644,84 +734,73 @@ export function AskBody({
           {dot}
         </>
       )}
-      <span className="flex min-w-0 items-center gap-x-1.5">
+      <span className="flex min-w-0 items-center gap-x-1.5 @max-[32rem]/ask-body:flex-wrap">
         {asker}
         {dot}
         <Timestamp at={displayedAsk.created_at} className={tooltips ? "shrink-0" : undefined} />
       </span>
     </div>
   );
-  const rest = (
-    <>
-      <div className="flex items-start justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start">
-        {inBlock ? null : (
-          <div
-            className={`min-w-0 flex-1 text-[15px] leading-relaxed font-medium @max-[32rem]/ask-body:basis-full ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
-          >
-            {renderText({
-              markdown: displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree: displayedAsk.question_tree,
-            })}
-          </div>
+  // The question's options. In the card they stand under the question and over the thread, so
+  // the reader reads the question, then what they may choose, then the exchange and the box they
+  // answer in (c-fixes row 12); everywhere else they keep their place at the head of the form.
+  // Inside `NoTooltips`, while the body refuses, they are refused by their group's
+  // `aria-disabled`, which ARIA passes to each option in it: an option row puts no attribute of
+  // its own on its input (`AskChoiceRow`). Out of the form's own element, each input names the
+  // form it belongs to, so Enter in an option still answers.
+  const optionList =
+    (displayedAsk.options ?? []).length === 0 ? null : (
+      <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2" data-ask-options="">
+        <legend className="sr-only" {...marks?.pageChrome}>
+          {ASK_FORM_WORDS.options}
+        </legend>
+        {(displayedAsk.options ?? []).map((option) => (
+          <AskChoiceRow
+            checked={selected.includes(option.label)}
+            disabled={disabledWhileOut}
+            form={framed ? answerFormId : undefined}
+            hotkey
+            key={option.label}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (refusing) return;
+              focusReasonOnShow.current = requiresReason(option.label);
+              selectRealOption(option.label);
+            }}
+            option={option}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
+        ))}
+        {isApproval ? null : (
+          <AskChoiceRow
+            checked={otherSelected}
+            disabled={disabledWhileOut}
+            form={framed ? answerFormId : undefined}
+            multiple={displayedAsk.multiple}
+            name={`ask-${displayedAsk.id}`}
+            onChange={() => {
+              if (!refusing) toggleOther();
+            }}
+            option={{ label: ASK_FORM_WORDS.other }}
+            palette={palette}
+            renderText={renderText}
+            source={source}
+          />
         )}
-        {firstLineEnd}
-      </div>
-      {isApproval && documentLink ? (
-        <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
-          <AskApprovalLink ask={displayedAsk} marks={marks} />
-        </p>
-      ) : null}
-      {/* A request to approve again names the approval it follows, under the question (the
-          spec's own placement), with the diff from that version behind Show diff; a first
-          request carries no earlier approval, and EarlierApproval renders nothing for it. */}
-      {displayedAsk.approval === undefined ? null : (
-        <EarlierApproval
-          agentNames={agentNames}
-          approval={displayedAsk.approval}
-          marks={marks}
-          palette={palette}
-        />
-      )}
-      {/* Whose turn it is, the one part of the ask's provenance a reader acts on, on its own line
-          under the question. An agent's name is what gives up width. */}
-      {turnHolder === null ? null : (
-        <p className={`mt-1.5 flex min-w-0 text-xs${tooltips ? " whitespace-nowrap" : ""}`}>
-          <span
-            className={`${turnHolder === "you" ? "shrink-0" : tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
-            data-testid={`turn-${displayedAsk.id}`}
-            {...marks?.pageChrome}
-          >
-            {`${ASK_LINE_WORDS.waiting_on} `}
-            {turnHolder === "you" ? (
-              ASK_LINE_WORDS.you
-            ) : (
-              <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
-            )}
-          </span>
-        </p>
-      )}
-      {/* Whose question it is now, and the one control that hands it to somebody else. An
-          ask that is not open waits on nobody, so it has none: a body whose ask is answered,
-          resolved or withdrawn draws its record instead, and the one case that reaches here
-          is a reader changing the answer of a closed ask. The ask is the fresher read and
-          the issue is the caller's own: only an Inbox row carries one, and the ask reads
-          do not. */}
-      {displayedAsk.state === "open" ? (
-        <AskHandOn ask={displayedAsk} assignee={ask.issue?.assignee ?? null} marks={marks} />
-      ) : null}
-      {askChanged ? (
-        <p
-          className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
-          {...marks?.pageChrome}
-        >
-          {ASK_FORM_WORDS.changed}
-        </p>
-      ) : null}
-      {/* The options, and under them the answer box, which always stands in place. */}
+      </fieldset>
+    );
+  // The box the reader answers in, with Answer, Ask back and Decline under it: one block, so a
+  // thread can take it whole and stand it next to its newest reply (`threadWithBox`).
+  const answerBox = (
+    <>
       <form
-        className="mt-3 space-y-3"
+        // In the thread the box stands next to the newest reply, with the thread's own step
+        // between them and no margin of its own (c-fixes row 12).
+        className={threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}
+        id={answerFormId}
         // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
         // or Enter in an option, still reaches it then (`refusing`).
         onSubmit={(event) => {
@@ -731,50 +810,7 @@ export function AskBody({
         ref={trackForm}
         {...marks?.authorText}
       >
-        {(displayedAsk.options ?? []).length === 0 ? null : (
-          // Inside `NoTooltips`, while the body refuses, the options are refused by their group's
-          // `aria-disabled`, which ARIA passes to each option in it: an option row puts no
-          // attribute of its own on its input (`AskChoiceRow`).
-          <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
-            <legend className="sr-only" {...marks?.pageChrome}>
-              {ASK_FORM_WORDS.options}
-            </legend>
-            {(displayedAsk.options ?? []).map((option) => (
-              <AskChoiceRow
-                checked={selected.includes(option.label)}
-                disabled={disabledWhileOut}
-                hotkey
-                key={option.label}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (refusing) return;
-                  focusReasonOnShow.current = requiresReason(option.label);
-                  selectRealOption(option.label);
-                }}
-                option={option}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            ))}
-            {isApproval ? null : (
-              <AskChoiceRow
-                checked={otherSelected}
-                disabled={disabledWhileOut}
-                multiple={displayedAsk.multiple}
-                name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (!refusing) toggleOther();
-                }}
-                option={{ label: ASK_FORM_WORDS.other }}
-                palette={palette}
-                renderText={renderText}
-                source={source}
-              />
-            )}
-          </fieldset>
-        )}
+        {framed ? null : optionList}
         {answerField}
         {answerActions}
         {answerFailure === null ? null : (
@@ -813,8 +849,97 @@ export function AskBody({
       ) : null}
     </>
   );
+  const rest = (
+    <>
+      {inBlock ? (
+        <div className="flex items-start justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start">
+          {firstLine}
+        </div>
+      ) : (
+        <>
+          {firstLine}
+          <div
+            className={`min-w-0 text-sm leading-[22px] font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+          >
+            {renderText({
+              markdown: displayedAsk.question,
+              source,
+              surface: "ask-card-question",
+              tree: displayedAsk.question_tree,
+            })}
+          </div>
+        </>
+      )}
+      {isApproval && documentLink ? (
+        <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
+          <AskApprovalLink ask={displayedAsk} marks={marks} />
+        </p>
+      ) : null}
+      {/* A request to approve again names the approval it follows, under the question (the
+          spec's own placement), with the diff from that version behind Show diff; a first
+          request carries no earlier approval, and EarlierApproval renders nothing for it. */}
+      {displayedAsk.approval === undefined ? null : (
+        <EarlierApproval
+          agentNames={agentNames}
+          approval={displayedAsk.approval}
+          marks={marks}
+          palette={palette}
+        />
+      )}
+      {/* Whose turn it is, the one part of the ask's provenance a reader acts on, on its own line
+          under the question. An agent's name is what gives up width. The card draws it under its
+          thread instead (`framedTurn`). */}
+      {framed || turnHolder === null ? null : (
+        <p className={`mt-1.5 flex min-w-0 text-xs${tooltips ? " whitespace-nowrap" : ""}`}>
+          <span
+            className={`${turnHolder === "you" ? "shrink-0" : tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"} font-semibold ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+            data-testid={`turn-${displayedAsk.id}`}
+            {...marks?.pageChrome}
+          >
+            {`${ASK_LINE_WORDS.waiting_on} `}
+            {turnHolder === "you" ? (
+              ASK_LINE_WORDS.you
+            ) : (
+              <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
+            )}
+          </span>
+        </p>
+      )}
+      {/* Whose question it is now, and the one control that hands it to somebody else. An
+          ask that is not open waits on nobody, so it has none: a body whose ask is answered,
+          resolved or withdrawn draws its record instead, and the one case that reaches here
+          is a reader changing the answer of a closed ask. The ask is the fresher read and
+          the issue is the caller's own: only an Inbox row carries one, and the ask reads
+          do not. */}
+      {!framed && displayedAsk.state === "open" ? (
+        <AskHandOn ask={displayedAsk} assignee={ask.issue?.assignee ?? null} marks={marks} />
+      ) : null}
+      {askChanged ? (
+        <p
+          className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
+          {...marks?.pageChrome}
+        >
+          {ASK_FORM_WORDS.changed}
+        </p>
+      ) : null}
+      {/* The card's order, top to bottom: the question, its options, then the thread with the
+          answer box standing next to its newest reply - under the replies in Oldest first, over
+          them in Newest first (c-fixes row 12, the owner's finding of 2026-11-30 15:58Z, which
+          replaces rows 8 and 10 of the design's Part 4, 9.2). Whose turn it is stands over the
+          thread, so nothing of the body's stands between the box and that reply. Every other
+          surface draws the options at the head of the form, as it always did. */}
+      {framed && optionList !== null ? <div className="mt-3">{optionList}</div> : null}
+      {afterQuestion === undefined ? null : <div className="mt-4">{afterQuestion}</div>}
+      {framedTurn}
+      {threadWithBox === undefined ? (
+        answerBox
+      ) : (
+        <div className="mt-4">{threadWithBox(answerBox)}</div>
+      )}
+    </>
+  );
 
-  // The root is the size container the first line reads (`firstLineEnd`). Every caller draws it
+  // The root is the size container the first line reads (`firstLine`). Every caller draws it
   // as a block as wide as the box it gives the body, so the inline-size containment a container
   // takes - its own content no longer widens it - takes no width from the body.
   return (
@@ -846,6 +971,20 @@ export function AskBody({
       )}
       {inBlock ? (
         rest
+      ) : framed ? (
+        // In the card the words start at the card's own content edge, and the bullet hangs in
+        // the card's padding beside them: its dot stands half the padding in from the card's
+        // edge, 8 px on a desktop and 6 px on a phone, so no gutter takes room from the words
+        // (c-fixes row 14, the owner's finding of 2026-11-30 16:03Z; the design's Part 5, 21.2
+        // rule 1).
+        <div className="relative">
+          <KindBullet
+            className="absolute top-0 right-full w-4 max-md:w-3"
+            colour={pageKindBullet.question}
+            mark="data-ask-bullet"
+          />
+          <div className="min-w-0">{rest}</div>
+        </div>
       ) : (
         // The bullet hangs left of the question's words, and everything under them stands at
         // the words' left edge: an 18 px column, its 7 px dot centred on the first line.

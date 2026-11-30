@@ -244,10 +244,9 @@ test("a reader asks back from a decision block: the question threads under the b
     await expect(thread.locator(".dispatch-markdown pre")).toHaveCSS("overflow-x", "auto");
     await expect(hosted.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
     await expect(block).not.toContainText("Answered by");
-    // The turn passed to the asker, and the block says so from the refetched issue asks.
-    await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
-      "Waiting on session:e2e-seed…"
-    );
+    // The turn passed to the asker, and the block says so from the refetched issue asks. A
+    // session with no title is named "An agent", never by its id (the design's Part 2, 9.2 row 4).
+    await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText("Waiting on An agent");
     await expect
       .poll(() => getAsk(blockAsk.id))
       .toMatchObject({

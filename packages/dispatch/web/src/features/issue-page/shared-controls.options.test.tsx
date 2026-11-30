@@ -2244,9 +2244,9 @@ test("the default shapes keep their recorded class strings", async () => {
       "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-rose-800 dark:text-rose-300",
     // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
     // kind with the asker and the time, and the turn on its own line under the words. The
-    // question's words and the first line's end are read by their type and colour where the card
-    // is drawn below: where the end stands follows the body's own width, which the browser row
-    // reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
+    // question's words and the first line above them are read by their type and colour where the
+    // card is drawn below: where the line stands against the words is read by the browser row
+    // (`expectRow` in `e2e/ask-body-today.e2e.ts`).
     "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
     "AskCard kind": "shrink-0 font-semibold text-page-question",
     "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",
@@ -2287,7 +2287,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
     "AskCard compact urgency notch":
       "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300",
-    // An approval request's mark, beside the kind at the right end of the first line.
+    // An approval request's mark, beside the kind on the first line.
     "AskCard approval requested": "shrink-0 font-semibold",
     "AskCard approval document":
       "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
@@ -3160,8 +3160,8 @@ test("the default shapes keep their recorded class strings", async () => {
     const article = card.getByRole("article");
     classAt("AskCard card", article);
     classAt("AskCard urgency notch", article.querySelector(":scope > span[aria-hidden='true']"));
-    // The question's words and the first line's end, which stand in one row, by their type and
-    // colour alone (the comment over `want` says why).
+    // The question's words and the first line above them, which share one parent, by their type
+    // and colour alone (the comment over `want` says why).
     const markdown = article.querySelector(".dispatch-markdown");
     if (markdown === null) throw new Error("the card drew no question");
     const words = parentOf(markdown);

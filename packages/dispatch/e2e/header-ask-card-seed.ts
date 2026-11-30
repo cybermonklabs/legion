@@ -1,0 +1,1573 @@
+/** The seeds of `header-ask-card.e2e.ts` (dispatch://INFRA-6758, c-fixes and c-quality): each
+ *  is made-up data shaped as one of R1's copied issues, since this repository is public and names
+ *  no real person or project. Every row seeds its own through these helpers. */
+import { expect } from "@playwright/test";
+
+import { SNOOZE_INDEFINITE } from "../web/src/features/inbox/snooze";
+import { type FakeSession, setListsState, setLiveSessions, setSessionState } from "./agents";
+import {
+  answerAsk,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  createProjectDocument,
+  declineAsk,
+  editArtifact,
+  getAsk,
+  getDocumentQuestions,
+  getInbox,
+  getIssue,
+  handAskOn,
+  listMyReplies,
+  patchIssue,
+  requestApproval,
+  resolveAsk,
+  snoozeAsk,
+  withOpenedAsk,
+} from "./api";
+import { indexedBlockAsk } from "./editor";
+import { seedFakeGithub } from "./fake-github-helpers";
+
+/** The agent that asks, as a Legion role's session asks. */
+export const asker = {
+  actor: { id: "e2e-header-card", kind: "session" as const },
+  as: "agent" as const,
+};
+
+/** The two options of `seedOpenAsk`'s question, as an answer picks them. */
+export const OPTIONS = ["Buy the commitment now", "Hold until the offers settle"] as const;
+
+/** Who writes reply `index` of the `replies` a seed writes under an ask: the asking agent writes
+ *  the last one, and the reader and the agent take turns before it. A person's reply hands the
+ *  turn to the agent, and an agent's hands it back (`askReplyTurn`, the server's
+ *  `api/comment_create.go`), so a thread that ends on the agent's reply leaves the ask waiting on
+ *  the reader, as each of R1's records these seeds are shaped as waits on him. */
+function replyAuthor(index: number, replies: number) {
+  return (replies - 1 - index) % 2 === 0 ? asker : {};
+}
+
+/** Checks that the open ask `askId` waits on the reader: its turn is a person's. */
+async function expectWaitsOnReader(askId: string): Promise<void> {
+  expect((await getAsk(askId)).ask.waiting_on, `${askId} waits on the reader`).toBe("human");
+}
+
+let projectMade = false;
+
+/** The project every seed writes into, made once per row (the reset empties it). */
+async function project(): Promise<string> {
+  if (!projectMade) {
+    await createProject({ key: "HAC", name: "Header and card" });
+    projectMade = true;
+  }
+  return "HAC";
+}
+
+/** Forgets the project between rows: each row starts from an emptied database. */
+export function forgetSeedProject(): void {
+  projectMade = false;
+}
+
+export interface OpenAskSeed {
+  askId: string;
+  issueKey: string;
+}
+
+/**
+ * An open question on an issue, shaped as INFRA-672's ask (the design's 17.1): a backlog issue
+ * at P1, a question with two options, asked of the reader, with `replies` replies.
+ */
+export async function seedOpenAsk({
+  priority = 1,
+  question = "Do we buy the flat commitment now, or hold until the vendor's offers settle?",
+  replies = 0,
+  status = "backlog",
+  title = "Hold the ledger's cost under its monthly cap before the mirror moves",
+  urgency = "high",
+}: {
+  priority?: 0 | 1 | 2 | 3;
+  /** What the ask asks, where a row needs words of its own (row 9's three sentences). */
+  question?: string;
+  replies?: number;
+  status?: string;
+  title?: string;
+  urgency?: "blocking" | "high" | "med" | "low";
+} = {}): Promise<OpenAskSeed> {
+  const key = await project();
+  // `force` past the possible-duplicate guard: a row seeds several of these questions, whose
+  // issues' titles are close to each other on purpose.
+  const issue = await createIssue({ force: true, project: key, title });
+  await patchIssue(issue.key, { priority });
+  if (status !== "triage") await patchIssue(issue.key, { status });
+  const ask = await createAsk(
+    issue.key,
+    { options: OPTIONS.map((label) => ({ label })), question, urgency },
+    asker
+  );
+  for (let index = 0; index < replies; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: `Reply ${index + 1}: the floor was measured again this week.` },
+      replyAuthor(index, replies)
+    );
+  }
+  await expectWaitsOnReader(ask.id);
+  return { askId: ask.id, issueKey: issue.key };
+}
+
+/** An answered question with `replies` replies, as c-fixes row 12 reads a settled one: the card
+ *  draws its record where the open question's answer box stood, and the thread keeps its own
+ *  reply box beside its newest reply. */
+export async function seedAnsweredQuestion(replies = 3): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ replies });
+  await answerAsk(seed.askId, { expected_edited_at: null, selected: [OPTIONS[0]] });
+  return seed;
+}
+
+/** The nine statuses, in lifecycle order. */
+export const STATUSES = [
+  "triage",
+  "icebox",
+  "backlog",
+  "todo",
+  "in_progress",
+  "testing",
+  "needs_review",
+  "retro",
+  "done",
+] as const;
+
+/** One issue in each status but done, each with an open question, so the Inbox lists one row
+ *  for each (a done issue closes its asks); and one done issue, whose header draws its status.
+ *  Titles name no status, so a status word on screen can only be the icon's. Each question's id
+ *  comes back with its issue: below the Inbox's split width a row carries no status icon (R9),
+ *  so the question is opened and the icon read in its card. */
+export async function seedEachStatus(): Promise<
+  { askId?: string; status: string; issueKey: string }[]
+> {
+  const made: { askId?: string; status: string; issueKey: string }[] = [];
+  for (const [index, status] of STATUSES.entries()) {
+    if (status === "done") {
+      const key = await project();
+      const issue = await createIssue({ project: key, title: "The ledger's old cap" });
+      await patchIssue(issue.key, { status: "done" });
+      made.push({ issueKey: issue.key, status });
+      continue;
+    }
+    const seed = await seedOpenAsk({ status, title: `Ledger step ${index + 1} of the move` });
+    made.push({ askId: seed.askId, issueKey: seed.issueKey, status });
+  }
+  return made;
+}
+
+/** An issue shaped as INFRA-1196, the root of a tree: a long title, P0, in progress, with two
+ *  children. */
+export async function seedRootIssue(): Promise<string> {
+  const key = await project();
+  const issue = await createIssue({
+    project: key,
+    spec: "# The page\n\nThe issue page is redesigned from design research.\n",
+    title:
+      "The issue page is redesigned from design research: an ordered body and a header that fits, with nothing lost",
+  });
+  await patchIssue(issue.key, { priority: 0 });
+  await patchIssue(issue.key, { status: "in_progress" });
+  for (const title of ["The header and the ask card", "The ask body's first line"]) {
+    await createIssue({ parent: issue.key, project: key, title });
+  }
+  return issue.key;
+}
+
+/** An approval request shaped as INFRA-6366's (the design's 17.3): the spec at version 2, with
+ *  version 1 approved before it, and `replies` replies under the request. */
+export async function seedApprovalWithReplies(replies = 3): Promise<OpenAskSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    project: key,
+    spec: "# Rollout\n\nThe ledger moves first.\n",
+    title: "The ledger's rollout order",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const first = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The first rollout." }, asker)
+  );
+  await answerAsk(first.ask.id, { expected_edited_at: null, selected: ["Approve"] });
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [{ after: "end", markdown: "The mirror follows a day later.", op: "insert" }],
+      summary: "v2",
+    },
+    asker
+  );
+  const second = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The mirror's day." }, asker)
+  );
+  for (let index = 0; index < replies; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: second.ask.id, body: `Reply ${index + 1} on the request.` },
+      replyAuthor(index, replies)
+    );
+  }
+  expect(second.ask.kind).toBe("approval");
+  await expectWaitsOnReader(second.ask.id);
+  return { askId: second.ask.id, issueKey: issue.key };
+}
+
+/** An approval request shaped as INFRA-481's sample on the preview (R1's list, item 9): the spec
+ *  approved at version 1 by a person, then written again to version 2, a Verification document
+ *  at version 1, and one request that covers spec v2 and verification.md v1 together (opened with
+ *  `include_verification`), with two replies under it. */
+export async function seedApprovalOfTwo(): Promise<OpenAskSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    project: key,
+    spec: "# Drain order\n\nThe queue drains before the replica moves.\n",
+    title: "The queue's drain order before the replica moves",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const spec = issue.primary_artifact_id;
+  const first = withOpenedAsk(
+    await requestApproval(spec, { summary: "The first drain order." }, asker)
+  );
+  await answerAsk(first.ask.id, { expected_edited_at: null, selected: ["Approve"] });
+  await editArtifact(
+    spec,
+    {
+      ops: [{ after: "end", markdown: "The replica waits an hour after the drain.", op: "insert" }],
+      summary: "v2",
+    },
+    asker
+  );
+  const verification = await createIssueArtifact(issue.key, {
+    content: "# Verification\n\nThe replica answers within a minute of the drain.\n",
+    name: "verification.md",
+  });
+  const opened = withOpenedAsk(
+    await requestApproval(
+      spec,
+      { include_verification: true, summary: "The drain first, then the replica's hour." },
+      asker
+    )
+  );
+  for (let index = 0; index < 2; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: opened.ask.id, body: `Reply ${index + 1} on the two documents.` },
+      replyAuthor(index, 2)
+    );
+  }
+  expect(opened.ask.kind).toBe("approval");
+  expect(opened.version).toBe(2);
+  expect(opened.ask.approval?.approved).toMatchObject({
+    by: { id: "alice", kind: "user" },
+    version: 1,
+  });
+  expect(
+    opened.ask.approval?.documents?.map((document) => [document.artifact_id, document.version])
+  ).toEqual([
+    [spec, 2],
+    [verification.artifact.id, 1],
+  ]);
+  return { askId: opened.ask.id, issueKey: issue.key };
+}
+
+/** The three open questions of c-fixes row 11, each made another way, and the issue that holds
+ *  them all. */
+export interface ThreeQuestionsSeed {
+  /** The question a document's ask block holds: its `block_artifact` and `block_id` are set. */
+  blockAskId: string;
+  issueKey: string;
+  /** The question a load seeds, as the preview's load seeds one: an agent's question with
+   *  options, asked of nobody and written through no block
+   *  (`e2e/issue-layout-seed.ts`'s `seedReplyNesting`, LAY-10's question of the owner's
+   *  finding). */
+  loadedAskId: string;
+  /** The question the route `dispatch ask` uses makes, handed to the reader by name. */
+  toldAskId: string;
+}
+
+/** The id of the ask block `seedThreeOpenQuestions` writes, as the preview's LAY-13 and LAY-2
+ *  carry it. */
+const OPEN_BLOCK = "q-open";
+
+/** An agent that seeds a question and names no session title, as a load's does. */
+const loader = {
+  actor: { id: "e2e-load-asker", kind: "session" as const },
+  as: "agent" as const,
+};
+
+/** Three open questions on one issue, each made the way one of the owner's Inbox held
+ *  (dispatch://INFRA-6758, c-fixes row 11): one through the route `dispatch ask` uses, handed to
+ *  the reader; one a document's ask block holds; and one a load seeds, an agent's question with
+ *  options and no block, under an issue whose thread holds replies, as LAY-10's did. Each waits
+ *  on the reader, so the Inbox lists all three. */
+export async function seedThreeOpenQuestions(): Promise<ThreeQuestionsSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    force: true,
+    project: key,
+    title: "The mirror's three open questions wait on one issue",
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const told = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS.map((label) => ({ label })),
+      question: "Do we move the mirror's window before the cap changes?",
+      urgency: "high",
+    },
+    asker
+  );
+  await handAskOn(told.id, "alice");
+  await createIssueArtifact(
+    issue.key,
+    {
+      content: [
+        "# The mirror's window",
+        "",
+        "The mirror copies the ledger while the ledger is quiet.",
+        "",
+        `:::ask{#${OPEN_BLOCK} urgency="med" multiple="false" state="open"}`,
+        "At which width does the identity block condense?",
+        "",
+        "- At the split width: The block condenses where the columns do.",
+        "- At 1024 px: The block condenses one step earlier.",
+        ":::",
+        "",
+      ].join("\n"),
+      name: "mirror-window.md",
+    },
+    asker
+  );
+  const block = await indexedBlockAsk(issue.key, OPEN_BLOCK);
+  const loaded = await createAsk(
+    issue.key,
+    {
+      options: [{ label: "Left" }, { label: "Right" }],
+      question: "Which way does the open question go?",
+    },
+    loader
+  );
+  // The thread of the issue the load seeded, as LAY-10's seed writes one: replies under replies,
+  // which is what puts such a question in a reader's Inbox as a thread of their own.
+  const head = await createComment(issue.key, { body: "The first entry of the thread." }, loader);
+  await createComment(issue.key, { body: "An answer to the first entry.", reply_to: head.id });
+  expect(block.block_artifact, "the block ask names its document").not.toBeUndefined();
+  expect(block.block_id, "the block ask names its block").toBe(OPEN_BLOCK);
+  expect(loaded.block_id ?? null, "the loaded question has no block").toBeNull();
+  for (const askId of [told.id, block.id, loaded.id]) await expectWaitsOnReader(askId);
+  return {
+    blockAskId: block.id,
+    issueKey: issue.key,
+    loadedAskId: loaded.id,
+    toldAskId: told.id,
+  };
+}
+
+/** The id of `seedDecisionBlock`'s block in its document. */
+const DECISION_BLOCK = "boot-image";
+
+/** A decision asked in a document's ask block: the ask it opened, and where the block stands. */
+export interface DecisionBlockSeed extends OpenAskSeed {
+  blockId: string;
+  /** The slug of the document that holds the block, which is not the issue's spec. */
+  documentSlug: string;
+}
+
+/** A decision asked in an ask block, shaped as LINUX-1622's sample on the preview (R1's list,
+ *  item 10): a document that is not the spec, `boot-test-envs.md`, written by the agent, holds a
+ *  block with two choices, and `replies` replies stand under the ask the block opened. */
+export async function seedDecisionBlock({
+  replies = 2,
+}: {
+  replies?: number;
+} = {}): Promise<DecisionBlockSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    project: key,
+    spec: "# Boot\n\nThe test machines boot before each run.\n",
+    title: "The test machines boot from one image before each run",
+  });
+  await patchIssue(issue.key, { priority: 2 });
+  const document = await createIssueArtifact(
+    issue.key,
+    {
+      content: [
+        "# Boot test environments",
+        "",
+        "Each test machine boots from an image before its first run of the day.",
+        "",
+        `:::ask{#${DECISION_BLOCK} urgency="med" multiple="false" state="open"}`,
+        "Which image do the test machines boot from?",
+        "",
+        "- The shared image: One image for every machine, rebuilt each night.",
+        "- A machine's own image: Each machine keeps the image it last booted.",
+        ":::",
+        "",
+      ].join("\n"),
+      name: "boot-test-envs.md",
+    },
+    asker
+  );
+  const ask = await indexedBlockAsk(issue.key, DECISION_BLOCK);
+  for (let index = 0; index < replies; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: `Reply ${index + 1}: the nightly rebuild took an hour this week.` },
+      replyAuthor(index, replies)
+    );
+  }
+  expect(ask.block_artifact).toMatchObject({ id: document.artifact.id, primary: false });
+  expect(ask.options).toHaveLength(2);
+  await expectWaitsOnReader(ask.id);
+  return {
+    askId: ask.id,
+    blockId: DECISION_BLOCK,
+    documentSlug: document.artifact.slug,
+    issueKey: issue.key,
+  };
+}
+
+/** The words of the spec that `seedAnchoredAsk`'s question quotes. */
+export const ANCHOR_QUOTE = "rebuilds its index overnight";
+
+/** A question anchored to a quote of an issue's spec, shaped as INFRA-1196's margin card on the
+ *  preview (R1's list, item 14), so the spec page's comments margin draws it as a card. It has an
+ *  issue of its own, so the root's pages that other rows read stay as `seedRootIssue` makes them. */
+export async function seedAnchoredAsk(): Promise<OpenAskSeed> {
+  const key = await project();
+  const issue = await createIssue({
+    project: key,
+    spec: `# Search\n\nThe search service ${ANCHOR_QUOTE} while the mirror is quiet.\n`,
+    title: "The search index's overnight rebuild window",
+  });
+  await patchIssue(issue.key, { priority: 2 });
+  const ask = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: ANCHOR_QUOTE },
+      options: [{ label: "Keep the overnight window" }, { label: "Move it to the weekend" }],
+      question: "Does the rebuild still fit the quiet hours once the mirror doubles?",
+    },
+    asker
+  );
+  expect(ask.anchor).toMatchObject({
+    artifact_id: issue.primary_artifact_id,
+    orphaned: false,
+    quote: ANCHOR_QUOTE,
+  });
+  return { askId: ask.id, issueKey: issue.key };
+}
+
+/** R1's shapes at once, for the 1024 px row, the audits and the surface inventory: the root
+ *  (INFRA-1196's shape), an open question with two replies (INFRA-672's), an approval with
+ *  replies (INFRA-6366's), the approval of two documents (INFRA-481's sample), the decision block
+ *  (LINUX-1622's sample) and the anchored question (INFRA-1196's margin card). */
+export interface R1Seeds {
+  anchored: OpenAskSeed;
+  approval: OpenAskSeed;
+  approvalOfTwo: OpenAskSeed;
+  decision: DecisionBlockSeed;
+  question: OpenAskSeed;
+  root: string;
+}
+
+export async function seedR1Shapes(): Promise<R1Seeds> {
+  // The root makes the project the others write into; each of the others writes an issue of its
+  // own, so they go out together.
+  const root = await seedRootIssue();
+  const [question, approval, approvalOfTwo, decision, anchored] = await Promise.all([
+    seedOpenAsk({ replies: 2 }),
+    seedApprovalWithReplies(3),
+    seedApprovalOfTwo(),
+    seedDecisionBlock({ replies: 2 }),
+    seedAnchoredAsk(),
+  ]);
+  return { anchored, approval, approvalOfTwo, decision, question, root };
+}
+
+// ---------------------------------------------------------------------------
+// The inventory rows' seeds (the plan's "What Parts 1 and 2 hold that the builds touch"): the
+// card's shapes for its fields, each state of the card's table, and each member of the header's.
+// ---------------------------------------------------------------------------
+
+/** Who writes a reply a seed writes: the reader (alice), another person (bob), or the agent that
+ *  asked. */
+export type Writer = "agent" | "bob" | "reader";
+
+/** One reply under the ask `seed`, by `by`. */
+async function replyUnder(seed: OpenAskSeed, by: Writer, body: string): Promise<void> {
+  await createComment(
+    seed.issueKey,
+    { ask_id: seed.askId, body },
+    by === "agent" ? asker : by === "bob" ? { login: "bob" } : {}
+  );
+}
+
+/** A new issue of the project, past the possible-duplicate guard: a row's issues are close to
+ *  each other on purpose. */
+async function newIssue(
+  title: string,
+  more: { parent?: string; spec?: string } = {}
+): Promise<{ key: string; primary_artifact_id: string; title: string }> {
+  const key = await project();
+  const issue = await createIssue({ force: true, project: key, title, ...more });
+  return { key: issue.key, primary_artifact_id: issue.primary_artifact_id, title: issue.title };
+}
+
+/** Waits until the reader's unread threads hold the settled ask `seed`: the Inbox then lists it
+ *  as a Reply row (`reply:<id>`), and its issue's Dashboard as a thread that waits on her. */
+async function expectReadersThread(seed: OpenAskSeed): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        ((await listMyReplies({ issue: seed.issueKey })).rows ?? []).some(
+          (row) => row.thread_id === seed.askId
+        ),
+      { message: `the reader's unread threads hold ${seed.askId}`, timeout: 20_000 }
+    )
+    .toBe(true);
+}
+
+/** The ask `seed` settled by `settle`, then written in by the reader and replied to by the agent
+ *  after it, as a settled ask the reader took part in stands for her: a settled ask leaves the
+ *  Inbox's asks, and comes back to her as her thread, in the Inbox and on its issue's Dashboard
+ *  (`expectReadersThread`). A settled ask takes replies (`takesReply`). */
+async function settledAsk(
+  seed: OpenAskSeed,
+  settle: (seed: OpenAskSeed) => Promise<unknown>
+): Promise<OpenAskSeed> {
+  await settle(seed);
+  expect((await getAsk(seed.askId)).ask.state, `${seed.askId} is settled`).not.toBe("open");
+  await replyUnder(seed, "reader", "The reader's note, written once the question settled.");
+  await replyUnder(seed, "agent", "The agent's reply, written after the reader's note.");
+  await expectReadersThread(seed);
+  return seed;
+}
+
+/** The reader's answer to `seedOpenAsk`'s question: `option`, with `text`. */
+function answerWith(seed: OpenAskSeed, option: string, text: string) {
+  return answerAsk(seed.askId, { expected_edited_at: null, selected: [option], text });
+}
+
+/** Takes the issue's assignee off, so nobody holds it and the card offers Assign to me. */
+async function unassign(issueKey: string): Promise<void> {
+  await patchIssue(issueKey, { assignee: null });
+  expect((await getIssue(issueKey)).assignee, `nobody holds ${issueKey}`).toBeNull();
+}
+
+/** A comment on another issue that links the ask `seed`, so the card counts one reference. */
+async function referTo(seed: OpenAskSeed): Promise<void> {
+  const notes = await newIssue("The cap's notes, which cite the open question");
+  await createComment(
+    notes.key,
+    {
+      body: `The cap is asked in [the question](dispatch://${seed.issueKey}/ask/${seed.askId}).`,
+    },
+    asker
+  );
+  await expect
+    .poll(async () => (await getAsk(seed.askId)).ask.referenced_by_count ?? 0, {
+      message: `${seed.askId} is referenced`,
+      timeout: 20_000,
+    })
+    .toBeGreaterThan(0);
+}
+
+/** The card's shapes the row "inventory: the card holds each field of Part 2" reads: the open
+ *  question with three replies (INFRA-1196's preview sample), referenced once; a settled question
+ *  the reader answered; an approval request with three replies (INFRA-6366's sample); a decision
+ *  block ask with three replies (LINUX-1622's sample); and the anchored question (INFRA-1196's
+ *  margin card), whose quote is what it is about. Nobody holds the open ones' issues, so each
+ *  offers Assign to me. */
+export interface CardShapes {
+  anchored: OpenAskSeed;
+  approval: OpenAskSeed;
+  decision: DecisionBlockSeed;
+  question: OpenAskSeed;
+  settled: OpenAskSeed;
+}
+
+export async function seedCardShapes(): Promise<CardShapes> {
+  // The first makes the project the others write into; each of the others writes an issue of its
+  // own, so they go out together.
+  const question = await seedOpenAsk({ replies: 3 });
+  const [approval, decision, anchored, settled] = await Promise.all([
+    seedApprovalWithReplies(3),
+    seedDecisionBlock({ replies: 3 }),
+    seedAnchoredAsk(),
+    seedOpenAsk({ replies: 1, title: "The ledger's cap once the commitment is bought" }).then(
+      (seed) =>
+        settledAsk(seed, (open) => answerWith(open, OPTIONS[0], "Buy it before the offers move."))
+    ),
+  ]);
+  await Promise.all(
+    [question, approval, decision, anchored].map(({ issueKey }) => unassign(issueKey))
+  );
+  await referTo(question);
+  return { anchored, approval, decision, question, settled };
+}
+
+/** The plan's card-states table (design 9.5), by its names: each is one case of the row
+ *  "inventory: the card draws each of its states in its frame", which `seedCardState` seeds. */
+export const CARD_STATES = [
+  "waiting on you",
+  "waiting on an agent after an ask-back",
+  "waiting on another person",
+  "handed on",
+  "snoozed for a time, and until cleared",
+  "sending",
+  "refused, the question changed",
+  "refused, the ask closed",
+  "a stopped write",
+  "the unsent answer",
+  "answered",
+  "answered and changed",
+  "declined",
+  "retracted, and resolved with a reason",
+  "withdrawn",
+  "approval: awaiting, approved, changes requested",
+  "approval: changed since its approval",
+  "approval: moved by a new Verification version",
+  "approval: refused with findings",
+  "the three kinds",
+  "thread: none; one; two; more than two, folded; folded with an unread reply; opened; oldest first; newest first",
+  "sizes: a short question, eight options, a 1,000-character issue title, a session with no title, a project-document ask",
+] as const;
+
+export type CardStateName = (typeof CARD_STATES)[number];
+
+/** One state a case of the card's table reads, which picks the words it asserts. */
+export type CardCase =
+  | "waiting on you"
+  | "waiting on an agent"
+  | "waiting on another person"
+  | "handed on"
+  | "snoozed for a time"
+  | "snoozed until cleared"
+  | "sending"
+  | "refused, the question changed"
+  | "refused, the ask closed"
+  | "a stopped write"
+  | "the unsent answer"
+  | "answered"
+  | "answered and changed"
+  | "declined"
+  | "retracted"
+  | "resolved with a reason"
+  | "withdrawn"
+  | "approval awaiting"
+  | "approval approved"
+  | "approval changes requested"
+  | "approval changed since"
+  | "approval moved"
+  | "approval refused with findings"
+  | "a question"
+  | "an approval request"
+  | "a decision block ask"
+  | "no replies"
+  | "one reply"
+  | "two replies"
+  | "more than two, folded"
+  | "folded with an unread reply"
+  | "opened"
+  | "oldest first"
+  | "newest first"
+  | "a short question"
+  | "eight options"
+  | "a 1,000-character issue title"
+  | "a session with no title"
+  | "a project-document ask";
+
+/** One ask in one state, as `seedCardState` makes it. */
+export interface CardStateSeed extends OpenAskSeed {
+  readonly state: CardCase;
+  /** Where the case reads it: an open ask in the Inbox pane, a settled one on the new page's
+   *  Dashboard, as the plan's card-states table says. */
+  readonly host: "dashboard" | "inbox";
+  /** The question as the ask read holds it. */
+  readonly question: string;
+  /** The issue's title, where the state is made of it (a 1,000-character title). */
+  readonly title?: string;
+  /** The untitled session that asked, where the state is made of it. */
+  readonly session?: string;
+  /** The project document that owns the ask, where the state is made of it (`issueKey` is ""). */
+  readonly document?: { readonly name: string; readonly project: string };
+}
+
+async function stand(
+  state: CardCase,
+  host: CardStateSeed["host"],
+  seed: OpenAskSeed,
+  more: Pick<CardStateSeed, "document" | "session" | "title"> = {}
+): Promise<CardStateSeed> {
+  return { ...seed, ...more, host, question: (await getAsk(seed.askId)).ask.question, state };
+}
+
+/** An agent session that asks. */
+type Agent = { actor: { id: string; kind: "session" }; as: "agent" };
+
+/** A question asked on a new issue by `by`, which waits on the reader. */
+async function askOn(
+  title: string,
+  input: { options?: { label: string }[]; question: string },
+  by: Agent = asker
+): Promise<OpenAskSeed> {
+  const issue = await newIssue(title);
+  const ask = await createAsk(issue.key, { urgency: "high", ...input }, by);
+  await expectWaitsOnReader(ask.id);
+  return { askId: ask.id, issueKey: issue.key };
+}
+
+/** An approval request of a new issue's spec at its first version, which waits on the reader. */
+async function seedApproval(title: string): Promise<OpenAskSeed & { specId: string }> {
+  const issue = await newIssue(title, { spec: `# ${title}\n\nThe ledger moves first.\n` });
+  const requested = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The ledger's order." }, asker)
+  );
+  expect(requested.ask.kind).toBe("approval");
+  await expectWaitsOnReader(requested.ask.id);
+  return { askId: requested.ask.id, issueKey: issue.key, specId: issue.primary_artifact_id };
+}
+
+/** An approval request answered `selected` by the reader, with `text` as its reason. */
+function review(seed: OpenAskSeed, selected: "Approve" | "Request changes", text?: string) {
+  return answerAsk(seed.askId, {
+    expected_edited_at: null,
+    selected: [selected],
+    ...(text === undefined ? {} : { text }),
+  });
+}
+
+/** A question whose thread `writers` wrote, in that order, one reply each. */
+async function seedThread(title: string, writers: readonly Writer[]): Promise<OpenAskSeed> {
+  const seed = await seedOpenAsk({ title });
+  for (const [index, by] of writers.entries()) {
+    await replyUnder(seed, by, `Reply ${index + 1}: the floor was measured again this week.`);
+  }
+  await expectWaitsOnReader(seed.askId);
+  return seed;
+}
+
+/** Five replies, four of them the reader's own, read, and the agent's last: more than two, so
+ *  the earlier ones fold by count alone. */
+const FIVE_READ: readonly Writer[] = ["reader", "reader", "reader", "reader", "agent"];
+
+/** The shortest question of the design's sizes (9.5): 23 characters. */
+export const SHORT_QUESTION = "Ship the ledger change?";
+
+/** An issue title of 1,000 characters, the cap (`ISSUE_TITLE_MAX`), of whole words. */
+export const LONG_TITLE = `${"Ledger mirror cap ".repeat(56).slice(0, 999)}X`;
+
+/** A session that names no title, which the card never names by its id. */
+const UNTITLED_SESSION = "0b5e8c2a-4f1d-4c3e-9a7b-6d2e1f0c9b8a";
+
+/** The ask block of `seedCardState`'s project document. */
+const PROJECT_BLOCK = "runbook-owner";
+
+/** The words a settled ask's record holds whole: the reader's decline note, and the agent's
+ *  reasons for a retraction and a resolution. */
+export const SETTLED_WORDS = {
+  declined: "The finance owner decides the renewal, not me.",
+  resolved: "The finance review settled the date last week.",
+  retracted: "A newer question asks this with the new dates.",
+} as const;
+
+export async function seedCardState(name: CardStateName): Promise<CardStateSeed[]> {
+  switch (name) {
+    case "waiting on you":
+      return [
+        await stand(
+          "waiting on you",
+          "inbox",
+          await seedOpenAsk({ title: "The mirror's nightly copy window" })
+        ),
+      ];
+    case "waiting on an agent after an ask-back": {
+      const seed = await seedOpenAsk({ title: "The vendor's offers before the cap moves" });
+      await replyUnder(seed, "reader", "Which of the vendor's offers is still open?");
+      expect((await getAsk(seed.askId)).ask.waiting_on, "the ask-back hands the turn on").toBe(
+        "agent"
+      );
+      return [await stand("waiting on an agent", "inbox", seed)];
+    }
+    case "waiting on another person":
+    case "handed on": {
+      const seed = await seedOpenAsk({ title: "The replica's restore drill" });
+      await handAskOn(seed.askId, "bob");
+      expect((await getAsk(seed.askId)).ask.waiting_on_person, "the question is bob's").toBe("bob");
+      return [await stand(name, "inbox", seed)];
+    }
+    case "snoozed for a time, and until cleared": {
+      const timed = await seedOpenAsk({ title: "The archive's retention window" });
+      const cleared = await seedOpenAsk({ title: "The audit log's export format" });
+      await snoozeAsk(timed.askId, new Date(Date.now() + 13 * 60 * 60 * 1000).toISOString());
+      await snoozeAsk(cleared.askId, SNOOZE_INDEFINITE);
+      const rows = await getInbox();
+      for (const seed of [timed, cleared]) {
+        expect(
+          rows.find((row) => row.id === seed.askId)?.snoozed_until ?? null,
+          `${seed.askId} is snoozed`
+        ).not.toBeNull();
+      }
+      return [
+        await stand("snoozed for a time", "inbox", timed),
+        await stand("snoozed until cleared", "inbox", cleared),
+      ];
+    }
+    case "sending":
+    case "refused, the question changed":
+    case "refused, the ask closed":
+    case "a stopped write":
+    case "the unsent answer":
+      return [
+        await stand(name, "inbox", await seedOpenAsk({ title: `The ledger's cap: ${name}` })),
+      ];
+    case "answered": {
+      const seed = await seedOpenAsk({ replies: 1, title: "The commitment's first year" });
+      await settledAsk(seed, (open) =>
+        answerWith(open, OPTIONS[0], "Buy it before the offers move.")
+      );
+      return [await stand("answered", "dashboard", seed)];
+    }
+    case "answered and changed": {
+      const seed = await seedOpenAsk({ replies: 1, title: "The commitment's second year" });
+      await settledAsk(seed, async (open) => {
+        const first = await answerWith(open, OPTIONS[0], "Buy it before the offers move.");
+        expect(first.answer, "the first answer is recorded").not.toBeNull();
+        await answerAsk(open.askId, {
+          expected_answer_at: first.answer?.at ?? null,
+          expected_edited_at: null,
+          selected: [OPTIONS[1]],
+          text: "Hold: the vendor moved its offer.",
+        });
+      });
+      return [await stand("answered and changed", "dashboard", seed)];
+    }
+    case "declined": {
+      const seed = await seedOpenAsk({ replies: 1, title: "The vendor's renewal terms" });
+      await settledAsk(seed, (open) => declineAsk(open.askId, { note: SETTLED_WORDS.declined }));
+      return [await stand("declined", "dashboard", seed)];
+    }
+    case "retracted, and resolved with a reason": {
+      const retracted = await seedOpenAsk({ replies: 1, title: "The old region's shutdown date" });
+      const resolved = await seedOpenAsk({ replies: 1, title: "The new region's opening date" });
+      await settledAsk(retracted, (open) =>
+        resolveAsk(open.askId, { kind: "retracted", reason: SETTLED_WORDS.retracted }, asker)
+      );
+      await settledAsk(resolved, (open) =>
+        resolveAsk(open.askId, { kind: "resolved", reason: SETTLED_WORDS.resolved }, asker)
+      );
+      return [
+        await stand("retracted", "dashboard", retracted),
+        await stand("resolved with a reason", "dashboard", resolved),
+      ];
+    }
+    case "withdrawn": {
+      const seed = await seedOpenAsk({ replies: 1, title: "The mirror's first copy" });
+      await settledAsk(seed, (open) => patchIssue(open.issueKey, { status: "done" }));
+      return [await stand("withdrawn", "dashboard", seed)];
+    }
+    case "approval: awaiting, approved, changes requested": {
+      const awaiting = await seedApproval("The ledger's rollout plan");
+      const approved = await seedApproval("The mirror's rollout plan");
+      const changes = await seedApproval("The archive's rollout plan");
+      await settledAsk(approved, (open) => review(open, "Approve"));
+      await settledAsk(changes, (open) =>
+        review(open, "Request changes", "The archive's step needs its own section.")
+      );
+      return [
+        await stand("approval awaiting", "inbox", awaiting),
+        await stand("approval approved", "dashboard", approved),
+        await stand("approval changes requested", "dashboard", changes),
+      ];
+    }
+    case "approval: changed since its approval": {
+      const seed = await seedApproval("The replica's rollout plan");
+      await settledAsk(seed, async (open) => {
+        await review(open, "Approve");
+        await editArtifact(
+          seed.specId,
+          {
+            ops: [{ after: "end", markdown: "The replica follows a day later.", op: "insert" }],
+            summary: "v2",
+          },
+          asker
+        );
+      });
+      return [await stand("approval changed since", "dashboard", seed)];
+    }
+    case "approval: moved by a new Verification version": {
+      const issue = await newIssue("The queue's drain order before the move", {
+        spec: "# Drain\n\nThe queue drains before the replica moves.\n",
+      });
+      const verification = await createIssueArtifact(issue.key, {
+        content: "# Verification\n\nThe replica answers within a minute of the drain.\n",
+        name: "verification.md",
+      });
+      const requested = withOpenedAsk(
+        await requestApproval(
+          issue.primary_artifact_id,
+          { include_verification: true, summary: "The drain, then the replica." },
+          asker
+        )
+      );
+      await editArtifact(
+        verification.artifact.id,
+        {
+          ops: [{ after: "end", markdown: "The replica answers its first read.", op: "insert" }],
+          summary: "v2",
+        },
+        asker
+      );
+      await expect
+        .poll(async () => (await getAsk(requested.ask.id)).ask.waiting_on, {
+          message: "the new Verification version moves the request back to the agent",
+          timeout: 20_000,
+        })
+        .toBe("agent");
+      return [
+        await stand("approval moved", "inbox", { askId: requested.ask.id, issueKey: issue.key }),
+      ];
+    }
+    case "approval: refused with findings":
+      return [
+        await stand(
+          "approval refused with findings",
+          "inbox",
+          await seedApproval("The search index's rollout plan")
+        ),
+      ];
+    case "the three kinds": {
+      const question = await seedOpenAsk({ title: "The ledger's kind of question" });
+      const approval = await seedApproval("The ledger's kind of request");
+      const decision = await seedDecisionBlock({ replies: 0 });
+      return [
+        await stand("a question", "inbox", question),
+        await stand("an approval request", "inbox", approval),
+        await stand("a decision block ask", "inbox", decision),
+      ];
+    }
+    case "thread: none; one; two; more than two, folded; folded with an unread reply; opened; oldest first; newest first": {
+      const threads: [CardCase, readonly Writer[]][] = [
+        ["no replies", []],
+        ["one reply", ["agent"]],
+        ["two replies", ["reader", "agent"]],
+        ["more than two, folded", FIVE_READ],
+        // Six replies of another person's the reader has not read, more than the five a thread
+        // shows unfolded, so the fold holds unread ones: "(N new)".
+        [
+          "folded with an unread reply",
+          ["bob", "bob", "bob", "bob", "bob", "bob", "reader", "agent"],
+        ],
+        ["opened", FIVE_READ],
+        ["oldest first", FIVE_READ],
+        ["newest first", FIVE_READ],
+      ];
+      const seeds: CardStateSeed[] = [];
+      for (const [state, writers] of threads) {
+        seeds.push(
+          await stand(state, "inbox", await seedThread(`The ledger's thread: ${state}`, writers))
+        );
+      }
+      return seeds;
+    }
+    case "sizes: a short question, eight options, a 1,000-character issue title, a session with no title, a project-document ask": {
+      const short = await askOn("The ledger's short question", { question: SHORT_QUESTION });
+      expect(SHORT_QUESTION).toHaveLength(23);
+      const eight = await seedEightOptions();
+      const long = await askOn(LONG_TITLE, {
+        options: OPTIONS.map((label) => ({ label })),
+        question: "Does the long-titled step wait for the mirror?",
+      });
+      expect((await getIssue(long.issueKey)).title).toHaveLength(1000);
+      const untitled = await askOn(
+        "The ledger's question from an untitled session",
+        { options: OPTIONS.map((label) => ({ label })), question: "Do we buy the commitment?" },
+        { actor: { id: UNTITLED_SESSION, kind: "session" }, as: "agent" }
+      );
+      const key = await project();
+      const document = await createProjectDocument(
+        key,
+        {
+          content: [
+            "# Ledger runbook",
+            "",
+            "The runbook names who restores the ledger.",
+            "",
+            `:::ask{#${PROJECT_BLOCK} urgency="high" multiple="false" state="open"}`,
+            "Who owns the ledger's restore drill?",
+            "",
+            "- The platform team: They run the drill each quarter.",
+            "- The ledger team: They run the drill after each release.",
+            ":::",
+            "",
+          ].join("\n"),
+          name: "Ledger runbook",
+        },
+        asker
+      );
+      const projectAsk = async () =>
+        ((await getDocumentQuestions(document.artifact.id)).questions ?? []).find(
+          (question) => question.block_id === PROJECT_BLOCK
+        )?.ask ?? "";
+      await expect
+        .poll(projectAsk, { message: "the project document's ask settles", timeout: 20_000 })
+        .not.toBe("");
+      const projectSeed = { askId: await projectAsk(), issueKey: "" };
+      expect((await getAsk(projectSeed.askId)).ask.issue_key, "no issue owns it").toBeNull();
+      return [
+        await stand("a short question", "inbox", short),
+        await stand("eight options", "inbox", eight),
+        await stand("a 1,000-character issue title", "inbox", long, { title: LONG_TITLE }),
+        await stand("a session with no title", "inbox", untitled, { session: UNTITLED_SESSION }),
+        await stand("a project-document ask", "inbox", projectSeed, {
+          document: { name: document.artifact.name, project: key },
+        }),
+      ];
+    }
+  }
+}
+
+/** A question with eight options, the server's cap on an ask's options (`asks.go`). */
+export async function seedEightOptions(): Promise<OpenAskSeed> {
+  const seed = await askOn("The ledger's eight-way choice", {
+    options: Array.from({ length: 8 }, (_, index) => ({
+      label: `Region ${index + 1}: move the ledger there first`,
+    })),
+    question: "Which region does the ledger move to first?",
+  });
+  expect((await getAsk(seed.askId)).ask.options).toHaveLength(8);
+  return seed;
+}
+
+/** The keys row's Inbox list: two open questions, and a settled one the reader answered and
+ *  the agent replied to, which the Inbox lists as her Reply row (`reply:<id>`). */
+export async function seedListOfThree(): Promise<{ asks: OpenAskSeed[]; thread: OpenAskSeed }> {
+  const first = await seedOpenAsk({ title: "The ledger's first question in the list" });
+  const second = await seedOpenAsk({ title: "The ledger's second question in the list" });
+  const thread = await settledAsk(
+    await seedOpenAsk({ replies: 1, title: "The ledger's settled question in the list" }),
+    (open) => answerWith(open, OPTIONS[0], "Buy it before the offers move.")
+  );
+  return { asks: [first, second], thread };
+}
+
+/** Closes the open ask `askId` as the agent that asked it: a retraction, with its reason. */
+export async function retractAsk(askId: string): Promise<void> {
+  await resolveAsk(askId, { kind: "retracted", reason: SETTLED_WORDS.retracted }, asker);
+}
+
+/** The plan's table of the header's fields and states (design 11.1, 11.2, 11.6), by its members:
+ *  each is one case of the row "inventory: the header and the sidebar hold each field and state
+ *  of Part 2", which `seedHeaderState` seeds. Its last member, a refused write, is held by the two
+ *  word-list rows and has no case of its own. */
+export const HEADER_STATES = [
+  "each field of the header",
+  "each group of the sidebar, shown even when empty",
+  "no parent; a tree of 11 levels, folded to … N more",
+  "no priority; its own; inherited, · from KEY",
+  "no pull request; one open; merged; more than one, +N more; a link with no state read",
+  "waiting on you; waiting on agents; nothing waits",
+  "claimed and running, not running, unresponsive; not claimed",
+  "the spec not requested, awaiting, approved, changes requested, changed since",
+  "open; closed, with Reopen as the one act",
+  "a route that reaches nobody, one whose holder is unresponsive, one whose reach is unknown",
+  "a 1,000-character title; 20 labels; 20 blockers; an issue that blocks 20",
+] as const;
+
+export type HeaderStateName = (typeof HEADER_STATES)[number];
+
+/** One state a case of the header's table reads, which picks what it asserts. */
+export type HeaderCase =
+  | "every field"
+  | "every group"
+  | "no parent"
+  | "11 levels"
+  | "no priority"
+  | "own priority"
+  | "inherited priority"
+  | "no pull request"
+  | "one open"
+  | "merged"
+  | "more than one"
+  | "no state read"
+  | "waiting on you"
+  | "waiting on agents"
+  | "nothing waits"
+  | "claimed and running"
+  | "not running"
+  | "unresponsive"
+  | "not claimed"
+  | "not requested"
+  | "awaiting"
+  | "approved"
+  | "changes requested"
+  | "changed since"
+  | "open"
+  | "closed"
+  | "reaches nobody"
+  | "holder unresponsive"
+  | "reach unknown"
+  | "1,000-character title"
+  | "20 labels"
+  | "20 blockers"
+  | "blocks 20";
+
+/** One issue in one state of the header, as `seedHeaderState` makes it. */
+export interface HeaderStateSeed {
+  readonly state: HeaderCase;
+  readonly issueKey: string;
+  /** Puts the fake Envoy in the state this case reads and waits until Dispatch reads it so:
+   *  the route cases share one listener, so each sets its own before it is read. */
+  readonly before?: () => Promise<void>;
+  /** The issue's parent, where the case reads the tree or an inherited priority. */
+  readonly parent?: { readonly key: string; readonly title: string };
+  /** The issue's title, where the case reads it. */
+  readonly title?: string;
+  /** The number of the pull request the header names, where there is one. */
+  readonly pull?: number;
+  /** The session that claims the issue, where the case reads the claim. */
+  readonly session?: FakeSession;
+}
+
+/** A session the fake Envoy lists, seen now. */
+function liveSession(id: string, title: string): FakeSession {
+  return { last_seen: Date.now(), session_id: id, title };
+}
+
+/** The issue's route status once Dispatch has read the listener in the state the case set. */
+async function expectRouteStatus(issueKey: string, status: string): Promise<void> {
+  await expect
+    .poll(async () => (await getIssue(issueKey)).route_status, {
+      message: `${issueKey}'s route reads ${status}`,
+      timeout: 20_000,
+    })
+    .toBe(status);
+}
+
+export async function seedHeaderState(name: HeaderStateName): Promise<HeaderStateSeed[]> {
+  switch (name) {
+    case "each field of the header": {
+      const parent = await newIssue("The ledger's move to the new region");
+      const issue = await newIssue("The ledger's cutover night", { parent: parent.key });
+      const repository = `acme/hac-ledger-${crypto.randomUUID().slice(0, 8)}`;
+      await seedFakeGithub({
+        [repository]: {
+          contents: "read",
+          installation_id: 721,
+          pull_requests: "read",
+          pulls: {
+            21: { head_sha: "c".repeat(40), state: "open", title: `${issue.key} the cutover` },
+          },
+        },
+      });
+      await patchIssue(issue.key, {
+        external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/21` }],
+        priority: 1,
+      });
+      await createAsk(
+        issue.key,
+        {
+          options: OPTIONS.map((label) => ({ label })),
+          question: "Does the cutover wait for the mirror's copy?",
+        },
+        asker
+      );
+      const read = await getIssue(issue.key);
+      expect(read.parent).toBe(parent.key);
+      expect(read.external_links ?? []).toHaveLength(1);
+      expect(read.open_asks ?? []).toHaveLength(1);
+      return [
+        {
+          issueKey: issue.key,
+          parent: { key: parent.key, title: parent.title },
+          pull: 21,
+          state: "every field",
+          title: issue.title,
+        },
+      ];
+    }
+    case "each group of the sidebar, shown even when empty": {
+      const issue = await newIssue("The ledger's empty note");
+      return [{ issueKey: issue.key, state: "every group" }];
+    }
+    case "no parent; a tree of 11 levels, folded to … N more": {
+      const alone = await newIssue("The ledger's standalone check");
+      const chain: { key: string; title: string }[] = [];
+      // Eleven ancestors over the issue the case reads (the plan: "a chain of 11 parents").
+      for (let level = 1; level <= 12; level += 1) {
+        const above = chain.at(-1);
+        chain.push(
+          await newIssue(
+            `Level ${level} of the ledger's tree`,
+            above === undefined ? {} : { parent: above.key }
+          )
+        );
+      }
+      const [leaf, parent] = [chain.at(-1), chain.at(-2)];
+      if (leaf === undefined || parent === undefined) throw new Error("the chain is empty");
+      expect((await getIssue(leaf.key)).parent).toBe(parent.key);
+      expect((await getIssue(alone.key)).parent).toBeNull();
+      return [
+        { issueKey: alone.key, state: "no parent" },
+        { issueKey: leaf.key, parent, state: "11 levels" },
+      ];
+    }
+    case "no priority; its own; inherited, · from KEY": {
+      const none = await newIssue("The ledger's unranked note");
+      await patchIssue(none.key, { priority: null });
+      const own = await newIssue("The ledger's ranked step");
+      await patchIssue(own.key, { priority: 2 });
+      const parent = await newIssue("The ledger's ranked parent");
+      await patchIssue(parent.key, { priority: 1 });
+      const child = await newIssue("The ledger's inheriting child", { parent: parent.key });
+      await patchIssue(child.key, { priority: null });
+      expect((await getIssue(none.key)).resolved_priority ?? null).toBeNull();
+      expect((await getIssue(own.key)).priority).toBe(2);
+      expect(await getIssue(child.key)).toMatchObject({
+        priority: null,
+        priority_from: parent.key,
+        resolved_priority: 1,
+      });
+      return [
+        { issueKey: none.key, state: "no priority" },
+        { issueKey: own.key, state: "own priority" },
+        { issueKey: child.key, parent, state: "inherited priority" },
+      ];
+    }
+    case "no pull request; one open; merged; more than one, +N more; a link with no state read": {
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const repository = `acme/hac-pulls-${suffix}`;
+      const open = (number: number, sha: string) => ({
+        head_sha: sha.repeat(40),
+        state: "open",
+        title: `Pull ${number} of the ledger`,
+      });
+      await seedFakeGithub({
+        [repository]: {
+          contents: "read",
+          installation_id: 722,
+          pull_requests: "read",
+          pulls: {
+            31: open(31, "a"),
+            32: {
+              head_sha: "b".repeat(40),
+              merge_commit_sha: "b".repeat(40),
+              merged: true,
+              merged_at: new Date().toISOString(),
+              state: "closed",
+              title: "Pull 32 of the ledger",
+            },
+            33: open(33, "c"),
+            34: open(34, "d"),
+          },
+        },
+      });
+      const link = (number: number, where = repository) => ({
+        kind: "github_pr",
+        url: `https://github.com/${where}/pull/${number}`,
+      });
+      const linked = async (
+        state: HeaderCase,
+        title: string,
+        links: { kind: string; url: string }[],
+        pull?: number
+      ): Promise<HeaderStateSeed> => {
+        const issue = await newIssue(title);
+        if (links.length > 0) await patchIssue(issue.key, { external_links: links });
+        expect((await getIssue(issue.key)).external_links ?? []).toHaveLength(links.length);
+        return { issueKey: issue.key, state, ...(pull === undefined ? {} : { pull }) };
+      };
+      return [
+        await linked("no pull request", "The ledger's unlinked step", []),
+        await linked("one open", "The ledger's open pull", [link(31)], 31),
+        await linked("merged", "The ledger's merged pull", [link(32)], 32),
+        await linked("more than one", "The ledger's two pulls", [link(33), link(34)], 34),
+        // A repository the App is installed on nowhere: its pull request's state cannot be read.
+        await linked(
+          "no state read",
+          "The ledger's unread pull",
+          [link(41, `acme/hac-unread-${suffix}`)],
+          41
+        ),
+      ];
+    }
+    case "waiting on you; waiting on agents; nothing waits": {
+      const you = await seedOpenAsk({ title: "The ledger's question for the reader" });
+      const agents = await seedOpenAsk({ title: "The ledger's question back to the agent" });
+      await replyUnder(agents, "reader", "Which offers are still open?");
+      expect((await getAsk(agents.askId)).ask.waiting_on).toBe("agent");
+      const nothing = await newIssue("The ledger's quiet step");
+      return [
+        { issueKey: you.issueKey, state: "waiting on you" },
+        { issueKey: agents.issueKey, state: "waiting on agents" },
+        { issueKey: nothing.key, state: "nothing waits" },
+      ];
+    }
+    case "claimed and running, not running, unresponsive; not claimed": {
+      const running = liveSession("hac-claim-running", "Planner (header card)");
+      const gone = liveSession("hac-claim-gone", "Reviewer (header card)");
+      const silent = liveSession("hac-claim-silent", "Tester (header card)");
+      await setLiveSessions([running, gone, silent]);
+      const claimed: HeaderStateSeed[] = [];
+      for (const [state, session] of [
+        ["claimed and running", running],
+        ["not running", gone],
+        ["unresponsive", silent],
+      ] as const) {
+        const issue = await newIssue(`The ledger's step claimed by ${session.title}`);
+        await claimIssue(issue.key, {
+          actor: { id: session.session_id, kind: "session" },
+          as: "agent",
+        });
+        expect((await getIssue(issue.key)).claim, `${issue.key} is claimed`).not.toBeNull();
+        claimed.push({ issueKey: issue.key, session, state });
+      }
+      const free = await newIssue("The ledger's unclaimed step");
+      // The reviewer's session ends, and the tester's stops answering while it is still listed.
+      await setLiveSessions([running, silent]);
+      await setSessionState(silent.session_id, "unresponsive");
+      const [first, second, third] = claimed;
+      if (first === undefined || second === undefined || third === undefined) {
+        throw new Error("the claims are missing");
+      }
+      await expect
+        .poll(async () => (await getIssue(first.issueKey)).holder_state ?? null, {
+          message: "Dispatch reads the running holder",
+          timeout: 20_000,
+        })
+        .not.toBeNull();
+      const runningState = (await getIssue(first.issueKey)).holder_state;
+      for (const other of [second, third]) {
+        await expect
+          .poll(async () => (await getIssue(other.issueKey)).holder_state, {
+            message: `Dispatch reads ${other.issueKey}'s holder as ${other.state}`,
+            timeout: 20_000,
+          })
+          .not.toBe(runningState);
+      }
+      return [...claimed, { issueKey: free.key, state: "not claimed" }];
+    }
+    case "the spec not requested, awaiting, approved, changes requested, changed since": {
+      const none = await newIssue("The ledger's unreviewed spec", {
+        spec: "# Unreviewed\n\nThe ledger moves first.\n",
+      });
+      const awaiting = await seedApproval("The ledger's awaited spec");
+      const approved = await seedApproval("The ledger's approved spec");
+      await review(approved, "Approve");
+      const changes = await seedApproval("The ledger's returned spec");
+      await review(changes, "Request changes", "The cutover needs its own section.");
+      const changed = await seedApproval("The ledger's changed spec");
+      await review(changed, "Approve");
+      await editArtifact(
+        changed.specId,
+        {
+          ops: [{ after: "end", markdown: "The mirror follows a day later.", op: "insert" }],
+          summary: "v2",
+        },
+        asker
+      );
+      for (const seed of [approved, changes, changed]) {
+        expect((await getAsk(seed.askId)).ask.state, `${seed.askId} is answered`).not.toBe("open");
+      }
+      return [
+        { issueKey: none.key, state: "not requested" },
+        { issueKey: awaiting.issueKey, state: "awaiting" },
+        { issueKey: approved.issueKey, state: "approved" },
+        { issueKey: changes.issueKey, state: "changes requested" },
+        { issueKey: changed.issueKey, state: "changed since" },
+      ];
+    }
+    case "open; closed, with Reopen as the one act": {
+      const open = await newIssue("The ledger's open step");
+      const closed = await newIssue("The ledger's finished step");
+      await patchIssue(closed.key, { status: "done" });
+      expect((await getIssue(closed.key)).status).toBe("done");
+      return [
+        { issueKey: open.key, state: "open" },
+        { issueKey: closed.key, state: "closed" },
+      ];
+    }
+    case "a route that reaches nobody, one whose holder is unresponsive, one whose reach is unknown": {
+      const holder = liveSession("hac-route-silent", "Router (header card)");
+      const listener = liveSession("hac-route-live", "Listener (header card)");
+      await setLiveSessions([holder, listener]);
+      await setSessionState(holder.session_id, "unresponsive");
+      const routed = async (title: string, route: string) => {
+        const issue = await newIssue(title);
+        await patchIssue(issue.key, { route });
+        return issue.key;
+      };
+      const nobody = await routed("The ledger's unheld route", "session:hac-route-nobody");
+      const silent = await routed("The ledger's silent route", `session:${holder.session_id}`);
+      const unknown = await routed("The ledger's unread route", `session:${listener.session_id}`);
+      const reads = (issueKey: string, lists: "down" | "ok", status: string) => async () => {
+        await setListsState(lists);
+        await expectRouteStatus(issueKey, status);
+      };
+      return [
+        { before: reads(nobody, "ok", "no_holder"), issueKey: nobody, state: "reaches nobody" },
+        {
+          before: reads(silent, "ok", "holder_unresponsive"),
+          issueKey: silent,
+          state: "holder unresponsive",
+        },
+        // The listener answers no list, so Dispatch cannot judge any route's reach.
+        { before: reads(unknown, "down", "unknown"), issueKey: unknown, state: "reach unknown" },
+      ];
+    }
+    case "a 1,000-character title; 20 labels; 20 blockers; an issue that blocks 20": {
+      const long = await newIssue(LONG_TITLE);
+      expect(long.title).toHaveLength(1000);
+      const labelled = await newIssue("The ledger's labelled step");
+      const labels = Array.from({ length: 20 }, (_, index) => `ledger-${index + 1}`);
+      await patchIssue(labelled.key, { labels });
+      expect((await getIssue(labelled.key)).labels ?? []).toHaveLength(20);
+      const twenty = await Promise.all(
+        Array.from({ length: 40 }, (_, index) => newIssue(`The ledger's linked step ${index + 1}`))
+      );
+      const blocked = await newIssue("The ledger's step behind twenty");
+      await patchIssue(blocked.key, { blocked_by: twenty.slice(0, 20).map(({ key }) => key) });
+      expect((await getIssue(blocked.key)).blocked_by ?? []).toHaveLength(20);
+      const blocker = await newIssue("The ledger's step that holds twenty");
+      await Promise.all(
+        twenty.slice(20).map(({ key }) => patchIssue(key, { blocked_by: [blocker.key] }))
+      );
+      expect((await getIssue(blocker.key)).blocks).toHaveLength(20);
+      return [
+        { issueKey: long.key, state: "1,000-character title", title: LONG_TITLE },
+        { issueKey: labelled.key, state: "20 labels" },
+        { issueKey: blocked.key, state: "20 blockers" },
+        { issueKey: blocker.key, state: "blocks 20" },
+      ];
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The seeds of the build rows and of the states with timing (the plan's "The rows of the builds
+// and of R1's places" and "The states with timing that this part adds"), beside the kept helpers
+// those rows also use.
+// ---------------------------------------------------------------------------
+
+/** The root of `seedRootIssue` and what the issue page's sidebar reads of it. */
+export interface RootLinksSeed {
+  /** The issue the root blocks, which its Blocks row names. */
+  readonly blocked: string;
+  /** The issue that blocks the root. */
+  readonly blocker: string;
+  readonly issueKey: string;
+  /** What All under it counts: the sum of the `subtree_done` and `subtree_total` that the
+   *  root's read gives each child. */
+  readonly underIt: { readonly done: number; readonly total: number };
+}
+
+/** The root of `seedRootIssue` (INFRA-1196's shape) with a blocker and an issue it blocks, for
+ *  the build rows of today's sidebar and of the new page and for the Collaborators cases. Its
+ *  first child has a child of its own and its second child is done, so All under it counts the
+ *  subtree, each child's own included: one of three done, where the root has two children. The
+ *  reader and the asking agent each wrote a comment on it, so a person and an agent worked it. */
+export async function seedRootWithLinks(): Promise<RootLinksSeed> {
+  const root = await seedRootIssue();
+  const [first, second] = (await getIssue(root)).children ?? [];
+  if (first === undefined || second === undefined) throw new Error(`${root} has no two children`);
+  await newIssue("The header's tree line", { parent: first.key });
+  await patchIssue(second.key, { status: "done" });
+  const blocker = await newIssue("The design research the page waits on");
+  const blocked = await newIssue("The release notes that wait for the page");
+  await patchIssue(root, { blocked_by: [blocker.key] });
+  await patchIssue(blocked.key, { blocked_by: [root] });
+  await createComment(root, { body: "The header draft is ready to read." });
+  await createComment(root, { body: "The sidebar's groups follow the design's order." }, asker);
+  const read = await getIssue(root);
+  expect(read.blocked_by ?? [], `${blocker.key} blocks ${root}`).toEqual([blocker.key]);
+  expect(read.blocks ?? [], `${root} blocks ${blocked.key}`).toEqual([blocked.key]);
+  const underIt = (read.children ?? []).reduce(
+    (sum, child) => ({
+      done: sum.done + child.subtree_done,
+      total: sum.total + child.subtree_total,
+    }),
+    { done: 0, total: 0 }
+  );
+  expect(underIt, `everything under ${root}`).toEqual({ done: 1, total: 3 });
+  return { blocked: blocked.key, blocker: blocker.key, issueKey: root, underIt };
+}
+
+/** The steps of `seedLongApproval`'s spec: at 900 px tall its document runs past the screen, so
+ *  what the pane draws after it starts below the screen. */
+const DRAIN_STEPS = Array.from(
+  { length: 40 },
+  (_, index) => `Step ${index + 1}: the queue drains one shard before the replica takes it.`
+).join("\n\n");
+
+/** An approval request of a long spec, shaped as INFRA-6366's (the design's 9.6 and 17.3): the
+ *  spec approved at version 1 by the reader, then written again up to version `versions`, each
+ *  version adding one line at its end, and one request of its latest version with `replies`
+ *  replies under it. The pane's pinned foot reads it with replies and with none, and its version
+ *  control at version 3. */
+export async function seedLongApproval({
+  replies = 0,
+  versions = 2,
+}: {
+  replies?: number;
+  versions?: number;
+} = {}): Promise<OpenAskSeed & { specId: string }> {
+  const issue = await newIssue("The queue's drain steps, one shard at a time", {
+    spec: `# Drain steps\n\n${DRAIN_STEPS}\n`,
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const spec = issue.primary_artifact_id;
+  const first = withOpenedAsk(await requestApproval(spec, { summary: "The drain steps." }, asker));
+  await answerAsk(first.ask.id, { expected_edited_at: null, selected: ["Approve"] });
+  for (let version = 2; version <= versions; version += 1) {
+    await editArtifact(
+      spec,
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `Version ${version}: the replica waits ${version} hours after the drain.`,
+            op: "insert",
+          },
+        ],
+        summary: `v${version}`,
+      },
+      asker
+    );
+  }
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { summary: "The drain steps, written again." }, asker)
+  );
+  for (let index = 0; index < replies; index += 1) {
+    await createComment(
+      issue.key,
+      { ask_id: opened.ask.id, body: `Reply ${index + 1} on the drain steps.` },
+      replyAuthor(index, replies)
+    );
+  }
+  expect(opened.ask.kind).toBe("approval");
+  expect(opened.version).toBe(versions);
+  expect(opened.ask.approval?.approved).toMatchObject({
+    by: { id: "alice", kind: "user" },
+    version: 1,
+  });
+  await expectWaitsOnReader(opened.ask.id);
+  return { askId: opened.ask.id, issueKey: issue.key, specId: spec };
+}
+
+/** An issue with no parent, and the issue a case makes its parent through the header's "⋯" (the
+ *  cases of Set the parent). */
+export async function seedIssueAndParent(): Promise<{
+  issueKey: string;
+  parent: { key: string; title: string };
+}> {
+  const parent = await newIssue("The ledger's move to the new region");
+  const issue = await newIssue("The ledger's cutover night");
+  expect((await getIssue(issue.key)).parent, `${issue.key} has no parent`).toBeNull();
+  return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
+}

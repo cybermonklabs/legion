@@ -39,6 +39,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
+import { setWindowWidth } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -148,16 +149,9 @@ function newestTurn(id: string): Element {
   return watched;
 }
 
-/** The width the Inbox shows its reading column from (1280 px); happy-dom answers `matchMedia`
- *  from the window it is given. */
+/** A window well past the split width, where the Inbox shows its reading column. */
 function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
+  return setWindowWidth(1440);
 }
 
 function mockCommentReads(): void {

@@ -17,6 +17,7 @@ import type {
   Anchor,
   Artifact,
   ArtifactVersionText,
+  Ask,
   AskAnchorArtifact,
   AskSnooze,
   Comment,
@@ -623,6 +624,105 @@ test("an approved document shows the approval it follows in place of the actions
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
     expect(screen.getByText(/Approved at version 3 on/)).toBeDefined();
   } finally {
+    view.unmount();
+  }
+});
+
+/** The issue's Verification document, beside its spec (`document()`). */
+function verificationDocument(overrides: Partial<Artifact> = {}): Artifact {
+  return document({
+    id: "artifact-v",
+    name: "verification.md",
+    primary: false,
+    ref_key: "CORE-1/verification-md",
+    role: "verification",
+    slug: "verification-md",
+    ...overrides,
+  });
+}
+
+/** A request of the spec at version 4 and the Verification document at version 2, opened when
+ *  the Verification document was at version 1: its new version moved the request to version 2
+ *  and stamped its revision. The spec was approved at version 4 before the request opened. */
+function twoDocumentApproval(): InboxRow {
+  return approvalAsk(undefined, {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        { artifact_id: "artifact-v", name: "verification.md", requested_version: 1, version: 2 },
+      ],
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    edited_at: "2026-10-02T09:00:00Z",
+    question: "Approve spec.md (version 4) and verification.md (version 1)?",
+  });
+}
+
+/** The spec approved at version 4, and the Verification document waiting at version 2. */
+function seedTwoDocuments(client: QueryClient): void {
+  seedDocument(
+    client,
+    document({
+      approval: { latest_version: 4, state: "approved", version: 4 },
+      versions: [version(4)],
+    }),
+    { 4: "# Spec\n\nThe spec.\n" }
+  );
+  seedDocument(
+    client,
+    verificationDocument({
+      approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+      versions: [version(1), version(2)],
+    })
+  );
+}
+
+// dispatch://INFRA-6757/spec#b-r-approve: the spec, the request's first document, stays approved
+// while its Verification document waits, so a head that read the spec alone drew no Approve.
+test("an approval of two documents whose spec stays approved draws Approve", async () => {
+  await warmMarkdownRenderer();
+  const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
+
+  try {
+    // Approve first: a head that read the spec alone drew none for this request.
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+    const documents = screen.getByRole("list", { name: "Documents of this request" });
+    await waitFor(() =>
+      expect(
+        within(documents)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval of two documents answers the ask at the revision shown", async () => {
+  await warmMarkdownRenderer();
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await userEvent.setup().click(approve);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    // The request's own answer, as Dashboard sends it: one write for both documents, at the
+    // revision the column drew, which a new version of either document would have moved.
+    expect(answerAsk.mock.calls[0]?.[0]).toBe(ask.id);
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual({
+      expected_edited_at: "2026-10-02T09:00:00Z",
+      selected: ["Approve"],
+    });
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+  } finally {
+    answerAsk.mockRestore();
     view.unmount();
   }
 });

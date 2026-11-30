@@ -421,6 +421,19 @@ html:has([data-issue-page]) {
   html:has([data-issue-page]) {
     scroll-padding-bottom: 0;
   }
+}
+
+/* The 44 px floor holds below 1280 px only where a pointer of the device is coarse
+   (dispatch://INFRA-6757/spec#b-r-floor): a phone, a tablet, and a laptop with a touch screen
+   beside its mouse, since `any-pointer` reads every pointer of the device where `pointer` reads
+   the primary one alone (https://drafts.csswg.org/mediaqueries-4/#any-input). With a mouse alone
+   each control below 1280 px takes the size and the display its own classes give it, as at
+   1280 px: the floor gave every button and link of every page 44 px there, which made a 24 px
+   toggle 44 px and a menu of seven 34 px items 324 px tall at 1024 px. The exceptions to the
+   floor below - the new page's view row and header, a link inside a sentence, a row of the new
+   page, the Inbox's thread title, the new page's box - are keyed to the same condition, since
+   each only gives back what the floor took. */
+@media (max-width: 1279px) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),
@@ -506,14 +519,113 @@ html:has([data-issue-page]) {
     padding-block: 6px;
   }
 
+  /* Inside the ask card a name in a line of 12 px words - who asked, who replied, whose turn it
+     is - takes 8 px above and below, a step of the design language's spacing scale (its Part 5,
+     21.2 rule 2), which still reaches WCAG 2.5.8's 24 px at that size. */
+  [data-ask-card] .dispatch-inline-link {
+    padding-block: 8px;
+  }
+
   label:has(input[type="checkbox"]),
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
 }
 
-/* Below 1280 px a row of the new issue page takes none of the 44 px floor above on its fold
-   control and its inline controls (part G, R1; the floor itself stays as
+/* The design language's controls (dispatch://INFRA-6758 R2): the issue header's and the ask
+   card's, each marked `ds-control`. Each draws at its own classes' height at every width -
+   28 px on a desktop, 36 px on a phone - so the 44 px floor above gives way to it, and a text
+   box keeps its 14 px words under a mouse. With a finger the press lands on a box of at least
+   44 by 44 px centred on the control, which its `::after` draws and which takes no room in the
+   layout (WCAG 2.2's 2.5.5); a text box takes it from the `label` around it, which carries the
+   class. Each selector below names the element's kind beside the class and repeats the `:not()`s
+   the floor names for that kind, so that it outranks the floor's own selector: the floor reads a
+   link as `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
+   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
+   `.ds-control:is(...)`, (0,2,0). */
+@media (max-width: 1279px) and (any-pointer: coarse) {
+  .ds-control:is(button, select, textarea, label, [role]),
+  a.ds-control:not(.prose a):not(.dispatch-inline-link),
+  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+}
+
+@media (max-width: 1279px) and (any-pointer: fine) {
+  input.ds-control {
+    font-size: revert-layer;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .ds-control:is(a, button, label, [role]) {
+    position: relative;
+  }
+
+  .ds-control:is(a, button, label, [role])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* A field inside its design control's label, whose box the label carries, stands above the
+     label's target, so a press on the field lands on the field itself and one beside it on the
+     label, which hands it on to the field (dispatch://INFRA-6758). */
+  label.ds-control > :is(input, textarea) {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
+   16 px mark's own box, and the press square around it is its `::after` at every pointer: the
+   short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
+   little takes the mark rather than the row. The square is 48 px, so a press up to 22 px from
+   the mark's centre lands on it whatever fraction of a pixel the row stands at. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) {
+  position: relative;
+}
+
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translate(-50%, -50%);
+}
+
+/* The mark itself stands above that square, as a design control's field does above its label's:
+   a press on the mark lands on the mark, and one beside it on the label, which hands it on. The
+   square is the label's own `::after`, so without this it takes every press on the mark's own
+   box - the box a pointer, and a row that presses it, aims at. */
+label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
+  position: relative;
+  z-index: 1;
+}
+
+/* A native select laid invisibly over the design language's control box (`dsOverlaySelect`) is
+   the box's size under a mouse, and under a finger 44 by 44 px or more, centred on the box: the
+   select is the target, and a replaced element draws no `::after`. */
+@media (any-pointer: coarse) {
+  select.ds-control.ds-overlay {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Below 1280 px, where the floor above holds, a row of the new issue page takes none of it on its
+   fold control and its inline controls (part G, R1; the floor itself stays as
    it is on every other page and control). A node's bullet is its fold control, the prototype's
    18 by 24 px `.bul`, and 24 by 24 px at 760 px and below (`NODE_ROW_LAYOUT.foldControl`):
    nothing else in its row is a target beside it, so a 24 px circle on it meets no other target
@@ -529,7 +641,7 @@ html:has([data-issue-page]) {
    the page added recalculated the style of every button and link of the page. A
    link's `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
    which a link outside a `.prose` text matches, as the scope did. */
-@media (max-width: 1279px) {
+@media (max-width: 1279px) and (any-pointer: coarse) {
   [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
@@ -550,15 +662,14 @@ html:has([data-issue-page]) {
   }
 }
 
-/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
-   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
-   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
-   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
-   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
-   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
-   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
-   `a:not(.prose a):not(.dispatch-inline-link)`. */
-@media (max-width: 767px) {
+/* On the Inbox page's phone layout, below its split width (`INBOX_PHONE_VIEWPORT_QUERY`), a
+   row opens on a press anywhere in it (`InboxRowShell`), and its key on its line one,
+   `[data-inbox-row-head]`, opens the same row in place on a plain click (`PhoneRowKey`). The row,
+   its whole width and height, is then that link's target (WCAG 2.2's 2.5.8, an equivalent
+   target), so where the 44 px floor above holds the link takes none of it and line one keeps its
+   words' 20 px: the first row's words start right under the page's one bar, whichever kind of row
+   it is. Its `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`. */
+@media (max-width: 1023px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;
@@ -569,12 +680,12 @@ html:has([data-issue-page]) {
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
    which their own classes draw shorter (`pageComposerControl` only centres their words). Below
-   1280 px that 24 px stands in place of the 44 px floor above on its buttons, and its line takes
-   none of the floor: at rest it is one line, its form at most 40 px tall, its line 26 px, the
-   height its own classes give it. There each button also takes back the display its own classes
-   give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's chip is hidden at
-   760 px and below until the box holds the caret (`pageComposer.chip`). A menu or a dialog the
-   box opens, and the reference picker's list, keep the floor, as every box's do. */
+   1280 px, where the 44 px floor above holds, that 24 px stands in place of it on its buttons,
+   and its line takes none of the floor: at rest it is one line, its form at most 40 px tall, its
+   line 26 px, the height its own classes give it. There each button also takes back the display
+   its own classes give it, which the floor's `inline-flex`, in no layer, would outrank: a kind's
+   chip is hidden at 760 px and below until the box holds the caret (`pageComposer.chip`). A menu
+   or a dialog the box opens, and the reference picker's list, keep the floor, as every box's do. */
 html:has([data-issue-page])
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
@@ -582,7 +693,7 @@ html:has([data-issue-page])
   min-height: 24px;
 }
 
-@media (max-width: 1279px) {
+@media (max-width: 1279px) and (any-pointer: coarse) {
   html:has([data-issue-page])
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {

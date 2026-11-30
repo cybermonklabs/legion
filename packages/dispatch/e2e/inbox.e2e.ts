@@ -1531,14 +1531,20 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 
-    // And no row offers to be taken, wherever it is listed: "Assign to me" is what a row nobody
-    // holds carries, and there is none.
+    // And a row offers to be taken where nobody holds its issue, whoever its question reaches
+    // (the design's Part 2, 9.2 row 1: "Assign to me" while nobody holds the issue): the issue
+    // the agent made, whose question falls to carol, offers it; the reader's own issue and the
+    // document's question, which has no issue to hold, do not.
     await navigateInApp(page, "/?assignee=everyone");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
-    for (const ask of [hersAsk, carolsAsk, documentAsk]) {
+    for (const [ask, offers] of [
+      [hersAsk, 0],
+      [carolsAsk, 1],
+      [documentAsk, 0],
+    ] as const) {
       await expect(
-        (await askControls(page, ask.id)).getByRole("button", { name: /^Assign / })
-      ).toHaveCount(0);
+        (await askCard(page, ask.id)).getByRole("button", { name: /^Assign / })
+      ).toHaveCount(offers);
     }
   } finally {
     await alice.close();
@@ -1758,8 +1764,9 @@ for (const refusal of [
       );
       await page.goto("/");
       // The two boxes that hold this question's Snooze, and so its refusal: the head of the pane
-      // its row opens on the Inbox page, beside the list from 1280 px and in place of it below,
-      // and the drawer card's Actions group, bounded to the card (`max-w-full`), at every width.
+      // its row opens on the Inbox page, beside the list from the split width and in place of it
+      // below, and the drawer card's Actions group, bounded to the card (`max-w-full`), at every
+      // width.
       const legs: { box: () => Promise<Locator>; name: string }[] = [
         { box: () => askControls(page, ask.id), name: "the Inbox page's view" },
         {
@@ -1852,9 +1859,10 @@ test("an ask card's time stays with its author, never opening a line of its own 
   }
 });
 
-// Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
-// list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and Reaches.
+// Below the split width the Inbox page draws its phone layout and reads the row a reader opens
+// in place of the list. The controls the card used to carry in its row are the reading view's:
+// its head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and
+// Reaches.
 // These rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading

@@ -174,15 +174,17 @@ test("issue and document pages follow a default move: a question's Asked-of badg
     const docPage = await alice.newPage();
     await docPage.goto(`/projects/CORE/documents/${runbook.artifact.slug}`);
     const docCard = needsYouCards(docPage).getByTestId(`ask-${docAsk.id}`);
-    await expect(issueCard).toContainText("Asked of alice");
-    await expect(docCard).toContainText("Asked of alice");
+    // The card names the person it waits on once, as the control (the design's Part 2, 9.2 row
+    // 9): the reader as "you", and somebody else by their login.
+    await expect(issueCard).toContainText("Waiting on you");
+    await expect(docCard).toContainText("Waiting on you");
 
     // 2. Bob names himself CORE's default from the Settings page, in a page of his own.
     await nameDefaultFromSettings(await bob.newPage(), "alice", "bob");
 
     // 3. Without a reload, each page names bob: the issue page first, then the document page.
-    await expect(issueCard).toContainText("Asked of bob");
-    await expect(docCard).toContainText("Asked of bob");
+    await expect(issueCard).toContainText("Waiting on bob");
+    await expect(docCard).toContainText("Waiting on bob");
     for (const [name, page] of [
       ["issue", issuePage],
       ["document", docPage],

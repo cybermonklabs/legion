@@ -33,9 +33,17 @@ const session = {
 /** A phone's whole screen, as a person holds one: `iphone`'s own page is the 664 px a browser's
  *  bars leave of it. */
 const PHONE_SCREEN = { height: 844, width: 390 };
-/** How far down a phone's screen the first row's content, or an opened item's own words, may
- *  start. */
+/** How far down a phone's screen the first row's content, or an opened item's own content, may
+ *  start. An opened question's content is its card's body: the reviewed design draws the first
+ *  line, who asked and when, above the question's words, so the words start under that line
+ *  (dispatch://INFRA-6758; design v7, Part 2, 9.2 rows 4 and 5, and Part 4's
+ *  design-ask-v5-inbox-390 picture). */
 const CONTENT_STARTS_BY = 56;
+
+/** Where an opened question's own content starts on the screen: the top of its card's body. */
+async function bodyTop(card: Locator): Promise<number> {
+  return (await edges(card.locator("[data-ask-body]").first())).top;
+}
 /** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
  *  control's height. */
 const FROZEN_AT_MOST = 44;
@@ -197,9 +205,9 @@ async function seedPhoneInbox(): Promise<{
 // The phone's list: its first row's content starts within 56 px of the screen's top, nothing
 // holds still, and one bar of 44 px holds the page's name, Inbox search and Inbox options. Search
 // opens its box in that bar and gives the focus back to its control as it closes, and the options
-// open Filter, Mark all read and View under it; neither shows until it is pressed. A question's
-// row names who asked and shows the question; a thread's row names who replied. The numbers are
-// read first, before any check of the design.
+// open Filter, Mark all read and View under it; neither shows until it is pressed. A row names
+// who wrote on its first line and shows what they wrote under it: a question's row the question,
+// a thread's row the reply. The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then the bar's two controls opened and closed.
 test("on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only", async ({
   browser,
@@ -231,8 +239,12 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     const askRow = inboxRow(page, seed.shortId);
     await expect(askRow).toContainText("e2e-session-title");
     await expect(askRow.locator("[data-inbox-row-text]")).toContainText(seed.shortQuestion);
-    await expect(inboxRow(page, seed.thread).locator("[data-inbox-row-text]")).toContainText(
+    const threadRow = inboxRow(page, seed.thread);
+    await expect(threadRow.locator("[data-inbox-row-head]")).toContainText(
       `${THREAD_SESSION.session_id.slice(0, 8)}`
+    );
+    await expect(threadRow.locator("[data-inbox-row-text]")).toContainText(
+      "Two hours from tonight, after the freeze lifts."
     );
     await assertPageFits(page);
 
@@ -286,7 +298,9 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     const opened = await screenNumbers(shortWords, ITEM_SCROLLER, PHONE_SCREEN.height);
     numbers.questionTop = opened.wordsTop;
     numbers.heldStill = opened.heldStill;
-    expect.soft(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    // The card's content starts near the top; its words follow the first line under it.
+    numbers.questionBodyTop = await bodyTop(view.getByTestId(`ask-${seed.shortId}`));
+    expect.soft(numbers.questionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
     expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
     await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toHaveCount(
       0
@@ -294,7 +308,11 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     await expect(view.getByRole("checkbox", { name: /^Select / })).toHaveCount(0);
     await assertPageFits(page);
 
-    // An urgent question's words start as high, its urgency a mark in the strip.
+    // An urgent question's content starts as high, and its urgency is a word in the card's own
+    // actions line under the question - "High", as the design writes each urgency (design v7,
+    // Part 2, 9.2 row 1): on a phone the card draws its own actions rather than the strip above
+    // it (the owner's finding of 2026-11-30 01:39Z, item 4; dispatch://INFRA-6758 c-fixes
+    // row 3), so the strip holds the kind, the title and the item's place alone.
     await selectRow(page, seed.longId);
     const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
     await expect(longWords).toBeVisible();
@@ -302,9 +320,12 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     numbers.urgentQuestionTop = (
       await screenNumbers(longWords, ITEM_SCROLLER, PHONE_SCREEN.height)
     ).wordsTop;
-    expect.soft(numbers.urgentQuestionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    numbers.urgentQuestionBodyTop = await bodyTop(view.getByTestId(`ask-${seed.longId}`));
+    expect.soft(numbers.urgentQuestionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    await expect(
+      view.getByTestId(`ask-${seed.longId}`).locator("[data-ask-card-actions] [data-ask-urgency]")
+    ).toHaveText("High");
     const strip = view.locator("[data-inbox-reading-bar]");
-    await expect(strip).toContainText("HIGH");
     const stripEdges = await edges(strip);
     numbers.stripHeight = stripEdges.bottom - stripEdges.top;
     expect(numbers.stripHeight).toBeLessThanOrEqual(FROZEN_AT_MOST);
@@ -384,7 +405,8 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
     numbers.boxBottom = (await edges(box)).bottom;
     expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);
     expect.soft(numbers.questionTop).toBeGreaterThanOrEqual(numbers.heldStill);
-    expect.soft(numbers.questionTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
+    numbers.questionBodyTop = await bodyTop(card);
+    expect.soft(numbers.questionBodyTop).toBeLessThanOrEqual(CONTENT_STARTS_BY);
     expect.soft(numbers.questionBottom).toBeLessThanOrEqual(above);
     expect.soft(numbers.boxBottom).toBeLessThanOrEqual(above);
   } finally {

@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type { Ask, AskRead, Comment, CommentWithTrees, CreateCommentInput } from "../../api/types";
+import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -33,7 +34,7 @@ import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout } from "../threads/thread-layout";
-import type { ThreadOrder } from "../threads/thread-order";
+import { THREAD_ORDER_LABELS, type ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { AskPress } from "./outstanding-answers";
 import { askArtifactId } from "./owner-reads";
@@ -66,7 +67,16 @@ function AskReply({
       data-reply=""
       ref={markRef}
     >
-      <div className={textPrimaryOnSurfaceMuted}>
+      {/* Its author and age above its words (the design's Part 2, 9.2 row 8). The "·" stands in
+          one unbreakable run with the spaces beside it, so a byline that wraps never starts or
+          ends a line with one (the design's Part 5, 22.3). */}
+      <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
+        <AgentName actor={comment.author} inline />
+        <span className="whitespace-nowrap"> · </span>
+        <Timestamp at={comment.created_at} />
+        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+      </p>
+      <div className={`mt-1 ${textPrimaryOnSurfaceMuted}`}>
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
@@ -75,10 +85,6 @@ function AskReply({
           tree={comment.body_tree}
         />
       </div>
-      <p className={`mt-1 text-xs ${textMutedOnSurfaceMuted}`}>
-        <AgentName actor={comment.author} inline /> · <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
-      </p>
     </li>
   );
 }
@@ -272,7 +278,7 @@ export function AskReplyComposer({
       />
       <DraftUploadStatus upload={upload} />
       <button
-        className={`self-start rounded-lg border px-3 py-1.5 text-sm font-medium ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
+        className={`ds-control inline-flex h-7 items-center self-start rounded-md border px-3 text-sm font-medium max-md:h-9 ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
         disabled={body.trim() === "" || sending || uploading}
         type="submit"
       >
@@ -293,6 +299,11 @@ export interface AskThreadProps {
   ask: Ask;
   /** The shared ask-thread query AskCard owns; this component never requests thread data itself. */
   thread: AskThreadQuery;
+  /** The box an open question is answered in, which the card hands the thread so that it stands
+   *  next to the newest reply with nothing between them: over the replies in Newest first, under
+   *  them in Oldest first, where a settled ask's own reply composer stands
+   *  (dispatch://INFRA-6758, c-fixes row 12). A host that hands none draws the box itself. */
+  answerBox?: ReactNode;
   createReply?: CreateReply;
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
@@ -310,6 +321,10 @@ export interface AskThreadProps {
   /** The order the thread reads in: the reader's own choice, which the card holds
    *  (`threads/thread-order.ts`). */
   order: ThreadOrder;
+  /** Changes the reader's thread order. Given, the thread draws its head: "N replies", then the
+   *  order control, which sets the one preference every thread reads (dispatch://INFRA-6758; the
+   *  design's Part 2, 9.2 row 8). */
+  onOrderChange?: (next: ThreadOrder) => void;
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
@@ -328,6 +343,7 @@ export interface AskThreadProps {
 export function AskThread({
   ask,
   thread,
+  answerBox,
   createReply: reply = createReply,
   showComposer = true,
   embedded = false,
@@ -335,11 +351,12 @@ export function AskThread({
   markNewest,
   currentReplyId,
   order,
+  onOrderChange,
   unread,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
     order,
     replies,
@@ -353,7 +370,7 @@ export function AskThread({
 
   const replyList =
     shown.length === 0 ? null : (
-      <ul className="space-y-2">
+      <ul className="space-y-4">
         {shown.map((comment) => (
           <AskReply
             comment={comment}
@@ -372,20 +389,26 @@ export function AskThread({
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
-        <ul className="space-y-2" id={id}>
+        <ul className="space-y-4" id={id}>
           {folded.map((comment) => (
             <AskReply comment={comment} current={comment.id === currentReplyId} key={comment.id} />
           ))}
         </ul>
       )}
+      unread={foldedUnread}
     />
   );
   const unsentReply = useUnsentReply(ask);
-  const composer = !showComposer ? null : takesReply(ask) ? (
-    <AskReplyComposer ask={ask} createReply={reply} uploadOwner={uploadOwner} />
-  ) : unsentReply === "" ? null : (
-    <UnsentReply text={unsentReply} />
-  );
+  // The box in the slot the order gives the newest message: the card's answer box where the
+  // card hands one (an open question), else the thread's own reply composer, which a settled
+  // ask takes, or the reply the reader had not sent when the ask opened again.
+  const composer =
+    answerBox ??
+    (!showComposer ? null : takesReply(ask) ? (
+      <AskReplyComposer ask={ask} createReply={reply} uploadOwner={uploadOwner} />
+    ) : unsentReply === "" ? null : (
+      <UnsentReply text={unsentReply} />
+    ));
 
   return (
     <section
@@ -393,6 +416,23 @@ export function AskThread({
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
       data-testid={`thread-${ask.id}`}
     >
+      {onOrderChange === undefined || replies.length === 0 ? null : (
+        <div className="flex items-center gap-2" data-thread-head="">
+          <span className={`text-xs font-semibold ${pageQuietText}`}>
+            {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
+          </span>
+          <button
+            aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
+            className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
+            data-thread-order={order}
+            onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
+            type="button"
+          >
+            <OrderIcon />
+            {THREAD_ORDER_LABELS[order]}
+          </button>
+        </div>
+      )}
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}

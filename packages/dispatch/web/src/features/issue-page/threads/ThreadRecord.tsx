@@ -249,8 +249,11 @@ export function OpenedRecord({
     );
 
   return (
+    // 8 px between the record's parts, its head among them, where main put 12: the owner found
+    // the thread view's head too tall (dispatch://INFRA-6758 R2), so a question's words stand
+    // nearer the record's top than on main.
     <article
-      className="min-w-0 space-y-3"
+      className="min-w-0 space-y-2"
       data-thread-record={record.id}
       onKeyDown={(event) => {
         // A `MentionComposer` box takes Escape on its own form and marks it handled, so the

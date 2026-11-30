@@ -6,9 +6,9 @@
  * is shown, every message rendered whole with `MarkdownBody`, laid out by the one order-and-
  * collapse rule (`threads/thread-layout.ts`), each message the reader has not read marked
  * **New**, and ending in the composer of the thread's own page, so a reply sent from here goes
- * where one sent there goes. The reading pane draws it - beside the list from 1280 px, in place
- * of the list below - the drawer's card draws it, and inside a document it is drawn in the slot
- * under the block it is anchored to (`ThreadPane.tsx`).
+ * where one sent there goes. The reading pane draws it - beside the list from the split width,
+ * 1024 px, in place of the list below - the drawer's card draws it, and inside a document it is
+ * drawn in the slot under the block it is anchored to (`ThreadPane.tsx`).
  *
  * What is unread is the row's own answer, never a count this module works out: a Reply row
  * carries the thread's read mark (`read_through`) and an Agent row the ids of its unread replies.
@@ -187,7 +187,7 @@ function ThreadTurns({
   const [order] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, foldedUnread, shown } = threadLayout({
     collapse: true,
     order,
     replies,
@@ -201,12 +201,13 @@ function ThreadTurns({
     if (openAt === undefined) return;
     firstUnread.current?.scrollIntoView({ block: "start" });
   }, [openAt]);
-  /** The first message of the thread, in drawn order, that the reader has not read. */
+  /** The first message of the thread, in drawn order, that the reader has not read: the first
+   *  one on screen, since the fold may hold unread ones beyond the five a thread unfolds. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
   )?.id;
   // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
-  // Every message is drawn and an unread one is never folded away, so it is always on the page.
+  // The newest two are never folded away, so it is always on the page.
   const newestId = (replies.at(-1) ?? root)?.id;
   const turnView = (turn: ThreadTurn): ReactNode => (
     <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
@@ -231,6 +232,7 @@ function ThreadTurns({
           {folded.map(turnView)}
         </div>
       )}
+      unread={foldedUnread}
     />
   );
   return (
@@ -529,6 +531,10 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const read = useQuery(askThreadQuery(thread.thread_id));
+  // The issue's status, which the head's issue unit draws and the row does not carry: the read
+  // the issue's other threads here already hold (`CommentThreadBody`, `MessageThreadBody`).
+  const status = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined }).data
+    ?.status;
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -541,6 +547,18 @@ function AskThreadBody({
           so the next ask is drawn with a card of its own, never under this one's refusal. */}
       <AskCard
         ask={read.data.ask}
+        // The head names the issue, its status and its priority from this row and the issue's
+        // read, which the ask's own read does not carry (`AskCardHead.issue`, `.priority`).
+        head={{
+          issue: thread.issue === undefined ? undefined : { ...thread.issue, status },
+          issueLine: true,
+          openPage: thread.ref,
+          priority: {
+            priority: thread.priority ?? null,
+            priority_from: thread.priority_from ?? null,
+            resolved_priority: thread.resolved_priority ?? null,
+          },
+        }}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={thread.document}

@@ -217,7 +217,8 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
+  // The design language's page title, 20 px on 28 px at every width (dispatch://INFRA-6758 R2).
+  const type = "text-xl leading-7";
   // The box both views share, to the pixel: the font, the wrapping and the rule the editor
   // draws on focus, which the heading keeps transparent and Edit title, laid over the heading's
   // box, draws on hover. The rule and the padding inside it are 5 px on each side and 1 px above

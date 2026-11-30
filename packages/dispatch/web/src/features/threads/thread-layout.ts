@@ -7,13 +7,14 @@
  * order is the reader's own choice, made once in the Inbox's View menu and kept for their browser
  * (`thread-order.ts`); no other surface offers a control of its own.
  *
- * The rule: a collapsing surface shows the root and the two newest replies and folds the rest
- * behind **Show N earlier replies**, except that an unread reply is never folded, so the folded
- * set is the oldest replies that are both read and outside the newest two. **Oldest first** draws
- * the fold control under the root, then the replies oldest first, then the reply box; **Newest
- * first** draws the reply box under the root, then the replies newest first, then the fold
- * control. Either way the reply box - and an ask's options and answer box - sits at the end of
- * the chosen order, next to the newest message.
+ * The rule (the design's Part 2, 9.2 row 8a): a collapsing surface shows the root and the two
+ * newest replies, and an unread reply among the newest five shows too, with every reply after it,
+ * so a thread unfolds at most five replies; the rest fold behind **Show N earlier replies**, which
+ * says "(M new)" where some of them are unread. The folded set is always the oldest stretch of the
+ * thread. **Oldest first** draws the fold control under the root, then the replies oldest first,
+ * then the reply box; **Newest first** draws the reply box under the root, then the replies
+ * newest first, then the fold control. Either way the reply box - and an ask's options and
+ * answer box - sits at the end of the chosen order, next to the newest message.
  *
  * Which replies are unread is the other half of that rule, and `unreadWrites` below is the one
  * place it is written: both are pure, so neither reads anything of its own - a surface hands in
@@ -30,9 +31,15 @@ import type { ThreadOrder } from "./thread-order";
 /** How many of the newest replies a collapsing surface always shows. */
 const KEPT_REPLIES = 2;
 
-/** The label of the control that opens a thread's fold, naming what it holds. */
-export function earlierRepliesLabel(count: number): string {
-  return `Show ${count} earlier ${count === 1 ? "reply" : "replies"}`;
+/** How many replies an unread one can unfold at most, the newest two among them: a cap of five
+ *  keeps the card short where a long thread holds many unread replies (design 9.2 row 8a). */
+const MOST_SHOWN = 5;
+
+/** The label of the control that opens a thread's fold, naming what it holds: "(M new)" after it
+ *  where `unread` of them are unread. */
+export function earlierRepliesLabel(count: number, unread = 0): string {
+  const label = `Show ${count} earlier ${count === 1 ? "reply" : "replies"}`;
+  return unread === 0 ? label : `${label} (${unread} new)`;
 }
 
 /** Whether the reply box - and an ask's options and answer box - sits above the replies rather
@@ -51,16 +58,18 @@ export interface ThreadLayoutOptions<Reply> {
   readonly order: ThreadOrder;
   /** The thread's replies, oldest first, as every call site holds them. */
   readonly replies: readonly Reply[];
-  /** The ids of the replies the reader has not read (`unreadWrites`): an unread reply is never
-   *  folded away. Without it nothing is unread, which is what a surface with no row of its own
-   *  to read the fact from wants. */
+  /** The ids of the replies the reader has not read (`unreadWrites`): an unread one among the
+   *  newest five is not folded away. Without it nothing is unread, which is what a surface with
+   *  no row of its own to read the fact from wants. */
   readonly unread?: ReadonlySet<string>;
 }
 
 export interface ThreadLayout<Reply> {
-  /** The replies behind **Show N earlier replies**, in the chosen order: the oldest replies that
-   *  are both read and outside the newest two. Empty where nothing folds. */
+  /** The replies behind **Show N earlier replies**, in the chosen order: the oldest stretch of the
+   *  thread outside what it shows. Empty where nothing folds. */
   readonly folded: readonly Reply[];
+  /** How many of `folded` the reader has not read, which the fold's label names. */
+  readonly foldedUnread: number;
   /** The replies the thread always shows, in the chosen order. */
   readonly shown: readonly Reply[];
   /** Whether the reply box - and an ask's options and answer box - sits above the replies rather
@@ -80,18 +89,23 @@ export function threadLayout<Reply extends { readonly id: string }>({
   replies,
   unread,
 }: ThreadLayoutOptions<Reply>): ThreadLayout<Reply> {
-  const foldable = collapse ? replies.length - KEPT_REPLIES : 0;
-  let foldedCount = 0;
-  // Every reply from the oldest unread one on stays on screen, that unread one with it.
-  while (foldedCount < foldable && unread?.has(replies[foldedCount].id) !== true) {
-    foldedCount += 1;
+  // The newest two, and from the oldest unread reply among the newest five on, every reply.
+  let shownCount = Math.min(KEPT_REPLIES, replies.length);
+  for (let index = Math.max(0, replies.length - MOST_SHOWN); index < replies.length; index += 1) {
+    if (unread?.has(replies[index].id) === true) {
+      shownCount = Math.max(shownCount, replies.length - index);
+      break;
+    }
   }
+  const foldedCount = collapse ? replies.length - shownCount : 0;
   const folded = foldedCount === 0 ? NOTHING : replies.slice(0, foldedCount);
   const shown = foldedCount === 0 ? replies : replies.slice(foldedCount);
+  const foldedUnread = folded.filter((reply) => unread?.has(reply.id) === true).length;
   const newestFirst = composerFirst(order);
   return {
     composerFirst: newestFirst,
     folded: newestFirst ? [...folded].reverse() : folded,
+    foldedUnread,
     shown: newestFirst ? [...shown].reverse() : shown,
   };
 }

@@ -1,6 +1,14 @@
 import type { ReactNode } from "react";
 
 import { checkboxAccent, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { StatusIcon, type StatusIconSet } from "../issue/StatusIcon";
+import { issueStatuses } from "../project/board-model";
+import {
+  PROTOTYPE_CHOICE_WORDS,
+  PROTOTYPE_CHOICES,
+  type PrototypeChoiceName,
+  usePrototypeChoice,
+} from "../prototype/prototype-choices";
 import { useIssuePageChoice } from "./choice";
 
 /** Settings' Preview section: the one control that turns the new issue page on or off for the
@@ -28,6 +36,52 @@ export function IssuePagePreference(): ReactNode {
       <p className={`mt-1 pl-6 text-sm ${textSecondaryOnCanvas}`} id="issue-page-preview-note">
         Shows an issue as the new page, which is not finished. Kept in this browser.
       </p>
+      <PrototypeChoices />
     </section>
+  );
+}
+
+/** The prototype's two proposals (dispatch://INFRA-6758 R3), each a choice the reader makes
+ *  here and every surface that draws it reads, kept in this browser (`prototype-choices.ts`). */
+function PrototypeChoices(): ReactNode {
+  return (
+    <div className="mt-6 space-y-4" data-prototype-choices="">
+      {(Object.keys(PROTOTYPE_CHOICES) as PrototypeChoiceName[]).map((name) => (
+        <PrototypeChoiceGroup key={name} name={name} />
+      ))}
+    </div>
+  );
+}
+
+function PrototypeChoiceGroup({ name }: { name: PrototypeChoiceName }): ReactNode {
+  const [value, choose] = usePrototypeChoice(name);
+  const words = PROTOTYPE_CHOICE_WORDS[name];
+  return (
+    <fieldset>
+      <legend className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>{words.label}</legend>
+      {(PROTOTYPE_CHOICES[name] as readonly string[]).map((option) => (
+        <label
+          className={`mt-1 flex items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
+          key={option}
+        >
+          <input
+            checked={value === option}
+            className={`size-4 shrink-0 ${checkboxAccent}`}
+            data-prototype-choice={`${name}:${option}`}
+            name={`prototype-${name}`}
+            onChange={() => choose(option as never)}
+            type="radio"
+          />
+          {(words.values as Record<string, string>)[option]}
+          {name === "statusIcons" ? (
+            <span className="inline-flex gap-1">
+              {issueStatuses.map((status) => (
+                <StatusIcon key={status} set={option as StatusIconSet} status={status} />
+              ))}
+            </span>
+          ) : null}
+        </label>
+      ))}
+    </fieldset>
   );
 }

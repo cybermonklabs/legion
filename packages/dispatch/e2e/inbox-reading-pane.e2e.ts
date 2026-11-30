@@ -1,17 +1,30 @@
 import {
   createAsk,
   createIssue,
+  createIssueArtifact,
   createProject,
+  editArtifact,
   getArtifact,
   getAsk,
   getInbox,
   getIssue,
   patchIssue,
+  requestApproval,
   resolveAsk,
+  reviewArtifact,
+  withOpenedAsk,
 } from "./api";
 import { documentEditor } from "./editor";
 import { handTo } from "./hand-on";
-import { headControls, inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  askControls,
+  headControls,
+  inboxList,
+  inboxPane,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -45,8 +58,9 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
+import { hasReadingPane } from "./reading-pane";
 import { navigateInApp } from "./sends";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -70,8 +84,8 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
     const pane = inboxPane(page);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
 
-    // The column shows from 1280 px, so both widths draw the same two columns, select the same
-    // first row, and place the same section heading at the top of the right column.
+    // The column shows from the split width, so both widths draw the same two columns, select
+    // the same first row, and place the same section heading at the top of the right column.
     for (const width of [1440, 1280]) {
       await page.setViewportSize({ height: 900, width });
       await page.goto(INBOX);
@@ -378,8 +392,8 @@ test("Enter puts the focus in the selected decision block's answer field", async
   }
 });
 
-// The row of dispatch://INFRA-299 on the Inbox: below the reading pane's width the row a reader
-// opens is read in place of the list, its head carrying the question's priority picker, and while
+// The row on the Inbox: at 1100 px, beside the list, the reading column's
+// head carries the question's priority picker, and while
 // a pick there is live - held by Playwright's route control at least `PICK_HOLD_MS`
 // (`holdIssuePatches`) - the head shows it over every answer of the Inbox's read, which a rename
 // of the issue starts (`api/event-refresh.ts`: an Inbox row shows its issue's title). The row
@@ -418,7 +432,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     // issue's rows again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    // The head of the open row shows the new title; the list under it is hidden.
+    // The head of the open row shows the new title.
     await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
     held.release();
     await savesEnded(page, held);
@@ -530,14 +544,19 @@ test("Open page opens the document of the question, at its section, for each kin
             pane.getByRole("region", { name: `Document version ${seed.approvalVersion}` })
           ).toContainText(OPEN_TALK_HEADING),
       },
+      // A question drawn as its card carries Open page in the "⋯" menu of the card's frame head,
+      // which replaces the column's own head line (dispatch://INFRA-6758; the reviewed design's
+      // Part 2, 9.4, and 10.3 row 1 for a thread's frame).
       {
         fragment: `#b-${seed.quotedBlockId}`,
+        inMenu: true,
         path: talk,
         row: seed.quoted,
         shows: () => expect(pane.getByTestId(`ask-${seed.quoted}`)).toBeVisible(),
       },
       {
         fragment: "",
+        inMenu: true,
         path: issue,
         row: seed.plain,
         shows: () => expect(pane.getByTestId(`ask-${seed.plain}`)).toBeVisible(),
@@ -570,6 +589,12 @@ test("Open page opens the document of the question, at its section, for each kin
       }
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
       await item.shows();
+      if (item.inMenu) {
+        await pane
+          .locator("[data-ask-card-head]")
+          .getByRole("button", { exact: true, name: "More" })
+          .click();
+      }
       await expect
         .soft(openPage, `item ${index + 1}'s Open page`)
         .toHaveAttribute("href", `${item.path}${item.fragment}`);
@@ -606,9 +631,9 @@ test("Open page opens the document of the question, at its section, for each kin
   }
 });
 
-// Below 1280 px the Inbox lists short rows and reads the row a reader opens in place of the list
-// (INFRA-5200), in the column's own pane: what the column offers beside the list, the view offers
-// at a phone's width. This row presses the controls of the old narrow card no other phone row does.
+// Below the split width the Inbox lists short rows and reads the row a reader opens in place of
+// the list, in the column's own pane: what the column offers beside the list, the view offers at
+// a phone's width. This row presses the controls of the old narrow card no other phone row does.
 // SLOW(>=2s): six questions seeded, then a decision block answered, an approval stepped through
 // and approved, another's changes requested and a question handed on, each read back from the
 // server.
@@ -679,6 +704,322 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .toBe("bob");
     await assertPageFits(page);
   } finally {
+    await alice.close();
+  }
+});
+
+// dispatch://INFRA-6757/spec#b-r-approve: a request of a spec and its Verification document,
+// either of which can take a new version while the request is open. The Inbox draws each
+// document with the version the request names and its own state, and Approve while either waits
+// on the reader; Approve answers the request, as Dashboard's card does, at the revision drawn.
+
+const PAIR_PROJECT = "PAIR";
+const PAIR_SPEC = "# Paired spec\n\nThe spec text.\n";
+const PAIR_VERIFICATION = "# Verification\n\nOne check.\n";
+
+interface PairedRequest {
+  readonly askId: string;
+  readonly spec: string;
+  readonly verification: string;
+}
+
+/** A new version of `artifactId`, written by the agent that asked: `find` becomes `with`. */
+async function newVersion(artifactId: string, find: string, replacement: string): Promise<void> {
+  await editArtifact(
+    artifactId,
+    { ops: [{ find, op: "replace", with: replacement }], summary: `${find} changed` },
+    session
+  );
+}
+
+/** An issue with a spec and a Verification document, and one request of both, opened by the
+ *  agent at version 1 of each. With `changed` "verification", alice approved the spec before the
+ *  request, and the Verification document then took version 2; with "spec", nobody approved
+ *  anything, and the spec took version 2. The request has moved to the new version once this
+ *  returns. */
+async function seedPairedRequest(changed: "spec" | "verification"): Promise<PairedRequest> {
+  await createProject({ key: PAIR_PROJECT, name: "Paired approval" });
+  const issue = await createIssue({
+    project: PAIR_PROJECT,
+    spec: PAIR_SPEC,
+    title: "Two documents under one request",
+  });
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
+  ).artifact.id;
+  if (changed === "verification") {
+    await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
+  }
+  const opened = withOpenedAsk(
+    await requestApproval(spec, { include_verification: true }, session)
+  );
+  if (changed === "verification") {
+    await newVersion(verification, "One check.", "One check, and a second.");
+  } else {
+    await newVersion(spec, "The spec text.", "The spec text, changed.");
+  }
+  const moved = changed === "spec" ? spec : verification;
+  await expect
+    .poll(async () =>
+      (await getAsk(opened.ask.id, { login: "alice" })).ask.approval?.documents?.map(
+        (document) => `${document.artifact_id === moved ? "moved" : "kept"} v${document.version}`
+      )
+    )
+    .toEqual(changed === "spec" ? ["moved v2", "kept v1"] : ["kept v1", "moved v2"]);
+  return { askId: opened.ask.id, spec, verification };
+}
+
+/** Every body the page sends to answer `askId`, in order. */
+function watchAnswers(page: Page, askId: string): unknown[] {
+  const sent: unknown[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/v1/asks/${askId}/answer`
+    ) {
+      sent.push(request.postDataJSON());
+    }
+  });
+  return sent;
+}
+
+/** The head of the request's row: the column's at 1440 px, the reading view's More on a phone. */
+async function pairedHead(page: Page, askId: string): Promise<Locator> {
+  if (hasReadingPane(page)) {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(inboxAt(askId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
+    return headControls(page);
+  }
+  await page.goto(INBOX);
+  return askControls(page, askId);
+}
+
+/** The documents the head lists for the request, each as its line reads. */
+function requestDocuments(head: Locator): Locator {
+  return head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
+}
+
+// SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
+test("an approval whose Verification changed since its request is approved from the Inbox @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("verification");
+  // The state the fault needs, read from the server before the page: the request open, its spec
+  // approved, and its Verification document alone waiting, at its new version.
+  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  expect(before.state).toBe("open");
+  expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+    state: "approved",
+    version: 1,
+  });
+  expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+    latest_version: 2,
+    state: "awaiting",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchAnswers(page, seed.askId);
+    const head = await pairedHead(page, seed.askId);
+    // Approve first: the head that read the spec alone drew none for this request.
+    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve).toBeVisible();
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v2 · Awaiting approval",
+    ]);
+    if (!hasReadingPane(page)) {
+      // A phone's strip says what awaits the reader, on one line beside its controls, and not
+      // the spec's chip alone, which read "Approved v1" for this request.
+      const strip = readingView(page).locator("[data-inbox-reading-bar]");
+      await expect(
+        strip.locator("[data-request-awaits]"),
+        "the strip does not say what awaits the reader"
+      ).toHaveText("Verification v2 awaits you");
+      await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
+      const fit = await strip.evaluate((bar) => {
+        const mark = bar.querySelector("[data-request-awaits]");
+        const title = bar.querySelector("[data-inbox-reading-title]");
+        const previous = bar.querySelector("[data-inbox-previous]");
+        const more = bar.querySelector("[data-inbox-more]");
+        if (mark === null || title === null || previous === null || more === null) {
+          throw new Error("the strip lost its mark, its title or one of its controls");
+        }
+        // The mark's shown words, its first text, beside the words it reads out alone.
+        const words = document.createRange();
+        words.selectNodeContents(mark.firstChild ?? mark);
+        // The item's key, the title's first text: drawn whole before the mark.
+        const key = document.createRange();
+        key.selectNodeContents(
+          document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode() ?? title
+        );
+        return {
+          keyRight: key.getBoundingClientRect().right,
+          lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
+          markLeft: mark.getBoundingClientRect().left,
+          markRight: mark.getBoundingClientRect().right,
+          moreRight: more.getBoundingClientRect().right,
+          previousLeft: previous.getBoundingClientRect().left,
+          width: window.innerWidth,
+        };
+      });
+      expect(fit.lines, "the strip's mark wraps").toBe(1);
+      expect(fit.keyRight, "the strip's mark covers the item's key").toBeLessThanOrEqual(
+        fit.markLeft + 0.5
+      );
+      expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
+        fit.previousLeft + 0.5
+      );
+      expect(fit.moreRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+    }
+    await approve.click();
+    await expect
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .toBe("answered");
+    // One answer, at the revision the head drew, and a review of each document at the version
+    // the head showed.
+    expect(sent).toEqual([{ expected_edited_at: before.edited_at, selected: ["Approve"] }]);
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 1,
+    });
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 2,
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request of two documents seeded through four writes, then read and approved.
+test("an approval whose spec changed since its request is approved from the Inbox @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("spec");
+  const before = (await getAsk(seed.askId, { login: "alice" })).ask;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchAnswers(page, seed.askId);
+    const head = await pairedHead(page, seed.askId);
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v2 · Awaiting approval",
+      "verification.md v1 · Awaiting approval",
+    ]);
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
+      .toBe("answered");
+    expect(sent).toEqual([{ expected_edited_at: before.edited_at, selected: ["Approve"] }]);
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 2,
+    });
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      ask_id: seed.askId,
+      state: "approved",
+      version: 1,
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
+test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
+  const seed = await seedPairedRequest("verification");
+  const refusal = "Only the issue's assignee may approve this request.";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent = watchAnswers(page, seed.askId);
+    await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
+    );
+    const head = await pairedHead(page, seed.askId);
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
+    // The refusal stays the one write: nothing tries the answer again on its own.
+    await page.waitForTimeout(1000);
+    expect(sent).toHaveLength(1);
+    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
+      state: "awaiting",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a request seeded through five writes, a sixth while the page holds its refresh,
+// and the refresh released.
+test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("verification");
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    const sent = watchAnswers(page, seed.askId);
+    const head = await pairedHead(page, seed.askId);
+    await expect(requestDocuments(head)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v2 · Awaiting approval",
+    ]);
+    // From here every read of the Inbox waits, so the head keeps the revision it drew while the
+    // Verification document takes version 3 and the request moves to it.
+    let held = 0;
+    await page.route("**/api/v1/inbox", async (route) => {
+      held += 1;
+      await release.promise;
+      await route.continue();
+    });
+    await newVersion(seed.verification, "a second.", "a second and a third.");
+    await expect
+      .poll(async () =>
+        (await getAsk(seed.askId, { login: "alice" })).ask.approval?.documents?.map(
+          (document) => document.version
+        )
+      )
+      .toEqual([1, 3]);
+    const answered = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seed.askId}/answer`
+    );
+    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    const response = await answered;
+    expect(response.status()).toBe(409);
+    const refused: unknown = await response.json();
+    expect(refused).toMatchObject({ code: "ASK_EDITED" });
+    await expect(
+      page.getByRole("alert").filter({ hasText: "a document of this request changed" })
+    ).toBeVisible();
+    expect(held).toBeGreaterThan(0);
+    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+    expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
+      seed.askId
+    );
+    expect((await getArtifact(seed.verification, { login: "alice" })).approval?.state).toBe(
+      "awaiting"
+    );
+
+    // The Inbox read again holds the request at version 3, which the head offers anew.
+    release.resolve();
+    const again = hasReadingPane(page) ? head : await headControls(page);
+    await expect(requestDocuments(again)).toHaveText([
+      "spec.md v1 · Approved",
+      "verification.md v3 · Awaiting approval",
+    ]);
+    await expect(again.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+    expect(sent).toHaveLength(1);
+  } finally {
+    release.resolve();
     await alice.close();
   }
 });

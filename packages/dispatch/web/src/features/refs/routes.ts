@@ -1509,7 +1509,7 @@ export const AGENT_LIVE_PATH = "/agents/:sessionId/live";
  * Whether this route's page owns its scroller whatever the viewport, and so gets exactly the
  * viewport from the shell: the live agent view, whose thread scrolls while its header and
  * composer stay put. The Inbox joins it only while its reading pane shows (`app.tsx` pairs this
- * with `READING_PANE_QUERY`); every other page scrolls the document, which `ViewportAnchor` and
+ * with `useInboxFillsViewport`); every other page scrolls the document, which `ViewportAnchor` and
  * the sticky composers depend on.
  */
 export function routeFillsViewport(pathname: string): boolean {

@@ -1,0 +1,109 @@
+import type { FocusEvent, ReactNode } from "react";
+
+import { focusVisibleRing, surfaceMutedBg } from "../../theme/classes";
+import { closestMatching } from "../shell/roving";
+import type { AskOrdinal } from "./ask-name";
+import { type InboxListRow, rowId } from "./list-row";
+import type { InboxSection } from "./sections";
+
+/** Everything inside a short row that answers a click itself: its links, its checkbox, and
+ *  whatever control a row gains later. A click on one of those is that control's - the link
+ *  opens the ask inside its issue or document, the checkbox marks the row - so the row's own
+ *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
+ *  Everywhere else in the row, its title and its time included, the click is the row's and
+ *  selects it. */
+const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
+
+/** What every row layout is given: the row, where it sits, and the reader's marks on it. */
+export interface InboxRowProps {
+  /** The band this row is drawn under, for the fold and the held-row rule. */
+  group: string;
+  /** Whether the reader has marked this row for a bulk action. */
+  marked: boolean;
+  /** Marks or unmarks this row, by its own `rowId`; `x` and the row's own checkbox are the two
+   *  ways in. */
+  onMark: (id: string) => void;
+  /** Set on the held row - one the server dropped or moved to another band that stays where
+   *  the reader last saw it while they are still on it; called when their focus or pointer
+   *  leaves it. */
+  onRelease?: () => void;
+  /** This ask's place among its owner's rows, when the owner has more than one listed. */
+  ordinal: AskOrdinal | undefined;
+  row: InboxListRow;
+  section: InboxSection;
+}
+
+/** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
+ *  and the one the reading column shows is drawn as selected. */
+export interface ShortRowProps {
+  /** The reader's pick of this row: beside the reading column it selects the row, and below
+   *  the split width it opens the row's reading view in place of the list. */
+  onSelect: (id: string) => void;
+  /** Whether this is the row the reading column is showing. */
+  selected: boolean;
+}
+
+/** The `<li>` every row layout sits in: where the row is, what the reader's hand does to it, and
+ *  the marks the selected row carries. Only a short row is selectable, so only it is ever drawn
+ *  as the selected one. */
+export function InboxRowShell({
+  children,
+  group: groupKey,
+  onRelease,
+  onSelect,
+  row,
+  section,
+  selected,
+}: {
+  children: ReactNode;
+  group: string;
+  onRelease: (() => void) | undefined;
+  /** Selects this row, which is what the reading column shows; a short row alone has one. */
+  onSelect: ((id: string) => void) | undefined;
+  row: InboxListRow;
+  section: InboxSection;
+  /** Whether this is the row the reading column is showing. */
+  selected: boolean;
+}): ReactNode {
+  const id = rowId(row);
+  const releaseOnFocusOut =
+    onRelease === undefined
+      ? undefined
+      : (event: FocusEvent<HTMLLIElement>) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
+        };
+  return (
+    /* The keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows),
+       which needs no handler on the row itself; the click is the pointer's way to that same
+       selection.
+       biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
+    <li
+      aria-current={selected ? "true" : undefined}
+      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
+        selected ? surfaceMutedBg : ""
+      }`}
+      data-inbox-group={groupKey}
+      data-inbox-row={id}
+      data-inbox-section={section}
+      data-inbox-selected={selected ? "true" : undefined}
+      onBlur={releaseOnFocusOut}
+      onClick={
+        onSelect === undefined
+          ? undefined
+          : (event) => {
+              if (
+                event.target instanceof Element &&
+                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
+              ) {
+                return;
+              }
+              onSelect(id);
+            }
+      }
+      onPointerLeave={onRelease}
+      tabIndex={-1}
+    >
+      {children}
+    </li>
+  );
+}

@@ -13,11 +13,9 @@ import {
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonText,
-  surfaceMutedStrongBg,
+  surfaceMutedHoverBg,
   textMutedHoverToSecondary,
-  textMutedOnSurface,
-  textSecondaryHoverToPrimary,
-  textSecondaryOnSurface,
+  textPrimaryOnSurface,
 } from "../../theme/classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath, sessionOfAddress } from "../refs/routes";
@@ -174,11 +172,19 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
   onEditingChange: (editing: boolean) => void;
 }
 
+/** A sidebar value that opens its editor (dispatch://INFRA-6758; the design's Part 3, 15.2: a
+ *  quiet button, text that fills on hover, at the one control height - 28 px, 36 px on a phone,
+ *  with a finger's 44 px target from `ds-control`). Its padding is the spacing scale's 8 px, and
+ *  it stands that far into the label's gap, so its words stand flush on the value's edge as the
+ *  design's Part 5, 22.2, fault 13, asks of a ghost control in a field. */
+const quietValue = `ds-control -ml-2 inline-flex h-7 min-w-0 max-w-full items-center rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedHoverBg} ${textPrimaryOnSurface} ${focusVisibleRing}`;
+
 /**
- * The value of the Message route row of today's issue header's Details. Its groups, in this
- * order: the route - a control that opens its editor, which a `session:` route draws as the agent
- * it names, with that agent's live link - or, while the reader edits it, the editor
- * (`IssueRouteForm`); then what a route is, on a line of its own (`routeHint`).
+ * The value of the sidebar's "Messages go to" row. Its groups, in this order: the route - a quiet
+ * value that opens its editor, which a `session:` route draws as the agent it names, with that
+ * agent's live link - or, while the reader edits it, the editor (`IssueRouteForm`); then what a
+ * route is (`routeHint`), for a screen reader alone: the row's name and value say it on screen
+ * (the design's Part 2, 11.4).
  */
 export function IssueRouteDetails({
   editing,
@@ -201,7 +207,7 @@ export function IssueRouteDetails({
     <button
       aria-describedby={routeHintId}
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+      className={quietValue}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
       title={drafts.route === "" ? undefined : drafts.route}
@@ -225,7 +231,7 @@ export function IssueRouteDetails({
           storedTitle={undefined}
         />
       )}
-      <p className={`mt-1 text-xs ${textMutedOnSurface}`} id={routeHintId}>
+      <p className="sr-only" id={routeHintId}>
         {routeHint}
       </p>
     </>
@@ -233,9 +239,9 @@ export function IssueRouteDetails({
 }
 
 /**
- * The value of the Parent row of today's issue header's Details. Its groups, in this order,
- * wrapping whole: the parent's key as a link, when it has one, then the control that opens the
- * editor ("None" or "Edit"); or, while the reader edits it, the editor (`IssueParentForm`).
+ * The value of the sidebar's Parent row. Its groups, in this order, wrapping whole: the parent's
+ * key as a link, when it has one, then the quiet value that opens the editor ("None" or "Edit");
+ * or, while the reader edits it, the editor (`IssueParentForm`).
  */
 export function IssueParentDetails({
   editing,
@@ -262,7 +268,7 @@ export function IssueParentDetails({
         // does not contain the visible text leaves the control out of reach of a voice user
         // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`${quietValue} shrink-0`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         type="button"

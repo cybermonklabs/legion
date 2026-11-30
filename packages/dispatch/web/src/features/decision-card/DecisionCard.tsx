@@ -370,7 +370,7 @@ export function DecisionCard({
   // take up to three quarters of the row. In a card narrower than 32rem - today's comments
   // margin at its default 384 px, a phone - the heading takes the whole line and that end stands
   // under it, in the same order from the left, each part moving to a line of its own before it
-  // gives up width: the rule of the ask body's first line (`firstLineEnd` in
+  // gives up width: the rule the ask body's line keeps in a document's ask block (`firstLine` in
   // `ask-body/AskBody.tsx`). The rule reads the card's own box (`@container/decision-card` on its
   // root), never the window's: beside the end of the line, the margin left the heading about 120
   // px, too few for a long word such as "internationalization". At 32rem and wider the line is

@@ -884,6 +884,28 @@ export const pageFailedText = "text-page-failed";
  *  `.sig.dec`), in the decisions' violet. */
 export const pageDecisionText = "text-page-decision";
 
+/**
+ * The design language of the issue header and the ask card (dispatch://INFRA-6758, the design's
+ * Part 3): its colour tokens are the issue page's own palette, so each composite here names a
+ * `page-*` colour by the job the design gives it. The card is the pane grey inside a hairline
+ * rule, its head the mark grey; a ghost control fills with the mark grey under the pointer, or
+ * in the head with the hairline grey. A status is yellow while the work moves, green once it is
+ * done, and the quiet grey before it starts; red is what is wrong now, orange what waits on the
+ * reader (and, where the reader chose the coloured proposal, P1 and High).
+ */
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = "bg-page-mark";
+export const dsGhostHover = "hover:bg-page-mark";
+export const dsGhostHoverOnHead = "hover:bg-page-hair";
+export const dsStatusMovingText = "text-page-step";
+export const dsStatusDoneText = "text-page-passed";
+export const dsStatusIdleText = "text-page-quiet";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = "text-page-failed";
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
+export const dsPrimaryButton = "bg-page-question text-page-paper hover:opacity-90";
+
 /** A node's row of the outline (the prototype's `.card`): its words, one step off the ink; the
  *  reader's own words in the ink itself (`.k-his .body`); the grey of what stands beside them
  *  in the margin; the faint guide each level hangs from (`.tn > .kids`); and the focused row,

@@ -1,0 +1,82 @@
+import { type ReactNode, useId, useRef, useState } from "react";
+
+import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { card, surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
+import { CopyRefButton } from "../refs/CopyRefButton";
+
+/**
+ * The header's "⋯" menu, at the right of the tree beside Pin and Close issue
+ * (dispatch://INFRA-6758; the design's Part 2, 11.1 row 9 and 11.3): the acts a reader needs
+ * rarely, one press away. Agents following opens the list of the agents subscribed to the issue,
+ * with Unsubscribe, under the header's first line; it shows once the page's read of them has
+ * answered, the read today's page makes. Set the parent opens the Parent row's editor in the
+ * sidebar, and Copy reference copies the issue's reference.
+ */
+export function IssueHeaderMenu({
+  agentsFollowing,
+  issueKey,
+  onAgentsFollowing,
+  onSetParent,
+  setParentDisabled,
+}: {
+  /** How many agents follow the issue; undefined while the page's read of them has not
+   *  answered, or failed. */
+  agentsFollowing: number | undefined;
+  issueKey: string;
+  onAgentsFollowing: () => void;
+  onSetParent: () => void;
+  setParentDisabled: boolean;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  usePanelDismiss({ onOpenChange: setOpen, open, panelRef: panel, triggerRef: trigger });
+  const item = `rounded-md px-2 py-1 text-left ${surfaceMutedHoverBg} disabled:cursor-not-allowed disabled:opacity-50`;
+  const choose = (act: () => void) => () => {
+    setOpen(false);
+    act();
+  };
+  return (
+    <span className="relative inline-flex">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        aria-label="More"
+        className={dsGhostControl}
+        onClick={() => setOpen((was) => !was)}
+        ref={trigger}
+        title="More"
+        type="button"
+      >
+        <MoreIcon />
+      </button>
+      <div
+        className={`absolute top-full right-0 z-30 mt-1 flex w-56 flex-col gap-1 rounded-lg border p-1 text-sm shadow-lg ${card} ${textPrimaryOnSurface}`}
+        data-issue-more-menu=""
+        hidden={!open}
+        id={panelId}
+        ref={panel}
+      >
+        {agentsFollowing === undefined ? null : (
+          <button className={item} onClick={choose(onAgentsFollowing)} type="button">
+            {`Agents following (${agentsFollowing})`}
+          </button>
+        )}
+        <button
+          className={item}
+          disabled={setParentDisabled}
+          onClick={choose(onSetParent)}
+          type="button"
+        >
+          Set the parent
+        </button>
+        <span className="flex items-center justify-between gap-2 px-2">
+          Copy reference
+          <CopyRefButton route={{ key: issueKey, kind: "issue" }} />
+        </span>
+      </div>
+    </span>
+  );
+}

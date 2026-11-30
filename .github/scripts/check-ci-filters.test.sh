@@ -7349,8 +7349,8 @@ check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daemon-go-race', and the job whose last leg runs a package no place names is daemon-go")"
 
 # The same hold on the entry for packages/envoy, which also holds the race legs to the race lane's
-# envoy-go-race packages, `twice` to the race packages whose skips the unit legs count, and
-# `elsewhere` to the packages other jobs' steps are built to run.
+# envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those
+# ENVOY_RACE_AND_PLAIN names, and `elsewhere` to the packages other jobs' steps are built to run.
 envoy_legs_held() { ask envoy_legs_held "$@"; } # envoy_legs_held <entry JSON> [<root the race trees are walked under>]
 real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/envoy"]))')
 echo "case: the repository's go-legs.yaml entry for envoy is held"
@@ -7377,12 +7377,20 @@ check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the lane package no race leg runs" "$(contains "$out" "ENVOY_RACE_LANE's envoy-go-race names natscred, which no envoy-go-race leg runs")"
 check "and the plain leg that runs it without the detector" "$(contains "$out" "its envoy-go legs run natscred, which the race lane runs under the detector")"
 
-echo "case: twice no longer names the NATS auth service"
+echo "case: twice no longer names the NATS auth service or the test NATS servers"
 untwice=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["twice"] = {}; print(json.dumps(e))' "$real_envoy")
 out=$(envoy_legs_held "$untwice")
 check "is refused" "$(contains "$out" '^RAISED: ')"
-check "names the counted race package twice must name" \
-  "$(contains "$out" "its twice names nothing, and the race legs' packages whose skips the unit legs count (packages/envoy/scripts/database-skips.sh's table) are internal/cipher/natscallout")"
+check "names the race packages twice must name" \
+  "$(contains "$out" "its twice names nothing, and the race legs' packages whose skips the unit legs count (packages/envoy/scripts/database-skips.sh's table) or that ENVOY_RACE_AND_PLAIN names are internal/cipher/natscallout, internal/testnats")"
+
+echo "case: twice names the NATS auth service alone"
+onlycounted=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["twice"]["internal/testnats"]; print(json.dumps(e))' "$real_envoy")
+out=$(envoy_legs_held "$onlycounted")
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "names the plain leg that runs the test NATS servers without twice naming them" \
+  "$(contains "$out" "its envoy-go legs run internal/testnats, which the race lane runs under the detector")"
+check "and the set twice must be" "$(contains "$out" "its twice names internal/cipher/natscallout, and the race legs' packages")"
 
 echo "case: a package other jobs run dropped from elsewhere"
 dropped=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["elsewhere"]["internal/integration"]; print(json.dumps(e))' "$real_envoy")
@@ -7406,7 +7414,7 @@ race_trees="internal/dispatch/delivery internal/dispatch/store internal/kvwatch"
 trees_root() {
   local root="$work/race-trees-$1" package
   for package in $race_trees internal/bus cmd/listener internal/store internal/session natscred \
-    internal/cipher/natscallout internal/oidc; do
+    internal/cipher/natscallout internal/oidc internal/testnats; do
     mkdir -p "$root/$package"
   done
   echo "$root"

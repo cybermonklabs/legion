@@ -148,6 +148,10 @@ type AgentNameProps = AgentSubject &
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`STATE_WORDS`). */
     stateWords?: AgentStateWords;
+    /** Outside `NoTooltips`, the word a session with no title is drawn by in place of its short
+     *  id (`session:<8>…`), which names nobody: the ask card's "An agent" (the design's Part 2,
+     *  9.2 row 4). Its whole id stays its tooltip. Without it the short id is drawn, as today. */
+    unnamedAs?: string;
   };
 
 const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -300,6 +304,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
         inline={props.inline}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
+        unnamedAs={props.unnamedAs}
         variant={props}
       />
     );
@@ -319,6 +324,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       inline={props.inline}
       stateWords={props.stateWords}
       subject={{ actor }}
+      unnamedAs={props.unnamedAs}
       variant={props}
     />
   );
@@ -329,12 +335,14 @@ function SessionAgentName({
   inline,
   stateWords,
   subject,
+  unnamedAs,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
   stateWords?: AgentStateWords;
   subject: SessionRef;
+  unnamedAs: string | undefined;
   variant: AgentVariant;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -344,7 +352,12 @@ function SessionAgentName({
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
-  const { name, unnamed } = drawnSessionName(subject, registry, page);
+  const drawn = drawnSessionName(subject, registry, page);
+  // A session named by nothing but its short id is drawn by the host's word for it, where the
+  // host gives one (`unnamedAs`); its whole id stays the tooltip below.
+  const shortId = drawn.name === shortSessionId(sessionId);
+  const name = tooltips && shortId && unnamedAs !== undefined ? unnamedAs : drawn.name;
+  const { unnamed } = drawn;
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
@@ -399,7 +412,7 @@ function SessionAgentName({
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
       data-agent-name={sessionId}
       data-agent-state={state}
-      title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
+      title={tooltips && shortId ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
       <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />

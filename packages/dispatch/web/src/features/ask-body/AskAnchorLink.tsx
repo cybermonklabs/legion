@@ -108,7 +108,7 @@ export function AskAnchorHeader({
         </p>
       )}
       <blockquote
-        className={`${quoteSpacing === "roomy" ? "mb-3" : "mb-2"} border-l-2 pl-3 ${tones.quote}`}
+        className={`${quoteSpacing === "roomy" ? "mb-3" : "mb-2"} border-l-2 pl-3 text-sm ${tones.quote}`}
         {...marks?.authorText}
       >
         {/* The document's own words, as they are: the reading list's `anchor-quote`. */}

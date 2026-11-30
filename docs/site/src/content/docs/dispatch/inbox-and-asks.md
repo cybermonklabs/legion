@@ -20,16 +20,17 @@ answered. One list, one bar over it, one place to look.
 
 ## The two columns
 
-From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists
+From a window 1024 px wide or wider, the Inbox page is two columns. The left column lists
 everything waiting for you, each as a short row: what kind of row it is, what it is about, when
 it was last written in, and the issue or document it belongs to. The right column holds the row
-you selected, whole.
+you selected, whole, and takes all the width the list leaves.
 
 ![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, a decision block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
 
-Drag the line between the two columns to change how wide each one is. It is also a slider: give
-it the keyboard focus and the arrow keys move it one step at a time, and double-click it to put
-it back where it started. Dispatch keeps the width you leave it at, in this browser.
+Drag the line between the two columns to make the list wider or narrower: the list keeps at
+least 320 px and the right column at least 480 px. The line is also a slider: give it the
+keyboard focus and the arrow keys move it 24 px at a time, and double-click it to put it back
+where it started. Dispatch keeps the width you leave it at, in this browser.
 
 What the right column shows follows the row:
 
@@ -52,25 +53,23 @@ into, which is shown closed with your text to copy; a question whose answer you 
 server has not decided yet; and a thread you have just read, which is drawn as read where it
 stands rather than disappearing under you.
 
-## Below 1280 px
+## Below 1024 px
 
-In a window narrower than 1280 px the Inbox page lists the same short rows, and opens nothing by
-itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
-place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
-the copy button, then the question's card, the document or the thread. A phone draws the list and
-the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
-**← Inbox**, and the rest of this section holds there too.
+In a window narrower than 1024 px, a phone's or a third of a wide screen's, the Inbox page draws
+the layout [On a phone](#on-a-phone) describes: one bar over the list, short rows, and nothing
+opened by itself. Tap or click a row, or focus it and press `Enter`, and what the right column
+would show takes the place of the list, full width, under one strip.
 
-**← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
-browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
-has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
-dismissing the row opens the next one, as the right column does; after the last one you are back
-at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
-answered elsewhere - takes you back to the list at its place, which says "This item left your
-Inbox." until your next key or click, or until the window is 1280 px wide.
+The strip's **←** goes back to the list, at the row you opened, and so do the browser's **Back**
+and `Escape`; a screen reader names it "Back to the Inbox list". The opened row has no checkbox:
+`x` marks it, or its row's checkbox in the list. Answering, snoozing or dismissing the row opens
+the next one, as the right column does; after the last one you are back at the list. A row that
+leaves your Inbox while you read it - the agent withdraws it, or it is answered elsewhere - takes
+you back to the list at its place, which says "This item left your Inbox." until your next key or
+click, or until the window is 1024 px wide.
 
 The row you opened is in the address, so a link or a reload opens it again. The first row the
-right column picks by itself at 1280 px is not one you opened: when the window narrows, the list
+right column picks by itself from 1024 px is not one you opened: when the window narrows, the list
 shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
@@ -283,7 +282,7 @@ In the drawer each thread row is a card, with **Open**, which goes to the thread
 ## Answering an ask
 
 An ask card holds the question and the answer. The Inbox page draws it in the right column, or
-below 1280 px in place of the list, for a question anchored on a quote and a question on no
+below 1024 px in place of the list, for a question anchored on a quote and a question on no
 document, and in the document itself for a decision block. The drawer draws it in the ask's own
 row.
 
@@ -416,8 +415,8 @@ whatever page you're on, and so does a header button, which differs by screen wi
   its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
   instead.
 
-The drawer holds no second column at any width: every row is a card, as it is on the narrow
-Inbox page. The actions are the same: answer, ask back, snooze, read a thread or open a row
+The drawer holds no second column at any width: every row is a card. The actions are the same:
+answer, ask back, snooze, read a thread or open a row
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 
@@ -434,17 +433,21 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
-the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
-and **Inbox options**, which opens **Answered by you**, **Filter**, **Mark all read** and **View**
-under the bar. The chips of a narrowed list stand under the bar whether or not the options are
-open. The first row starts right under the bar, and the first band has no heading over it, so it
-cannot be folded there; each row still shows its priority and its issue or document. While the
-Inbox loads, or if it fails to load, the Dispatch bar and its **Menu** stay at the top.
+On a phone, and in any window narrower than 1024 px, the Inbox page has one bar, 44 px tall, which
+scrolls away with the list: **☰** for the navigation, **Inbox** with its count, **Inbox search**,
+which opens the search box in the bar, and **Inbox options**, which opens **Answered by you**,
+**Filter**, **Mark all read** and **View** under the bar. The chips of a narrowed list stand under
+the bar whether or not the options are open. The first row starts right under the bar, and the
+first band has no heading over it, so it cannot be folded there. While the Inbox loads, or if it
+fails to load, the Dispatch bar and its **Menu** stay at the top.
 
-Each row says who wrote, what it is about and what they wrote: a question names who asked on its
-first line and shows the first two lines of the question under its issue or document, and a
-thread shows its subject and, under its issue, who replied.
+Each row holds, on its first line, who wrote, the issue's key (the document's name for a question
+on a project document), how long ago, and the urgency mark of an urgent question; under that, the
+first two lines of what they wrote: the question, or the reply. A row holds no button: **Copy
+reference** and **Dismiss** are under the opened item's **⋯**. A thread you have not read shows
+its words in bold. Tap a row's key to open the row, as anywhere else on it; a middle click or a
+click with a modifier key follows the key's link in its own tab: a question to its issue or
+document, a reply to its thread.
 
 Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
 list, the item's issue, document or agent on one line, its urgency and approval state where it

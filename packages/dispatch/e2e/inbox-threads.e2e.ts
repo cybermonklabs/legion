@@ -120,8 +120,8 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     const page = await alice.newPage();
     await page.goto("/");
     await expect(inboxRow(page, replyRowId(thread))).toBeVisible();
-    // The pane shows the thread of the row the reader picks: beside the list from 1280 px, in
-    // place of it below. The drawer's row is its own card at every width.
+    // The pane shows the thread of the row the reader picks: beside the list from the split
+    // width, in place of it below. The drawer's row is its own card at every width.
     await selectRow(page, replyRowId(thread));
     await expectWholeReply(inboxPane(page).locator("[data-inbox-thread-body]"));
 

@@ -1185,19 +1185,19 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow) string {
 	return `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + refs.VisibleKind("issue", "i.key", searchParam(seen)) +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    limit $7
 ),
 ` + searchMeaningIssueProjection + `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
     join artifacts a on a.id = ` + windowOwnerUUID + `
     left join issues i on i.key = a.issue_key
@@ -1206,7 +1206,7 @@ func searchQueryMeaningBodyIn(keywordLegs, fused, exclude string, seen int, scop
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
      and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    ` + searchWindowLimit + `
 ),
 ` + searchMeaningDocumentProjection + searchMeaningCommentArm(scope, window, seen) + `,
@@ -1214,7 +1214,7 @@ meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
     join asks k on k.id = ` + windowItemUUID + `
     left join issues i on i.key = k.issue_key
@@ -1223,23 +1223,28 @@ meaning_ask_candidates as (
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11` + scope.candidateProject("coalesce(i.project_key, p.key)") + `
      and ` + refs.VisibleKind("ask", "k.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    ` + searchWindowLimit + `
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
     join messages m on m.id = ` + windowItemUUID + `
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + refs.VisibleKind("message", "m.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    ` + searchWindowLimit + `
 ),
 ` + searchMeaningMessageProjection + searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
 }
+
+// searchMeaningSimilarity converts the distance carried through the candidate limit
+// to the score used by both ranking and the similarity floor. The projection uses
+// the distance the scan already sorted, without reading or scoring the vector again.
+const searchMeaningSimilarity = `1 - distance`
 
 // searchMeaningIssueProjection, searchMeaningDocumentProjection, searchMeaningAskProjection and
 // searchMeaningMessageProjection are the meaning arms over their candidate CTEs, each kind's
@@ -1251,16 +1256,16 @@ var (
   select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
-         false as own, r
-    from meaning_issue_candidates where r >= $10
+         false as own, ` + searchMeaningSimilarity + ` as r
+    from meaning_issue_candidates where ` + searchMeaningSimilarity + ` >= $10
 ),
 `
 	searchMeaningDocumentProjection = `meaning_document as (
   select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
          window_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_document_candidates where r >= $10
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_document_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
@@ -1269,8 +1274,8 @@ var (
          coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
          window_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_ask_candidates where r >= $10
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_ask_candidates.id, r desc, window_id
 ),
 `
@@ -1278,8 +1283,8 @@ var (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
          window_id, covers,
          issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_message_candidates.id, r desc, window_id
 ),
 `
@@ -1400,12 +1405,12 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
 	}
 	return `meaning_comment_candidates as (
   select e.id as window_id, e.covers, ` + windowItemUUID + ` as comment_id,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    ` + searchWindowLimit + `
 ),
 meaning_comment as (
@@ -1413,14 +1418,14 @@ meaning_comment as (
          meaning_comment_candidates.window_id, meaning_comment_candidates.covers,
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, meaning_comment_candidates.r
+         false, ` + searchMeaningSimilarity + ` as r
     from meaning_comment_candidates
     join comments c on c.id = meaning_comment_candidates.comment_id
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where meaning_comment_candidates.r >= $10` + searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-   order by c.id, meaning_comment_candidates.r desc, meaning_comment_candidates.window_id
+   where ` + searchMeaningSimilarity + ` >= $10` + searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
+   order by c.id, r desc, meaning_comment_candidates.window_id
 )`
 }
 
@@ -1432,50 +1437,15 @@ meaning_comment as (
 // answer. meaningOneProject and meaningEveryProject ignore it (candidateProject).
 const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
 
-// searchMeaningCommentArmJoined is the comment arm under meaningOneProjectJoined, and it is the
-// arm the release before this change ran, line for line: comments, issues, artifacts and
-// projects joined and the project predicate applied inside the ordered, limited candidate
-// select, with the `distinct on` and the floor above it. The predicate's own text is rendered
-// rather than written out (scope.candidateProject), so it is the same string every other arm
-// takes under that scope; every other line is this arm as the default branch held it at
-// 5f86d6c949f9. Under meaningSeveralProjectsJoined it is the same arm keeping the comments of
-// any of several projects.
-//
-// It is that arm deliberately, and deliberately slower, for exactly as long as the fill runs.
-// Slower because its joins stand below the ordering, which is the 5,166 ms the measurement
-// above holds: `order by embedding <=> $9` is not embeddings_cosine's to serve once a join on
-// an expression of the window's id stands under it. What it buys is the rows: project_key is
-// nullable and every row stored before 20261109120000 carries null until
-// store.FillEmbeddingProjectKeys labels it, so `e.project_key = $2` hides every row the pass
-// has not reached, where the project read off the owner is there for every row whether the
-// pass has reached it or not.
-//
-// Keeping the predicate inside the limit is the whole of why this is written out rather than
-// made by moving one predicate: this arm's project predicate reads tables the candidate select
-// is the only place to have joined, so the predicate can only stay inside the limit if the
-// joins do. Hoisting both, which is what this arm did when the candidate predicate first
-// arrived here, spends the candidate limit on every project's windows again - the defect the
-// whole change exists to end. Measured through GET /api/v1/search with 1,001 comment windows
-// of another project at cosine 1.000 against three comments of the named project: the hoisted
-// shape answered four kinds with the comment gone, where this shape and a build of the default
-// branch both answered five, and the threshold is the candidate limit itself - 1,001 windows
-// lose it, 999 do not (INFRA-988,
-// TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling).
-//
-// The fill's row reading done is what retires it for the unfiltered searches
-// (meaningStatementFor): the plan the arm above has is this change's whole point, and this is
-// the price of serving every row until the pass has labelled them. A search narrowing by status,
-// author or updated_since keeps it for good, since those three filters are inside this arm's
-// limit and above the other's.
-//
-// seen is the parameter the acting credential is bound at, and the comment predicate rides
-// inside this arm's candidate limit beside the project one, for the reason every other
-// candidate CTE binds its own: the limit is spent before anything above it filters.
+// searchMeaningCommentArmJoined uses the comment's owner to check its project and
+// filters before the candidate limit. This keeps windows whose project label has
+// not been filled, and prevents windows outside the requested project, status,
+// author, date range, or visibility from consuming the candidate budget.
 func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
 	return `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
+         e.embedding <=> $9::vector as distance
     from embeddings e
     join comments c on c.id = ` + windowItemUUID + `
     left join issues i on i.key = c.issue_key
@@ -1485,7 +1455,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
 		scope.candidateProject(searchMeaningCommentProject) + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-   order by e.embedding <=> $9::vector
+   order by distance
    ` + searchWindowLimit + `
 ),
 ` + searchMeaningCommentJoinedProjection
@@ -1498,8 +1468,8 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
   select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
          window_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_comment_candidates where r >= $10
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_comment_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_comment_candidates.id, r desc, window_id
 )`
 

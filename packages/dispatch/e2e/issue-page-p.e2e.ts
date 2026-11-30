@@ -501,7 +501,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       await assertPageFits(page);
       if (width === IPHONE_13.width) {
         // A dialog a header control opens keeps the page's floors at 390 px: 16 px type in its
-        // fields, so a phone does not zoom into them, and 44 px buttons (`web/src/styles.css`).
+        // fields, so a phone does not zoom into them, and, with touch on, 44 px buttons
+        // (`web/src/styles.css`). With a mouse its buttons take the size their own classes give
+        // them (dispatch://INFRA-6757/spec#b-r-floor), so the iphone project reads the 44 px.
         await header.getByRole("button", { exact: true, name: "Request changes" }).click();
         const requestChanges = page.getByRole("dialog", { name: "Request changes" });
         await expect(requestChanges, "Request changes opened no dialog at 390 px").toBeVisible();
@@ -518,10 +520,12 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           heights.length,
           "the Request changes dialog draws no button at 390 px"
         ).toBeGreaterThan(0);
-        expect(
-          heights.filter((height) => height < 44),
-          "a button of the Request changes dialog is under 44 px at 390 px"
-        ).toEqual([]);
+        if (!desktopProject) {
+          expect(
+            heights.filter((height) => height < 44),
+            "a button of the Request changes dialog is under 44 px at 390 px with touch on"
+          ).toEqual([]);
+        }
         await page.keyboard.press("Escape");
         await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
       }
@@ -549,8 +553,10 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await actionsMenuDrop(page),
         `the actions menu opens over its own control at ${width} px`
       ).toBeGreaterThanOrEqual(-0.5);
-      // From 761 px to 1279 px each action of the open menu keeps `main`'s 44 px floor, as a
-      // menu a header control opens does.
+      // From 761 px to 1279 px each action of the open menu is 44 px tall by its own classes
+      // (`IssueActionsMenu.tsx`'s `min-h-11`, `min-[1280px]:min-h-0`), with a mouse as with
+      // touch: the 44 px floor itself holds only where a pointer is coarse
+      // (dispatch://INFRA-6757/spec#b-r-floor).
       if (width === 1024) {
         const actionHeights = await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })

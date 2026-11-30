@@ -7,6 +7,7 @@ import type { Artifact, IssuePriority } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import {
+  borderDefault,
   dangerText,
   linkHoverText,
   linkText,
@@ -20,6 +21,8 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { outsideAskCard } from "../inbox/ask-card";
+import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { useMarginSidebarBox } from "../issue-page/margin-slot";
 import { PlanTab } from "../plan/PlanTab";
 import {
   buildReferencePath,
@@ -31,6 +34,7 @@ import {
 } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
+import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -38,6 +42,7 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader } from "./IssueHeader";
+import { SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -250,6 +255,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  // The sidebar's place (dispatch://INFRA-6758; the design's Part 2, 11.2, and the INFRA-1196
+  // architect's ruling of 2026-11-30): never between the header and the body where a column
+  // beside it can hold it. While the margin is a column, the sidebar stands in it, above Comments
+  // and Pinned (`useMarginSidebarBox`), and the body keeps the page's column; with the margin
+  // collapsed to its rail, beside the body where the page's column holds both. From 761 to
+  // 1279 px it stands under the header folded to one line of its group names (`SidebarFold`); at
+  // 760 px and below, after the body. The header draws the sidebar's groups into whichever box
+  // this is, and opens the fold when a press of its own opens an editor in it (the "⋯" menu's
+  // Set the parent).
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const marginSidebar = useMarginSidebarBox();
+  const desktopLayout = useMediaQuery(READING_PANE_QUERY);
+  const phoneLayout = useMediaQuery(HEADER_SCROLLS_QUERY);
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -455,205 +474,235 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
 
   return (
-    <section>
+    // A container, so the sidebar stands beside the body only where the page's own column has
+    // room for both (60rem).
+    <section className="@container">
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
+        onRevealSidebar={() => setSidebarOpen(true)}
         state={issueState}
+        sidebar={marginSidebar ?? sidebar}
       />
-      <IssueTabs
-        activeTab={activeTab}
-        artifactCount={(issue.data.artifacts ?? []).length}
-        issueKey={issueKey}
-        onBeforeTabChange={(current) => {
-          panelScroll.current[current] = window.scrollY;
-        }}
-        toolbar={
-          activeTab === "spec" && specToolbar !== undefined ? (
-            <SpecToolbar
-              isClosed={isClosed}
-              onShowDiffChange={setSpecShowDiff}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              reference={documentRoute(
-                spec,
-                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-              )}
-              showDiff={specShowDiff}
-              toolbar={specToolbar}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-          ) : undefined
+      <div
+        className={
+          marginSidebar === null && desktopLayout
+            ? "flex flex-col gap-4 @min-[60rem]:flex-row @min-[60rem]:items-start @min-[60rem]:gap-8"
+            : "flex flex-col gap-4"
         }
-      />
-      <div
-        aria-hidden={activeTab !== "dashboard"}
-        aria-labelledby="issue-dashboard-tab"
-        hidden={activeTab !== "dashboard"}
-        id="issue-dashboard-panel"
-        role="tabpanel"
       >
-        {activatedTabs.dashboard ? (
-          <React.Suspense fallback={null}>
-            <DashboardTab issueKey={issueKey} page="today" />
-          </React.Suspense>
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "spec"}
-        aria-labelledby="issue-spec-tab"
-        hidden={activeTab !== "spec"}
-        id="issue-spec-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <div className="space-y-4">
-            <ArtifactDocument
-              artifact={spec}
-              askId={askId}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              isClosed={isClosed}
-              onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-            <SpecRequirements issueKey={issueKey} />
-          </div>
-        ) : null}
-      </div>
-      <RoleDocumentPanel
-        Tab={VerificationTab}
-        activated={activatedTabs.verification}
-        active={activeTab === "verification"}
-        artifact={drawn.verification}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="verification"
-      />
-      <RoleDocumentPanel
-        Tab={PlanTab}
-        activated={activatedTabs.plan}
-        active={activeTab === "plan"}
-        artifact={drawn.plan}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="plan"
-      />
-      <div
-        aria-hidden={activeTab !== "steps"}
-        aria-labelledby="issue-steps-tab"
-        hidden={activeTab !== "steps"}
-        id="issue-steps-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.steps ? (
-          <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "conversation"}
-        aria-labelledby="issue-conversation-tab"
-        hidden={activeTab !== "conversation"}
-        id="issue-conversation-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
+        {marginSidebar !== null ? null : !desktopLayout && !phoneLayout ? (
+          <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
+        ) : (
+          <aside
+            aria-label="Issue properties"
+            className={
+              desktopLayout
+                ? `border-b pb-4 @min-[60rem]:order-last @min-[60rem]:w-[22rem] @min-[60rem]:shrink-0 @min-[60rem]:border-b-0 @min-[60rem]:border-l @min-[60rem]:pb-0 @min-[60rem]:pl-6 ${borderDefault}`
+                : `order-last border-t pt-4 ${borderDefault}`
+            }
+            data-issue-sidebar-slot=""
+            ref={setSidebar}
           />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "children"}
-        aria-labelledby="issue-children-tab"
-        hidden={activeTab !== "children"}
-        id="issue-children-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
-      </div>
-      <ArtifactRoutePanel
-        active={activeTab === "artifacts"}
-        artifact={routeDocument}
-        artifactRoute={artifactRoute}
-        isClosed={isClosed}
-        isPrimaryArtifactRoute={isPrimaryArtifactRoute}
-        mounted={activatedTabs.artifacts}
-        onShowDiffChange={setArtifactShowDiff}
-        route={route}
-        showDiff={artifactShowDiff}
-        toolbar={artifactToolbar}
-      >
-        {routeDocument?.kind === "doc" ? (
-          <ArtifactDocument
-            artifact={routeDocument}
-            askId={askId}
-            commentId={commentId}
-            highlightTerm={highlightTerm}
-            isClosed={isClosed}
-            onToolbarChange={handleArtifactToolbarChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            onVersionChange={(version) => {
-              setArtifactShowDiff(false);
-              selectDocumentVersion(routeDocument, version);
+        )}
+        <div className="min-w-0 flex-1">
+          <IssueTabs
+            activeTab={activeTab}
+            artifactCount={(issue.data.artifacts ?? []).length}
+            issueKey={issueKey}
+            onBeforeTabChange={(current) => {
+              panelScroll.current[current] = window.scrollY;
             }}
-            showDiff={artifactShowDiff}
-            version={artifactRoute?.version}
+            toolbar={
+              activeTab === "spec" && specToolbar !== undefined ? (
+                <SpecToolbar
+                  isClosed={isClosed}
+                  onShowDiffChange={setSpecShowDiff}
+                  onVersionChange={(version) => {
+                    setSpecShowDiff(false);
+                    selectDocumentVersion(spec, version);
+                  }}
+                  reference={documentRoute(
+                    spec,
+                    isPrimaryArtifactRoute ? artifactRoute?.version : undefined
+                  )}
+                  showDiff={specShowDiff}
+                  toolbar={specToolbar}
+                  version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+                />
+              ) : undefined
+            }
           />
-        ) : null}
-      </ArtifactRoutePanel>
-      <div
-        aria-hidden={activeTab !== "activity"}
-        aria-labelledby="issue-activity-tab"
-        hidden={activeTab !== "activity"}
-        id="issue-activity-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "decisions"}
-        aria-labelledby="issue-decisions-tab"
-        hidden={activeTab !== "decisions"}
-        id="issue-decisions-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.decisions ? (
-          <DecisionsPanel
-            artifacts={issue.data?.artifacts ?? []}
-            decisionsDocument={drawn.decisions}
+          <div
+            aria-hidden={activeTab !== "dashboard"}
+            aria-labelledby="issue-dashboard-tab"
+            hidden={activeTab !== "dashboard"}
+            id="issue-dashboard-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.dashboard ? (
+              <React.Suspense fallback={null}>
+                <DashboardTab issueKey={issueKey} page="today" />
+              </React.Suspense>
+            ) : null}
+          </div>
+          <div
+            aria-hidden={activeTab !== "spec"}
+            aria-labelledby="issue-spec-tab"
+            hidden={activeTab !== "spec"}
+            id="issue-spec-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+              <div className="space-y-4">
+                <ArtifactDocument
+                  artifact={spec}
+                  askId={askId}
+                  commentId={commentId}
+                  highlightTerm={highlightTerm}
+                  isClosed={isClosed}
+                  onToolbarChange={handleSpecToolbarChange}
+                  owner={{ key: issueKey, kind: "issue" }}
+                  onVersionChange={(version) => {
+                    setSpecShowDiff(false);
+                    selectDocumentVersion(spec, version);
+                  }}
+                  showDiff={specShowDiff}
+                  version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+                />
+                <SpecRequirements issueKey={issueKey} />
+              </div>
+            ) : null}
+          </div>
+          <RoleDocumentPanel
+            Tab={VerificationTab}
+            activated={activatedTabs.verification}
+            active={activeTab === "verification"}
+            artifact={drawn.verification}
             isClosed={isClosed}
             issueKey={issueKey}
+            onVersionChange={selectDocumentVersion}
+            tab="verification"
           />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "collaborators"}
-        aria-labelledby="issue-collaborators-tab"
-        hidden={activeTab !== "collaborators"}
-        id="issue-collaborators-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+          <RoleDocumentPanel
+            Tab={PlanTab}
+            activated={activatedTabs.plan}
+            active={activeTab === "plan"}
+            artifact={drawn.plan}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onVersionChange={selectDocumentVersion}
+            tab="plan"
+          />
+          <div
+            aria-hidden={activeTab !== "steps"}
+            aria-labelledby="issue-steps-tab"
+            hidden={activeTab !== "steps"}
+            id="issue-steps-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.steps ? (
+              <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
+            ) : null}
+          </div>
+          <div
+            aria-hidden={activeTab !== "conversation"}
+            aria-labelledby="issue-conversation-tab"
+            hidden={activeTab !== "conversation"}
+            id="issue-conversation-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.conversation ? (
+              <ConversationTab
+                issueArtifacts={issueArtifacts}
+                focusItemId={conversationFocusItemId}
+                {...(conversationHandoffId === undefined
+                  ? {}
+                  : { focusItemId: conversationHandoffId })}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                onFirstPlacement={forgetConversationScroll}
+                state={state.data}
+                visible={activeTab === "conversation"}
+              />
+            ) : null}
+          </div>
+          <div
+            aria-hidden={activeTab !== "children"}
+            aria-labelledby="issue-children-tab"
+            hidden={activeTab !== "children"}
+            id="issue-children-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+          </div>
+          <ArtifactRoutePanel
+            active={activeTab === "artifacts"}
+            artifact={routeDocument}
+            artifactRoute={artifactRoute}
+            isClosed={isClosed}
+            isPrimaryArtifactRoute={isPrimaryArtifactRoute}
+            mounted={activatedTabs.artifacts}
+            onShowDiffChange={setArtifactShowDiff}
+            route={route}
+            showDiff={artifactShowDiff}
+            toolbar={artifactToolbar}
+          >
+            {routeDocument?.kind === "doc" ? (
+              <ArtifactDocument
+                artifact={routeDocument}
+                askId={askId}
+                commentId={commentId}
+                highlightTerm={highlightTerm}
+                isClosed={isClosed}
+                onToolbarChange={handleArtifactToolbarChange}
+                owner={{ key: issueKey, kind: "issue" }}
+                onVersionChange={(version) => {
+                  setArtifactShowDiff(false);
+                  selectDocumentVersion(routeDocument, version);
+                }}
+                showDiff={artifactShowDiff}
+                version={artifactRoute?.version}
+              />
+            ) : null}
+          </ArtifactRoutePanel>
+          <div
+            aria-hidden={activeTab !== "activity"}
+            aria-labelledby="issue-activity-tab"
+            hidden={activeTab !== "activity"}
+            id="issue-activity-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+          </div>
+          <div
+            aria-hidden={activeTab !== "decisions"}
+            aria-labelledby="issue-decisions-tab"
+            hidden={activeTab !== "decisions"}
+            id="issue-decisions-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.decisions ? (
+              <DecisionsPanel
+                artifacts={issue.data?.artifacts ?? []}
+                decisionsDocument={drawn.decisions}
+                isClosed={isClosed}
+                issueKey={issueKey}
+              />
+            ) : null}
+          </div>
+          <div
+            aria-hidden={activeTab !== "collaborators"}
+            aria-labelledby="issue-collaborators-tab"
+            hidden={activeTab !== "collaborators"}
+            id="issue-collaborators-panel"
+            role="tabpanel"
+          >
+            {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+          </div>
+        </div>
       </div>
     </section>
   );

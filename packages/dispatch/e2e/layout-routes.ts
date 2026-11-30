@@ -278,9 +278,9 @@ const allAgentsSelected: LayoutState = {
   requiredGroups: ["chosen-agents"],
 };
 
-/** The first row of the Inbox opened, the way the pointer opens it: below the wide layout its
- *  reading view stands in place of the list (INFRA-5200), from it up the reading column shows it
- *  beside the list. */
+/** The first row of the Inbox opened, the way the pointer opens it: below the split width its
+ *  reading view stands in place of the list, from it up the reading column shows it beside the
+ *  list. */
 const inboxItemOpened: LayoutState = {
   act: async (page) => {
     const row = page.locator("[data-inbox-row]").first();

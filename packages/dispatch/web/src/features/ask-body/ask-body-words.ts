@@ -19,13 +19,19 @@ import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
- *  answer the reader could not send, and the session's copy handles. */
+ *  answer the reader could not send, the session's copy handles, its word for a session with no
+ *  title, and what it calls a question of a project's document. */
 export const ASK_CARD_WORDS = Object.freeze({
   copy_id: "ID",
   copy_id_what: "session ID",
   copy_title: "title",
   copy_title_what: "session title",
   copy_tmux_what: "tmux target",
+  /** After a project document's name, where the card names what the question belongs to (the
+   *  design's Part 2, 9.2 row 2). */
+  project_document: "Project document",
+  /** A session nothing names, in place of its short id (the design's Part 2, 9.2 row 4). */
+  unnamed_agent: "An agent",
   unsent_answer:
     "This question closed before you sent your answer, so it was not sent. Your text is here to copy.",
   /** Before the urgency's word, in the card's name: "Urgency: High". */
@@ -37,7 +43,7 @@ export const ASK_CARD_WORDS = Object.freeze({
 export const ASK_LINE_WORDS = Object.freeze({
   /** The asker of a block ask the server indexed with no author. */
   asked: "asked",
-  /** The kind of every ask, at the right end of the first line: the new issue page's one word
+  /** The kind of every ask, on the first line above the question: the new issue page's one word
    *  for an ask (`NODE_TYPE_NAMES.ask` in `issue-page/page-words.ts`). */
   kind: "question",
   /** The urgency words the first line draws beside the kind (R17), only for an ask so urgent it
@@ -123,6 +129,9 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
   nobody: "Nobody",
+  /** The card's turn when the ask is asked of nobody, before "Asked of nobody" (design 9.2
+   *  row 9). */
+  waiting_on_a_person: "Waiting on a person",
 } as const);
 
 /** Decline to answer, and the dialog it opens. */

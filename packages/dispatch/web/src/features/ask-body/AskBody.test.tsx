@@ -366,21 +366,22 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
-test("the first line draws question, the author and the time at its right end", async () => {
+test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    const end = kind.parentElement;
-    if (end === null) throw new Error("the kind stands in no line");
-    // The words and the line's end share one row, the words first.
-    expect(end.parentElement?.contains(words)).toBe(true);
-    expect(precedes(words, end)).toBe(true);
-    // At the end: the approval's mark beside the kind, then who asked, then when.
-    const mark = within(end).getByText("Approval requested");
-    const author = within(end).getByText("carol");
-    const time = end.querySelector("time");
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    // The line comes before the words and holds none of them: the words have a line of their
+    // own under it, as wide as the body (dispatch://INFRA-6757/spec#b-r-source-line).
+    expect(line.contains(words)).toBe(false);
+    expect(precedes(line, words)).toBe(true);
+    // On the line: the approval's mark beside the kind, then who asked, then when.
+    const mark = within(line).getByText("Approval requested");
+    const author = within(line).getByText("carol");
+    const time = line.querySelector("time");
     if (time === null) throw new Error("the first line draws no time");
     expect(precedes(mark, kind)).toBe(true);
     expect(precedes(kind, author)).toBe(true);

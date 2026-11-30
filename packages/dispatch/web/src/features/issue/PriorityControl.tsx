@@ -1,16 +1,26 @@
 import { type ReactNode, useId } from "react";
 
 import type { IssuePriority } from "../../api/types";
+import {
+  ChevronDownIcon,
+  dsGhostSelectBox,
+  dsOverlaySelect,
+} from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
   badgeLow,
+  dsOrangeText,
+  dsRedText,
+  dsStrokePaper,
   pageInkText,
   pageLabelChip,
+  pageMutedText,
   pagePaneBg,
   pageQuietText,
   priorityBadge,
 } from "../../theme/classes";
+import { usePrototypeChoice } from "../prototype/prototype-choices";
 import {
   badgeSelectBadge,
   badgeSelectHeaderWrapper,
@@ -40,13 +50,15 @@ export function PriorityControl({
   disabled,
   issueKey,
   priority,
+  variant,
 }: {
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
+  variant?: "badge" | "design";
 }): ReactNode {
   const write = useIssuePriority(issueKey, priority);
-  return <PriorityEditor disabled={disabled} issueKey={issueKey} write={write} />;
+  return <PriorityEditor disabled={disabled} issueKey={issueKey} variant={variant} write={write} />;
 }
 
 /**
@@ -90,10 +102,15 @@ export function PriorityEditor({
 }: {
   disabled?: boolean;
   issueKey: string;
-  variant?: "badge" | "header";
+  /** `design`: the ask card's and the header's control in the design language
+   *  (dispatch://INFRA-6758): a ghost control of the one control height, P0's mark the
+   *  exclamation square and P1 to P3 the bars, "No priority" when none, in the colour the
+   *  reader chose for the prototype (`prototype-choices.ts`). */
+  variant?: "badge" | "header" | "design";
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
+  const [colour] = usePrototypeChoice("colour");
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const tone = priority === null ? badgeLow : priorityBadge[priority];
@@ -125,9 +142,27 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? dsGhostSelectBox : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
       >
-        {variant === "header" ? (
+        {variant === "design" ? (
+          <span
+            aria-hidden="true"
+            className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${
+              priority === null
+                ? pageMutedText
+                : colour === "coloured" && priority === 0
+                  ? dsRedText
+                  : colour === "coloured" && priority === 1
+                    ? dsOrangeText
+                    : pageInkText
+            }`}
+          >
+            {priority === 0 ? <UrgentSquare /> : <PriorityBars priority={priority} />}
+            {priority === null ? "No priority" : label}
+            <ChevronDownIcon className="max-md:hidden" />
+          </span>
+        ) : variant === "header" ? (
           <span
             aria-hidden="true"
             className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
@@ -148,13 +183,13 @@ export function PriorityEditor({
           </span>
         )}
         <PrioritySource
-          className={`pointer-events-none relative z-10 ml-1 min-w-0 [overflow-wrap:anywhere] [&_a]:pointer-events-auto ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
+          className={`pointer-events-none relative z-10 ml-1 min-w-0 [overflow-wrap:anywhere] [&_a]:pointer-events-auto ${variant === "badge" ? "text-xs" : "text-sm leading-5"}`}
           from={from}
         />
         <select
           aria-describedby={inheritedWords === null ? undefined : sourceId}
           aria-label={`Priority of ${issueKey}`}
-          className={badgeSelectOverlay}
+          className={variant === "design" ? dsOverlaySelect : badgeSelectOverlay}
           disabled={disabled}
           onMouseDown={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
@@ -188,12 +223,28 @@ export function PriorityEditor({
   );
 }
 
+/** P0's mark in the design language (its Part 5, critic round 1, fault 18): Linear's
+ *  exclamation square, in the colour of the words beside it. */
+function UrgentSquare(): ReactNode {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+      <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
+      <path
+        className={dsStrokePaper}
+        d="M7 4v3.6M7 9.9v.1"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
+}
+
 /** The prototype's priority shape: three rising bars, as many filled as the priority is urgent
  *  - three for P0, none for P3 or none set. `P1` beside it says the same in words. */
 function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
-    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       {[
         { height: 5, x: 1, y: 8 },
         { height: 8, x: 5.5, y: 5 },

@@ -5,7 +5,8 @@ import { earlierRepliesLabel } from "./thread-layout";
 
 /**
  * The control a thread's folded replies sit behind: **Show N earlier replies** while they are
- * folded, **Show fewer replies** once they are not, and the replies themselves beneath it.
+ * folded, with "(M new)" where some of them are unread, **Show fewer replies** once they are not,
+ * and the replies themselves beneath it.
  *
  * One control for every surface that folds - an ask's thread and the Inbox's own thread body -
  * so the two cannot drift; what folds at all is `threadLayout`'s (`thread-layout.ts`), and the
@@ -18,6 +19,7 @@ export function EarlierReplies({
   onToggle,
   open,
   replies,
+  unread = 0,
 }: {
   /** How many replies the fold holds. */
   count: number;
@@ -26,6 +28,8 @@ export function EarlierReplies({
   /** The folded replies, drawn only while the fold is open, in the element the host lists them
    *  in: it carries `id`, which the button points at. */
   replies: (id: string) => ReactNode;
+  /** How many of the folded replies the reader has not read (`ThreadLayout.foldedUnread`). */
+  unread?: number;
 }): ReactNode {
   const foldId = useId();
   if (count === 0) {
@@ -36,11 +40,11 @@ export function EarlierReplies({
       <button
         aria-controls={foldId}
         aria-expanded={open}
-        className={`min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
         onClick={onToggle}
         type="button"
       >
-        {open ? "Show fewer replies" : earlierRepliesLabel(count)}
+        {open ? "Show fewer replies" : earlierRepliesLabel(count, unread)}
       </button>
       {open ? replies(foldId) : null}
     </>

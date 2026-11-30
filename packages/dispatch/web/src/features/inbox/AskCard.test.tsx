@@ -649,7 +649,11 @@ test("a first approval request shows no earlier approval and no diff control", a
   const card = within(view.container);
   try {
     await card.findByRole("radio", { name: "Approve" });
-    expect(card.getByText("Approval requested")).toBeTruthy();
+    // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first
+    // line said "Approval requested".
+    expect(view.container.querySelector('[data-ask-kind="approval"]')?.textContent).toContain(
+      "Approval request"
+    );
     expect(card.queryByText(/Approved at version/)).not.toBeInTheDocument();
     expect(card.queryByRole("button", { name: "Show diff" })).not.toBeInTheDocument();
   } finally {
@@ -896,7 +900,7 @@ for (const surface of ["inline", "collapsed"] as const) {
 // Handing a question to somebody else is a move on a question still waiting for an answer, so
 // the control is part of an open card and of no record: an answered, a resolved or a withdrawn
 // question waits on nobody.
-test("the hand-on control is on an open question and on no closed one", async () => {
+test("the hand-on control is on an open question and on no closed one, whose card keeps its frame", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   try {
@@ -921,10 +925,10 @@ test("the hand-on control is on an open question and on no closed one", async ()
   for (const closed of [answeredAsk(), closedBy("resolved"), closedBy("withdrawn")]) {
     const card = renderCard(<AskCard ask={closed} initialThread={thread(closed)} />);
     try {
-      // The record the card draws instead of the open question, which is what carries the
-      // control: the open card's own article (`data-ask-card`) is not on screen at all.
+      // The record the card draws instead of the open question's controls, inside the card's
+      // own frame (`data-ask-card`), which a settled ask keeps (the design's Part 2, 9.2 row 12).
       await waitFor(() => expect(card.view.getByTestId(`ask-${closed.id}`)).toBeInTheDocument());
-      expect(card.view.container.querySelector("[data-ask-card]")).toBeNull();
+      expect(card.view.container.querySelector("[data-ask-card]")).not.toBeNull();
       expect(
         within(card.view.container).queryByLabelText("Hand this question to")
       ).not.toBeInTheDocument();
@@ -1006,11 +1010,11 @@ function threadReplyBodies(thread: HTMLElement): (string | null | undefined)[] {
 
 const THREAD_ORDER_KEY = userPreferenceStorageKey("alice", "inbox.thread-order");
 
-// One choice, made in the Inbox's View menu, places every thread: its replies, the fold over the
-// earlier ones, and the box the reader writes in - here the ask's own options and answer box,
-// which sit where a reply box would.
+// One choice, made in the Inbox's View menu, places every thread: its replies and the fold over
+// the earlier ones. The ask's own options and answer box stay at the card's foot in both orders
+// (the design's Part 2, 9.2 row 8a).
 for (const order of ["oldest", "newest"] as const) {
-  test(`with ${order} first, the thread and the answer box read in that order`, async () => {
+  test(`with ${order} first, the thread reads in that order and the answer box stays at its foot`, async () => {
     window.localStorage.setItem(THREAD_ORDER_KEY, order);
     const open = answeredAsk({ answer: null, state: "open" });
     const replies = [
@@ -1032,12 +1036,12 @@ for (const order of ["oldest", "newest"] as const) {
         )
       );
       // The fold over the earlier reply sits furthest from the newest message, and the ask's
-      // options and answer box beside it.
+      // options and answer box under the thread.
       const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
       const newest = view.getByText("Reply reply-3");
       const answerBox = view.getByLabelText("Your answer");
       expect(precedes(fold, newest)).toBe(order === "oldest");
-      expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(order === "newest");
+      expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(false);
     } finally {
       view.unmount();
       window.localStorage.removeItem(THREAD_ORDER_KEY);

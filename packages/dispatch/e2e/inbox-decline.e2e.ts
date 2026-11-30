@@ -15,7 +15,7 @@ import {
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./seed";
 import { signIn } from "./users";
 
@@ -135,8 +135,8 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     session
   );
 
-  // The reading column draws from 1280 px, which is the width this row reads the card at.
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  // The reading column draws from the split width, which is the width this row reads the card at.
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
   await page.goto("/");
   await selectRow(page, ask.id);
   const pane = inboxPane(page);
@@ -197,7 +197,8 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
   // The approval request is answered with Approve or Request changes, and the server refuses a
   // decline of one, so its card offers the person no such way out.
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
-  await expect(approvalCard).toContainText("Approval requested");
+  // Its head names its kind (the design's Part 2, 9.2 row 1).
+  await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");
   const options = approvalCard.getByRole("group", { name: "Answer options" });
   await expect(options.getByRole("radio", { name: /^Approve/ })).toHaveCount(1);
   await expect(options.getByRole("radio", { name: /^Request changes/ })).toHaveCount(1);

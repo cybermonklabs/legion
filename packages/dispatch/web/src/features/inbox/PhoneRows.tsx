@@ -1,0 +1,261 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+
+import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { TruncatedText } from "../../components/TruncatedText";
+import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/classes";
+import { AgentName, useAgentText } from "../refs/AgentName";
+import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { isPlainClick } from "../refs/picture-lightbox";
+import { deletedLineText, postDeletion } from "../refs/post-marks";
+import { referenceTriggerProps } from "../refs/RefPreview";
+import type { DispatchReferenceRoute } from "../refs/routes";
+import { Timestamp } from "../refs/Timestamp";
+import { textSourceOf } from "../refs/text-references";
+import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
+import { formatAskAge } from "./ask-age";
+import { isUrgent } from "./ask-urgency";
+import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
+import { rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
+import { AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { RowUrgencyMark } from "./RowMarks";
+import { threadWordsTone } from "./ThreadTitle";
+
+/** Where a phone row's item is, as the row's key names it: an issue's key, which is never cut,
+ *  or a project document's name, which shortens; the owner its hover card reads; and where the
+ *  key links. */
+interface PhonePlace {
+  readonly name: string;
+  readonly reference: DispatchReferenceRoute;
+  readonly to: string;
+  readonly whole: boolean;
+}
+
+/**
+ * A row of the phone layout, below the split width, in two named groups in this order:
+ *
+ * - Line one, **Head**: the mark checkbox, who wrote, where (the issue's key, or the project
+ *   document's name; an Agent row has neither), when, and an urgent ask's urgency mark. It never
+ *   wraps: who wrote and a document's name are the parts that shorten, each ending in an
+ *   ellipsis, and an issue's key is never cut.
+ * - **Text**: what the row's writer wrote, on at most two lines that end in an ellipsis.
+ *
+ * The row holds no control but its checkbox and its key, and no other mark: the opened item
+ * holds the rest, and the row says what it holds unopened. Line one keeps its words' height
+ * (`[data-inbox-row-head]` in styles.css): the row is its key's target, so the first row's words
+ * start right under the page's one bar.
+ */
+function PhoneRowFrame({
+  age,
+  author,
+  check,
+  group: groupKey,
+  onRelease,
+  onSelect,
+  place,
+  row,
+  section,
+  selected,
+  text,
+}: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> &
+  ShortRowProps & {
+    /** When the row was last written in, as its own kind reads a time. */
+    age: ReactNode;
+    /** Who wrote what the row shows. */
+    author: Actor;
+    check: ReactNode;
+    /** Where the item is, or null for an item that is nowhere, as an Agent row is. */
+    place: PhonePlace | null;
+    /** What the row's writer wrote. */
+    text: ReactNode;
+  }): ReactNode {
+  const urgency = rowUrgency(row);
+  return (
+    <InboxRowShell
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      row={row}
+      section={section}
+      selected={selected}
+    >
+      <div className="flex flex-col gap-1 py-1">
+        <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
+          {check}
+          <AgentName
+            actor={author}
+            className="min-w-0 truncate text-sm font-semibold"
+            kind="static"
+          />
+          {place === null ? null : (
+            <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
+          )}
+          <time
+            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+            dateTime={rowLastActivityAt(row)}
+          >
+            {age}
+          </time>
+          <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
+        </div>
+        <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
+          {text}
+        </div>
+      </div>
+    </InboxRowShell>
+  );
+}
+
+/** Where a phone row's item is, as the link `o` follows: the issue's key or the project
+ *  document's name, and nothing else of the owner. A document's name shortens, to at most half
+ *  the line, so who wrote stays readable beside it. The link opens the owner's hover card
+ *  (`referenceTriggerProps`), which shows the whole key and title or project and name, so it
+ *  carries no native title, which would draw a second tooltip over that card. A plain click on
+ *  the key opens the row in place (`onOpen`), as a press anywhere else on the row does, whatever
+ *  the row holds, so the row itself is the key's target (WCAG 2.2's 2.5.8; INFRA-6758's
+ *  architect's ruling, dispatch://INFRA-6758/comment/92d3f6f2-b86a-47c6-83c5-bc392de6ee58); a
+ *  modified or middle click, and `o`, follow the link: a question to the ask in its issue or
+ *  document, a thread to its own page. */
+function PhoneRowKey({ onOpen, place }: { onOpen: () => void; place: PhonePlace }): ReactNode {
+  return (
+    <Link
+      className={`text-sm font-semibold ${linkText} ${linkHoverText} ${
+        place.whole ? "shrink-0" : "min-w-0 max-w-[50%]"
+      }`}
+      data-inbox-owner=""
+      onClick={(event) => {
+        if (!isPlainClick(event.nativeEvent)) return;
+        event.preventDefault();
+        onOpen();
+      }}
+      to={place.to}
+      {...referenceTriggerProps(place.reference)}
+    >
+      {place.whole ? place.name : <TruncatedText>{place.name}</TruncatedText>}
+    </Link>
+  );
+}
+
+/** Where a phone row says its item is, from the item's owner and where its key links: the key
+ *  of its issue or the name of its project document; null for an item on neither. */
+function ownerPlace(owner: OpenAskOwner | null, to: string | undefined): PhonePlace | null {
+  if (owner === null || to === undefined) return null;
+  if (owner.issue !== undefined) {
+    const { key } = owner.issue;
+    return { name: key, reference: { key, kind: "issue" }, to, whole: true };
+  }
+  if (owner.document !== undefined) {
+    const { name, project, slug } = owner.document;
+    return { name, reference: { kind: "document", project, slug }, to, whole: false };
+  }
+  return null;
+}
+
+/** An open question on the phone layout: who asked, the issue's key or the document's name, how
+ *  long it has waited, an urgent question's mark, and the question's first two lines. */
+export function PhoneAskRow({
+  ask,
+  group: groupKey,
+  marked,
+  onMark,
+  onRelease,
+  onSelect,
+  ordinal,
+  row,
+  section,
+  selected,
+}: InboxRowProps & ShortRowProps & { ask: InboxRow }): ReactNode {
+  const owner = inboxAskOwner(ask);
+  return (
+    <PhoneRowFrame
+      age={formatAskAge(rowLastActivityAt(row))}
+      author={ask.author}
+      check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      place={ownerPlace(owner, owner === null ? undefined : askOwnerPath(owner, ask.id))}
+      row={row}
+      section={section}
+      selected={selected}
+      text={
+        // The question's first two lines, drawn by the one renderer; `fullTitle` gives the
+        // lines it cuts their whole text as a title.
+        <MarkdownPreview
+          className=""
+          fullTitle
+          lines={2}
+          markdown={ask.question}
+          source={textSourceOf("ask", ask.id, ask.issue_key)}
+          surface="inbox-ask-row"
+          tree={ask.question_tree}
+        />
+      }
+    />
+  );
+}
+
+/** A Reply or an Agent row on the phone layout: who replied, the issue's key or the document's
+ *  name (an Agent row has neither), when, and the first line of what they wrote, in bold while
+ *  the thread is unread. */
+export function PhoneThreadRow({
+  group: groupKey,
+  marked,
+  onMark,
+  onRelease,
+  onSelect,
+  row,
+  section,
+  selected,
+  thread,
+}: InboxRowProps & ShortRowProps & { thread: MyReplyRow }): ReactNode {
+  const place = ownerPlace(threadOwner(thread), thread.ref);
+  return (
+    <PhoneRowFrame
+      age={<Timestamp at={rowLastActivityAt(row)} />}
+      author={thread.reply.author}
+      check={
+        <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
+      }
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      place={place}
+      row={row}
+      section={section}
+      selected={selected}
+      text={<PhoneThreadText thread={thread} />}
+    />
+  );
+}
+
+/** The record a thread row's newest reply is, as the server reads it by the thread's kind
+ *  (`api/replies.go`): a message on a message thread and on an Agent row, the ask itself where
+ *  the newest write on an ask is its answer, and a comment everywhere else. */
+function replyRecord(thread: MyReplyRow): "ask" | "comment" | "message" {
+  if (thread.kind === "agent" || thread.kind === "message") return "message";
+  return thread.reply.kind === "answer" ? "ask" : "comment";
+}
+
+/** A phone row's text for a thread: the first line of the newest reply, or its deleted line where
+ *  its author deleted it, in the unread look while the thread is unread (`threadWordsTone`). */
+function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
+  const agentText = useAgentText();
+  const deleted = postDeletion(thread.reply);
+  const tone = `[overflow-wrap:anywhere] ${threadWordsTone(thread.unread)}`;
+  if (deleted !== null) {
+    return <p className={`line-clamp-2 italic ${tone}`}>{deletedLineText(deleted, agentText)}</p>;
+  }
+  return (
+    // The line reaches the page with no tree: the replies read sends none, so the preview parses
+    // it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`), against the record the reply is.
+    <MarkdownPreview
+      className={tone}
+      fullTitle
+      lines={2}
+      markdown={thread.reply.first_line}
+      source={textSourceOf(replyRecord(thread), thread.reply.id, thread.issue?.key)}
+      surface="inbox-phone-reply"
+    />
+  );
+}

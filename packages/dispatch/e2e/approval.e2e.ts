@@ -41,7 +41,7 @@ function drawer(page: Page) {
  * An approval request's own card, as the Inbox draws one.
  *
  * The Inbox page shows an approval as the document under review, in its reading column from
- * `READING_PANE_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
+ * `SPLIT_WIDTH` and in place of the list below it, neither of
  * which carries a card; the drawer is the Inbox that still keeps one (`pane={false}`) at every
  * width: it opens over whatever page is showing, so this navigates to one.
  */
@@ -201,9 +201,10 @@ test("a reason longer than the server takes shows the server's own refusal in th
   }
 });
 
-// The primary document's approval chip sits in the header's State group, with its two actions
-// beside it at a phone's width; a press of Approve there writes the review the server holds.
-test("Approve in today's issue header approves the primary document at a phone's width", async ({
+// The primary document's approval chip sits in the sidebar's Review group, which a phone draws
+// after the body (dispatch://INFRA-6758; the design's Part 2, 11.2), with its two actions beside
+// it; a press of Approve there writes the review the server holds.
+test("Approve in today's issue sidebar approves the primary document at a phone's width", async ({
   browser,
 }) => {
   await createProject({ key: "HEADAPPR", name: "Header approve" });
@@ -220,7 +221,7 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
+    const state = page.getByTestId("issue-review");
     await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await state.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
@@ -510,7 +511,7 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The band the question sits in is the row's, at every width: from 1280 px an approval's
+    // The band the question sits in is the row's, at every width: beside the list an approval's
     // card in the Inbox is the reading column's document (INFRA-575), not a card in the list.
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
@@ -656,7 +657,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
   try {
     // No live socket on this page: the card stays as the human loaded it, mid-answer. An
     // answer can be half-made only where the Inbox draws the question's own card, which for an
-    // approval from 1280 px is the drawer rather than the page's reading column (INFRA-575):
+    // approval beside the list is the drawer rather than the page's reading column:
     // the column shows the document under review, whose Approve is one press with no draft to
     // hold. The drawer keeps today's card at every width.
     const answering = await alice.newPage();
@@ -791,7 +792,7 @@ test("reading an approved spec and moving the caret through its numbered list le
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The reading column's head is where the Inbox offers the review from 1280 px (INFRA-575).
+    // The reading column's head is where the Inbox offers the review beside the list.
     await (await askControls(page, requested.ask.id))
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
@@ -949,8 +950,8 @@ test("an approval request for an unassigned issue's non-primary document remains
     await page.goto("/");
     await expect(inboxRow(page, nonPrimary.ask.id)).toBeVisible();
     // Actionable means the Inbox offers the review where it reads the request: the head over
-    // the document under review, in the reading column from 1280 px (INFRA-575) and in place of
-    // the list below it (INFRA-5200).
+    // the document under review, in the reading column from the split width and in place of
+    // the list below it.
     const controls = await askControls(page, nonPrimary.ask.id);
     await expect(controls.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
