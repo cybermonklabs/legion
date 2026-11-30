@@ -20,8 +20,8 @@ import (
 )
 
 // capturedAnswersDir holds the answers of the listener's publish route to a role publish request,
-// one <id>.json each (testdata/publish/README.md says the layout, how each fixture was captured
-// from a live listener, and which three are edited by text rather than captured as they read).
+// one <id>.json each (testdata/publish/README.md says the layout and how each fixture was captured
+// from a live listener).
 const capturedAnswersDir = "testdata/publish"
 
 // capturedAnswersDirVariable names a directory of fixtures that
@@ -59,8 +59,7 @@ type capturedAnswerRule struct {
 
 // capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
 // answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against an answer a listener wrote (three of them edited by text, as
-// testdata/publish/README.md says), each as the listener at capturedListener writes it
+// tested against an answer a listener wrote, each as the listener at capturedListener writes it
 // (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
 // refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
 // confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),

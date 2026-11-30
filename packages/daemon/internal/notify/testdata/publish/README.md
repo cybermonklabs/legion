@@ -10,9 +10,8 @@ The fixtures come from live listeners: every answer the listener at
 the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
 receipt: 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
-Seventeen of them are captured answers whose names were replaced; three, `413-body`,
-`413-forward-too-large` and `421-host`, are edited by text rather than captured as they read
-(below).
+Each is the answer as the listener gave it, written by `capture.sh` (below) as the program and
+the script of this directory make it.
 `TestEveryAnswerOfThePublishRouteHasACapturedFixture`
 (`../../publish_answers_test.go`) holds the fixtures to that list, its `capturedAnswerRules`:
 every answer has its fixture, captured from the listener the list names, and no fixture names
@@ -106,26 +105,11 @@ cluster writes no role claim, so the send cannot be turned to another holder whi
 with no refusal as an unanswered one is, and moves the role to a holder whose copy it removed
 beforehand.
 
-These fixtures were captured in build Job `<capture-job>` (namespace `builds`,
-cluster `<cluster>`) from live listeners built at the commits each fixture names.
-
-The Job ran with the deployment's own issue key, cluster and project. Here each is a placeholder
-(`<cluster>`, `<capture-job>`) or the neutral key `ACME` (`ACME-9001`,
-`legion-acme-acme-9001-architect`), as `AGENTS.md` asks of this public repository. Every
-`request.body_sha256`, each `Content-Length` and each `response.body` describe the bytes after
-those names were replaced, as they read here.
-
-Three fixtures are edited by text, not captured as they read, so their answers are not answers a
-listener gave to the request each fixture holds:
-
-- `421-host`: the Job reached that listener at the build machine's own private address, which the
-  request's `Host` and the answer's error held. Both hold the documentation address `192.0.2.1`
-  (RFC 5737) in its place, with the port the listener had, which is the `Host` `capture.sh`
-  sends, and the answer's `Content-Length` is that of the edited body.
-- `413-body` and `413-forward-too-large`: the request bodies they name were edited by text to
-  replace the names, so `body_sha256` names the edited bytes, not the bytes the listener read.
-
-The other 17 answers are the ones the listeners gave, with the names above replaced.
+These fixtures were captured in a build Job by `capture.sh` at the commit each fixture's `base`
+names, from listeners built at the commits each fixture's `listener` names, with `CAPTURE_RUN`
+set to the placeholder `job/<capture-job>`. Every name in them is the script's own: the neutral
+key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
+documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
 ## Running capture.sh
 
