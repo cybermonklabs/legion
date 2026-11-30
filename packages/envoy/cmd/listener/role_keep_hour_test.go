@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1853,6 +1854,42 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	}
 }
 
+func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
+	t.Parallel()
+	const role, event, key = "conflicted-role", "evt_conflicted", "conflicted-key"
+	body, err := json.Marshal(contracts.Envelope{EventID: event, Topic: contracts.RoleTopicPrefix + role, DedupeKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := bus.StoredMessage{Sequence: 7, Data: body, Time: time.Unix(60, 0)}
+	cursor := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "key_conflict"}
+	var logs strings.Builder
+	counts := metrics.New()
+	cfg := listenerDeliveryHandlerConfig{
+		logger:            logging.NewWithWriter("test", &logs),
+		messagesDelivered: counts.NewCounter("test_messages_delivered", "test"),
+	}
+	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
+	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
+		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
+	if verdict.step != keptCopyEnd || verdict.report == nil {
+		t.Fatal("the copy has no sender: want an end with an operator-visible failure, not a silent drop")
+	}
+	verdict.report()
+	lines := linesIn(logs.String(), "listener dropped a conflicting kept role message with no sender", nil)
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["role"] != role ||
+		lines[0]["event_id"] != event || lines[0]["dedupe_key"] != key ||
+		lines[0]["sequence"] != float64(stored.Sequence) || lines[0]["reason"] != "key_conflict" {
+		t.Fatalf("want one ERROR identifying the dropped copy and reason: %s", logs.String())
+	}
+	if body := string(counts.Text("test_messages_delivered")); !strings.Contains(body, `test_messages_delivered{delivery_status="failed"} 1`+"\n") {
+		t.Fatalf("want one failed delivery: %s", body)
+	}
+	if body := string(counts.Text(hourExpiredUnaccounted)); !strings.Contains(body, hourExpiredUnaccounted+" 1\n") {
+		t.Fatalf("want one unaccounted kept copy ended by conflict: %s", body)
+	}
+}
+
 // TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt holds the line a dead letter names its
 // message by (keptCopyNamed), and that the letter keeps every other line it had. A Dispatch
 // frame's summary is the head of what its event carries, a post's body included, and the letter
@@ -1907,6 +1944,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
 			drop.explanation(),
+			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + deadLetterNewKey,
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("the dead letter has %d lines, want %d:\n%s", len(lines), len(want), letter.Payload)

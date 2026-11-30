@@ -89,9 +89,6 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
-	// OutboxKindMergeHoldsChanged tells the merger of an issue in merging that the project's merge
-	// holds document changed (MergeHoldsChanged).
-	OutboxKindMergeHoldsChanged OutboxKind = "merge_holds_changed"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -125,21 +122,20 @@ const (
 // issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
 // addresses to one role of the issue on that role's own topic: the end of a parent's phase that
 // its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
-// which go to a phase worker (hook_prompt), the messages that tell the merger its pull request
-// left the merge queue (merge_queue_removal) and that the project's merge holds changed
-// (merge_holds_changed), the messages of a merge forward, which go to the role asked to merge
-// (MergeForwardAsker) and to the worker of the phase the issue stays in (merge_forward), and an
-// update round's ask, which goes to any role whose process runs in the issue's pod, its architect
-// included (update_ask). It also runs the two reads of GitHub that come before a message: the
-// read before a merge-queue removal's message (merge_queue_read), and the second read of a head a
-// first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
-// own because the board lane's architect notices are ordered among themselves and one of them waits
-// for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told that its
-// open children ended its phase, a role given the words a hook fired on a move back, told that its
-// pull request left the merge queue or that the merge holds changed, asked to merge the base
-// forward or to hold while that merge runs, or asked to get ready for the replacement of its pod
-// must hear it while that is news, not after whatever the architect that owns its issue is owed.
+// which go to a phase worker (hook_prompt), the message that tells the merger its pull request
+// left the merge queue (merge_queue_removal), the messages of a merge forward, which go to the
+// role asked to merge (MergeForwardAsker) and to the worker of the phase the issue stays in
+// (merge_forward), and an update round's ask, which goes to any role whose process runs in the
+// issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
+// come before a message: the read before a merge-queue removal's message (merge_queue_read), and
+// the second read of a head a first read found conflicting, whose confirmation is what writes a
+// merge forward's messages (conflict_confirm). It is a lane of its own because the board lane's
+// architect notices are ordered among themselves and one of them waits for as long as its
+// architect holds no role (the daemon's errNoticeWaits): a worker told that its open children
+// ended its phase, a role given the words a hook fired on a move back, told that its pull request
+// left the merge queue, asked to merge the base forward or to hold while that merge runs, or asked
+// to get ready for the replacement of its pod must hear it while that is news, not after whatever
+// the architect that owns its issue is owed.
 // The claim lane runs the release of an issue's Dispatch claim (claim_release) on a lane of its
 // own, because that row may wait up to an hour on a holder that has not stopped, and an hour of
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which
@@ -184,7 +180,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindMergeHoldsChanged, OutboxKindConflictConfirm, OutboxKindMergeForward},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -238,20 +234,18 @@ type pauseHold struct {
 // or ends a production check's look. Those are a supervise row whose op is `start`, an architect's
 // notice (which resumes a released architect, the daemon's wakeForDelivery), the five messages to
 // one role (phase_ended, hook_prompt, role_message, update_ask, merge_forward), the merger's
-// merge-queue message and its message that the project's merge holds changed
-// (merge_holds_changed, which resumes a released merger as the merge-queue message does), and the
-// three rows of a production check (check_wake, check_look, check_bound). Every other row runs
-// while the project is paused: the stops (a supervise row of any other op, issue_suspend,
-// issue_release, and the bound of a retro after a close, retro_bound, which ends a retro nobody
-// reported and starts no turn), a supervise row that takes back a stopped phase's task
-// (`retire_task`) or an ended look's task (`retire_look`), the reads and writes of Dispatch (the
-// gate, pending-basis and re-parent seeds among them), the reconcile of a tree's news of its
-// approved design (design_changes), which reads Dispatch and writes the news record and tells a
-// role only by a news-only start, which is a start this list holds, the controller's notices
-// (controller_notice), since the pause never holds the controller (spec Design item 8), and the
-// state events (LaneState), since a pause's own claim moves are changes Dispatch observes. A state
-// row carries the bare project key, which the pause's project scope matches, so it runs through
-// the pause only because its kind is none of these.
+// merge-queue message, and the three rows of a production check (check_wake, check_look,
+// check_bound). Every other row runs while the project is paused: the stops (a supervise row of
+// any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
+// which ends a retro nobody reported and starts no turn), a supervise row that takes back a
+// stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
+// writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
+// tree's news of its approved design (design_changes), which reads Dispatch and writes the news
+// record and tells a role only by a news-only start, which is a start this list holds, the
+// controller's notices (controller_notice), since the pause never holds the controller (spec
+// Design item 8), and the state events (LaneState), since a pause's own claim moves are changes
+// Dispatch observes. A state row carries the bare project key, which the pause's project scope
+// matches, so it runs through the pause only because its kind is none of these.
 //
 // The outbox's claim reads the list as SQL literals (store.go's outboxPauseFree, built from it),
 // so DueRows, ClaimRow, HeldRows and PauseHeldRows hold exactly these rows, and the resume marks
@@ -267,7 +261,6 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindUpdateAsk},
 	{kind: OutboxKindMergeForward},
 	{kind: OutboxKindMergeQueueRemoval},
-	{kind: OutboxKindMergeHoldsChanged},
 	{kind: OutboxKindCheckWake},
 	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
@@ -616,6 +609,26 @@ type Notice struct {
 	// that kind carries either: the controller reads the rest in the state.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
+	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
+	// the count of starts that began its run. Every owner-step carries it, and no other kind does
+	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
+	// run that ended is stale, and the daemon's executor finishes it undelivered.
+	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+// NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
+// step in its task (StepPlace) and the count of starts of that place that began the run
+// (StepStart.Starts).
+type NoticeStep struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
+}
+
+// StepPlace is the place of the step the run is of.
+func (s NoticeStep) StepPlace() StepPlace {
+	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
 }
 
 // NoticeGiveUp names one message the intake gave up, in an intake-gave-up notice: its record's id
@@ -953,7 +966,7 @@ type SilentIssue struct {
 // is kept for a tree is its root architect's to hear. Kept is what the row claimed for that
 // telling when it was queued, and it stays the row's: a published catch-up forgets it
 // (Store.ForgetKeptDecisions), a catch-up a newer one supersedes hands it over to a fresh catch-up
-// instead (workflow.HandOverKept), and one that finishes undelivered any other way leaves it all
+// instead (workflow.Engine.HandOverKept), and one that finishes undelivered any other way leaves it all
 // for the architect's next ready to name again. Decided is written again at the delivery from
 // Kept, each decision asked again of the gates as the delivery reads them
 // (workflow.SupersedingApproval), so it names no decision that stopped being the person's word
@@ -1358,8 +1371,8 @@ type SuperviseRequest struct {
 	// settleKept): a task the root architect's claim queued forgets them
 	// (Store.ForgetKeptDecisions), but for a kept approval that the told standing alone withholds
 	// from the task at its send, which stays KEPT (workflow.KeptApprovalWithheld), and a start that
-	// reached no claim hands them over to a fresh catch-up (workflow.HandOverKept). Every other
-	// request carries none.
+	// reached no claim hands them over to a fresh catch-up (workflow.Engine.HandOverKept). Every
+	// other request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which
@@ -2582,56 +2595,6 @@ func (p MergeQueueRemoval) Message(issue, repo string) string {
 		issue, repo, p.Number, p.Head, unread)
 }
 
-// MergeHoldsDocument is the slug of the Dispatch document of a project that holds the project's
-// merge holds (merge-holds.md). Only the project's controller writes it, one line per hold
-// (skill://legion-controller, "Merge holds"). An architect reads it before every sign_off, and a
-// merger reads it before it merges. Dispatch publishes each event of the document on
-// notifications.dispatch.document.<project>.merge-holds-md.<type>, which the daemon's Dispatch
-// consumer hears (intake.MergeHoldsChanged).
-const MergeHoldsDocument = "merge-holds-md"
-
-// MergeHoldsChangedReason is what a role is told when an event of project's merge holds document
-// reaches the daemon: the holds changed, the document that holds them, and what to do. The
-// architect's merge-holds-changed notice carries it as its reason, and the merger's message
-// (MergeHoldsChanged.Message) carries it after the issue key, so the two roles read one text. It
-// names no hold: the document is the whole hold, and the role reads the document again. Every
-// role in accepting or merging is told, held or not, so the text tells each one what to do in
-// both cases. The sentences are short and plain, because an agent reads them (ASD-STE100).
-func MergeHoldsChangedReason(project string) string {
-	return fmt.Sprintf("The merge holds of project %s changed. They are in dispatch://%s/artifact/%s."+
-		" Read that document again."+
-		" If a line holds your sign-off or your merge, end your turn again with a WAITING line that names the hold."+
-		" If no line holds it, go on.",
-		project, project, MergeHoldsDocument)
-}
-
-// MergeHoldsChanged tells the merger of an issue in merging, on the merger's own role topic, that
-// the merge holds document of Project changed (MergeHoldsDocument). The fact of an event of that
-// document writes it (intake.MergeHoldsChanged), and the same fact writes a merge-holds-changed
-// notice to the architect of each issue in accepting. A held merger ends its turn with a WAITING
-// line and subscribes to nothing, so this row is what wakes it when a hold changes, whether its pod
-// was released or not. The row names no role: the merger is the one role it is ever for.
-//
-// The row is held as a merge-queue removal is held (MergeQueueRemoval): it wakes a released merger
-// and waits until the merger's session holds its role, and while the rule that holds the merger's
-// start holds it (the daemon's mergerWaitsForTheDesignGate: the root's design gate is closed, or
-// the news of the approved design the merger is owed is not yet recorded) it neither wakes nor
-// tells a released merger. It ends undelivered when the issue has left
-// merging (its phase is not merging, it is out of the workflow, its tree lingers, or its pull
-// request has merged), and when the merger's claim is failed or retired.
-type MergeHoldsChanged struct {
-	Project string `json:"project"`
-}
-
-func (MergeHoldsChanged) OutboxKind() OutboxKind { return OutboxKindMergeHoldsChanged }
-
-// Message is what the runner publishes for issue to its merger: the issue key, as a merge-queue
-// removal's message starts, and then the text every role is told of the change
-// (MergeHoldsChangedReason).
-func (p MergeHoldsChanged) Message(issue string) string {
-	return issue + ": " + MergeHoldsChangedReason(p.Project)
-}
-
 // ConflictConfirm is the daemon's second read of a pull request whose head a first read found
 // conflicting with its base (PullRequest.ConflictRead, dispatch://INFRA-4374 R2). The transaction
 // that records the first read writes it, due a minute after that read (workflow's mergeability),
@@ -3235,12 +3198,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindMergeHoldsChanged:
-		value := MergeHoldsChanged{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindConflictConfirm:
 		value := ConflictConfirm{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3404,6 +3361,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Pause != nil {
 			return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
+		}
+		if (value.OwnerStep != nil) != (value.Kind == OwnerStepNotice) {
+			return fmt.Errorf("a %s notice carries the run of an owner's step only when it is an owner-step, and an owner-step names the run it tells", value.Kind)
 		}
 		if (value.Kind == VolumeNearFullNotice) != (value.Volume != nil) {
 			return fmt.Errorf("a %s notice carries a volume sweep only when it is one", value.Kind)
@@ -3705,10 +3665,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Number < 1 || value.Head == "" {
 			return fmt.Errorf("a merge-queue removal names the pull request that left the queue and the head it left at; it names #%d at %q", value.Number, value.Head)
 		}
-	case MergeHoldsChanged:
-		if value.Project == "" {
-			return fmt.Errorf("a merge-holds change names the project whose merge holds document changed")
-		}
 	case ConflictConfirm:
 		if value.Number < 1 || value.Head == "" {
 			return fmt.Errorf("a conflict confirm names the pull request it reads again and the head the first read found conflicting; it names #%d at %q", value.Number, value.Head)
@@ -3889,14 +3845,6 @@ func designReview(decision DecisionKind) bool {
 // the adoption case Role names the waiting role and Reason names the holding claim. The
 // notice does not release either hold.
 //
-// `merge-holds-changed` is an event of the project's merge holds document (MergeHoldsDocument):
-// the controller added, changed or deleted a hold. The daemon tells the architect of each issue in
-// accepting, because a line of the document can hold that architect's sign_off, and the architect
-// that a hold stopped waits with a WAITING line and subscribes to nothing (workflow's
-// mergeHoldsChanged). Its reason names the document and says to read it again
-// (MergeHoldsChangedReason). The merger of each issue in merging is told the same text by a row of
-// its own (MergeHoldsChanged), since a notice reaches only an architect.
-//
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
 // controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
@@ -3982,6 +3930,15 @@ func designReview(decision DecisionKind) bool {
 // with the words, which the architect can give to the role another way. No earlier release
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
+//
+// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
+// architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
+// stands in, and the step's task, the text the agent of the step would be given (workflow's
+// tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
+// does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
+// no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
+// rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
+// whose owner does a step").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -3989,12 +3946,18 @@ var validNoticeKinds = []NoticeKind{
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
-	"session-lost", "session-forgotten", "session-store-fault", "merge-holds-changed", ProviderErrorsNotice,
+	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
+	OwnerStepNotice,
 }
+
+// OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
+// the issue's own architect, and to no architect above it (validNoticeKinds says when it is
+// written).
+const OwnerStepNotice NoticeKind = "owner-step"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).

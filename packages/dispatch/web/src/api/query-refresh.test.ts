@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
-
 import { ApiError } from "./client";
+import { GITHUB } from "./queries";
+import { replaceQueryData } from "./query-client";
 import {
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
@@ -132,29 +133,73 @@ test("events during a fetch give exactly one more fetch, once it settles", async
   }
 });
 
-// A search whose last answer was that it ran past the server's bound is never sent again on its
-// own (`heldAfterSearchTimeout`). A refresh that arrives while the search is out is owed all the
-// same, since the search's start cleared its last answer; once the search answers `503
-// SEARCH_TIMEOUT` the debt is dropped, not paid, while a search refused for another reason pays it.
-test("a refresh during a search that answers 503 SEARCH_TIMEOUT fetches nothing more, and one during a search refused otherwise fetches once more", async () => {
+// A refresh that arrives during a fetch is owed unless the fetch settles with a search timeout.
+test("a refresh during a search timeout does not repeat the meaning statement", async () => {
   const starts: Record<string, readonly number[]> = {};
-  for (const code of ["SEARCH_TIMEOUT", "DATABASE_BUSY"]) {
+  const refused = (code: string) => () =>
+    Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
+  const cases = [
+    ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
+    ["DATABASE_BUSY", refused("DATABASE_BUSY")],
+    ["meaning_timeout", () => ({ degraded: "meaning_timeout", results: [{ id: "ACME-1" }] })],
+  ] as const;
+  for (const [name, respond] of cases) {
     const queryClient = newClient();
-    const refusal = new ApiError(503, { code, error: "the search was refused" });
-    const search = servedQuery(queryClient, ["search", "astrolabe"], 400, () =>
-      Promise.reject(refusal)
-    );
+    const search = servedQuery(queryClient, ["search", "astrolabe"], 400, respond);
     try {
       // The search is out from 0 to 400 ms; the refresh arrives at 100 ms.
       await advance(100);
       refreshQueries(queryClient, [{ queryKey: ["search"] }]);
       await advance(3_000);
-      starts[code] = search.starts;
+      starts[name] = search.starts;
     } finally {
       search.stop();
     }
   }
-  expect(starts).toEqual({ DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS], SEARCH_TIMEOUT: [0] });
+  expect(starts).toEqual({
+    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
+    SEARCH_TIMEOUT: [0],
+    meaning_timeout: [0],
+  });
+});
+
+// A marked result does not suppress refresh during a later fetch or after a later failure.
+test.each([
+  { name: "during the reader's retry", busy: false, refreshAfterMs: 100, correct: false },
+  { name: "after a busy retry", busy: true, refreshAfterMs: 500, correct: false },
+  {
+    name: "after a busy retry and a post correction",
+    busy: true,
+    refreshAfterMs: 500,
+    correct: true,
+  },
+])("a marked search pays a live refresh $name", async ({ busy, refreshAfterMs, correct }) => {
+  const queryClient = newClient();
+  const key = ["search", "astrolabe"];
+  const search = servedQuery(queryClient, key, 400, (fetch) => {
+    if (fetch === 1) return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }] };
+    if (fetch === 2 && busy) {
+      return Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }));
+    }
+    return { results: [{ id: "ACME-1" }] };
+  });
+  try {
+    await advance(2_000);
+    void queryClient.refetchQueries({ queryKey: key });
+    await advance(refreshAfterMs);
+    if (correct) {
+      replaceQueryData(queryClient, key, {
+        degraded: "meaning_timeout",
+        results: [{ id: "ACME-1", edited: true }],
+      });
+    }
+    refreshQueries(queryClient, [{ queryKey: key }]);
+    await advance(2_000);
+    expect(search.starts).toEqual([0, 2_000, 3_000]);
+  } finally {
+    search.stop();
+    queryClient.clear();
+  }
 });
 
 test("a fetch slower than a second is fetched again the moment it settles", async () => {
@@ -310,14 +355,14 @@ test("a live-owned read is never touched, by a target or by the whole-cache refr
 test("the whole-cache refresh keeps the same rules: a recent fetch waits out its second, an idle read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   const projects = servedQuery(queryClient, ["projects"], 50);
-  queryClient.setQueryData(["github", "acme/widgets/pull/1"], { state: "open" });
+  queryClient.setQueryData(["inactive-dispatch-read"], { state: "open" });
   try {
     await advance(300);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(projects.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
-    expect(queryClient.getQueryState(["github", "acme/widgets/pull/1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["inactive-dispatch-read"])?.isInvalidated).toBe(true);
   } finally {
     projects.stop();
   }
@@ -469,4 +514,33 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
   refreshQueries(queryClient);
   expect(heard).toBe(3);
+});
+
+test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+  const client = newClient();
+  const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
+  const queries = [
+    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
+    github(["github", "/repos/acme/widgets/issues/7"]),
+    servedQuery(client, ["issues", "project", "CORE"], 10),
+  ];
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(1_100);
+    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    for (const key of ["github-link", "github-link-checks", "github"]) {
+      expect(
+        client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
+      ).toBe(false);
+    }
+    // An explicit refresh still reaches a GitHub query: only the event feed's catch-all skips it.
+    refreshQueries(client, [{ queryKey: ["github"] }]);
+    await advance(1_100);
+    expect(queries[2].starts.length).toBe(2);
+  } finally {
+    for (const query of queries) query.stop();
+    client.clear();
+  }
 });
