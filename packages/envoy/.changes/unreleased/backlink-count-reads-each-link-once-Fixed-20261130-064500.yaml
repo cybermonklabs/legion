@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch's issue read (`GET /api/v1/issues/{key}`) no longer spends most of its time counting
+  the issue's backlinks. The count (`referenced_by_count`, and each open ask's) read, for each
+  link a document block states, that link's whole history again and sorted it, and the plan
+  Postgres keeps for the statement read every link into the issue once more for each block that
+  cites it; it also ran the visibility test of every mention a block holds before it dropped that
+  mention. The count now reads each link's newest tuple once, in one read and one sort of the
+  links into the issue, and drops the mentions a block holds first. Every count keeps its value.
+  On production's database, with the issue unknown to the planner as in the kept plan, the count
+  of three issues of 2,115 to 5,083 backlinks took 2,181, 1,453 and 341 ms before and 293, 199
+  and 85 ms after, with the same counts on 86 issues and 35 asks for two readers.
+time: 2026-11-30T06:45:00Z
+custom:
+    Issue: backlink-count-reads-each-link-once
