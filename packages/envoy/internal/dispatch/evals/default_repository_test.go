@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -155,6 +156,137 @@ func TestADeployCountsOnceInEachProjectWhoseIssueOrDefaultRepositoryItReaches(t 
 					project, slug, name, got[slug].n, got[slug].via, want[project][slug].n, want[project][slug].via)
 			}
 		}
+	}
+}
+
+// pierRepo and quayRepo are the default repositories of PIER and QUAY (seedPierAndQuay).
+const pierRepo, quayRepo = "acme/pier", "acme/quay"
+
+// seedPierAndQuay writes the history of a pull request held only through its project's default
+// repository, and answers its day, yesterday: acme/quay is QUAY's default repository and the
+// deploy repository, and acme/quay#1, merged yesterday, names PIER-1 alone, an issue of PIER that
+// owns no repository and has no parent, while PIER's default is acme/pier; a deploy run ships it
+// and a PR-checks run checks it, each with one job.
+func seedPierAndQuay(t *testing.T, r *refresherRig) time.Time {
+	t.Helper()
+	ctx, pool := t.Context(), r.database.Pool
+	day := refresherToday.AddDate(0, 0, -1)
+	at := func(hour int) time.Time { return day.Add(time.Duration(hour) * time.Hour) }
+	actor := model.Actor{Kind: "system", ID: "default-repository-test"}
+	r.exec(t, "the projects", `insert into projects (key, name, default_assignee, next_number, default_repo)
+		values ('PIER', 'Pier', 'alice', 2, $1), ('QUAY', 'Quay', 'alice', 1, $2)`, pierRepo, quayRepo)
+	r.exec(t, "the issue", `insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
+		values ('PIER-1', 'PIER', 1, 'Pier work', 'in_progress', '00000001', '{"kind":"system","id":"default-repository-test"}', $1)`,
+		day.AddDate(0, 0, -1))
+	production := "production / apply"
+	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
+		DeployRepo: quayRepo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{production},
+		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"dev-ana"}, ExcludedRepos: []string{},
+	}, actor); err != nil {
+		t.Fatalf("write the delivery settings: %v", err)
+	}
+	// The attribution's inputs, as GitHub gave them: the title names PIER-1, which resolves to
+	// acme/pier, so no issue is held and the row names none.
+	if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
+		Repo: quayRepo, Number: 1, Title: "PIER-1: change the pier", URL: "https://github.com/" + quayRepo + "/pull/1", Author: "dev-ana",
+		CreatedAt: new(at(8)), MergedAt: new(at(9)), Sessions: []string{},
+		Attribution: &delivery.AttributionInputs{TitleKeys: []string{"PIER-1"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{},
+			BodyTrailerKeys: []string{}, CommitTrailerKeys: []string{}},
+	}); err != nil {
+		t.Fatalf("write %s#1: %v", quayRepo, err)
+	}
+	for _, run := range []struct {
+		id      int64
+		kind    delivery.DeliveryRunKind
+		created time.Time
+		job     string
+	}{
+		{301, delivery.DeliveryRunKindDeploy, at(10), production},
+		{401, delivery.DeliveryRunKindPRChecks, at(8).Add(30 * time.Minute), "lint"},
+	} {
+		started, completed := run.created.Add(time.Minute), run.created.Add(20*time.Minute)
+		stored := delivery.DeliveryRun{
+			Repo: quayRepo, RunID: run.id, Kind: run.kind, HeadSHA: fmt.Sprintf("%040d", run.id), HeadCommitAt: run.created.Add(-time.Minute),
+			StartedAt: started, CreatedAt: new(run.created), CompletedAt: &completed, Conclusion: new(delivery.DeliveryRunConclusionSuccess),
+			URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", quayRepo, run.id), HeadBranch: new("main"), Event: new("push"),
+		}
+		if run.kind == delivery.DeliveryRunKindPRChecks {
+			stored.PRNumber, stored.HeadBranch, stored.Event = new(1), new("feature/pier"), new("pull_request")
+		}
+		if err := delivery.UpsertRun(ctx, pool, stored); err != nil {
+			t.Fatalf("write run %d: %v", run.id, err)
+		}
+		job := delivery.DeliveryRunJob{Name: run.job, StartedAt: new(started.Add(time.Minute)), CompletedAt: new(completed.Add(-time.Minute)),
+			Conclusion: new(delivery.DeliveryJobConclusionSuccess)}
+		if err := delivery.UpsertRunJobs(ctx, pool, quayRepo, run.id, []delivery.DeliveryRunJob{job}, true); err != nil {
+			t.Fatalf("write the job of run %d: %v", run.id, err)
+		}
+	}
+	return day
+}
+
+// Over seedPierAndQuay's history, which holds a pull request only through its project's default
+// repository, QUAY counts the pull request, the deploy run that ships it and its PR-checks run
+// through the repository and PIER counts none of them, until a move of PIER's default to acme/quay
+// re-attributes them to PIER through its issue (via 0) at read time, within the page that
+// publishes the move (pageAlone) and still once the refresher settles; neither that move nor the
+// move back writes a day row or a member, and the move back gives back the first count. Red where
+// the day rows follow delivery_pull_requests.issue_key alone, which the move leaves null: PIER
+// then reads the repository's rows as QUAY does, through the repository.
+func TestADefaultMoveReattributesAPullRequestHeldThroughItWithNoDayRowWritten(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	day := seedPierAndQuay(t, r)
+	r.settle(t)
+
+	series := map[string]string{
+		SlugPROpenToMerge: measures.SeriesMinutes, SlugReworkShare: measures.SeriesPRs,
+		SlugDeployFrequency: measures.SeriesDeploys, SlugPRCI: measures.SeriesMinutes,
+	}
+	// check reads both projects' tallies of the day: each eval of series counts one for counting,
+	// via of them through the repository, and none for the other project.
+	check := func(what, counting string, via int) {
+		t.Helper()
+		for _, project := range []string{"PIER", "QUAY"} {
+			got, rows := r.readTallies(t, project, series, day)
+			for slug, name := range series {
+				want := defaultTally{}
+				if project == counting {
+					want = defaultTally{n: 1, via: via}
+				}
+				if got[slug] != want {
+					t.Errorf("%s: %s's %s.%s counts %d, %d through a default repository; want %d and %d (%d day rows read)",
+						what, project, slug, name, got[slug].n, got[slug].via, want.n, want.via, rows)
+				}
+			}
+		}
+	}
+	check("before the move", "QUAY", 1)
+
+	show := func(xmin string) string { return "written by " + xmin }
+	for _, move := range []struct {
+		name, repo, counting string
+		via                  int
+	}{
+		{"after PIER's default moves to " + quayRepo, quayRepo, "PIER", 0},
+		{"after PIER's default moves back to " + pierRepo, pierRepo, "QUAY", 1},
+	} {
+		rows, members := r.xmins(t, dayRowXmins), r.xmins(t, memberXmins)
+		r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, move.repo)
+		r.pageAlone(t)
+		if published, err := PublishedDefaultIn(ctx, pool, "PIER"); err != nil || published != move.repo {
+			t.Fatalf("%s: PIER publishes %q as its default (%v), want %s", move.name, published, err, move.repo)
+		}
+		check(move.name+", right after the page that published it", move.counting, move.via)
+		r.settle(t)
+		if differ := sameValues(r.xmins(t, dayRowXmins), rows, show); len(differ) > 0 {
+			t.Errorf("%s: the move wrote day rows, first ones:\n\t%s", move.name, strings.Join(differ, "\n\t"))
+		}
+		if differ := sameValues(r.xmins(t, memberXmins), members, show); len(differ) > 0 {
+			t.Errorf("%s: the move wrote members, first ones:\n\t%s", move.name, strings.Join(differ, "\n\t"))
+		}
+		check(move.name, move.counting, move.via)
 	}
 }
 
