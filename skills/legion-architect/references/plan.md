@@ -27,7 +27,7 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Elsewhere Dispatch refuses the attribute, and with it the whole upload: leave `size` out of the block, and write a `Size: 2h` line in the task's text.
   A change of `size` alone changes no task.
 
-- This release gives each role one agent for each issue, the session that role keeps until the issue leaves the workflow.
+- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order
