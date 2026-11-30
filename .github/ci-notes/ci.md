@@ -4476,10 +4476,12 @@ the fault it is proved against, the rig that puts the two together - .github/scr
 and .github/scripts/download-retry-proof.sh, which starts a proxy for one site, probes it and
 reads its log back - the lane's own file, whose steps carry its sites, bounds, faulted hosts and
 the budget each report holds its site to, and the composite actions whose own downloads the lane
-proves, named one by one: three are faulted sites (install-changie, install-omp and
-install-claude-code), and setup-bun runs unfaulted beneath them. install-jj ran there too, for the
-mise install-omp installed through, until main's #4877 made install-omp a curl. Nothing those
-downloads read: the Retries note of .github/ci-budgets.md says why.
+proves, named one by one: install-changie is the faulted site, and setup-bun runs unfaulted beneath
+it, for the workspace install of the dependency the tree carries. install-omp and
+install-claude-code were faulted sites too until dispatch://INFRA-2037 (R4) kept one site of each
+retry mechanism, and install-jj ran there for the mise install-omp installed through until main's
+#4877 made install-omp a curl. Nothing those downloads read: the Retries note of
+.github/ci-budgets.md says why.
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
 

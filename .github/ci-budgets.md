@@ -45,24 +45,25 @@ without it retry_fetch has nothing to retry.
 A bound is per attempt, so neither a step's nor a job's `timeout-minutes` is a bound:
 each is a sum of them, and the Budgets note of this note says how every one of them was computed. .github/workflows/ci-caches.yaml, which fills the families the Caches paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists, carries the same rule at every download of its own.
 Each `bun install --frozen-lockfile` step is named for the command it runs, which is the handle .github/scripts/ci_job_reads.py's bun_job cites a frozen install by.
-Two lanes prove all of it against the fault it answers, rather than by reading, the jobs of .github/workflows/ci-job-download-retry.yaml, which ci.yaml's one download-retry job calls:
-download-retry runs each of those sites — a curl of a release asset, install-omp's curl of its release archive through `retry_fetch` (a `mise install` until main's #4877), `bun add`, `bun install --frozen-lockfile`, `go mod download`, `bunx playwright install` and a `gh api` read
-— behind .github/scripts/ci-fault-proxy.py, once with the proxy refusing for 60 s and then serving, where every site must recover, and once with it accepting the connection and sending nothing, where every site must end at its own bound instead of hanging;
+Two lanes prove the retry against the fault it answers, the jobs of .github/workflows/ci-job-download-retry.yaml, which ci.yaml's one download-retry job calls:
+download-retry drives one site of each retry mechanism those sites use, at bounds of seconds no production call passes (dispatch://INFRA-2037, R4) — install-changie's `ci_tools_fetch`, whose curl makes its attempts itself, and a `gh api` read through `retry_fetch`
+— behind .github/scripts/ci-fault-proxy.py, once with the proxy refusing for a window and then serving, where each site must recover, and once with it accepting the connection and sending nothing, where each site must end at its bound instead of hanging, and installs the workspace once with the hosts proof-sdk used to come from answering 504;
+the production bounds, 60 s an attempt and 300 s a ladder for `ci_tools_curl` and each site's own, are not driven to exhaustion there but proven by reading the configuration, the arithmetic the Budgets note of this note gives, which dispatch://INFRA-6158's gate holds once it is on this branch's base;
 download-retry-images and download-retry-images-worker do the same for the inline retries of the four Dockerfiles, the worker image's in the second job, which runs it five times as the five runs of one matrix, and the other three in the first, which builds the browser image twice.
 The lanes are one ci.yaml job, gated on the download_retry filter, which is both lanes' filters together, and each lane is gated in that file on an input its caller fills from its own filter's output, download_retry_sites or download_retry_images, so each lane runs on exactly the changes its own filter selects:
 ci.yaml already calls close to as many unique reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT` allows, and a separate file for each lane would spend another call under that limit.
 Their filters name the retry loop, the fault, the rig and the composite actions or Dockerfiles whose own downloads run under that fault, and nothing those downloads read:
 a manifest, a lockfile, a pin or a module file moves what comes down the wire, not whether it survives a faulting host, so a change that touches none of those files selects neither lane.
 So the download_retry_sites filter holds no bun_install and no go_workspace anchor, no pin and no worker Dockerfile:
-each of those is what an ordinary change touches, and a filter holding them would select a job of about two hours on every dependency bump.
+each of those is what an ordinary change touches, and a filter holding them would select a job of about two hours on every dependency bump, as the sites job was until dispatch://INFRA-2037 (R4), and one of at most 20 minutes a run since.
 The job that proves a version is the one that builds with it.
 Both filters also name ci.yaml, because the lanes' own steps, bounds and budgets are reached from it:
 a change that touches ci.yaml at all selects both of them by paths.
-Since main's #5175 a pull request runs no slow suite without a label, and the lanes are one, 118.6 minutes at the 90th percentile of this pull request's own successful runs (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue):
-download_retry, the output the job's `if:` tests, is false on a pull request without the label `full-ci` or `lane:download_retry`, so a change to a bound or a budget is proved against the fault by the run that makes it only when that run carries one of those labels, about two hours of it, however small the edit.
+Since main's #5175 a pull request runs no slow suite without a label, and the lanes are one, 118.6 minutes at the 90th percentile of this pull request's own successful runs until R4 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), where R4 holds the sites job to at most 20 minutes a run, and its measured wall time is the one dispatch://INFRA-2037's run gives at that issue's head:
+download_retry, the output the job's `if:` tests, is false on a pull request without the label `full-ci` or `lane:download_retry`, so a change to a retry is proved against the fault by the run that makes it only when that run carries one of those labels, about two hours of it until R4, however small the edit, and at most 20 minutes of the sites job since; a production bound is proven by reading instead, the arithmetic the Budgets note of this note gives.
 Neither lane runs in a merge group, whatever the change touches or the labels say, nor on a large pull request's approval-time run (`pull_request_review`), which selects what a merge group selects
 — the `changes` job's three outputs for them are 'false' there.
-download-retry took 116.5 minutes at this branch's head, and a queue that waited for download-retry's two hours would hold every group behind it that long;
+download-retry took 116.5 minutes at this branch's head before R4, and a queue that waited for it would have held every group behind it those two hours, as it would hold each for up to R4's 20 minutes a run of the sites job since;
 a labelled pull request's run, or since main's #5231 a dispatch that selects every job (`-f every-job=true`, or a dispatch of main or a tag), proves the machinery, on the same files the group merges, and it is the one held-back job whose result never comes from the queue.
 The event test is in those outputs rather than in the job's `if:` because an `if:` that declines a merge group leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result is not success, reading that skip as a disagreement between the filter and the `if:` the author must fix;
 it admits a skip only for a job `changes` did not select, which is what 'false' there makes this one.
@@ -280,6 +281,11 @@ a host that refuses for a while and then serves, and one that accepts the connec
 Both are injected by .github/scripts/ci-fault-proxy.py in front of one step at a time, and every site below is the real composite action or the real install command, never a copy of one:
 a copy would prove a loop, and what is under test is the site (dispatch://INFRA-1545, T7, checks #0946ed09 and #55bc6685).
 
+Since dispatch://INFRA-2037 (R4) the job drives one site of each retry mechanism under each fault, each at a bound of seconds that only this job passes:
+`recover-changie-github` and `stall-changie`, install-changie's `ci_tools_fetch`, whose curl runs at the action's `max-time: 10` and `retry-max-time: 57`, and `recover-gh` and `stall-gh`, a `gh api` read through `retry_fetch` at 10 s, with `carried` at its production bound of 180 s.
+That is five arms, where eighteen faulted arms ran at their production bounds before, and R4 holds one run to at most 20 minutes, where run 46113397622 took 2 h 1 min.
+The production bounds are proven by reading instead: the arithmetic of the Budgets note of this note and of the block above `.github/scripts/ci-tools.sh#ci_tools_curl`, which dispatch://INFRA-6158's gate holds once it is on this branch's base.
+
 Each site is three steps: one that starts a proxy of its own, probes it and prints its address, the site itself with that address in its own `env:` and nowhere else, and one that reads the proxy's log and prints which site it was, how many attempts reached the proxy, how far apart the first and the last were, and the seconds the step took against its budget (.github/scripts/download-retry-proof.sh).
 The proxy variables are each step's own because a job-wide pair would reach every JavaScript action after it, the actions/upload-artifact inside .github/actions/ci-ok-report among them;
 the step before the report checks that this job's environment holds none of them.
@@ -293,7 +299,7 @@ what the step buys is that nothing a runner image ever sets can void the whole j
 $GITHUB_ENV and not each step's own `env:`, for three reasons.
 An `env:` map may hold one spelling of a name and not two (the run that proved it is named further down), and one spelling does not answer for the other:
 a runner applies the map case-sensitively, so a `no_proxy: ''` beside an inherited `NO_PROXY=*` leaves the bypass live for every client that reads the upper-case one, Go's among them.
-An `unset` written into a `run:` cannot reach the six sites that are `uses:` steps of a composite action.
+An `unset` written into a `run:` cannot reach the two sites that are `uses:` steps of a composite action.
 And the probe runs in a step of its own in ci.yaml, so only a clearing the whole job carries makes its reading evidence about the step that follows it.
 An emptied variable is no proxy and routes nothing, which is why the `clear` step before the ci-ok report refuses a proxy variable that carries a value and accounts for an emptied one rather than refusing it.
 
@@ -316,25 +322,27 @@ That refusal is the parser reading one `env:` map, which is why the bypass this 
 an environment file is lines and not a map, so it carries both spellings of no_proxy without the workflow refusing to start.
 
 A proxy per site, not one per job: a recovery window is counted from the proxy's first moment, so a second site under the first site's proxy would run after that window closed and would meet no fault.
-install-changie, install-omp and the Go download run once per outage of their call's chain instead, each run faulting its outage's host, most of them with a window of its own (the `--per-host-window` option of ci-fault-proxy.py) which the site's own first request opens and the rig's probe never does, and the proxy.golang.org run with one window over every host, so that `|direct` cannot answer for the retry:
+install-changie's recovering run faults github.com alone, in a window of its own (the `--per-host-window` option of ci-fault-proxy.py) which the site's own first request opens and the rig's probe never does, and the gh read's run faults api.github.com in one window from its proxy's start, since that read reaches one host.
+Until R4 install-changie, install-omp and the Go download ran once per outage of their call's chain, each run faulting its outage's host:
 one window from the proxy's start had closed before those calls first reached release-assets.githubusercontent.com behind github.com's redirect, and storage.googleapis.com and sum.golang.org behind proxy.golang.org (round 63 of dispatch://INFRA-1545), and faulting a chain's hosts together made the calls meet their windows as a series no real outage is (round 64).
-.github/ci-notes/ci-job-download-retry.md, "The sites lane's arms with a window per host", derives each run's budget and says what its report checks beyond the rest.
+.github/ci-notes/ci-job-download-retry.md, "The sites lane's recovering arms", derives each recovering arm's budget and says what its report checks beyond the rest.
 
 Every site carries continue-on-error, and its report step is what passes or fails the job:
-under the stalling fault a site is supposed to fail, after five bounded attempts, and under the recovering one it is supposed to succeed.
+under the stalling fault a site is supposed to fail, after its bounded attempts, and under the recovering one it is supposed to succeed.
 Only the report knows which, so only the report decides.
 The stall half's `::error::` annotations are the retry helper saying it exhausted its attempts, which is the behaviour under test.
 
-The recover half runs first, on a runner whose caches are empty, and one step then empties what it filled, as a step between the Go runs empties the module cache for each:
-a download that reads a warm cache never reaches the network, and a fault no download meets proves nothing.
-The stall half's reports hold that cleaning to account — a site that fetched nothing ends in seconds, under the floor its attempts' sleeps alone cost.
+The recover half runs first, on a runner whose caches are empty, and a download that reads a warm cache never reaches the network, so a fault no download meets proves nothing.
+Neither of its sites fills a cache the stall half would read - `ci_tools_fetch` fetches the asset anew on every call, and a `gh api` read keeps nothing - so since R4 no step empties one between the halves, where one emptied what the Bun, Go and Playwright sites had filled; the arm `carried` still empties Bun's install cache and every node_modules before its install.
+The stall half's reports hold each site to account all the same - a site that fetched nothing ends in seconds, under the floor its attempts alone cost.
 
 No matrix, though two lanes would halve the wall time:
 ci-ok's report is one artifact per job id (`ci-ok-<job>-<run attempt>-<status>`, .github/actions/ci-ok-report), so two lanes would upload one name twice, and ci-ok.sh refuses a reported job CI_OK_SELECTED_BY does not map, which a lane's name can never be (check-ci-filters.sh holds that map to ci.yaml's jobs).
 
-The recover half of the job's derivation moved from 3640 s to 6740 s in round 30, when its arms were priced at the ladder their retry guarantees rather than at two bounds, to 7020 s in round 63, when three of them took 70 s for each host they first reach late, a figure that bounds only a host met on a call's first attempt, to 5962 s in round 64, when those three became seven runs of one outage each, and to 5652 s in round 65, when the Go download's sum.golang.org run was dropped, since that download never asks sum.golang.org while proxy.golang.org answers.
+The recover half of the job's derivation moved from 3640 s to 6740 s in round 30, when its arms were priced at the ladder their retry guarantees rather than at two bounds, to 7020 s in round 63, when three of them took 70 s for each host they first reach late, a figure that bounds only a host met on a call's first attempt, to 5962 s in round 64, when those three became seven runs of one outage each, to 5652 s in round 65, when the Go download's sum.golang.org run was dropped, since that download never asks sum.golang.org while proxy.golang.org answers, and to 89 + 280 = 369 s in R4 of dispatch://INFRA-2037, when the job kept one recovering arm of each mechanism at bounds of seconds.
 THE JOB'S KEY READ 221 UNTIL ROUND 28 OF dispatch://INFRA-1545, where that 221 came from 11310 + 1932 = 13242 s
 — the measured term before the stall arm's budget grew by 20 s, and install-jj's two ladders before each `ci_tools_fetch` went from 741 s to 1281 s.
+It read 280 from round 65 until R4 and 88 since: 1809 + 3416 = 5225 s, the five arms' reports and the rig, and setup-bun, the slowest retried step.
 The lane is the one job whose cancellation this whole issue exists to prevent, and its derivation is written above the job's id in `.github/workflows/ci-job-download-retry.yaml` rather than above its key.
 That key is derived by hand from the sum that block states and strictly exceeds it, and the key of every job holding a retried step is priced by a comment of its own; dispatch://INFRA-6158 adds the check that holds them.
 
@@ -345,13 +353,13 @@ Only a stalling fault spends a whole bound
 — but the term is the bound either way, since what a budget may not do is depend on the fault answering quickly.
 
 A recover site's budget is the ladder its own retry guarantees, the same figure its stall twin carries:
-every attempt at its bound, the sleeps between them, the probe and a minute.
-The six runs of one outage each, install-changie's two, install-omp's two and the Go download's two, carry their ladder's sleeps, the call measured at fbcc6647 and the probe instead (153, 178 and 310 s).
+every attempt at its bound, the sleeps between them, the probe and a minute, which is the gh read's 280 s.
+install-changie's recovering run, which faults one host in a window of its own, carries its ladder's waits, the call measured at fbcc6647 and the probe instead, 63 + 6 + 20 = 89 s, where each of its two runs carried 153 s at the production bounds.
 THE RECOVER ARM CHECKS THAT THE RETRY RECOVERS - the step succeeds through the fault - AND NOT HOW FAST A SITE RECOVERS, nor that each attempt holds its bound, which the stall arms check;
-each run of one faulted host also checks that its site met that host and that the call passed on a retry, before its last attempt.
-Its report also holds the step's time to this budget, and in the four arms that carry their stall twin's figure that can never fire:
-the faulted step's own `timeout-minutes` and the 20 s probe come to no more than the budget (install-claude-code and the workspace install 1100 s against 1130 s; Playwright 1700 s against 1730 s; the gh read 380 s against 380 s), so the step's own key ends it first.
-The six runs' budgets are under their steps' keys with the probe, install-changie's 1760 s, install-omp's 500 s and the Go download's 1100 s, so their reports can fail them first.
+each recovering arm also checks that its site met its one faulted host and that the call passed on a retry, before its last attempt.
+Its report also holds the step's time to this budget, and in the gh read, which carries its stall twin's figure, that can never fire:
+the step's own `timeout-minutes` and the 20 s probe come to 240 + 20 = 260 s against 280 s, so the step's own key ends it first, as they came to 380 s against 380 s at its production bound.
+install-changie's run's budget is far under its step's key with the probe, 1760 s, so its report can fail it first.
 
 The rule the recover arms' budgets were written to until round 30 of dispatch://INFRA-1545 was that an attempt in flight when the window closes runs to its bound and the next one succeeds, so each carried two bounds.
 Two readings of the workspace install broke it:
@@ -359,11 +367,11 @@ Two readings of the workspace install broke it:
 — attempts 2 and 3 having started after the fault had cleared, on a healthy network
 — and attempt 4 installed.
 The step succeeded both times, so the retry held; what was false was the arm's model of recovery.
-All seven recover arms carried that rule; four now carry their stall twin's budget, and the other three are the six runs of one outage each.
+All seven recover arms of that time carried that rule; of the two R4 keeps, the gh read carries its stall twin's budget and install-changie's run its measured ladder.
 
-Each stall site ends at its own bound instead of hanging: five attempts of the helper's loop, or curl's eight, and then the step fails.
-The floor is what the sleeps between the attempts cost on their own (10 + 20 + 40 + 80 for the helper, curl's 127 for its eight), so a step that ended under it did not make its attempts;
-the budget is the attempts at their bounds plus those sleeps plus the probe's two bounded requests plus a minute, so a step that ended over it did not hold its bounds.
+Each stall site ends at its own bound instead of hanging: five attempts of the helper's loop, or curl's ladders under their `--retry-max-time`, and then the step fails.
+The floor is what the sleeps between the helper's attempts cost on their own, 10 + 20 + 40 + 80 = 150 s, so a step that ended under it did not make its attempts, and install-changie's is the mechanism's own minimum, which the next section derives;
+the budget is the attempts at their bounds plus those sleeps plus the probe's two bounded requests plus a minute, so a step that ended over it did not hold its bounds: the gh read's 5 x 10 + 150 + 20 + 60 = 280 s, and install-changie's 2 x 65 + 20 + 60 = 210 s.
 The probe is in the budget because `report` measures a site from the moment its proxy started, and the probe is made between the two;
 under the stalling fault its faulted request spends its whole 10 s bound, which is the reading
 — a host that answers at once is the proxy bypassed.
@@ -372,27 +380,37 @@ under the stalling fault its faulted request spends its whole 10 s bound, which 
 
 Ten stalls, and they are TWO LADDERS OF FIVE rather than one ladder of ten:
 install-changie fetches through `ci_tools_fetch`, which reads the release asset first and the copy in the package second, and the stalling fault meets both halves (the asset on github.com, the blob behind ghcr.io's redirect to pkg-containers.githubusercontent.com, faulted by suffix in .github/scripts/ci-fault-proxy.py).
-Against a host that spends every attempt's whole bound each ladder is five attempts, at 0, 62, 124, 188 and 256 s, the set .github/scripts/ci-tools.sh's own block derives;
-against the RECOVERING fault an attempt ends the instant the proxy answers, so all eight are made, which is what the recovering arm reads.
-THE STEP'S ASSERTIONS ARE READ FROM THIS BRANCH'S OWN RUN, not the 120 s bound's:
-ten reaches from +15 s to +586 s and 646 s of step (run 43202546798, job 131129681795), against a floor of 640 s and the budget its own rule's 710 s.
+The lane runs them at bounds of seconds, install-changie's `max-time: 10` and `retry-max-time: 57` (dispatch://INFRA-2037, R4), which `ci_tools_fetch` hands its curls in place of the row's 60 s and after their `--retry-max-time 300`, as the later word curl reads.
+Against a host that spends every attempt's whole bound, each attempt spends its 10 s and curl waits 1, 2, 4 and 8 s between them, so a ladder's five attempts start at about 0, 11, 23, 37 and 55 s;
+the decision after the fifth, at about 65 s, is past 57, so each ladder is five attempts, 5 x 10 + 15 = 65 s.
+57 sits between the decision after the fourth attempt, at about 47 to 50 s, and the one after the fifth, at about 65 to 68 s, about 7 s from each, so a few seconds of drift in either does not change the count.
+Against the RECOVERING fault an attempt ends the instant the proxy answers, so curl makes up to seven, at 0, 1, 3, 7, 15, 31 and 63 s, which is what the recovering arm reads.
+The production ladder, five attempts at 0, 62, 124, 188 and 256 s against such a host, is the arithmetic of the block above `.github/scripts/ci-tools.sh#ci_tools_curl`, read and no longer driven: dispatch://INFRA-6158's gate holds it once it is on this branch's base.
 
-640 s is the mechanism's own minimum and not a measurement, which is why it sits a few seconds under the readings and is no timing bet.
-Every term of it is a bound this fault forces to be spent in full - the probe's faulted request to its 10 s PROBE_BOUND, then each stalled attempt to its `max_time` and each wait between them - so the floor is 10 + 2 x (5 x 60 + 15) s:
+140 s is the floor, the mechanism's own minimum and not a measurement, which is why it is no timing bet.
+Every term of it is a bound this fault forces to be spent in full - the probe's faulted request to its 10 s PROBE_BOUND, then each stalled attempt to its `max-time` and each wait between them - so the floor is 10 + 2 x (5 x 10 + 15) = 140 s:
 two ladders of five attempts, with 1 + 2 + 4 + 8 s of waits inside each.
 What trips this floor is a run that ends EARLY: fewer attempts, or attempts that do not reach their bounds, which is exactly the regression it exists to catch.
-The readings sit just above it, as they must, and they are read on two clocks that must not be confused:
+The budget is the two ladders, the probe's two bounded requests and a minute, 2 x 65 + 20 + 60 = 210 s.
+A run's reading must sit just above the floor, and it is read on two clocks that must not be confused:
 `report` measures from the proxy's own start and so includes the probe, while a step's own duration does not.
-On report's clock, which is the one this floor is compared with, run 43202546798's job 131129681795 reached the proxy ten times, from +15 s to +586 s, and the step ran 646 s.
+
+THE NEGATIVE CONTROL IS A REVERT TO THE SHORTER LADDER, `retry-max-time: 20`, the small-bound twin of the revert to 120 s below.
+The decision after the second attempt, at least 21 s, is past 20, so each ladder is two attempts and the drive four stalls, ending at about 10 + 2 x 21 = 52 s.
+The report refuses it twice, naming `the proxy was reached 4 time(s), fewer than the 10 attempts the retry makes` and an end `under the 140s its attempts' sleeps alone cost`.
+
+AT THE PRODUCTION BOUNDS, FROM ROUND 28 UNTIL R4, THE STEP'S ASSERTIONS WERE READ FROM THIS BRANCH'S OWN RUN, not the 120 s bound's:
+ten reaches from +15 s to +586 s and 646 s of step (run 43202546798, job 131129681795), against a floor of 640 s, 10 + 2 x (5 x 60 + 15), and the budget its own rule's 710 s.
+Those two figures were read on report's clock, the one the floor is compared with.
 
 THE FOUR THIS SECTION ASSERTED UNTIL ROUND 28 OF dispatch://INFRA-1545 WERE THE 120 s BOUND'S, and they are kept here because they are what makes the floor's purpose plain.
 At `--retry-max-time 120` a stalling host gets two attempts a ladder, 61 s apart, so the whole drive was four stalls ending at about 258 s:
 run 42573254973's job 129015393389 read them at +15, +76, +137 and +198 s, and a drive of this action's body on this issue's pod read 255 s on report's clock and 244 s on the step's own.
 At `--retry-max-time 300` the same host gets five a ladder, at 0, 62, 124, 188 and 256 s.
 So the assertions that were right at the old bound PASS THE OLD BOUND AND NOTHING ELSE:
-four stalls and a floor of 252 s are met by a revert to 120, which is what made this arm a tautology once the bound moved, and why it now asserts ten and 640.
+four stalls and a floor of 252 s are met by a revert to 120, which is what made this arm a tautology once the bound moved, and why it asserted ten and 640 from round 28 until R4, and asserts ten and 140 at the lane's bounds.
 Both halves of that were driven against `report` before round 28 pushed:
-with four stalls at 258 s it refuses, naming `the proxy was reached 4 time(s), fewer than the 10 attempts the retry makes` and `it ended after 258s, under the 640s its attempts' sleeps alone cost`, and with this head's ten at 646 s it passes.
+with four stalls at 258 s it refuses, naming `the proxy was reached 4 time(s), fewer than the 10 attempts the retry makes` and `it ended after 258s, under the 640s its attempts' sleeps alone cost`, and with round 28's ten at 646 s it passes.
 
 An earlier reading of the old run called those four one ladder and asserted 2 with a 123 s floor.
 That number passes a step whose retry is gone, because the fallback's own single attempt is the second stall:

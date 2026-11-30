@@ -797,8 +797,8 @@ ci_tools__tempfile() {
 #
 # THE ATTEMPT LOG. Where CI_RETRY_ATTEMPT_LOG names a file, each attempt this curl makes appends
 # one line there as .github/scripts/ci-retry.sh's retry_fetch writes it, `attempt <n> exit
-# <status>`, 0 for the attempt that succeeded: the download-retry job's recover runs of
-# install-changie read from it which attempt passed (that file's header). curl makes the attempts
+# <status>`, 0 for the attempt that succeeded: the download-retry job's one recovering run of
+# install-changie reads from it which attempt passed (that file's header). curl makes the attempts
 # itself and says nothing of one that succeeds, but under `-sS` it prints one `curl: (<exit>) …`
 # line on standard error for each attempt that fails, that attempt's own exit status in the
 # parentheses, as the eight attempts of run 45383555145's recover-changie printed seven such
