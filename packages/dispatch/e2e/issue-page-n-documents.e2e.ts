@@ -176,6 +176,7 @@ import {
   rowSelector,
   rowsWithoutAuthorScrollers,
   scrollersOutsideAuthorText,
+  seedLongCounts,
   showMoreControl,
   specAddress,
   stateName,
@@ -551,30 +552,6 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
     await expect(filterControl(page)).toBeVisible();
   });
 });
-
-/** How many of the reader's comments another person answers in `seedLongCounts`, so the Threads
- *  control draws a count of two digits in its words, "<N> with new replies to you". */
-const UNREAD_REPLIES = 15;
-
-/**
- * R7's seed with what makes the view row's controls long, as a large issue draws them: each
- * filter's count, which the seed already gives; the Threads control's count in its words, from
- * `UNREAD_REPLIES` of the reader's comments that another person has answered and the reader has
- * not read; and part P's 115-character title with twenty labels.
- */
-async function seedLongCounts(): Promise<WholeIssueSeed> {
-  const seeded = await seedWholeIssue();
-  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
-  for (let index = 1; index <= UNREAD_REPLIES; index += 1) {
-    const mine = await createComment(seeded.key, { body: `The reader's remark ${index}.` });
-    await createComment(
-      seeded.key,
-      { body: `An answer to remark ${index}.`, reply_to: mine.id },
-      { login: "bob" }
-    );
-  }
-  return seeded;
-}
 
 /** How many entries `fourDigitCounts` adds to each read a count of the view row comes from:
  *  with the seed's own, under a hundred of each, every count is then four digits. */

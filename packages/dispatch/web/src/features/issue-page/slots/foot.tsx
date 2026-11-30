@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useFootInset } from "../../../hooks/useFootInset";
+import { contentColumn } from "../content-column";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
@@ -76,6 +77,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
         <div
           className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
           ref={wrapper}
+          {...contentColumn("foot")}
         >
           <IssueComposer
             documentOpen={place.documentOpen}

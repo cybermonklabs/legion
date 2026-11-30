@@ -1,6 +1,7 @@
 import { lazy, type ReactNode, Suspense, useEffect } from "react";
 
 import { pageInkText } from "../../../theme/classes";
+import { contentColumn } from "../content-column";
 import type { ViewSlotProps } from "./stage";
 
 /** Dashboard's code, in the chunk of its own that today's page loads it from too
@@ -23,7 +24,11 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // the words Dashboard draws take the page's link colour (`styles.css`). The view is in the
   // page's ink, as everything Dashboard draws inside it is (dispatch://INFRA-3940 R13).
   return (
-    <div className={`mx-auto w-full max-w-[1000px] min-w-0 pb-6 ${pageInkText}`} data-dashboard="">
+    <div
+      className={`mx-auto w-full max-w-[1000px] min-w-0 pb-6 ${pageInkText}`}
+      data-dashboard=""
+      {...contentColumn("dashboard")}
+    >
       <Suspense fallback={null}>
         <DashboardTab issueKey={issue.key} page="new" />
       </Suspense>

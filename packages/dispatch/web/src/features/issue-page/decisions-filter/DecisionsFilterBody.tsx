@@ -27,6 +27,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
 import { focusOnDocument } from "../../shell/roving";
+import { contentColumn } from "../content-column";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -779,6 +780,7 @@ export function DecisionsFilterBody({
       // A press in the list, whose focus a row takes once the press is over (`press`).
       onMouseDown={press.onMouseDown}
       ref={body}
+      {...contentColumn("decisions")}
     >
       {/* Each line, as the page's one line for a failed read draws it, in the order above. The
           lines stand over the tree and never in it: a tree holds rows and groups of rows alone.

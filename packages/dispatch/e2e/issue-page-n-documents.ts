@@ -5,7 +5,10 @@
  * the focus's moves (decision 413). Each is the helper `e2e/issue-page-n.ts` held, which imports
  * from here the ones its own rows still read. `expectActiveControl`, `ViewRowShape`,
  * `viewRowShape`, `VIEWS_FOCUS` and `rowSelector` are piece 6's too, under those names and with
- * these bodies (decision 428). Every other helper is imported from the part that brought it.
+ * these bodies (decision 428). `seedLongCounts`, R7's seed with long counts, was the seed of the
+ * view row's row of long counts in `e2e/issue-page-n-documents.e2e.ts`; piece 6's row of one
+ * content width reads it too, so it is here. Every other helper is imported from the part that
+ * brought it.
  */
 
 import { expect, type Locator, type Page } from "@playwright/test";
@@ -21,8 +24,9 @@ import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import type { IssueRoute } from "../web/src/features/refs/routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
-import { getIssue, putStep } from "./api";
+import { createComment, getIssue, patchIssue, putStep } from "./api";
 import { nextFrames } from "./frames";
+import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import {
   contentsPane,
   filterRow,
@@ -35,7 +39,9 @@ import {
   presetToolbar,
 } from "./issue-page";
 import { expectIssuePageDrawn, nodeRows, tree } from "./issue-page-g";
+import { TWENTY_LABELS } from "./issue-page-h";
 import { expectActivePreset, pickPreset } from "./issue-page-i";
+import { MEASURED_TITLE } from "./issue-page-p";
 import { expectThreadsDrawn } from "./issue-page-threads";
 import { expandedState, settledState } from "./settled";
 import { type ApiRequests, expectLoadSettled } from "./traffic";
@@ -52,6 +58,30 @@ export async function specAddress(issueKey: string): Promise<string> {
   );
   if (spec === undefined) throw new Error(`${issueKey} has no spec to open`);
   return `/issues/${issueKey}/artifacts/${spec.slug}`;
+}
+
+/** How many of the reader's comments another person answers in `seedLongCounts`, so the Threads
+ *  control draws a count of two digits in its words, "<N> with new replies to you". */
+const UNREAD_REPLIES = 15;
+
+/**
+ * R7's seed with what makes the view row's controls long, as a large issue draws them: each
+ * filter's count, which the seed already gives; the Threads control's count in its words, from
+ * `UNREAD_REPLIES` of the reader's comments that another person has answered and the reader has
+ * not read; and part P's 115-character title with twenty labels.
+ */
+export async function seedLongCounts(): Promise<WholeIssueSeed> {
+  const seeded = await seedWholeIssue();
+  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+  for (let index = 1; index <= UNREAD_REPLIES; index += 1) {
+    const mine = await createComment(seeded.key, { body: `The reader's remark ${index}.` });
+    await createComment(
+      seeded.key,
+      { body: `An answer to remark ${index}.`, reply_to: mine.id },
+      { login: "bob" }
+    );
+  }
+  return seeded;
 }
 
 /** The selectors the readers below pass into the browser. Nothing outside this module and

@@ -4,6 +4,7 @@ import type { Artifact, Version } from "../../api/types";
 import { pageFailedText, pageInkText, pageQuietText } from "../../theme/classes";
 import { ArtifactBlobView, ArtifactHeader, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { DispatchRoute } from "../refs/routes";
+import { contentColumn } from "./content-column";
 import { DocumentVersions, VersionWords } from "./DocumentVersions";
 import { DocumentReferences } from "./document-references";
 import { IssueReferenceClosure } from "./IssueReferenceClosure";
@@ -108,6 +109,7 @@ export function ArtifactRoutePanel({
         aria-label={EMPTY_STATE_LINES.document_missing}
         className="space-y-3"
         data-testid="opened-artifact-missing"
+        {...contentColumn("document")}
       >
         <p className={pageFailedText} {...pageChrome}>
           {EMPTY_STATE_LINES.document_missing}
@@ -130,6 +132,7 @@ export function ArtifactRoutePanel({
       className={`space-y-4 ${pageInkText}`}
       data-testid="opened-artifact"
       ref={region}
+      {...contentColumn("document")}
     >
       <ArtifactHeader
         artifact={artifact}

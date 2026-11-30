@@ -11,6 +11,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildIssuePath } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
+import { contentColumn } from "../content-column";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
@@ -205,6 +206,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     <section
       aria-label={PRESET_NAMES.threads}
       className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
+      {...contentColumn("threads")}
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"}>

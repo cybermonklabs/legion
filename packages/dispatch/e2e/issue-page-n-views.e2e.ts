@@ -5,28 +5,47 @@
 /*
  * Piece 6 of part N: the row of the views' loading line and the row of Details following the
  * focused row of every view, moved here out of part N's `e2e/issue-page-n.e2e.ts` under their
- * titles. Each reads the new page turned on (`phase`). The helpers they share with piece 7 are
- * `e2e/issue-page-n-documents.ts`'s, and the hold of a view's reads (`holdReads`), which part N's
- * colour row reads too, is `e2e/issue-page-n.ts`'s.
+ * titles, and the row that every view draws its content at one width (R24). Each reads the new
+ * page turned on (`phase`). The helpers they share with piece 7 are
+ * `e2e/issue-page-n-documents.ts`'s, R7's seed with long counts (`seedLongCounts`) among them, and
+ * the hold of a view's reads (`holdReads`), which part N's colour row reads too, is
+ * `e2e/issue-page-n.ts`'s.
  */
 
+import {
+  CONTENT_COLUMN_ATTRIBUTE,
+  type ContentColumn,
+} from "../web/src/features/issue-page/content-column";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
   NODE_TYPE_NAMES,
   PRESET_NAMES,
+  PRESET_ORDER,
   STATE_LINES,
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
+import { nextFrames } from "./frames";
 import { seedWholeIssue } from "./issue-layout-seed";
-import { gotoIssue, issuePage, openDetails, phase } from "./issue-page";
+import { contentsPane, filterRow, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
 import { DESKTOP, nodeRows } from "./issue-page-g";
 import { focusedNodeId, openPreset, outlineRows } from "./issue-page-i";
 import { focusedNodeFacts } from "./issue-page-m";
 import { holdReads } from "./issue-page-n";
-import { expectActiveControl, rowSelector, VIEWS_FOCUS } from "./issue-page-n-documents";
-import { expect, type Page, type Route, test } from "./test";
+import {
+  expectActiveControl,
+  firstDocumentLink,
+  openedEditor,
+  openPageState,
+  rowSelector,
+  seedLongCounts,
+  stateName,
+  VIEWS_FOCUS,
+} from "./issue-page-n-documents";
+import { viewportAt } from "./issue-page-p";
+import { expect, type Locator, type Page, type Route, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 // c-view-waiting. Hold the view's real API requests before opening its address. The
 // assertion of the status is the first reading of the view, not a wait for any row.
@@ -187,6 +206,183 @@ test("Details follows the focused row of every view", async ({ browser }) => {
         await page.keyboard.press(key);
         at = await expectDetailsFollowsRow(page, at, `${view}, after ${key}`);
       }
+    }
+  });
+});
+
+/** The widest a view draws its content (R24): the whole width inside the page's inset, up to
+ *  this. */
+const CONTENT_MOST_WIDTH = 1300;
+
+/** Where one box stands across the window: its left and right edges, in CSS pixels. */
+interface Edges {
+  readonly left: number;
+  readonly right: number;
+}
+
+/** One view's content column as the row of one content width reads it: the name a failure gives
+ *  the view, where its column stands, and where the width inside the page's inset stands on the
+ *  same page. */
+interface ColumnReading {
+  readonly column: Edges;
+  readonly inside: Edges;
+  readonly name: string;
+}
+
+/** How wide `edges` are. */
+function widthOf(edges: Edges): number {
+  return edges.right - edges.left;
+}
+
+/** A length or an x as a failure names it: `1080.0`. */
+function px(value: number): string {
+  return value.toFixed(1);
+}
+
+/** Where `edges` stand across the window, as the row's note names them: `98.0-1398.0`. */
+function spanOf(edges: Edges): string {
+  return `${px(edges.left)}-${px(edges.right)}`;
+}
+
+/** The content column `column` marks (`CONTENT_COLUMN_ATTRIBUTE`): a view's own, a document's
+ *  opened in place of the outline, or the box at Conversation's foot. */
+function contentColumnOf(page: Page, column: ContentColumn): Locator {
+  return issuePage(page).locator(`[${CONTENT_COLUMN_ATTRIBUTE}="${column}"]`);
+}
+
+/** Where `box` stands across the window once it is drawn; `what` names it for the failure. */
+async function edgesOf(box: Locator, what: string): Promise<Edges> {
+  await expect(box, `${what} is not drawn`).toBeVisible();
+  const drawn = await box.boundingBox();
+  if (drawn === null) throw new Error(`${what} draws no box`);
+  return { left: drawn.x, right: drawn.x + drawn.width };
+}
+
+/** Where the width inside the page's inset stands: the view row's content box. The row runs
+ *  across the page inside the inset, and with Details shut nothing pads its content. */
+function insideTheInset(page: Page): Promise<Edges> {
+  return filterRow(page).evaluate((row) => {
+    const box = row.getBoundingClientRect();
+    const style = getComputedStyle(row);
+    return {
+      left:
+        box.left + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.paddingLeft),
+      right:
+        box.right -
+        Number.parseFloat(style.borderRightWidth) -
+        Number.parseFloat(style.paddingRight),
+    };
+  });
+}
+
+// R24: every view draws its content by one rule, the whole width inside the page's inset up to
+// 1300 px, so the page's edges stand still as the reader changes views. On R7's seed with long
+// counts (`seedLongCounts`), with Details shut, at 1440 px and at 1024 px, each control of the view
+// row is turned on at its address, and the issue's spec, the first row of Documents' list, is
+// opened from the list by a press, so its address carries Documents' state. Once the page has
+// stopped reading, the row reads the edges of each view's content column
+// (`CONTENT_COLUMN_ATTRIBUTE`). Every view but Conversation draws its column at Dashboard's width
+// and left edge, within 1 px, and that width is the width inside the inset, read off the view row,
+// or 1300 px where that is wider. On Conversation, the Contents pane starts at the other views' left
+// edge, and its outline and the box at its foot end at their right edge, within 1 px. The views are
+// compared first, at 1440 px first and in the row's order, so a view that draws a width of its own
+// fails first, by its name.
+// SLOW(>=2s): R7's seed with fifteen answered remarks, and at each of two widths nine loads, each
+// waited out until the page has stopped reading for 1.5 s.
+test("every view draws its content at one width", async ({ browser }) => {
+  test.setTimeout(300_000);
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const settling = watchApiRequests(page);
+    /** Waits until the page has stopped reading and has drawn what the reads gave, then reads where
+     *  `column` stands and where the width inside the inset stands. `name` names the view and `at`
+     *  the width, for a failure. */
+    const readColumn = async (
+      name: string,
+      column: ContentColumn,
+      at: string
+    ): Promise<ColumnReading> => {
+      await expectLoadSettled(settling);
+      await nextFrames(page);
+      return {
+        column: await edgesOf(contentColumnOf(page, column), `${at}, ${name}'s content column`),
+        inside: await insideTheInset(page),
+        name,
+      };
+    };
+    for (const width of [DESKTOP.width, 1024]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize(viewportAt(width));
+      // Every view but Conversation, in the row's order, and the spec opened from Documents'
+      // list. Every load draws Details shut.
+      const views: ColumnReading[] = [];
+      for (const preset of PRESET_ORDER) {
+        if (preset === "conversation") continue;
+        const state = { kind: "view", preset } as const;
+        await openPageState(page, seeded.key, state);
+        views.push(await readColumn(stateName(state), preset, at));
+        if (preset !== "documents") continue;
+        // The list's first row is the issue's spec (`DocumentsList.tsx` sorts it first), opened
+        // by a press as a reader opens it.
+        await firstDocumentLink(page).click();
+        await expect(
+          openedEditor(page),
+          `${at} the spec opened from Documents' list draws no words`
+        ).toContainText(/\S/u);
+        views.push(await readColumn("the spec opened from Documents' list", "document", at));
+      }
+      await openPageState(page, seeded.key, { kind: "view", preset: "conversation" });
+      await expectLoadSettled(settling);
+      await nextFrames(page);
+      const pane = await edgesOf(contentsPane(page), `${at}, Conversation's Contents pane`);
+      const outline = await edgesOf(
+        contentColumnOf(page, "conversation"),
+        `${at}, Conversation's outline`
+      );
+      const foot = await edgesOf(
+        contentColumnOf(page, "foot"),
+        `${at}, the box at Conversation's foot`
+      );
+      const measured = [
+        ...views.map((view) => `${view.name} ${spanOf(view.column)}`),
+        `Conversation's Contents pane ${spanOf(pane)}, outline ${spanOf(outline)}, foot ${spanOf(foot)}`,
+      ].join("; ");
+      test.info().annotations.push({ description: `${at}: ${measured}`, type: "content-column" });
+
+      const [first, ...rest] = views;
+      if (first === undefined) throw new Error(`${at} the row read no view`);
+      for (const view of rest) {
+        const drawn = widthOf(view.column);
+        const other = widthOf(first.column);
+        expect(
+          Math.abs(drawn - other),
+          `${at} ${view.name} draws its content ${px(drawn)} px wide, and ${first.name} ${px(other)} px`
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(view.column.left - first.column.left),
+          `${at} ${view.name}'s content starts at x ${px(view.column.left)}, and ${first.name}'s at x ${px(first.column.left)}`
+        ).toBeLessThanOrEqual(1);
+      }
+      for (const view of views) {
+        const drawn = widthOf(view.column);
+        const inside = widthOf(view.inside);
+        const rule = Math.min(inside, CONTENT_MOST_WIDTH);
+        expect(
+          Math.abs(drawn - rule),
+          `${at} ${view.name} draws its content ${px(drawn)} px wide, where the width inside the page's inset is ${px(inside)} px and the rule's width ${px(rule)} px, that width at most ${CONTENT_MOST_WIDTH} px`
+        ).toBeLessThanOrEqual(1);
+      }
+      expect(
+        Math.abs(pane.left - first.column.left),
+        `${at} Conversation's Contents pane starts at x ${px(pane.left)}, and the other views' content at x ${px(first.column.left)}`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(outline.right - first.column.right),
+        `${at} Conversation's outline ends at x ${px(outline.right)}, and the other views' content at x ${px(first.column.right)}`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(foot.right - first.column.right),
+        `${at} the box at Conversation's foot ends at x ${px(foot.right)}, and the other views' content at x ${px(first.column.right)}`
+      ).toBeLessThanOrEqual(1);
     }
   });
 });

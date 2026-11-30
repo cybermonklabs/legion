@@ -6,6 +6,7 @@ import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
+import { contentColumn } from "../content-column";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
@@ -157,7 +158,10 @@ export function ViewPlanSlot({
       {/* The view's box, the prototype's `.plan`: at most 1300 px, in the middle of the column,
           and at 760 px and below the column less 10 px at each side. That is `max-[761px]:`,
           since Tailwind writes `max-[N]:` as `(width < N)` and 760 px itself is a phone. */}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      <div
+        className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]"
+        {...contentColumn("plan")}
+      >
         <PlanFilterBody
           artifacts={artifacts}
           context={view.context}

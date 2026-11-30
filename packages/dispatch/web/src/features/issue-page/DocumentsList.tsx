@@ -30,6 +30,7 @@ import {
 } from "../artifacts/DocumentWayBack";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, documentRoute } from "../refs/routes";
+import { contentColumn } from "./content-column";
 import { useListPages } from "./details-leaves";
 import { presetPath } from "./issue-address";
 import { shortDay } from "./node-time";
@@ -236,6 +237,7 @@ export function DocumentsList({
       ref={section}
       tabIndex={-1}
       {...{ [DOCUMENTS_LIST_ATTRIBUTE]: "" }}
+      {...contentColumn("documents")}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <SearchBox

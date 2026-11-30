@@ -25,6 +25,7 @@ import {
   useAddressFallback,
   useAddressTarget,
 } from "../address-target";
+import { contentColumn } from "../content-column";
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
@@ -142,6 +143,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
         className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
         data-issue-body=""
         ref={box}
+        {...contentColumn("conversation")}
       >
         {fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and

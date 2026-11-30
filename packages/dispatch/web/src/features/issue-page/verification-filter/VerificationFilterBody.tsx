@@ -42,6 +42,7 @@ import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
+import { contentColumn } from "../content-column";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, useReleaseFocus } from "../IssueTree";
@@ -514,7 +515,7 @@ export function VerificationFilterBody({
     if (acted) event.preventDefault();
   };
   const drawnBody = (
-    <div className={BODY} data-verification-body="">
+    <div className={BODY} data-verification-body="" {...contentColumn("verification")}>
       {reads.state === "waiting" ? (
         <ViewLoadingLine
           names={(reads.out ?? VERIFICATION_READS).map(
