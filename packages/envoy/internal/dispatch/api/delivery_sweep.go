@@ -35,7 +35,7 @@ import (
 // comment commits and stays claimed while its send waits on its recipient's lane (mentionSender),
 // so a live process's queue is never swept out of order. A pending attempt a later retry
 // delivered the write in the place of is that retry's to answer, and the sweep sends the attempt
-// it found owed and no other (deliverMessageResuming and claimCommentDeliveryAttempt, bound to
+// it found owed and no other (deliverMessageWith and claimCommentDeliveryAttempt, bound to
 // its number). A keyed send whose process died between its message's commit and its first attempt
 // has no attempt at all; its key's recovery point names the message, and its first attempt is
 // owed once the key's holder is gone. Only an earlier release leaves such a row: this release's
@@ -61,7 +61,7 @@ import (
 //
 // Of two senders that both find an attempt owed - this sweep and a repeat under the write's key, or
 // the sweeps of two processes - the one that claims it sends and the other finds it taken and
-// sends nothing (deliverMessageResuming, claimCommentDeliveryAttempt).
+// sends nothing (deliverMessageWith, claimCommentDeliveryAttempt).
 
 // deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
 // crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
@@ -245,7 +245,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 	if owed.requestedBy != nil {
 		actor = *owed.requestedBy
 	}
-	if _, err := s.deliverMessageResuming(ctx, message, owed.delivery, actor, nil, owed.attempt); err != nil &&
+	if _, err := s.deliverMessageWith(ctx, message, owed.delivery, actor, nil, owed.attempt, nil); err != nil &&
 		!errors.Is(err, errAttemptNotPending) {
 		return err
 	}

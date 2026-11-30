@@ -277,7 +277,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 
 // sendHeldMessageOn makes sure a keyed send's message is on its way before its repeat is answered,
 // in the mode it was sent in, as its author's send: the attempt it owes (owedMessageAttempts) is
-// sent bound to its number (deliverMessageResuming), so of two senders that both find it owed, one
+// sent bound to its number (deliverMessageWith), so of two senders that both find it owed, one
 // sends and the other finds the attempt taken and sends nothing. A pending attempt whose claim is
 // live is in flight and left to its sender, and an attempt that settled owes nothing. The send
 // runs on past the request, as the original's does, and a listener it cannot reach is recorded on
@@ -289,7 +289,7 @@ func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, d
 		return err
 	}
 	sending := context.WithoutCancel(ctx)
-	if _, err := s.deliverMessageResuming(sending, message, delivery, message.Author, nil, attempt); err != nil &&
+	if _, err := s.deliverMessageWith(sending, message, delivery, message.Author, nil, attempt, nil); err != nil &&
 		!errors.Is(err, errAttemptNotPending) {
 		return err
 	}
@@ -591,7 +591,7 @@ func (s *server) createStoredMessage(
 		// the request's own connected_only (connectedOnly, the agents route's alone), which every
 		// later attempt of the message inherits (insertMessageDeliveryAttempt). No attempt row
 		// records the switch rule (isSessionSwitch): each send judges it from the message and the
-		// mode it is sent in (deliverMessageResuming), so this request's own send of a switch asks
+		// mode it is sent in (deliverMessageWith), so this request's own send of a switch asks
 		// for a running session while a later Use BTW instead, which changes no model, inherits
 		// nothing of it. The target is read here and not at validation, since a person's reply
 		// that names none takes its thread root's above.
@@ -707,7 +707,7 @@ func isSessionSwitchCommand(body string) bool {
 //
 // A send that is one asks the listener for a session that is running now whatever its request
 // said, at every attempt and every send, each judged in the mode that attempt is sent in and never
-// stored on a row (deliverMessageResuming): a switch an earlier release stored with no flag on its
+// stored on a row (deliverMessageWith): a switch an earlier release stored with no flag on its
 // rows included, and a Retry or a Use Aside instead of a switch included, while a Use BTW instead
 // of it is queued. This rule decides a switch, not the client's connected_only, which a send to a
 // session may still set to ask the same (createAgentMessageInput.ConnectedOnly). A tab loaded

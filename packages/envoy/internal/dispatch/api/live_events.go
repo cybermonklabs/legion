@@ -192,7 +192,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 	}
 
-	replay, err := s.resolveEventReplay(sight.viewing(ctx), since, subscription.head, head, replacedFrom, behind)
+	replay, err := s.resolveEventReplay(sight.Viewing(ctx), since, subscription.head, head, replacedFrom, behind)
 	if err != nil {
 		endEventsAfterFailure(ctx, stream, sub, "read the event log", err)
 		return
@@ -263,12 +263,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				return
 			default:
 			}
-			if sight.pageCaughtUp(ctx) != nil {
+			if stream.Taken(ctx) != nil {
 				return
 			}
 			// What the subscription missed is read under what its caller sees now: an access
 			// change among the missed events, which the caller may no longer read, still moves it.
-			if !s.refreshAt(ctx, sight, nil) {
+			if !sight.refreshAt(ctx, nil) {
 				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 				return
 			}
@@ -329,7 +329,7 @@ func (s *server) sendReadable(ctx context.Context, stream liveStreamer, sub stri
 		if !s.sendRun(ctx, stream, sub, sight, fresh[start:i]) {
 			return after, false
 		}
-		if !s.refreshAt(ctx, sight, &fresh[i].Event) {
+		if !sight.refreshAt(ctx, &fresh[i].Event) {
 			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 			return after, false
 		}
@@ -351,10 +351,10 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 		_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 		return false
 	}
-	if sight.seesEveryProject(ctx) {
+	if sight.SeesEveryProject(ctx) {
 		return sendReplayedEvents(ctx, stream, sub, run)
 	}
-	readable, err := s.readableEventIDs(sight.viewing(ctx), run)
+	readable, err := s.readableEventIDs(sight.Viewing(ctx), run)
 	if err != nil {
 		endEventsAfterFailure(ctx, stream, sub, "read which events the caller may read", err)
 		return false
@@ -517,7 +517,7 @@ func (s *server) resumeAfterOverflow(ctx context.Context, sight liveSight, after
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, false
 	}
-	caughtUp, err := s.resolveEventReplay(sight.viewing(ctx), &after, next.head, head, -1, behind)
+	caughtUp, err := s.resolveEventReplay(sight.Viewing(ctx), &after, next.head, head, -1, behind)
 	if err != nil || !caughtUp.complete {
 		next.cancel()
 		return relaySubscription{}, eventReplay{}, false

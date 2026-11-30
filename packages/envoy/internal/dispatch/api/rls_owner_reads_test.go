@@ -52,8 +52,7 @@ var ownerReadRules = []ownerReadRule{
 	{"a session's sight of an issue's project, judged in a message's transaction where the session is known only there, a person's reply inheriting its thread's session target: the session's ties and the listener record, read as the server and never under the writer's row security (D11, 403 SESSION_OUTSIDE_PROJECT)", []string{"internal/dispatch/api server.refuseSessionOutsideProjectIn"}},
 	{"the graph node of a session the caller's own write names (a follower, a message's or a mention's recipient), which the caller may not see while a project is private: bookkeeping of the caller's write, answered and published nowhere", []string{
 		"internal/dispatch/asks Follow",
-		"internal/dispatch/api server.appendCausingEvent",
-		"internal/dispatch/api server.appendSettleReceipt",
+		"internal/dispatch/api server.appendEventStating",
 	}},
 }
 

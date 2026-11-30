@@ -156,9 +156,9 @@ func (h *deliveryHub) Close(conn deliveryLiveConn) {
 
 // End drops every sub conn holds and sends each its ended frame, for reason: the socket's caller
 // came to see otherwise (refreshSight), so each view it held was keyed and read by a sight it no
-// longer has. The page subscribes each again, and the subscribe keys it by the sight the socket
-// holds then. Nothing more of a view a sub held reaches conn: the hub sends under the lock this
-// takes.
+// longer has. The socket then lets go of those subs (liveSocket.letGoOfHubEnded). The page
+// subscribes each again, and the subscribe keys it by the sight the socket holds then. Nothing
+// more of a view a sub held reaches conn: the hub sends under the lock this takes.
 func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -169,15 +169,6 @@ func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
 		h.dropLocked(conn, id)
 		conn.Send(liveEnded(id, reason))
 	}
-}
-
-// Holds reports whether conn holds sub, a delivery view's subscription. The hub ends one on its own
-// when the socket's caller comes to see otherwise (End), and the socket asks here before it counts
-// its subscriptions against the cap (subscribeLive).
-func (h *deliveryHub) Holds(conn deliveryLiveConn, sub string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.generation != nil && h.generation.conns[conn][sub] != nil
 }
 
 // dropLocked drops conn's sub id, the view it leaves without a sub, and conn once it holds none. The

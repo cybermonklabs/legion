@@ -315,7 +315,7 @@ type pendingMessageDelivery struct {
 	// which createStoredMessage writes from the request that stored the message, and attempt 1's
 	// again for every later one (insertMessageDeliveryAttempt). Every send of the attempt asks the
 	// listener for a session that is running now when it is set or the send is a model or thinking
-	// switch the session runs as its own turn (deliverMessageResuming, isSessionSwitch): a person's
+	// switch the session runs as its own turn (deliverMessageWith, isSessionSwitch): a person's
 	// own issue-less Send or Aside (not one an agent wrote for them), no broadcast's copy, whose
 	// body is one switch line. The listener then refuses a stopped target rather than storing the
 	// message for it: attempt 1's own send, the delivery sweep's resume, a Retry and a mode change
@@ -605,7 +605,7 @@ func (s *server) recordPendingMessageDelivery(
 // lock, which tx holds, makes whichever claims first open the attempt; the other then finds it
 // taken and sends nothing. No request's connected_only was recorded for a message that reaches
 // here, so the attempt it opens records none, and its send asks for a session running now only
-// when it is a switch the session runs as its own turn (deliverMessageResuming, isSessionSwitch).
+// when it is a switch the session runs as its own turn (deliverMessageWith, isSessionSwitch).
 func (s *server) openFirstMessageDeliveryAttempt(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -699,7 +699,7 @@ const supersededByModeChangeText = "superseded by a retry in another mode; it ma
 // is the only one that says whether it asks for a session running now (createStoredMessage), so a
 // Retry or a mode change of a message that asked it asks it again, and the listener stores nothing
 // for a stopped session. The switch rule is no row's (pendingMessageDelivery.connectedOnly): each
-// send judges it in its own mode (deliverMessageResuming, isSessionSwitch), so a Retry or a Use
+// send judges it in its own mode (deliverMessageWith, isSessionSwitch), so a Retry or a Use
 // Aside instead of a switch whose request asked nothing is refused for a stopped session and a
 // Use BTW instead of it is queued, whether this release wrote its attempt 1, an earlier release
 // wrote it with no column to write, or it has none and this opens it
@@ -784,10 +784,10 @@ func (s *server) completeMessageDelivery(
 		// attempt the listener took, sent or queued (model.DeliveryTaken), is a delivery and its
 		// session is a node from this moment, a pending or failed one reached nobody and writes
 		// nothing.
-		func(settled model.MessageDelivery) reachedSession {
-			return reachedSession{state: settled.State, session: settled.SessionID, queue: func(b *store.WriteBatch, cause int64) error {
+		func(settled model.MessageDelivery) func(b *store.WriteBatch, cause int64) error {
+			return func(b *store.WriteBatch, cause int64) error {
 				return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, cause)
-			}}
+			}
 		},
 	)
 }
@@ -804,7 +804,7 @@ func (s *server) deliverMessage(
 	actor model.Actor,
 	replyThread *messageReplyThread,
 ) (model.MessageDelivery, error) {
-	return s.deliverMessageResuming(ctx, message, delivery, actor, replyThread, 0)
+	return s.deliverMessageWith(ctx, message, delivery, actor, replyThread, 0, nil)
 }
 
 // errAttemptNotPending reports that the attempt a bound sender owns is no longer its to send:
@@ -814,7 +814,7 @@ func (s *server) deliverMessage(
 // another attempt - a second attempt here is a second frame on the wire.
 var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 
-// deliverMessageResuming is deliverMessage bound to one attempt. resumeAttempt > 0 sends that
+// deliverMessageWith is deliverMessage bound to one attempt. resumeAttempt > 0 sends that
 // attempt and nothing else: it never opens a second attempt beside it and never supersedes it,
 // answering errAttemptNotPending instead. Every sender whose attempt exists before it starts sends
 // that way: a direct message's own request (createStoredMessage opens attempt 1 in the
@@ -841,22 +841,12 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // project, its issue's (withheldFromDelivery, queueForUnknownSession): a session that does not is
 // sent nothing, and the attempt settles failed under projectWithheldPrefix, which no later try
 // outlasts. The role's holder a renewed resolution names is judged so too.
-func (s *server) deliverMessageResuming(
-	ctx context.Context,
-	message model.Message,
-	delivery string,
-	actor model.Actor,
-	replyThread *messageReplyThread,
-	resumeAttempt int,
-) (model.MessageDelivery, error) {
-	return s.deliverMessageWith(ctx, message, delivery, actor, replyThread, resumeAttempt, nil)
-}
-
-// deliverMessageWith is deliverMessageResuming with resolved, a resolution of the message's target
-// its caller made before the message was written (judgeMessageTarget), which the first resolution
-// here takes as its own while the route it would resolve is that same target, so the message's
-// creation asks the listener once. A redo, after the locked rows disagreed with it, resolves
-// afresh; nil resolves as deliverMessageResuming does.
+//
+// judged is a resolution of the message's target its caller made before the message was written
+// (judgeMessageTarget), which the first resolution here takes as its own while the route it would
+// resolve is that same target, so the message's creation asks the listener once. A redo, after
+// the locked rows disagreed with it, resolves afresh, as every resolution does for a caller that
+// passes nil.
 func (s *server) deliverMessageWith(
 	ctx context.Context,
 	message model.Message,
@@ -864,7 +854,7 @@ func (s *server) deliverMessageWith(
 	actor model.Actor,
 	replyThread *messageReplyThread,
 	resumeAttempt int,
-	resolved *ResolvedMention,
+	judged *ResolvedMention,
 ) (model.MessageDelivery, error) {
 	pending, err := resolveThenLock(ctx,
 		func(ctx context.Context) (ResolvedMention, error) {
@@ -872,8 +862,8 @@ func (s *server) deliverMessageWith(
 			if err != nil {
 				return ResolvedMention{}, err
 			}
-			if first := resolved; first != nil && first.Target == route {
-				resolved = nil
+			if first := judged; first != nil && first.Target == route {
+				judged = nil
 				return *first, nil
 			}
 			return s.resolveMentionTarget(ctx, route, delivery, 0), nil

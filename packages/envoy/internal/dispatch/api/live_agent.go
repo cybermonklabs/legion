@@ -99,7 +99,7 @@ func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer
 // above.
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
 	sight := sightOf(stream)
-	hidden, err := s.agentSessionHidden(sight.viewing(ctx), sessionID)
+	hidden, err := s.agentSessionHidden(sight.Viewing(ctx), sessionID)
 	if err != nil {
 		endAgentAfterFailure(ctx, stream, sub, "read whether the caller sees the session", err)
 		return
@@ -175,10 +175,10 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		if sight.hasMoved() {
 			return endView()
 		}
-		if sight.seesEveryProject(ctx) {
+		if sight.SeesEveryProject(ctx) {
 			return true
 		}
-		hidden, err := s.agentSessionHidden(sight.viewing(ctx), sessionID)
+		hidden, err := s.agentSessionHidden(sight.Viewing(ctx), sessionID)
 		if err != nil {
 			stopRelay()
 			endAgentAfterFailure(ctx, stream, sub, "read whether the caller still sees the session", err)

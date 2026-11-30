@@ -182,6 +182,63 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	client.refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
+// A delivery view the hub ends on its own, as its socket's caller comes to see otherwise
+// (refreshSight, deliveryHub.End), ends behind and holds no place under the cap from then on: at
+// the cap, a page that has read the ends is answered as many views again under new subs, and one
+// more is still refused.
+func TestADeliveryViewTheHubEndedHoldsNoPlaceUnderTheCap(t *testing.T) {
+	t.Parallel()
+	events := newFakeLiveKind(0, 0)
+	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
+	createTestProject(t, rig.handler, "PRIV")
+	client := rig.dial(t, asUser("alice"))
+
+	// Events subscriptions, which no change of sight ends here, hold all but a few places of the
+	// cap, and delivery views the rest: no more than the hub's frames the socket queues
+	// (liveSocketQueue), since the hub sends every view's end at once.
+	const deliveryViews = 8
+	for n := range contracts.LiveSocketMaxSubscriptions - deliveryViews {
+		client.send(t, liveSubscribe("e"+strconv.Itoa(n), eventsView(), ""))
+		events.next(t, "events subscription "+strconv.Itoa(n))
+	}
+	subscribe := func(prefix string) []string {
+		subs := make([]string, deliveryViews)
+		for n := range subs {
+			subs[n] = prefix + strconv.Itoa(n)
+			client.send(t, deliverySubscribe(subs[n], livePipelineView(nil)))
+		}
+		client.refusals(t, "DELIVERY_NOT_CONFIGURED", subs...)
+		return subs
+	}
+	held := subscribe("d")
+
+	// A project made private moves what alice sees, and the hub ends every view she holds.
+	seedExec(t, rig.database, "a project made private", `
+		update projects set owner = 'alice', visibility = 'private' where key = $1
+	`, "PRIV")
+	rig.served.accessChanged()
+	waiting := map[string]bool{}
+	for _, sub := range held {
+		waiting[sub] = true
+	}
+	for len(waiting) > 0 {
+		frame := client.next(t, "the end of each of alice's delivery views")
+		ended, ok := frame.(LiveEnded)
+		if !ok || !waiting[ended.Sub] || ended.Reason != liveEndedBehind {
+			t.Fatalf("frame = %+v, want the end (%s) of one of %v not yet ended", frame, liveEndedBehind, held)
+		}
+		delete(waiting, ended.Sub)
+	}
+
+	// None of the ended views holds a place: the cap counts only the views subscribed since.
+	subscribe("n")
+	client.send(t, deliverySubscribe("over", livePipelineView(nil)))
+	client.refusal(t, "over", "TOO_MANY_SUBSCRIPTIONS")
+	if subs := hubSubs(rig.served.deliveryHub); subs != deliveryViews {
+		t.Fatalf("the hub holds %d subscriptions, want the %d subscribed since the ends", subs, deliveryViews)
+	}
+}
+
 func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(-1, 512)

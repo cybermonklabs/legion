@@ -107,9 +107,9 @@ type liveSocket struct {
 	caller model.Actor
 	// sight guards viewer and moved. viewer is what the caller sees as last resolved: the
 	// upgrade's (withViewer), then each resolution's. Every events and agent subscription reads
-	// under it (liveSight.viewing), and every delivery view is keyed by it as it subscribes. moved
-	// closes once the socket takes a viewer that sees otherwise (sightMoved), which ends every
-	// subscription that started before; a new channel stands for the viewer taken.
+	// under it (liveStreamer.Viewing), and every delivery view is keyed by it as it subscribes.
+	// moved closes once the socket takes a viewer that sees otherwise (sightMoved), which ends
+	// every subscription that started before; a new channel stands for the viewer taken.
 	sight  sync.Mutex
 	viewer model.Viewer
 	moved  chan struct{}
@@ -120,6 +120,10 @@ type liveSocket struct {
 	// recheck holds at most one ask, from an access notification (server.accessChanged), that the
 	// socket resolve its caller again now rather than at its next heartbeat (watchSight).
 	recheck chan struct{}
+	// hubEnded holds at most one signal, sent once a resolution of the caller had the hub end
+	// every delivery view the socket holds (refreshSightLocked, deliveryHub.End), that the read
+	// loop let go of those views' subs (letGoOfHubEnded).
+	hubEnded chan struct{}
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
 	// stream holds the frames of the events and agent subscriptions (SendWait).
@@ -154,7 +158,8 @@ type liveSocket struct {
 	readsEnd clock.Timer
 	readsDue time.Time
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
-	// the read loop, then the cleanup once the loop has ended.
+	// the read loop, then the cleanup once the loop has ended. A delivery view's leaves it when the
+	// page unsubscribes or replaces it, or once the hub ended it (letGoOfHubEnded).
 	subs map[string]*liveSub
 	// ending counts the subscriptions stopping beside the read loop, which the socket waits for
 	// once it ends.
@@ -180,6 +185,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		closed:     make(chan struct{}),
 		moved:      make(chan struct{}),
 		recheck:    make(chan struct{}, 1),
+		hubEnded:   make(chan struct{}, 1),
 		subs:       map[string]*liveSub{},
 		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
@@ -203,12 +209,13 @@ func (socket *liveSocket) currentSight() (model.Viewer, <-chan struct{}) {
 // the viewer it answers. One that sees otherwise than the viewer the socket held (sightMoved, past
 // what event explains: the project.created of the one project a full member comes to see) moves
 // the socket's sight: moved closes, which ends every events and agent subscription the socket runs
-// (behind), and the hub ends every delivery view the socket holds (behind), so the page subscribes
-// each again, each is made again under the new sight, and no frame of a project the caller lost
-// follows the change. A delivery view ends too when only the part of the sight its key holds
-// changed (deliverySightKey). A read that fails closes the socket (1011), unless ctx ended first:
-// then what asked is ending anyway. event is the relayed event that asked, nil for a heartbeat, a
-// notification or a subscription's start.
+// (behind), and the hub ends every delivery view the socket holds (behind), whose subs the read
+// loop then lets go of (letGoOfHubEnded), so the page subscribes each again, each is made again
+// under the new sight, and no frame of a project the caller lost follows the change. A delivery
+// view ends too when only the part of the sight its key holds changed (deliverySightKey). A read
+// that fails closes the socket (1011), unless ctx ended first: then what asked is ending anyway.
+// event is the relayed event that asked, nil for a heartbeat, a notification or a subscription's
+// start.
 func (s *server) refreshSight(ctx context.Context, socket *liveSocket, event *model.Event) error {
 	socket.refreshing.Lock()
 	defer socket.refreshing.Unlock()
@@ -237,8 +244,28 @@ func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, eve
 	socket.sight.Unlock()
 	if moved || deliverySightKey(held) != deliverySightKey(next) {
 		s.deliveryHub.End(socket, liveEndedBehind)
+		signal(socket.hubEnded)
 	}
 	return next, nil
+}
+
+// letGoOfHubEnded drops the sub of every delivery view the socket holds once a resolution of its
+// caller had the hub end them (hubEnded): each was sent its end (behind), and none holds a place
+// under the cap from here on. The hub ends every delivery view the socket holds at once, under
+// refreshing, and a delivery view's subscribe takes the signal under refreshing before the hub
+// takes the view (subscribeLive), so each delivery view the socket holds while a signal waits is
+// one the hub ended. Only the read loop calls it, which alone touches subs.
+func (socket *liveSocket) letGoOfHubEnded() {
+	select {
+	case <-socket.hubEnded:
+	default:
+		return
+	}
+	for sub, held := range socket.subs {
+		if held.streamed == nil {
+			delete(socket.subs, sub)
+		}
+	}
 }
 
 // watchSight resolves the socket's caller again on every heartbeat and on every access
@@ -625,6 +652,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 			readErr = err
 			break
 		}
+		// Before the frame, the subs of the delivery views the hub ended since the last one go, so
+		// each frees its place under the cap as the page reads its end.
+		socket.letGoOfHubEnded()
 		if kind != gws.TextMessage {
 			socket.Send(liveRefusal("", "INVALID_FRAME", "a frame is one JSON object in a text message"))
 			continue

@@ -2783,22 +2783,34 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 
 // appendCausingEvent is appendEvent for an event that causes a write of the node and tuple store
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
-// write stated under it, in one batch, the second naming the event's id as the id sequence left it
-// (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
-// it paid for the event alone. Where stated is only a session's node (asks.Follow for
-// ask.follower_added) under a viewer that may not see every session, the event still appends under
-// the caller's viewer and only QueueCaused runs as the owner (store.AsOwner), so the hidden
-// session's node moves off its mark and states its base tuples under the event.
+// write stated under it (appendEventStating). A route that writes as it goes pays one statement
+// for the two, as it paid for the event alone. Where stated is only a session's node (asks.Follow
+// for ask.follower_added) under a viewer that may not see every session, only QueueCaused runs as
+// the owner (needsSessionNodeOwner), so the hidden session's node moves off its mark and states its
+// base tuples under the event.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
-	if needsSessionNodeOwner(ctx, stated) {
+	return s.appendEventStating(ctx, tx, event, needsSessionNodeOwner(ctx, stated), func(b *store.WriteBatch, cause int64) error {
+		graphstore.QueueCaused(b, stated, cause)
+		return nil
+	})
+}
+
+// appendEventStating appends event and, under it, what queue states, each statement queue queues
+// naming cause as the event's id: the facts a write stated before its event existed
+// (appendCausingEvent), or the session a delivery attempt reached (appendSettleReceipt). Unless
+// asOwner, the two are one batch, queue naming the event as the id sequence left it
+// (graphstore.LatestEvent). asOwner is a write the request's viewer may not make, the node of a
+// session it may not see: the event still appends under the caller's viewer, and queue then runs
+// as the owner (store.AsOwner) in a batch of its own, under the appended event's id.
+func (s *server) appendEventStating(ctx context.Context, tx pgx.Tx, event model.Event, asOwner bool, queue func(b *store.WriteBatch, cause int64) error) (model.Event, error) {
+	if asOwner {
 		appended, err := s.deps.Events.Append(ctx, tx, event)
 		if err != nil {
 			return model.Event{}, err
 		}
 		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueCaused(b, stated, appended.ID)
-				return nil
+				return queue(b, appended.ID)
 			})
 		}); err != nil {
 			return model.Event{}, err
@@ -2810,8 +2822,7 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 			return err
 		}
-		graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
-		return nil
+		return queue(b, graphstore.LatestEvent)
 	})
 	return appended, err
 }

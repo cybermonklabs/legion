@@ -315,7 +315,7 @@ func openCommentDeliveryAttempt(
 // the comment and its mention, settles which attempt this call owns, and commits - all before
 // the listener is called at all, so no connection is held across the send.
 //
-// resume.attempt > 0 binds the call to that attempt, as deliverMessageResuming binds a message's:
+// resume.attempt > 0 binds the call to that attempt, as deliverMessageWith binds a message's:
 // it takes the attempt while it is pending and nobody else holds it, and otherwise sends nothing
 // and reports the attempt as it stands (settled) - another sender's, or its outcome - and never
 // opens an attempt, since beside a live sender that would be a second frame on the session's
@@ -561,14 +561,14 @@ func (s *server) completeCommentDelivery(
 		// and that page's part_of - is the publisher's, recorded under the receipt this
 		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
 		// settles before its comment's event is published or after.
-		func(settled model.CommentDelivery) reachedSession {
+		func(settled model.CommentDelivery) func(b *store.WriteBatch, cause int64) error {
 			session := ""
 			if settled.SessionID != nil {
 				session = *settled.SessionID
 			}
-			return reachedSession{state: settled.State, session: session, queue: func(b *store.WriteBatch, cause int64) error {
+			return func(b *store.WriteBatch, cause int64) error {
 				return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, cause)
-			}}
+			}
 		},
 	)
 }
@@ -848,7 +848,7 @@ func (s *server) deliverResolvedCommentMention(
 	// attempt while the resolution ran (queueDeletedPostSettlement moves claimed_at for exactly
 	// this), or another sender took it over. So nothing is sent, and the settle reads the row as it
 	// stands and appends whatever receipt that row still owes, as the message sender's settle does
-	// once its renew finds its claim gone (deliverMessageResuming). The send is held behind no
+	// once its renew finds its claim gone (deliverMessageWith). The send is held behind no
 	// event either: the attempt is no longer this sender's to send later, so its lane has nothing
 	// to wait for.
 	if !mine {
