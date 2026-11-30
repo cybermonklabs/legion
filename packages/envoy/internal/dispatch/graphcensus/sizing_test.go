@@ -574,29 +574,36 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 }
 
 // The versions seedApprovedSpec writes of the window document's issue's primary document and of
-// its Verification document. The spec's first version holds three requirements; its second keeps
-// one, rewords one, drops one and adds one, beside a check, which no change request reads out of a
-// spec. The Verification document holds a check, beside a requirement, which no change request
-// reads out of a Verification document. They are blocks of an issue's documents, so each is the
-// markdown directive a person writes, which the block index records as it stands.
+// its Verification document. The spec's first version holds three requirements; its second
+// rewords one; its third keeps one, brings back the first text of the one the second reworded,
+// drops one and adds one, beside a component it adds and a check, which no change request reads
+// out of a spec. The Verification document holds a check of the requirement the third version
+// brings back and a check of the one it keeps, beside a requirement, which no change request reads
+// out of a Verification document. They are blocks of an issue's documents, so each is the markdown
+// directive a person writes, which the block index records as it stands.
 const (
 	approvedSpecFirst = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
-		":::requirement{#r-reworded}\nReworded once.\n:::\n\n" +
+		":::requirement{#r-reworded}\nReworded twice.\n:::\n\n" +
 		":::requirement{#r-dropped}\nDropped later.\n:::\n"
 	approvedSpecSecond = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
+		":::requirement{#r-reworded}\nReworded once.\n:::\n\n" +
+		":::requirement{#r-dropped}\nDropped later.\n:::\n"
+	approvedSpecThird = ":::requirement{#r-kept}\nKept as it is.\n:::\n\n" +
 		":::requirement{#r-reworded}\nReworded twice.\n:::\n\n" +
 		":::requirement{#r-added}\nAdded later.\n:::\n\n" +
+		":::component{#k-added}\nA component added later.\n:::\n\n" +
 		":::check{#c-in-the-spec}\nA check the spec holds.\n:::\n"
-	approvedChecks = ":::check{#c-sent}\nThe bill is sent.\n:::\n\n" +
+	approvedChecks = ":::check{#c-sent statement=\"r-reworded\"}\nThe bill is sent.\n:::\n\n" +
+		":::check{#c-kept statement=\"r-kept\"}\nThe bill is kept.\n:::\n\n" +
 		":::requirement{#r-in-the-checks}\nA requirement the Verification document holds.\n:::\n"
 )
 
 // seedApprovedSpec writes, as a build before the store writes them, the primary document and the
 // Verification document of the issue that holds the window's document, each created and written
 // before the window opened, with each version's blocks as the block index recorded them
-// (document_block_texts), and the reviews people wrote of them: alice approved the spec's first
-// version before the window opened and its second inside it, and the Verification document's one
-// version inside it; inside it too, bob asked for changes to the spec's second version and a plan
+// (document_block_texts), and the reviews people wrote of them: alice approved the spec's second
+// version before the window opened and its third inside it, and the Verification document's one
+// version inside it; inside it too, bob asked for changes to the spec's third version and a plan
 // review approved it, neither of which is a person's approval. Every version predates the window,
 // so no term that counts a version or its blocks counts these. Their slugs are their own, so
 // neither plays a part by its slug: the spec is the issue's primary document and the Verification
@@ -610,7 +617,7 @@ func seedApprovedSpec(t *testing.T, database *store.Store, window string) {
 		primary    bool
 		versions   []string
 	}{
-		{slug: "approved-spec-md", primary: true, versions: []string{approvedSpecFirst, approvedSpecSecond}},
+		{slug: "approved-spec-md", primary: true, versions: []string{approvedSpecFirst, approvedSpecSecond, approvedSpecThird}},
 		{slug: "approved-checks-md", role: model.ArtifactRoleVerification, versions: []string{approvedChecks}},
 	} {
 		var artifactID string
@@ -665,10 +672,10 @@ func seedApprovedSpec(t *testing.T, database *store.Store, window string) {
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_reviews (artifact_id, version, state, actor, reason, kind, created_at) values
-			($1::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now() - interval '34 days'),
-			($1::uuid, 2, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now()),
-			($1::uuid, 2, 'changes_requested', '{"kind":"user","id":"bob"}', 'Not yet.', 'person', now()),
-			($1::uuid, 2, 'approved', '{"kind":"user","id":"alice"}', null, 'plan_review', now()),
+			($1::uuid, 2, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now() - interval '32 days'),
+			($1::uuid, 3, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now()),
+			($1::uuid, 3, 'changes_requested', '{"kind":"user","id":"bob"}', 'Not yet.', 'person', now()),
+			($1::uuid, 3, 'approved', '{"kind":"user","id":"alice"}', null, 'plan_review', now()),
 			($2::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', null, 'person', now())
 	`, documents["approved-spec-md"], documents["approved-checks-md"]); err != nil {
 		t.Fatalf("write the reviews of the spec and the Verification document: %v", err)
@@ -1220,13 +1227,16 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// alice's approval inside the window of the second version of the issue's spec adds r-added
-		// and rewords r-reworded, beside a check, which no change request reads out of a spec, and
-		// drops r-dropped, against the first version her approval before the window named; her
-		// approval of the Verification document's one version adds c-sent, beside a requirement,
-		// which no change request reads out of it; bob's request for changes and the plan review
-		// are no person's approval (seedApprovedSpec).
-		"spec_node": {tuples: 3, writes: 2}, "spec_version": {tuples: 1, writes: 3}, "spec_removal": {tuples: 1, writes: 1},
+		// alice's approval inside the window of the third version of the issue's spec adds r-added
+		// and k-added and rewords r-reworded, beside a check, which no change request reads out of a
+		// spec, and drops r-dropped, against the second version her approval before the window
+		// named; r-reworded's text is the one the first version held, so the restore may bring back
+		// or remove c-sent, the check of it the Verification document holds, which spec_version and
+		// spec_removal each count once more. Her approval of the Verification document's one
+		// version adds c-sent and c-kept, beside a requirement, which no change request reads out of
+		// it; bob's request for changes and the plan review are no person's approval
+		// (seedApprovedSpec).
+		"spec_node": {tuples: 3, writes: 4}, "spec_version": {tuples: 1, writes: 6}, "spec_removal": {tuples: 1, writes: 2},
 		// The comment is alice's first, the delivery records ses_sized and the published copy
 		// ses_copy, and the message.created event is the first to address the role sizer, which
 		// takes a page with it.

@@ -17,24 +17,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The refusals of an approval of a change request (D4), each a 409 of its code.
+// The refusals of an approval of a change request, each a 409 of its code.
 const (
 	// RefusalStale is a node whose base is not the approved spec's current version: the approved
-	// spec changed it after the owner wrote the request (R22), and the owner is told.
+	// spec changed it after the owner wrote the request. The refusal names each such node, the
+	// version its writer read and the approved spec's current one (Refusal.Stale).
 	RefusalStale = "SPEC_REQUEST_STALE"
 	// RefusalParentMissing is a statement under a parent neither the approved spec nor the
-	// request holds (R22; a parent the request proposes is taken).
+	// request holds (a parent the request proposes is taken).
 	RefusalParentMissing = "SPEC_PARENT_MISSING"
 	// RefusalLoop is a loop across the parent and support relations of the approved spec and the
-	// request together (R5).
+	// request together.
 	RefusalLoop = "SPEC_LOOP"
-	// RefusalChecksNotIncluded is a request that adds, changes or removes a check whose approval
-	// request does not name its Verification document.
+	// RefusalChecksNotIncluded is a request that adds, changes or removes a check, or brings one
+	// back or removes it with an earlier text of its statement, whose approval request does not
+	// name its Verification document.
 	RefusalChecksNotIncluded = "SPEC_CHECKS_NOT_INCLUDED"
 	// RefusalNodeInvalid is a node the approved spec cannot hold: a block that reads as no node,
-	// an id that is no id, or that two blocks hold, a removed id written again, a relation to a node
-	// of no kind it may name, a node short of a field its kind needs, or a removal of a node the
-	// approved spec never held.
+	// a node short of a field its kind needs or with a value its kind does not take, an id that is
+	// no id, or that two blocks hold, a removed id written again, a relation to a node of no kind it
+	// may name, or a removal of a node the approved spec never held.
 	RefusalNodeInvalid = "SPEC_NODE_INVALID"
 )
 
@@ -51,13 +53,21 @@ func (r *Refusal) Error() string { return r.Code + ": " + r.Detail }
 
 // invalidRules are the rules of specgraph.Validate a node of the approved spec must keep, beside
 // no-parent and loop, which refuse with codes of their own. The others - a name of code in a
-// text, a leaf or a supported statement with no check, a structure statement about nothing, a
-// check with no failing example - are rules of the form of The Spec, which the reviewer of R25 and
-// the form's own gate judge, and which an approved level held before any check was written.
+// text, a leaf or a supported statement with no check, a check with no failing example, a claim of
+// more than one sentence - are rules of the form of The Spec, which the spec's reviewer and the
+// form's own gate judge, and which an approved level held before any check was written.
 var invalidRules = []string{
-	"bad-id", "doubled-id", "retired-id", "no-text", "bad-kind", "missing-target",
-	"check-serves", "no-claim", "no-procedure", "bad-subject", "bad-procedure", "no-test", "no-job",
-	"test-on-non-program", "bad-selector", "bad-component", "bad-interface",
+	"bad-id", "doubled-id", "retired-id", "no-text", "missing-target", "check-serves", "no-claim",
+	"no-procedure", "no-test", "no-job", "bad-selector", "bad-component", "bad-interface",
+}
+
+// formOnly is each schema problem of a node the approved spec holds as written: a check with no
+// failing example, which the approved spec holds and whose state reads unknown, and a structure
+// statement about nothing, which the approved spec holds too. Every other schema problem of a node
+// a request adds or changes refuses it.
+var formOnly = []string{
+	"schema: node: missing property 'failing_example'",
+	"schema: node: missing property 'about'",
 }
 
 // Input is one approval of a change request, of the repository Repo of Project: the request as the
@@ -143,13 +153,18 @@ func withoutPosition(node any) any {
 // Apply writes one approval of a change request into the approved spec of the repository, in the
 // caller's transaction: under the repository's lock (Lock), it reads the approved spec, compares
 // the request with it (specchange.Classify), and refuses (a *Refusal), writing nothing, in this
-// order: a stale node; a block that reads as no node, an id two blocks hold, or a removal of a node
-// the approved spec never held; a check the approval request left out; and, judged on the approved
-// spec the write would leave, a node it cannot hold, a statement under a missing parent and a loop.
-// Otherwise it queues, after whatever the caller queued before, one write of every node the request
-// adds, changes or removes, each with in's provenance and one time, and of each check a statement's
-// earlier text brings back (R25); a node the request holds as context is no write of the request's,
-// and does not stop that bring-back.
+// order: a stale node (RefusalStale); a block that reads as no node, a schema fault of a node the
+// request adds or changes but those of formOnly, an id two blocks hold, or a removal of a node the
+// approved spec never held (RefusalNodeInvalid); with an approval request that does not name the
+// Verification document, a check the request adds, changes or removes, or one an earlier text of a
+// statement brings back or removes (RefusalChecksNotIncluded), so no approval of the spec alone
+// writes a check; and, judged on the approved spec the write would leave, a node it cannot hold
+// (RefusalNodeInvalid), a statement under a missing parent (RefusalParentMissing) and a loop
+// (RefusalLoop). A fault of a node the request holds as context, or one the approved spec already
+// held, refuses nothing. Otherwise it queues, after whatever the caller queued before, one write of
+// every node the request adds, changes or removes, each with in's provenance and one time, and of
+// each check a statement's earlier text brings back or removes; a node the request holds as context
+// is no write of the request's, and does not stop that bring-back.
 func Apply(ctx context.Context, tx pgx.Tx, in Input, queue Queue) (Applied, error) {
 	if err := Lock(ctx, tx, in.Project, in.Repo); err != nil {
 		return Applied{}, err
@@ -170,25 +185,25 @@ func Apply(ctx context.Context, tx pgx.Tx, in Input, queue Queue) (Applied, erro
 		specchange.SortStale(stale)
 		return Applied{}, &Refusal{Code: RefusalStale, Detail: staleDetail(stale), Stale: stale}
 	}
-	problems = append(problems, nodeLosses(in.Request.Problems)...)
+	problems = append(problems, blockFaults(in.Request.Problems, changes)...)
 	problems = append(problems, doubledIDs(in.Request)...)
 	if len(problems) > 0 {
 		return Applied{}, &Refusal{Code: RefusalNodeInvalid, Detail: problemDetail(problems), Problems: problems}
 	}
+	plan := planChanges(state, changes)
 	if !in.ChecksIncluded {
 		var checks []string
-		for _, change := range changes {
-			if change.IsCheck() && change.Writes() {
-				checks = append(checks, change.ID)
+		for _, write := range plan {
+			if _, check := write.node.(specgraph.Check); check || write.broughtBackWith != "" {
+				checks = append(checks, write.id)
 			}
 		}
 		if len(checks) > 0 {
 			return Applied{}, &Refusal{Code: RefusalChecksNotIncluded, Detail: fmt.Sprintf(
-				"the request adds, changes or removes the checks %s, and its approval request does not name the issue's Verification document; open the request again with the Verification document beside the spec",
+				"the request writes the checks %s - adding, changing or removing them, or bringing them back or removing them with an earlier text of the statement they serve - and its approval request does not name the issue's Verification document; open the request again with the Verification document beside the spec",
 				strings.Join(checks, ", "))}
 		}
 	}
-	plan := planChanges(state, changes)
 	if refusal := judgeMerged(state, plan); refusal != nil {
 		return Applied{}, refusal
 	}
@@ -223,8 +238,8 @@ type planned struct {
 }
 
 // planChanges is every write of changes, then each check the request's statements bring back with
-// an earlier text of theirs (R25: "A change request that brings back an earlier approved text of a
-// statement also brings back the checks of that text"): the checks that served the statement while
+// an earlier text of theirs, as a change request that brings back an earlier approved text of a
+// statement also brings back the checks of that text: the checks that served the statement while
 // that text stood, each at the text it held then, and the removal of each check that serves it now
 // and did not then. A check the request itself adds, changes or removes is left as the request has
 // it. A check the request holds as context, unchanged at its current version, is no write of the
@@ -297,7 +312,7 @@ func sameNode(version *Version, node any) bool {
 // stands: each fault of specgraph.Validate the plan adds - a statement under no parent of the two,
 // a loop, a fault of a node - refuses the approval, and a fault the approved spec already held does
 // not. A removed id stays retired for every write but one: the check a statement's restored text
-// brings back (R25), which takes that id's approved history up again rather than reusing it.
+// brings back, which takes that id's approved history up again rather than reusing it.
 func judgeMerged(state State, plan []planned) *Refusal {
 	current, retired := map[string]any{}, []string{}
 	for _, id := range state.sortedIDs() {
@@ -422,7 +437,7 @@ func writesOf(state State, plan []planned, provenance Provenance, who model.Acto
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		nodes = append(nodes, specNode(KindNode, address, state.Project, who, at))
+		nodes = append(nodes, specNode(address, state.Project, who, at))
 		tuples = append(tuples, graphstore.Tuple{
 			FromKind: KindNode, FromID: address, Kind: attribute, ToKind: graphstore.KindValue, ToID: text,
 			At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
@@ -432,25 +447,34 @@ func writesOf(state State, plan []planned, provenance Provenance, who model.Acto
 	return nodes, tuples, written, nil
 }
 
-// specNode is the node of the approved spec, or of a hold, at address: project-visible and live,
-// in its project, restated, so a write of a node already there moves nothing of it.
-func specNode(kind, address, project string, who model.Actor, at time.Time) graphstore.Node {
+// specNode is the node of the approved spec at address: project-visible and live, in its project,
+// restated, so a write of a node already there moves nothing of it.
+func specNode(address, project string, who model.Actor, at time.Time) graphstore.Node {
 	return graphstore.Node{
-		Kind: kind, ID: address, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+		Kind: KindNode, ID: address, Supertag: KindNode, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		Project: project, MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent, Restates: true,
 	}
 }
 
-// nodeLosses is each problem of a request's blocks that loses the block's node, or names a base
-// that is no version: a problem that keeps each node (a claim of two sentences) is the form's.
-func nodeLosses(problems []specgraph.Problem) []specgraph.Problem {
-	var losses []specgraph.Problem
-	for _, problem := range problems {
-		if problem.Effect != specgraph.KeepsEachNode {
-			losses = append(losses, problem)
+// blockFaults is each problem of a request's blocks that refuses it: one that loses the block's
+// node or names a base that is no version, and a schema problem of a node the request adds or
+// changes, but those of formOnly. A schema problem of a node the request holds as context is one
+// the approved spec already holds, and one of a node the request removes is of a node it drops.
+func blockFaults(problems []specgraph.Problem, changes []specchange.Change) []specgraph.Problem {
+	writes := map[string]bool{}
+	for _, change := range changes {
+		if change.What == specchange.Added || change.What == specchange.Changed {
+			writes[change.ID] = true
 		}
 	}
-	return losses
+	var faults []specgraph.Problem
+	for _, problem := range problems {
+		if problem.Effect != specgraph.KeepsEachNode ||
+			problem.Rule == "schema" && writes[problem.Node] && !slices.Contains(formOnly, problem.Detail) {
+			faults = append(faults, problem)
+		}
+	}
+	return faults
 }
 
 // doubledIDs is a problem for each id two blocks of the request hold.
