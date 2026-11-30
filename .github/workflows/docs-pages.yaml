@@ -92,7 +92,7 @@ on:
       - 'packages/daemon/internal/memoryguard/**'
       - 'packages/daemon/internal/modeltoken/**'
       - 'packages/daemon/internal/natsauth/**'
-      - 'packages/daemon/internal/notify/**'
+      - 'packages/daemon/internal/notify/*'
       - 'packages/daemon/internal/ompdirs/**'
       - 'packages/daemon/internal/omplaunch/**'
       - 'packages/daemon/internal/ompsessions/*'
