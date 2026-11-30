@@ -1012,9 +1012,9 @@ this one that runs on merge_group, check_cache_round_trip holds every workflow's
 restore of a family a fill workflow fills (ci-caches.yaml, ci-caches-changes.yaml) to
 the fill's key, ci_only_documents reads them all to find the files only this one
 calls, and ci_report_rule.check_report_steps holds a job of any of them that runs
-the results action to its list of go test lines - and a rule that reads a
-workflow has to run on the change that adds or edits one, which a list of the
-names already there cannot select.
+the results action to its list of lines, a go test line and the models command's
+line - and a rule that reads a workflow has to run on the change that adds or
+edits one, which a list of the names already there cannot select.
 
 ## tool_fallback: ci.yaml's tool-fallback and tool-fallback-arm jobs, the
 

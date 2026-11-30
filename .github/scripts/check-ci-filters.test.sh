@@ -6221,8 +6221,8 @@ echo "case: ci-results.yaml holds rule 27, letter by letter, and each program ch
 # after upload), a stand-in for the results action, which saves no cache, and a spec file with one
 # program check naming go-checks. Each refusal below starts from a fresh copy of that file, makes
 # one change, and asserts the check fails naming the rule's letter, the file and the job or step.
-# go-checks' tests step runs a go test -json with no -v, and formal-models' the models command with
-# --report, as ci-results.yaml's does, so rule 26 passes over the jobs that report.
+# go-checks' tests step and formal-models' each run their line of ci_report_rule.py's REPORT_FORMS,
+# word for word, as ci-results.yaml's do, so rule 26 passes over the jobs that report.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 refused_at="::error file=.github/workflows/ci-results.yaml::.github/workflows/ci-results.yaml"
@@ -6266,7 +6266,7 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go test -json -count=1 ./mod/... > "$RUNNER_TEMP/report.jsonl"
+        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -6315,7 +6315,7 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: python3 tests/models/models.py run fixture --depth ci --report "$RUNNER_TEMP/report.jsonl"
+        run: python3 tests/models/models.py run "${args[@]}" --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$RUNNER_TEMP/models-summary.md" || status=$?
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -6446,7 +6446,7 @@ results_refused "the secret in a step's name" \
   $'      - id: report\n' $'      - id: report\n        name: Report to ${{ secrets.CI_RESULTS_CONFIG }}\n'
 results_refused "the secret in the tests step's env" \
   "$refused_at job go-checks step tests's env.CONFIG reads the secrets context in \`secrets.CI_RESULTS_CONFIG\`: rule 27 (f)" \
-  "        run: go test -json -count=1" $'        env:\n          CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}\n        run: go test -json -count=1'
+  '        run: go -C "$dir" test' $'        env:\n          CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}\n        run: go -C "$dir" test'
 # (g)
 results_refused "a tailnet step without log-mode quiet" \
   "$refused_at job go-checks step tailnet has no input log-mode, which is \`log-mode: 'quiet'\`: rule 27 (g)" \
@@ -6591,12 +6591,13 @@ jobs:
 YAML
 command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
 tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
-list="may run go test with: \`$command$tail\`"
+models='python3 tests/models/models.py run "${args[@]}" --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$RUNNER_TEMP/models-summary.md" || status=$?'
+list="may run go test with: \`$command$tail\`; \`$models\`"
 run_check "$root"
 check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
   "$(is "$status" 0)"
 check "and says what it read" \
-  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
+  "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed line(s)$')"
 check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
 # The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
 # test that is not on the list. Each is refused, naming the line and the list.
@@ -6619,6 +6620,19 @@ run_check "$root"
 check "fails with a go test beside the listed line" \
   "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
 replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
+# The models command's line is on the list too: the command writes its report itself, and runs
+# each Go check's go test with -json and no -v. A job that runs it exactly passes; the same line
+# without its --report and file runs no line of the list, and the job is refused.
+unreported='python3 tests/models/models.py run "${args[@]}" --summary "$RUNNER_TEMP/models-summary.md" || status=$?'
+replace "$root/.github/workflows/results.yaml" "$command$tail" "$models"
+run_check "$root"
+check "passes with the models command's listed line" "$(is "$status" 0)"
+replace "$root/.github/workflows/results.yaml" "$models" "$unreported"
+run_check "$root"
+check "fails with $unreported" "$(is "$status" 1)"
+check "naming the job and the list" \
+  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
+replace "$root/.github/workflows/results.yaml" "$unreported" "$command$tail"
 # A job whose report another command makes runs no line of the list.
 replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
 run_check "$root"

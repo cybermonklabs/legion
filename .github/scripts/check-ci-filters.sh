@@ -467,11 +467,15 @@
 #      ci_report_rule.py's REPORT_FORMS, whole and word for word: each line of its run: steps that
 #      holds the word go and after it the word test, but a comment, and is no line of that list,
 #      naming the file, the job, the step, the line and the list; or such a job none of whose lines
-#      is on the list. No line of the list passes a -v or -test.v: go test -json runs the test
-#      binary with -test.v=test2json, whose frame lines carry a mark, and any other value replaces
-#      it, so a test could print a line that reads as its own pass. The rule reads lines as text,
-#      not as bash, and does not look for a go test that a script hides. A job that does not run
-#      the action is not read.
+#      is on the list. The list holds a go test line and the line that runs the models command,
+#      tests/models/models.py, with --report. No go test it holds passes a -v or -test.v: go test
+#      -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and any
+#      other value replaces it, so a test could print a line that reads as its own pass. The models
+#      command writes its report itself, its own results as events whose frame lines it marks, then
+#      the lines of each go test it ran for a Go check; it runs that go test as go test -json with
+#      no -v or -test.v, the line of the command the formal_models gate pins. The rule reads lines
+#      as text, not as bash, and does not look for a go test that a script hides. A job that does
+#      not run the action is not read.
 #  27. .github/workflows/ci-results.yaml, the workflow that runs the program checks of
 #      .dispatch/spec that name one of its jobs and writes each result to Dispatch through the
 #      secrets broker, when it is not as follows, naming the rule's letter, the file and the job or
