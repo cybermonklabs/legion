@@ -23,7 +23,7 @@ import (
 // LEGION-209's sub-architect owns LEGION-211 when its accepting starts. The acceptance step's
 // record names LEGION-211's own architect, the owner by rule (record.OwnerClaim), and the
 // sub-architect's sign_off and move back are taken as an architect above that owns the issue (the
-// owner rule, ArchitectRequest; #6133).
+// owner rule, ArchitectRequest).
 func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine, at phase.Phase) record.Issue {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)

@@ -75,12 +75,12 @@ func combinedAtHead(decisions []verdictDecision) verdictDecision {
 }
 
 // headConclusion is legion-verdict's conclusion at one head from the decisions of the open pull
-// requests there (atHead), as spec R4 states it: failure where any of them refuses it, since a
-// refusal at a head beats every approval there; where any of them is a Legion head, success only
-// where each such pull request's checks and review steps all passed there, and nothing otherwise,
-// so a Legion pull request whose own verdict is none there leaves the head none, whatever another's
-// says; at a head no Legion issue owns, success where the verdict of any of them stands; and
-// nothing otherwise.
+// requests there (atHead), by the verdict package's rule: failure where any of them refuses it,
+// since a refusal at a head beats every approval there; where any of them is a Legion head,
+// success only where each such pull request's checks and review steps all passed there, and
+// nothing otherwise, so a Legion pull request whose own verdict is none there leaves the head none,
+// whatever another's says; at a head no Legion issue owns, success where the verdict of any of them
+// stands; and nothing otherwise.
 func headConclusion(at []verdictDecision) verdict.Conclusion {
 	legion, legionPassed, outsidePassed := false, true, false
 	for _, decided := range at {
@@ -342,7 +342,7 @@ func (w *workflowRuntime) otherProjectsHead(repository ghrepo.Repository, number
 // states Dispatch published of the task's checks at the head (record.HeadStates), which each must
 // read yes there whatever steps the plan names, and which every testing step reads; and every
 // review of the pull request delivered by webhook (store.VerdictReview), with entry's ci_reviewer,
-// whose request for changes refuses a Legion head as a person's does (spec R4). Each is read at
+// whose request for changes refuses a Legion head as a person's does. Each is read at
 // head alone, so a pass at an earlier commit counts at no later head, and nothing reads a maker of a
 // commit.
 func (w *workflowRuntime) legionInputs(ctx context.Context, tx pgx.Tx, entry config.VerdictRepository, issue record.Issue, pr record.PullRequest, head string) (verdict.Inputs, error) {

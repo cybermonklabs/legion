@@ -884,7 +884,7 @@ func TestLegionVerdictWritesItsConclusionOverAForeignRunAndStatus(t *testing.T) 
 	}
 }
 
-// Before the review steps' verdicts pass it (spec R4, R5), no approval passes a head a Legion issue
+// Before the review steps' verdicts pass it, no approval passes a head a Legion issue
 // owns: a person's approval and the CI reviewer's approval of CAPTURE-1's head code write nothing
 // there, and a run of the App that shows success there is turned to failure by the writers' sweep,
 // since no verdict stands there. A person's request for changes of the head still refuses it,

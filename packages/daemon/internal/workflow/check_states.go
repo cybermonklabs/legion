@@ -19,7 +19,7 @@ import (
 //
 // An event at the head the issue's pull request stands at asks, on the commit, for the write of
 // legion-verdict there (askVerdictWrite), in every phase: a testing step passes at a head when
-// each check reads yes there, and a check that reads no there refuses the head (spec R4), so a
+// each check reads yes there, and a check that reads no there refuses the head, so a
 // state can be the last pass of that head's steps or its refusal. An event at another head asks for
 // nothing: that head merges nothing.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {

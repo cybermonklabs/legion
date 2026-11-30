@@ -89,7 +89,7 @@ type Config struct {
 	Clock        func() time.Time
 	// ReviewAppLogin is the review App's bot login (<slug>[bot]) from its boot token lease. A review
 	// it submits decides no round (RefusesRound): the agent of a review step sends its verdict to
-	// the daemon with its completion (spec R5), and the reviewer still approves the head on GitHub
+	// the daemon with its completion, and the reviewer still approves the head on GitHub
 	// with the review App's token while the rulesets require an approving review, an approval that
 	// decides nothing. A push by it is recorded as the review App's
 	// (record.ClassifiedPush.ByReviewApp). Empty matches no one. A workflow boot never leaves it
@@ -1255,14 +1255,15 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
 	// The reviewer's verdict is the round's decision (decisionOf): approve or changes at the commit
-	// it names (spec R5). That commit is also the code the reviewer read, which the task of its next
+	// it names. That commit is also the code the reviewer read, which the task of its next
 	// round names (record.PhaseRow.ReviewedHead), while the row holds the task of the entry that
 	// stands: a row a new generation's clear emptied, or one the entry upgrade filled with no task,
 	// keeps its commit until the next entry's start, so the first review of a re-admitted tree reads
 	// the whole change. Only a completion of reviewing while the round is open writes either: one the
 	// issue has left moves nothing (leftItsPhase), and its round was ended by something else. The
 	// verdict is recorded as its review step's at that head too (recordStepVerdict), which the writer
-	// of legion-verdict reads and no person's review of the round overwrites.
+	// of legion-verdict reads and no person's review of the round overwrites. Only a completion at
+	// the head the record holds asks for that write (askMergeState).
 	if current && issue.Phase == phase.Reviewing && fact.Role == claim.RoleReviewer {
 		if decision := decisionOf(fact); decision != nil {
 			row.Decision = decision
@@ -2986,10 +2987,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // on the phases row of the role of the step before accepting, with the pull request. An issue with
 // no plan rows walks today's line, where that step is the review, so its retro is told the
 // review's handoff, as the approval told it before acceptance existed. Outside accepting it
-// changes nothing and says so. It is the acceptance step's verdict, approve at the head it names
-// (spec R5), taken from the issue's own architect or one above that owns it, which the owner rule
-// judges (ArchitectRequest, record.ArchitectAbove, #6133), and only at the pull request's current
-// head (acceptanceHeadRefusal).
+// changes nothing and says so. It is the acceptance step's verdict, approve at the head it names,
+// taken from the issue's own architect or one above that owns it, which the owner rule judges
+// (ArchitectRequest, record.ArchitectAbove), and only at the pull request's current head
+// (acceptanceHeadRefusal).
 //
 // It is refused while any issue beneath the one being accepted is still in the workflow
 // (OpenBeneath), with SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once

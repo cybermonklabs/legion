@@ -146,7 +146,7 @@ func checksReading(states ...string) []Check {
 }
 
 // On a head a Legion issue owns, legion-verdict follows the checks of the task and the steps of its
-// plan (spec R4): success only where each check reads yes at the head, whatever steps the plan
+// plan: success only where each check reads yes at the head, whatever steps the plan
 // names, and every review step's agent approved that head; failure where a check reads no there or
 // a review step's agent asked for changes there; and nothing otherwise, a head with no set of
 // checks held among them. No approval of anyone's passes such a head, and a person's request for

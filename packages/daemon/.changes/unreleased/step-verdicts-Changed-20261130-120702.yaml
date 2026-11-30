@@ -7,16 +7,21 @@ body: |-
     sends `pass` or `fail`, which the daemon takes as `approve` or `changes`. The owner's `sign_off`
     and its `request_backward_move` out of accepting are its acceptance's `approve` and `changes`
     at the head they name (`VERDICT_HEAD_NOT_CURRENT` for another), and the new `review_verdict`
-    takes a passed review step's verdict on a later head. A reviewer's verdict and a verdict past
+    takes a passed review step's verdict on a later head; an issue the caller may not name is
+    answered `404 ISSUE_NOT_FOUND` as a missing one is. A reviewer's verdict and a verdict past
     review are taken only from the claim the step's record names (`VERDICT_CALLER_FORBIDDEN`); the
-    owner's two acts, as before, from the issue's own architect or one above that owns it. On a pull request Legion owns, no review of
+    owner's two acts, as before, from the issue's own architect or one above that owns it. A review
+    step's verdict holds only for the run that gave it: a new generation of the issue deletes its
+    step verdicts. A reviewer's completion asks for the write of `legion-verdict` only at the head
+    the record holds. On a pull request Legion owns, no review of
     the review App and no person's approval decides a round any more; a person's request for
     changes still does, and only from an account of type User with write access. The task of a
     worker a reviewer's round starts names its verdict as `Reviewer's verdict`. `legion-verdict` on
     a Legion head is now `success` once each check of the task reads yes there and every review
     step approved that head, and `failure` once a check reads no or a review step asked for
-    changes there. The daemon no longer reads a review's Legion footer or restores a capped review
-    body, and reads no author's permission for an approval of a Legion head.
+    changes there. The daemon no longer reads a review's Legion footer, restores a capped review
+    body or lists a pull request's reviews in its per-issue read, and reads no author's permission
+    for an approval of a Legion head.
 time: 2026-11-30T12:07:02Z
 custom:
     Issue: step-verdicts

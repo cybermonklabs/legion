@@ -25,11 +25,12 @@ func reviewerCompletesAt(commit, verdict string) intake.HandoffComplete {
 		Summary: "reviewed", Verdict: verdict, Commit: commit, HandoffRecord: "review-1", HandoffVersion: 1}
 }
 
-// R5 (dispatch://INFRA-4192/ask/9908dfb3-4731-446c-a3cb-cfbb00149b83): on a head a Legion issue
-// owns, a person's approval decides no review step and ends no review round. The approval of an
-// account with write access, delivered by its webhook, records no decision, and the round waits in
-// reviewing through GitHub's clean answer, through the reviewer's completion with no verdict, and
-// through the pull request's merge; only the reviewer's verdict decides it. A decision an earlier
+// On a head a Legion issue owns, no one else's review stands in for the Legion reviewer's: a
+// person's approval decides no review step and ends no review round. The approval of a person, an
+// account of type User with write access, delivered by its webhook, records no decision, and the
+// round waits in reviewing through GitHub's clean answer, through the reviewer's completion with no
+// verdict, and through the pull request's merge; only the reviewer's verdict decides it. A
+// decision an earlier
 // release recorded from a person's approval (record.ReviewDecision.Person) is read as none. A
 // person's request for changes still refuses the head and sends the work back. The control is the
 // approval taken as #6004 took it, a decision of the round: the first case fails.

@@ -138,7 +138,7 @@ func reviewingOnTheDefaultSteps(t *testing.T, pool *store.Pool) {
 	seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: captureToken(t, claim.RoleReviewer)})
 }
 
-// C2 and R4: on the project's default steps, legion-verdict success is written on a Legion head H
+// On the project's default steps, legion-verdict success is written on a Legion head H
 // only once each check of the task reads yes at H and every review step's agent approved H: the
 // check states alone write nothing, the reviewer's approve, which moves the issue to accepting,
 // writes nothing while the owner has not decided, and the owner's sign_off at H writes success
@@ -173,7 +173,7 @@ func TestTheDefaultStepsReachLegionVerdictSuccess(t *testing.T) {
 	}
 }
 
-// C2: with a plan whose last review step is the reviewer's, the reviewer's approve at H, each
+// With a plan whose last review step is the reviewer's, the reviewer's approve at H, each
 // check reading yes there, is what passes H: its pass asks for the write of legion-verdict on H
 // before it asks for the merge-state read, and the write is still pending when the read is asked
 // for, so the daemon holds the read until the write ends (verdictWriter.await,
@@ -198,7 +198,7 @@ func TestLegionVerdictApproveWritesSuccessBeforeTheMergeStateRead(t *testing.T) 
 	rig.soleRun(t, "code", "success")
 }
 
-// Review Focus 1 and C2: a check run belongs to one commit, so a step's pass at H counts at no
+// A check run belongs to one commit, so a step's pass at H counts at no
 // later head. CAPTURE-1 stands in retro on the default steps with each check yes at H and the
 // reviewer's and the owner's approves there, so H holds success. A push moves the pull request to
 // H2 and asks for no write there. Both agents then approve H2 past review, which asks for the write
@@ -236,7 +236,7 @@ func TestLegionVerdictAtAnOldHeadWritesNothingOnTheNewHead(t *testing.T) {
 	}
 }
 
-// Review Focus 2: a person's request for changes after the writer's success on a Legion head turns
+// A person's request for changes after the writer's success on a Legion head turns
 // the writer's own run to failure: the same run, updated with the verdict token, and no second run.
 func TestLegionVerdictPersonsLateRefusalTurnsSuccessToFailure(t *testing.T) {
 	t.Parallel()

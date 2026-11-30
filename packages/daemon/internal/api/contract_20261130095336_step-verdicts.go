@@ -2,7 +2,7 @@ package api
 
 // 20261130095336 step-verdicts: the agent of each review step of an issue's task sends its verdict
 // to the daemon, which decides the review round and is read by the daemon's writer of the required
-// check `legion-verdict` (spec R4, R5). Four requests a plugin sends change, and no answer:
+// check `legion-verdict`. Four requests a plugin sends change, and no answer:
 //
 //   - `POST /legion/v1/handoff/complete`: a reviewer's completion names `verdict`, `approve` (the
 //     head may merge) or `changes` (the head needs changes), and `commit`, the head it reviewed. A

@@ -959,10 +959,10 @@ type PhaseRow struct {
 	// handoff written since.
 	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the reviewer's verdict, sent
-	// with its completion of reviewing at the commit it names, or the newest request for changes an
-	// account with write access submitted by webhook for the round that carried one (workflow's
-	// decisionOf and RefusesRound), kept until the round ends. Nil until a verdict or a request for
-	// changes decides.
+	// with its completion of reviewing at the commit it names, or the newest request for changes a
+	// person - an account of type User with write access - submitted by webhook for the round that
+	// carried one (workflow's decisionOf and RefusesRound), kept until the round ends. Nil until a
+	// verdict or a request for changes decides.
 	Decision *ReviewDecision
 	// ReviewedHead is the commit the daemon last recorded as read by the reviewer: the commit its
 	// verdict named, taken while the row held the task of an entry (workflow's handoff). Only the
@@ -977,12 +977,10 @@ type PhaseRow struct {
 	// every row the release before the column wrote.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
-	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
-	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can
-	// be stale: a daemon older than migration 0026 writes a completion without it, and
-	// Store.ClearGeneration resets the row without it. Behind a completion an old daemon wrote,
-	// a stale time at worst makes a review read as the reviewer's answer: one extra review-stuck
-	// notice.
+	// then. It is read only for a completed round (Completed), and a review round is stuck for want
+	// of a verdict only once its reviewer has completed. It can be stale: a daemon older than
+	// migration 0026 writes a completion without it, and Store.ClearGeneration resets the row
+	// without it.
 	CompletedAt time.Time
 	// Entry is the number of the phase entry this role's row is on: a transition's start of the
 	// phase the issue has moved into, the start of a mid-phase worker a re-admitted tree's first run

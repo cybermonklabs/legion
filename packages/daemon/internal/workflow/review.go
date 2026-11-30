@@ -1111,8 +1111,8 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // since the checks that would have cleared it are over and nothing else is on its way to move the
 // issue.
 // A person's approval is no decision of the round: a decision an earlier release recorded from one
-// (record.ReviewDecision.Person) is read as none, so the round waits for the reviewer's verdict
-// (dispatch://INFRA-4192/ask/9908dfb3-4731-446c-a3cb-cfbb00149b83).
+// (record.ReviewDecision.Person) is read as none, so the round waits for the reviewer's verdict,
+// since no one else's review stands in for the Legion reviewer's.
 // The round reads no CI verdict: what a check concluded moves nothing and
 // decides no round - only whether every check reported has concluded, which is what GitHub's own
 // state is waiting for - and the reviewer reads the head's checks on GitHub itself. A completed round

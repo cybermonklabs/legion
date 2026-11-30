@@ -65,7 +65,7 @@ func stepVerdictOf(t *testing.T, pool *pgxpool.Pool, head string, place int) (st
 	return given, found
 }
 
-// R5 and C3: the daemon takes a review step's verdict only from the claim the step's record names
+// The daemon takes a review step's verdict only from the claim the step's record names
 // as its agent (record.StepStart.Agent, which the start writes from stepClaim), and records it as
 // that step's verdict at the commit it names: the reviewer's completion as the verdict of the
 // reviewer's step, and the owner's acceptance as its sign-off's approve, or its move back's changes,
@@ -165,7 +165,7 @@ func seedAcceptingAfterAMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// R5: the owner's acceptance is its approve, or its changes, at the head it names. sign_off and the
+// The owner's acceptance is its approve, or its changes, at the head it names. sign_off and the
 // architect's move back out of accepting name a commit, and the daemon takes either only where that
 // commit is the pull request's current head, where it records the acceptance step's verdict. One
 // that names an older head, as an owner that read the pull request before a merge forward landed
@@ -230,13 +230,13 @@ func TestTheOwnersAcceptanceIsAtTheHeadItNames(t *testing.T) {
 	}
 }
 
-// R5 after a change of owner. The acceptance step's record names the issue's own architect, the
+// After a change of owner. The acceptance step's record names the issue's own architect, the
 // owner of its acceptance by rule (record.OwnerClaim): here LEGION-209's own architect. The
 // operator's suspension of that claim moves the owner walk to the tree root's architect, which owns
-// the issue now, and the root keeps the acceptance's two acts (#6133): its sign_off is taken as the
+// the issue now, and the root keeps the acceptance's two acts: its sign_off is taken as the
 // acceptance's approve at the head it names, recorded under its own claim. A verdict past review is
 // another matter: review_verdict is the verdict of the step's recorded agent alone, so after a
-// later push, which asks no agent for a verdict (spec R5), the root's review_verdict is refused
+// later push, which asks no agent for a verdict, the root's review_verdict is refused
 // VERDICT_CALLER_FORBIDDEN and the recorded agent's is taken.
 func TestAnArchitectAboveAcceptsAfterAChangeOfOwner(t *testing.T) {
 	t.Parallel()
