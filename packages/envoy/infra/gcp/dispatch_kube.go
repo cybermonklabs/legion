@@ -800,7 +800,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appEnv := corev1.EnvVarArray{
 		valueEnv("HOME", "/home/envoy"), secretEnv("DATABASE_URL", dispatchSecretName, "DATABASE_URL"), secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"), secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
 	}
-	// The merge window's worker, where the component runs one (mergeWindowImage).
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}

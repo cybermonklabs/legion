@@ -77,7 +77,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		heads := map[string]string{}
 		for _, row := range rows {
 			if heads[row.Case] == "" {
-				heads[row.Case] = mergewindowtest.Git(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
+				heads[row.Case] = origin.Git(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
 			}
 		}
 		for _, row := range rows {
@@ -108,14 +108,14 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		base := commitOn(t, work, origin.SHA("main"), "tree names a merge driver", map[string]string{".gitattributes": "* merge=evil\n"})
-		head := commitOn(t, work, base, "ours", map[string]string{"s.txt": "ours\n"})
-		protected := commitOn(t, work, base, "theirs", map[string]string{"s.txt": "theirs\n"})
+		base := origin.Commit(t, work, origin.SHA("main"), "tree names a merge driver", map[string]string{".gitattributes": "* merge=evil\n"})
+		head := origin.Commit(t, work, base, "ours", map[string]string{"s.txt": "ours\n"})
+		protected := origin.Commit(t, work, base, "theirs", map[string]string{"s.txt": "theirs\n"})
 		// The control: git under this HOME, in a checkout of the tree, runs the driver.
-		mergewindowtest.Git(t, work, "checkout", "--detach", head)
+		origin.Git(t, work, "checkout", "--detach", head)
 		cmd := exec.Command("git", "merge-tree", "--write-tree", head, protected)
 		cmd.Dir = work
-		cmd.Env = append(mergewindowtest.GitEnvironment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
+		cmd.Env = append(origin.Environment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 		_, _ = cmd.CombinedOutput()
 		if _, err := os.Stat(marker); err != nil {
 			t.Fatalf("negative control did not run configured driver: %v", err)
@@ -142,21 +142,21 @@ func TestForwardMergeOnly(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
-	base := commitOn(t, work, o.SHA("main"), "base", map[string]string{"s.txt": "base\n"})
-	forward := mergeOn(t, work, o.SHA("p14"), base, "merge main")
-	changed := commitOn(t, work, forward, "new change", map[string]string{"s.txt": "new change\n"})
-	side := commitOn(t, work, o.SHA("p14"), "side change", map[string]string{"side.txt": "side\n"})
-	foreign := mergeOn(t, work, forward, side, "merge side")
+	base := o.Commit(t, work, o.SHA("main"), "base", map[string]string{"s.txt": "base\n"})
+	forward := mergeOn(t, o, work, o.SHA("p14"), base, "merge main")
+	changed := o.Commit(t, work, forward, "new change", map[string]string{"s.txt": "new change\n"})
+	side := o.Commit(t, work, o.SHA("p14"), "side change", map[string]string{"side.txt": "side\n"})
+	foreign := mergeOn(t, o, work, forward, side, "merge side")
 	// A merge whose other parent, #14's head, the base does not hold, and whose tree adds a file
 	// neither parent has: its range holds no commit but the merge.
-	own := commitOn(t, work, o.SHA("p14"), "own change", map[string]string{"own.txt": "own\n"})
-	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", own)
+	own := o.Commit(t, work, o.SHA("p14"), "own change", map[string]string{"own.txt": "own\n"})
+	o.Git(t, work, "checkout", "--quiet", "--detach", own)
 	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("an edit the merge adds\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mergewindowtest.Git(t, work, "add", "-A")
-	evil := mergewindowtest.Git(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", mergewindowtest.Git(t, work, "write-tree"))
-	mergewindowtest.Git(t, work, "push", "--quiet", "origin", evil+":refs/fixture/"+evil)
+	o.Git(t, work, "add", "-A")
+	evil := o.Git(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", o.Git(t, work, "write-tree"))
+	o.Push(t, work, evil)
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
 	defer server.Close()
 	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}}
@@ -180,28 +180,28 @@ func TestStackedQuestions(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	upperOnly := commitOn(t, work, o.SHA("x_one"), "the upper layer adds another file", map[string]string{"upper.txt": "upper only\n"})
-	upperS5 := commitOn(t, work, o.SHA("x_one"), "the upper layer edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
-	protectedX2 := commitOn(t, work, main, "an independent pull request edits x2", map[string]string{"x.txt": body("x", map[int]string{2: "x2 protected"})})
+	upperOnly := o.Commit(t, work, o.SHA("x_one"), "the upper layer adds another file", map[string]string{"upper.txt": "upper only\n"})
+	upperS5 := o.Commit(t, work, o.SHA("x_one"), "the upper layer edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
+	protectedX2 := o.Commit(t, work, main, "an independent pull request edits x2", map[string]string{"x.txt": body("x", map[int]string{2: "x2 protected"})})
 	// The stacks of rows 5 to 7 land on fBase, main with f.txt, and Protected edits f3.
 	f := func(edits map[int]string) string { return body("f", edits) }
-	fBase := commitOn(t, work, main, "base adds f", map[string]string{"f.txt": f(nil)})
-	protectedF3 := commitOn(t, work, fBase, "protected edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 protected"})})
-	oldLower := commitOn(t, work, fBase, "lower edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 lower"})})
+	fBase := o.Commit(t, work, main, "base adds f", map[string]string{"f.txt": f(nil)})
+	protectedF3 := o.Commit(t, work, fBase, "protected edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 protected"})})
+	oldLower := o.Commit(t, work, fBase, "lower edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 lower"})})
 	// Row 5: L1 rewritten after L2 forked from it, and L2 not rebased.
-	upperF3 := commitOn(t, work, oldLower, "upper edits f3 again", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
-	rewritten := commitOn(t, work, fBase, "lower rewritten", map[string]string{"f.txt": f(map[int]string{3: "f3 lower rewritten"})})
+	upperF3 := o.Commit(t, work, oldLower, "upper edits f3 again", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
+	rewritten := o.Commit(t, work, fBase, "lower rewritten", map[string]string{"f.txt": f(map[int]string{3: "f3 lower rewritten"})})
 	// Row 6: L1 undoes, after L2 forked from it, the change L2 carries.
-	upperG := commitOn(t, work, oldLower, "upper adds g", map[string]string{"g.txt": "upper\n"})
-	undone := commitOn(t, work, oldLower, "lower undoes f3", map[string]string{"f.txt": f(nil), "lower2.txt": "lower two\n"})
+	upperG := o.Commit(t, work, oldLower, "upper adds g", map[string]string{"g.txt": "upper\n"})
+	undone := o.Commit(t, work, oldLower, "lower undoes f3", map[string]string{"f.txt": f(nil), "lower2.txt": "lower two\n"})
 	// Row 7: a criss-cross, where L1 and L2 merged each other, then L1 undid L2's f3.
-	b1 := commitOn(t, work, fBase, "lower adds lower", map[string]string{"lower.txt": "lower\n"})
-	h1 := commitOn(t, work, b1, "upper edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
-	b2 := commitOn(t, work, b1, "lower edits lower", map[string]string{"lower.txt": "lower 2\n"})
-	b3 := mergeOn(t, work, b2, h1, "lower merges upper")
-	h2 := mergeOn(t, work, h1, b2, "upper merges lower")
-	b4 := commitOn(t, work, b3, "lower undoes f3", map[string]string{"f.txt": f(nil)})
-	h3 := commitOn(t, work, h2, "upper adds g", map[string]string{"g.txt": "upper\n"})
+	b1 := o.Commit(t, work, fBase, "lower adds lower", map[string]string{"lower.txt": "lower\n"})
+	h1 := o.Commit(t, work, b1, "upper edits f3", map[string]string{"f.txt": f(map[int]string{3: "f3 upper"})})
+	b2 := o.Commit(t, work, b1, "lower edits lower", map[string]string{"lower.txt": "lower 2\n"})
+	b3 := mergeOn(t, o, work, b2, h1, "lower merges upper")
+	h2 := mergeOn(t, o, work, h1, b2, "upper merges lower")
+	b4 := o.Commit(t, work, b3, "lower undoes f3", map[string]string{"f.txt": f(nil)})
+	h3 := o.Commit(t, work, h2, "upper adds g", map[string]string{"g.txt": "upper\n"})
 	gitDir := t.TempDir()
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 2))
 	defer server.Close()
@@ -257,18 +257,18 @@ func TestStackedQuestions(t *testing.T) {
 	t.Run("a failed fetch's error is not kept, and a stack's that is not up to date is", func(t *testing.T) {
 		// A Head the origin does not hold yet: its fetch fails, and once the origin holds it the
 		// same question is judged.
-		mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", o.SHA("x_one"))
+		o.Git(t, work, "checkout", "--quiet", "--detach", o.SHA("x_one"))
 		if err := os.WriteFile(filepath.Join(work, "late.txt"), []byte("late\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		mergewindowtest.Git(t, work, "add", "-A")
-		mergewindowtest.Git(t, work, "commit", "--quiet", "-m", "a head pushed late")
-		late := mergewindowtest.Git(t, work, "rev-parse", "HEAD")
+		o.Git(t, work, "add", "-A")
+		o.Git(t, work, "commit", "--quiet", "-m", "a head pushed late")
+		late := o.Git(t, work, "rev-parse", "HEAD")
 		q := conflicts.Question{Below: o.SHA("x_one"), Head: late, Protected: o.SHA("p11")}
 		if a := ask(t, main, q); a.Verdict != conflicts.VerdictError || strings.Contains(a.Error, notUpToDate) {
 			t.Fatalf("a head the origin lacks: %+v, want a fetch error", a)
 		}
-		pushHead(t, work)
+		o.Push(t, work, late)
 		if a := ask(t, main, q); a.Verdict != conflicts.VerdictClean {
 			t.Fatalf("the same question once the origin holds its head: %+v, want clean", a)
 		}
@@ -276,44 +276,21 @@ func TestStackedQuestions(t *testing.T) {
 		if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
 			t.Fatal(err)
 		}
-		origin := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
-		if err := os.Rename(origin, origin+".away"); err != nil {
-			t.Fatal(err)
-		}
+		o.MoveAway(t)
 		if a := ask(t, fBase, conflicts.Question{Below: rewritten, Head: upperF3, Protected: protectedF3}); !strings.Contains(a.Error, notUpToDate) {
 			t.Fatalf("row 5 with no clone and no origin: %+v, want its kept error", a)
 		}
 	})
 }
 
-// commitOn commits files, each path with its content, on parent, pushes the commit to the
-// origin, and answers its SHA.
-func commitOn(t testing.TB, work, parent, message string, files map[string]string) string {
-	t.Helper()
-	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", parent)
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mergewindowtest.Git(t, work, "add", "-A")
-	mergewindowtest.Git(t, work, "commit", "--quiet", "-m", message)
-	return pushHead(t, work)
-}
-
 // mergeOn merges other into parent with a merge commit, pushes it to the origin, and answers its
 // SHA.
-func mergeOn(t testing.TB, work, parent, other, message string) string {
+func mergeOn(t testing.TB, o *mergewindowtest.Origin, work, parent, other, message string) string {
 	t.Helper()
-	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", parent)
-	mergewindowtest.Git(t, work, "merge", "--quiet", "--no-ff", "-m", message, other)
-	return pushHead(t, work)
-}
-
-func pushHead(t testing.TB, work string) string {
-	t.Helper()
-	sha := mergewindowtest.Git(t, work, "rev-parse", "HEAD")
-	mergewindowtest.Git(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
+	o.Git(t, work, "checkout", "--quiet", "--detach", parent)
+	o.Git(t, work, "merge", "--quiet", "--no-ff", "-m", message, other)
+	sha := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, sha)
 	return sha
 }
 

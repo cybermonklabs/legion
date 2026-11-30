@@ -48,8 +48,9 @@ concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false
 
-# Every job declares its own permissions. The build jobs hold no secret but docker's package-push
-# token, and end in a tripwire; attest and release_publish hold the credentials.
+# Every job declares its own permissions. The build jobs hold no secret but their image's
+# package-push token, and end in a tripwire; attest, merge_window_attest and release_publish hold
+# the credentials.
 # why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
@@ -83,8 +84,9 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker, image_index, attest and release_publish use,
-  # derived here because the jobs holding credentials may run no script to derive it.
+  # The archives' architectures, and the image docker, image_index, attest, release_publish and the
+  # worker's merge_window_docker, merge_window_index and merge_window_attest use, derived here
+  # because the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
@@ -103,7 +105,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker, image_index, attest and release_publish would all read.
+          # docker, image_index, attest, release_publish and the worker's three jobs would all
+          # read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {
@@ -271,16 +274,13 @@ jobs:
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
-      # The digest goes to image_index as the name of an empty file, which image_index validates.
+      # The digest goes to its image's index job, image_index or merge_window_index, as the name of
+      # an empty file, which that job validates before any command reads it.
       - &record_pushed_digest
         name: Record the pushed digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo '::error::image build reported no sha256 digest'
-            exit 1
-          fi
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       # Not named legion-envoy-*, which release_publish downloads into the release's assets.

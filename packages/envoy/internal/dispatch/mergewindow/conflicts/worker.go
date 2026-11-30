@@ -323,65 +323,62 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 
 // answerAll fills cached answers before asking Git for the remaining questions.
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
-	var indices [maxQuestions]int
-	pending := indices[:0]
+	pending := make([]int, 0, len(req.Questions))
+	groups := make([][]string, 0, len(req.Questions))
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
 			answers[i] = a
 			continue
 		}
 		pending = append(pending, i)
+		groups = append(groups, []string{req.Base, q.Below, q.Head, q.Protected})
 	}
-	h.runBatch(ctx, req.Repo, req.FetchToken, pending, func(i int, dst []string) []string {
-		q := req.Questions[i]
-		return append(dst, req.Base, q.Below, q.Head, q.Protected)
-	}, func(i int, repo *repository, err error) {
-		if err != nil {
-			answers[i] = errorAnswer(req.Questions[i], err)
-			return
-		}
-		answers[i] = h.answer(ctx, repo, req, req.Questions[i])
+	h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
+		answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+	}, func(k int, repo *repository) {
+		answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
 	})
 }
 
-// runBatch prepares the object groups together, then completes each requested index.
-func (h *handler) runBatch(ctx context.Context, name, token string, pending []int, group func(int, []string) []string, complete func(int, *repository, error)) {
-	if len(pending) == 0 {
+// eachPrepared fetches, together, the commits of groups that the clone of name lacks, then calls
+// answer with each group whose commits the clone holds, all at once, each within a comparison
+// slot. It calls fail with the error of each group it could not prepare or that found no slot.
+// With no groups it makes no clone.
+func (h *handler) eachPrepared(ctx context.Context, name, token string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
+	if len(groups) == 0 {
 		return
 	}
 	repo, err := h.repository(name)
 	if err != nil {
-		for _, i := range pending {
-			complete(i, nil, err)
+		for k := range groups {
+			fail(k, err)
 		}
 		return
 	}
-	var commits [maxQuestions][4]string
-	var groups [maxQuestions][]string
-	for k, i := range pending {
-		groups[k] = group(i, commits[k][:0])
-	}
-	prepared := repo.prepareAll(ctx, token, groups[:len(pending)])
 	var wg sync.WaitGroup
-	for k, i := range pending {
-		if err := prepared[k]; err != nil {
-			complete(i, nil, err)
-		} else {
-			wg.Go(func() { complete(i, repo, nil) })
+	for k, err := range repo.prepareAll(ctx, token, groups) {
+		if err != nil {
+			fail(k, err)
+			continue
 		}
+		wg.Go(func() {
+			if err := h.acquire(ctx); err != nil {
+				fail(k, err)
+				return
+			}
+			defer h.release()
+			answer(k, repo)
+		})
 	}
 	wg.Wait()
 }
 
-// answer judges q and caches its answer. A stack that is not up to date is a fact about its
-// commits, so its error is cached too; any other error is not, and the next request asks git
-// again.
+// answer judges q within the comparison slot eachPrepared holds, unless another request cached
+// its answer while this one waited for the slot, and caches the answer. A stack that is not up to
+// date is a fact about its commits, so its error is cached too; any other error is not, and the
+// next request asks git again.
 func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Question) Answer {
 	key := cacheKeyOf(req, q)
-	if err := h.acquire(ctx); err != nil {
-		return errorAnswer(q, err)
-	}
-	defer h.release()
 	if a, ok := h.cached(key); ok {
 		return a
 	}
@@ -462,29 +459,18 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
-	var indices [maxQuestions]int
-	pending := indices[:len(req.Pairs)]
-	for i := range pending {
-		pending[i] = i
+	groups := make([][]string, len(req.Pairs))
+	for k, pair := range req.Pairs {
+		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
-	h.runBatch(ctx, req.Repo, req.FetchToken, pending, func(i int, dst []string) []string {
-		pair := req.Pairs[i]
-		return append(dst, req.Base, pair.From, pair.To)
-	}, func(i int, repo *repository, err error) {
-		pair := req.Pairs[i]
-		if err != nil {
-			answers[i] = forwardErrorAnswer(pair, err)
-			return
-		}
-		answers[i] = h.forward(ctx, repo, req, pair)
+	h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
+		answers[k] = forwardErrorAnswer(req.Pairs[k], err)
+	}, func(k int, repo *repository) {
+		answers[k] = h.forward(ctx, repo, req, req.Pairs[k])
 	})
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	if err := h.acquire(ctx); err != nil {
-		return forwardErrorAnswer(pair, err)
-	}
-	defer h.release()
 	only, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)

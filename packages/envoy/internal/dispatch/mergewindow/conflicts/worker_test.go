@@ -141,7 +141,7 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	}
 	wg.Wait()
 	// With the origin gone and the clone deleted, only the cache can answer.
-	moveOriginAway(t, o)
+	o.MoveAway(t)
 	if err := os.RemoveAll(filepath.Join(gitDir, "o", "r")); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 		t.Fatalf("%d packs and %d promisor marks after a maintenance pass, want one promisor pack", packs, promisors)
 	}
 	conflicts.SetMaintainEvery(t, 1<<62)
-	moveOriginAway(t, o)
+	o.MoveAway(t)
 	if got := ask(); !answersEqual(got, want) {
 		t.Fatalf("answers from the maintained clone alone: %+v, want %+v", got, want)
 	}
@@ -276,16 +276,12 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
-	tree := mergewindowtest.Git(t, work, "rev-parse", o.SHA("main")+"^{tree}")
+	tree := o.Git(t, work, "rev-parse", o.SHA("main")+"^{tree}")
 	chain := []string{o.SHA("main")}
 	for i := range 200 {
-		chain = append(chain, mergewindowtest.Git(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
+		chain = append(chain, o.Git(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
 	}
-	push := []string{"push", "--quiet", "origin"}
-	for _, sha := range chain[1:] {
-		push = append(push, sha+":refs/fixture/"+sha)
-	}
-	mergewindowtest.Git(t, work, push...)
+	o.Push(t, work, chain[1:]...)
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 4))
@@ -305,7 +301,7 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	inPack := func() int {
 		t.Helper()
-		for _, line := range strings.Split(mergewindowtest.Git(t, clone, "count-objects", "-v"), "\n") {
+		for _, line := range strings.Split(o.Git(t, clone, "count-objects", "-v"), "\n") {
 			if value, ok := strings.CutPrefix(line, "in-pack: "); ok {
 				n, err := strconv.Atoi(value)
 				if err != nil {
@@ -329,7 +325,7 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	if got := count(t, clone, "objects/pack/*.pack"); got != packs+1 {
 		t.Errorf("one request's three missing commits made %d packs, want 1", got-packs)
 	}
-	got := strings.Fields(mergewindowtest.Git(t, clone, "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
+	got := strings.Fields(o.Git(t, clone, "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
 	for _, sha := range chain[last-2:] {
 		if !slices.Contains(got, sha) {
 			t.Errorf("commit %s has no fetched ref: %v", sha, got)
@@ -348,7 +344,7 @@ func TestWorkerRecoversAClonePartlyMade(t *testing.T) {
 	req := conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}}
 	for name, partly := range map[string]func(t *testing.T, dir string){
 		"init and no configuration": func(t *testing.T, dir string) {
-			mergewindowtest.Git(t, filepath.Dir(dir), "init", "--bare", "--quiet", "--template=", "--", dir)
+			o.Git(t, filepath.Dir(dir), "init", "--bare", "--quiet", "--template=", "--", dir)
 		},
 		"a directory with no HEAD": func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[core]\n"), 0o600); err != nil {
@@ -392,21 +388,11 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 		t.Helper()
 		commit := func(parent, text string) string {
 			t.Helper()
-			mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", parent)
+			files := make(map[string]string, len(names))
 			for _, name := range names {
-				path := filepath.Join(work, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				files[name] = text + "\n"
 			}
-			mergewindowtest.Git(t, work, "add", "-A")
-			mergewindowtest.Git(t, work, "commit", "--quiet", "-m", text)
-			sha := mergewindowtest.Git(t, work, "rev-parse", "HEAD")
-			mergewindowtest.Git(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
-			return sha
+			return o.Commit(t, work, parent, text, files)
 		}
 		root := commit(o.SHA("main"), "root")
 		return commit(root, "main"), commit(root, "head")
@@ -516,11 +502,11 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
-	tree := mergewindowtest.Git(t, work, "rev-parse", main+"^{tree}")
+	tree := o.Git(t, work, "rev-parse", main+"^{tree}")
 	dated := func(date, message string) string {
 		t.Helper()
-		sha := mergewindowtest.GitWithEnv(t, work, []string{"GIT_COMMITTER_DATE=" + date}, "commit-tree", "-p", main, "-m", message, tree)
-		mergewindowtest.Git(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
+		sha := o.GitWithEnv(t, work, []string{"GIT_COMMITTER_DATE=" + date}, "commit-tree", "-p", main, "-m", message, tree)
+		o.Push(t, work, sha)
 		return sha
 	}
 	future := dated("2099-01-01T00:00:00Z", "dated 2099, fetched first")
@@ -539,7 +525,7 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 			t.Fatalf("pair %s: %s", sha, r.Answers[0].Error)
 		}
 	}
-	got := strings.Fields(mergewindowtest.Git(t, filepath.Join(gitDir, "o", "r"), "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
+	got := strings.Fields(o.Git(t, filepath.Join(gitDir, "o", "r"), "for-each-ref", "--format=%(objectname)", "refs/fetched/"))
 	want := []string{second, third}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -570,7 +556,7 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 		}
 	}
 	req := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{{Head: head, Protected: protected}}}
-	moveOriginAway(t, o)
+	o.MoveAway(t)
 	r, err := client.Conflicts(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -578,7 +564,7 @@ func TestWorkerKeepsNoErrorOfTheMergeStep(t *testing.T) {
 	if a := r.Answers[0]; a.Verdict != conflicts.VerdictError || strings.Contains(a.Error, "not up to date") {
 		t.Fatalf("a merge whose files the origin cannot serve: %+v, want a git error", a)
 	}
-	moveOriginBack(t, o)
+	o.MoveBack(t)
 	r, err = client.Conflicts(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -609,24 +595,6 @@ func TestOneUnservedCommitFailsOnlyItsQuestion(t *testing.T) {
 	}
 	if a := r.Answers[1]; a.Verdict != conflicts.VerdictError || !strings.Contains(a.Error, unserved) {
 		t.Fatalf("the question whose head the origin does not serve: %+v, want the fetch error naming %s", a, unserved)
-	}
-}
-
-func originPath(o *mergewindowtest.Origin) string {
-	return filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
-}
-
-func moveOriginAway(t *testing.T, o *mergewindowtest.Origin) {
-	t.Helper()
-	if err := os.Rename(originPath(o), originPath(o)+".away"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func moveOriginBack(t *testing.T, o *mergewindowtest.Origin) {
-	t.Helper()
-	if err := os.Rename(originPath(o)+".away", originPath(o)); err != nil {
-		t.Fatal(err)
 	}
 }
 

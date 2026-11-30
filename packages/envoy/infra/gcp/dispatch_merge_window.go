@@ -14,7 +14,9 @@ const dispatchMergeWindowPort = 8780
 // dispatchMergeWindowGitDir is where the worker keeps its clones (MERGE_WINDOW_GIT_DIR's default).
 const dispatchMergeWindowGitDir = "/var/lib/merge-window"
 
-// dispatchMergeWindowUID matches the image user and owns the clone volume.
+// dispatchMergeWindowUID is the image's own user and group (merge-window.Dockerfile's
+// USER 10001:10001), which every container runs as (restrictedPodSecurity) and which owns the
+// clone volume (fsGroup).
 const dispatchMergeWindowUID = 10001
 
 // dispatchMergeWindowName is the worker's Deployment, Service and NetworkPolicy, and its pods'
@@ -35,9 +37,9 @@ func dispatchMergeWindowURL(s dispatchSettings) string {
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
-	podSecurity := tailnetPodSecurity(dispatchMergeWindowUID)
+	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
 	podSecurity.FsGroup = pulumi.Int(dispatchMergeWindowUID)
-	containerSecurity := tailnetContainerSecurity()
+	containerSecurity := restrictedContainerSecurity()
 	containerSecurity.ReadOnlyRootFilesystem = pulumi.Bool(true)
 	return corev1.PodSpecArgs{
 		AutomountServiceAccountToken: pulumi.Bool(false),

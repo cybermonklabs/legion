@@ -21,8 +21,8 @@ import (
 // between two maintenance passes. Each comparison writes its merge results into the shared object
 // store as loose objects, and each fetch, and each blob a merge lacks, arrives from the promisor
 // remote as a pack of its own, so without a pass the volume and the pack count grow with the
-// worker's uptime. A pass over a blobless clone of cybermonklabs/legion (155 MB, one pack) took
-// 4.2 s on a development machine.
+// worker's uptime. A pass repacks the whole clone and holds every fetch and comparison off while
+// it runs: 256 of them make a pass rare, and leave little beside the clone between two passes.
 var maintainEvery int64 = 256
 
 // maintainTimeout bounds one maintenance pass, which no request's deadline governs.
@@ -135,8 +135,7 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 			continue
 		}
 		seen[sha] = true
-		// No promisor remote on this call: older Git versions may ignore GIT_NO_LAZY_FETCH.
-		if _, err := g.execute(ctx, nil, false, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
+		if _, err := g.local(ctx, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
@@ -343,6 +342,13 @@ func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]by
 	return g.execute(ctx, stdin, true, args...)
 }
 
+// local runs git with no remote, so the call can fetch nothing: a commit the clone lacks fails it,
+// where under the promisor remote git would fetch the commit lazily, with its whole history and no
+// fetched ref (fetchMissing's probe reads absence this way).
+func (g *gitRunner) local(ctx context.Context, args ...string) ([]byte, error) {
+	return g.execute(ctx, nil, false, args...)
+}
+
 // isAncestor answers whether ancestor is an ancestor of commit, or the error of a git that could
 // not tell.
 func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
@@ -358,7 +364,7 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 
 // initBare makes the runner's directory an empty bare repository.
 func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.execute(ctx, nil, false, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
 	return err
 }
 

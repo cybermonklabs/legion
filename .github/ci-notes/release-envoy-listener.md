@@ -45,17 +45,24 @@ of runs that have already built and pushed an image, and none of them is dropped
 
 ## Why the workflow level permissions are empty, and the three kinds of job
 
-Every job declares its own permissions, including the conflict worker's build, index and
-attestation jobs. The empty workflow default grants nothing to a job that omits that block.
+Every job declares its own permissions (ref, targets, build, docker, merge_window_docker,
+image_index, merge_window_index, attest, merge_window_attest, release_build, release_names,
+release_publish); nothing runs under this workflow-level default, so it stays empty rather than
+becoming an unreviewed grant to a job added later with no block of its own.
 
-Build jobs run the module's code and its dependencies. They hold no secret and no write scope
-beyond each image build's package push, and end with `release-push.sh no-credential`.
-The attestation jobs run one pinned action with their own credentials.
-`release_publish` runs only the release tools and pinned actions. It restores no cache, and the
-deploy key is in the environment of the step that pushes the tag.
-The index jobs hold package write alone and run only `docker buildx imagetools` over the digests
-their own image build produces. The release notes check holds the term list and no write scope.
-It checks the changelog before `release_publish` creates the release.
+The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker and
+release_build run the module's code and every third-party module its builds link, so they hold no
+secret and no write scope beyond each image build's package push, and each ends in a tripwire
+(`release-push.sh no-credential`) that fails when a credential is reachable from it anyway.
+attest, merge_window_attest and release_publish hold the credentials and run no dependency code:
+each attestation job runs one pinned action; release_publish only release-push.sh, git, gh, jq,
+sha256sum, `docker buildx imagetools` and the pinned actions of its steps. None of them restores a
+cache (`cache-mode: none`), and the deploy key is in the env of the one step that pushes the tag.
+image_index and merge_window_index are neither: each holds its image's package push alone and runs
+no dependency code, only `docker buildx imagetools` over the digests its image's legs hand over.
+Nor is release_names, which holds the deployment's term list and no write scope and runs no
+dependency code: it checks the changelog entries release_build rendered for private names, and
+release_publish releases only when it succeeded.
 
 ## The arguments of the one version computation
 
@@ -74,13 +81,16 @@ tree (and the wider CI config) does regardless of how much of the tree it touche
 in targets alone would be the inconsistency.
 
 It also derives the image docker, image_index, attest and release_publish push, tag, attest or read
-back, from $GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository to another
-owner or name moves the image with it instead of leaving a literal in five places. It is derived in
-targets and read everywhere else through its output because attest and release_publish hold
-credentials (contents: write, id-token or attestations: write), and a job holding a credential runs
-no script of this repository but release-push.sh (.github/scripts/check-release-credentials.sh), and
-image_index runs no code of the checkout. The targets job holds contents: read alone, so it may run
-one - which makes it a build job, hence the tripwire last, as in build, docker and release_build.
+back, and with it the worker's image, the same name with `-merge-window` appended, which
+merge_window_docker, merge_window_index and merge_window_attest push, tag and attest, from
+$GITHUB_REPOSITORY (.github/scripts/repo-paths.sh), so moving the repository to another owner or
+name moves both images with it instead of leaving a literal in every job that names one. It is
+derived in targets and read everywhere else through its output because attest, merge_window_attest
+and release_publish hold credentials (contents: write, id-token or attestations: write), and a job
+holding a credential runs no script of this repository but release-push.sh
+(.github/scripts/check-release-credentials.sh), and the index jobs run no code of the checkout. The
+targets job holds contents: read alone, so it may run one - which makes it a build job, hence the
+tripwire last, as in build, docker, merge_window_docker and release_build.
 
 ## What the envoy archive holds, and why the binary is stamped
 
@@ -187,13 +197,13 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
 
 and adds `--source-digest <the commit its tag names>` to pin the commit as well; the worker image
 verifies the same way at `ghcr.io/cybermonklabs/legion/envoy-merge-window`. The certificate
-names the workflow whose job signed, so the attest job stays in this file: moved into a called
-workflow, it would name that file and every consumer's check would refuse it. The subject is the
-image index's digest, the one image_index writes with `imagetools create` and a deployment pins; a
-per-platform manifest's attestation would not verify against it. This statement is GitHub's,
-separate from the BuildKit provenance each docker leg attaches to its platform
-(`provenance: mode=min`), which the index carries. A branch dispatch attests too, and its
-certificate names `refs/heads/<branch>`, which the command above refuses.
+names the workflow whose job signed, so the attestation jobs stay in this file: moved into a called
+workflow, they would name that file and every consumer's check would refuse them. The subject is
+the image index's digest, the one image_index, or merge_window_index for the worker's image, writes
+with `imagetools create` and a deployment pins; a per-platform manifest's attestation would not
+verify against it. This statement is GitHub's, separate from the BuildKit provenance each image
+leg attaches to its platform (`provenance: mode=min`), which the index carries. A branch dispatch
+attests too, and its certificate names `refs/heads/<branch>`, which the command above refuses.
 
 ## What release_build builds, and why it decides the version
 
