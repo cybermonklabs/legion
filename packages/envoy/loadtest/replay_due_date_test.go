@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// TestTheReplayResendsAMovedDueDate proves W5: an issue.updated whose payload moves due_date from
+// TestTheReplayResendsAMovedDueDate: an issue.updated whose payload moves due_date from
 // null to 2026-12-03 is replayed as a PATCH whose body holds "due_date":"2026-12-03".
 func TestTheReplayResendsAMovedDueDate(t *testing.T) {
 	t.Parallel()

@@ -18,7 +18,7 @@ import (
 func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	createDueDateProject(t, handler, "ACME")
+	createTestProject(t, handler, "ACME")
 
 	otherResp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "ACME", "title": "Neighbour", "force": true,

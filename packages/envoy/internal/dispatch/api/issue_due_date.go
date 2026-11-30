@@ -12,7 +12,7 @@ import (
 //
 // Absent -> (nil, false, nil): leave the value as it stands.
 // JSON null -> (nil, true, nil): clear the due date.
-// A JSON string parsed with layout "2006-01-02" whose year is at least 1 and that formats back to
+// A JSON string parsed with time.DateOnly whose year is at least 1 and that formats back to
 // the exact same string (no trimming) -> (&day, true, nil). Any other value — including "",
 // whitespace around a day, non-canonical dates, year 0000 (which Go parses and Postgres refuses),
 // timestamps, numbers, booleans, objects and arrays — is refused with 400 DUE_DATE_INPUT.
@@ -27,8 +27,8 @@ func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err err
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, true, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" or null`)
 	}
-	parsed, err := time.Parse("2006-01-02", value)
-	if err != nil || parsed.Year() < 1 || parsed.Format("2006-01-02") != value {
+	parsed, err := time.Parse(time.DateOnly, value)
+	if err != nil || parsed.Year() < 1 || parsed.Format(time.DateOnly) != value {
 		return nil, true, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" from 0001-01-01 to 9999-12-31 (got %q)`, value)
 	}
 	return &value, true, nil

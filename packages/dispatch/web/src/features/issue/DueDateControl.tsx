@@ -40,8 +40,8 @@ interface DueDateLayout {
  *
  * - `today`: the value of the Due date row of today's issue header's Details. The line is as wide
  *   as its row and wraps, so a refusal moves whole onto the next line under the box rather than
- *   squeezing it. The box takes the row's width up to 28 rem and keeps `pr-8` beside the clear
- *   control laid over its right end.
+ *   squeezing it. The place takes the row's width up to 28 rem and the box fills it, keeping
+ *   `pr-8` beside the clear control laid over its right end.
  * - `page-details`: inside `NoTooltips`, the value of a row of the new issue page's Details. The
  *   line and the box fill the row's value, and the clear control is on the line under the box, at
  *   the line's start: below 1280 px `styles.css` sets every input in 16 px and gives every button
@@ -50,10 +50,10 @@ interface DueDateLayout {
  */
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {
-    box: "w-full min-w-0 max-w-md",
+    box: "w-full min-w-0",
     clear: "absolute inset-y-0 right-0 inline-flex w-8",
     line: "w-full min-w-0 flex-wrap",
-    place: "inline-flex w-full min-w-0",
+    place: "inline-flex w-full min-w-0 max-w-md",
   },
   "page-details": {
     box: "w-full min-w-0",

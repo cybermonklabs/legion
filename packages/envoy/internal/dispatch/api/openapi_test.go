@@ -1096,24 +1096,10 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				t.Errorf("components.schemas.%s has no due_date property", name)
 				continue
 			}
-			types, _ := dueDate["type"].([]any)
-			gotTypes := make([]string, 0, len(types))
-			for _, entry := range types {
-				if s, ok := entry.(string); ok {
-					gotTypes = append(gotTypes, s)
-				}
-			}
-			if !slices.Contains(gotTypes, "string") || !slices.Contains(gotTypes, "null") {
+			if !openAPITypeHolds(dueDate["type"], "string") || !openAPITypeHolds(dueDate["type"], "null") {
 				t.Errorf("components.schemas.%s.properties.due_date = %v, want nullable string", name, dueDate)
 			}
-			req, _ := schema["required"].([]any)
-			required := make([]string, 0, len(req))
-			for _, entry := range req {
-				if s, ok := entry.(string); ok {
-					required = append(required, s)
-				}
-			}
-			if !slices.Contains(required, "due_date") {
+			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
 				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
 			}
 		}
