@@ -1610,5 +1610,6 @@
         "lastError": "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
       }
     ]
-  }
+  },
+  "mergeWaitsUnread": "this daemon has no Dispatch client that reads the merge window"
 }
