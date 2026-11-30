@@ -92,7 +92,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
+	if !claim.IsBuiltin(req.Role) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a role", req.Role))
 		return
 	}

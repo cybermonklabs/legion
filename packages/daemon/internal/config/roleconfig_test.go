@@ -44,6 +44,8 @@ func TestRoleConfigFilesRefusals(t *testing.T) {
 			"role_config_files must be a mapping of a role to the absolute paths of its Oh My Pi overlays, e.g. {implementer: [/etc/legion-operator/fallback.yml]}"},
 		{"an unknown role", "role_config_files: {coder: [/etc/a.yml]}\n",
 			`role_config_files names "coder", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
+		{"a role no setting defines", "role_config_files: {checker: [/etc/a.yml]}\n",
+			`role_config_files names "checker", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`},
 		{"a role named twice", "role_config_files: {tester: [/etc/a.yml], tester: [/etc/b.yml]}\n",
 			"role_config_files names tester twice"},
 		{"an empty list", "role_config_files: {tester: []}\n",

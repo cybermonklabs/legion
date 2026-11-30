@@ -12,7 +12,7 @@ import (
 // ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsRole, whose six roles the controller is not one of). The six actions take the same
+// (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
 // three members, so they take one type.
 type ClaimRequest struct {
 	GrantID string `json:"grantId"`
@@ -139,7 +139,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	role := claim.Role(req.Role)
-	if !claim.IsRole(role) {
+	if !claim.IsBuiltin(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
 			roleList(), op.invalidRole))

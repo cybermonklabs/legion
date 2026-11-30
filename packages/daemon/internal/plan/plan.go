@@ -156,6 +156,13 @@ type Plan struct {
 // release that is BuiltinRoles alone.
 type Deployment struct{ Roles map[string]RoleDef }
 
+// Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
+// role its settings define.
+func (d Deployment) Defines(role string) bool {
+	_, defined := d.Roles[role]
+	return defined
+}
+
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
@@ -197,6 +204,26 @@ var builtinRoles = []RoleDef{
 	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
 	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
 	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+}
+
+// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step its own phase,
+// and every other role, one the deployment defines, the phase step, where the role that works the
+// step is the one the plan names for it. It reads the role's name and nothing else, never its
+// type: a role of the deployment whose type is review still runs as step.
+func RunsAs(role string) phase.Phase {
+	switch role {
+	case "planner":
+		return phase.Planning
+	case "implementer":
+		return phase.Implementing
+	case "tester":
+		return phase.Testing
+	case "reviewer":
+		return phase.Reviewing
+	case "acceptance":
+		return phase.Accepting
+	}
+	return phase.Step
 }
 
 // nameWord is the grammar of a role and of a key.
