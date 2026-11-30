@@ -23,9 +23,11 @@ import {
   installNodeWriteHold,
   installOutlineReadHold,
   installProseReadHold,
+  logOwedSpread,
   logSlowedSpread,
   markWindow,
   moveTest,
+  OWED_HEADING,
   pairOrder,
   type ResolvedClockRequest,
   type RouteHold,
@@ -100,19 +102,17 @@ const DRAWN_BEFORE_ANSWER = "the row is drawn at its new place before the answer
 
 /**
  * What each row is cut off at, so a row that hangs is named by its own limit rather than by the
- * step's. Each is half again the row's work as the first full-lane run at this base measured it
- * (the gate moves took 356 s of 360; the gate new rows had done its 1440 px half and two runs of
- * its 390 px half at 360 s; the refusals took 156 s before their first spread, with the 409 half
- * still to run): at this base each press renders every drawn row, which is the same want that
- * owes the bounds of the statement's Indent and the refused move, so the work shrinks again at
- * the head whose base memoizes the outline's rows.
+ * step's. Each is half again the row's seconds as run 46405817593 measured them, the first run
+ * that ran all five rows whole, rounded up to the next 10 s (306, 384, 162, 360 and 408 s;
+ * `.github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget`). They are
+ * read again when the rows' work changes.
  */
 const ROW_MS = {
-  moves: 540_000,
-  newRows: 900_000,
-  refusals: 480_000,
-  slowedMoves: 720_000,
-  slowedNewRows: 960_000,
+  moves: 460_000,
+  newRows: 580_000,
+  refusals: 250_000,
+  slowedMoves: 540_000,
+  slowedNewRows: 620_000,
 } as const;
 
 const WIDTHS = [
@@ -126,8 +126,8 @@ function nodePatches(requests: readonly ResolvedClockRequest[]): ResolvedClockRe
 }
 
 /** The field a new row draws at its pick, which takes the caret and the reader's typing while
- *  the room's editor is still being made (R3; `web/src/features/issue-page/node-caret.ts` writes
- *  the attribute). */
+ *  the room's editor is still being made (R3; `web/src/features/issue-page/node-caret.ts`
+ *  declares the attribute, and `graph-edit/row-edits.tsx`' `NewRowField` writes it). */
 const NEW_ROW_FIELD = "data-new-row-field";
 
 /** What a pick whose room is held fails with: a page that draws the new row only once the room's
@@ -174,55 +174,6 @@ const newCaretTest: EndTest =
     if (rLevel === oLevel + 1 && lower === rows[originIdx]) return true;
     return `under: rLevel=${rLevel} oLevel=${oLevel} lowerMatches=${lower === rows[originIdx]}`;
   };
-
-/**
- * Tests Tab pressed in the field of a new row whose room is held: the row of `nodeId`
- * (`data-node-id`) stands one level under `anchor` (`data-node-read-id`), with no row of a lower
- * level between them, and the caret is still in that field (`fieldAttr`).
- */
-const fieldIndentTest: EndTest =
-  ({ anchor, fieldAttr, nodeId }) =>
-  () => {
-    const root = document.querySelector("[data-issue-page]") ?? document;
-    const rows = [...root.querySelectorAll("[data-node-row]")];
-    const readIdOf = (el: Element | undefined) => el?.getAttribute("data-node-read-id") ?? null;
-    const nodeIdOf = (el: Element | undefined) => el?.getAttribute("data-node-id") ?? null;
-    const a = rows.findIndex((row) => readIdOf(row) === anchor);
-    const m = rows.findIndex((row) => nodeIdOf(row) === nodeId);
-    if (a === -1 || m === -1) return `anchor(${a}) new row(${m}) missing`;
-    const level = (el: Element | undefined) => Number(el?.getAttribute("aria-level") ?? "");
-    const aLevel = level(rows[a]);
-    const mLevel = level(rows[m]);
-    const before = rows.slice(0, m).reverse();
-    const lower = readIdOf(before.find((el) => level(el) < mLevel));
-    const focused = document.activeElement;
-    const inField =
-      focused instanceof HTMLElement &&
-      focused.hasAttribute(fieldAttr) &&
-      nodeIdOf(focused.closest("[data-node-row]") ?? undefined) === nodeId;
-    if (mLevel === aLevel + 1 && lower === anchor && inField) return true;
-    return `mLevel=${mLevel} aLevel=${aLevel} lower=${lower} inField=${inField}`;
-  };
-
-/** The words an owed act's readings are recorded in: the heading that says the act is recorded
- *  and gated nowhere, since with no row of the outline memoized at this base each press renders
- *  every drawn row. The bound holds at the head whose base memoizes them. */
-const OWED_HEADING = "change-time owed, recorded, not gated";
-
-/** Five readings sorted, with the fourth smallest of them. */
-function spreadWords(values: readonly number[]): string {
-  const sorted = [...values].sort((a, b) => a - b);
-  const fourth = sorted[3];
-  const of = fourth === undefined ? "none" : `${fourth.toFixed(1)} ms`;
-  return `[${sorted.map((value) => value.toFixed(1)).join(", ")}] (4th ${of})`;
-}
-
-/** Prints the ten readings of an owed act and asserts nothing of them. */
-function logOwedSpread(change: string, desktop: readonly number[], phone: readonly number[]): void {
-  console.log(
-    `${OWED_HEADING} | ${change}: 1440x900 ${spreadWords(desktop)}; 390x844 ${spreadWords(phone)}`
-  );
-}
 
 /** Installs the change clock, request watchers and node-write hold for a seeded issue. */
 async function setupChangeTime(
@@ -650,11 +601,10 @@ async function runMoveSuite(
  *  `documentTransport`): `hold` holds every connection the page makes from then on, `sever`
  *  closes the ones the proxy has made, so a room already open is gone too, and `release`
  *  connects what is held and everything after it. */
-interface RoomTransport {
-  hold: () => void;
-  release: () => Promise<void>;
-  sever: () => Promise<void>;
-}
+type RoomTransport = Pick<
+  Awaited<ReturnType<typeof documentTransport>>,
+  "hold" | "release" | "sever"
+>;
 
 /** Holds the tree document's room: closes the room the page holds open, if any, and holds the
  *  connection the next pick makes, so the row's editor cannot be made. */
@@ -708,12 +658,10 @@ async function expectWordsHandedOver(
 
 /** Fails unless the row of `nodeId` is out of the drawing. */
 async function expectRowGone(page: Page, nodeId: string, what: string): Promise<void> {
-  await expect
-    .poll(() => page.locator(`[data-node-row][data-node-id="${nodeId}"]`).count(), {
-      message: `${what}: the row Escape took out is still drawn`,
-      timeout: END_MS,
-    })
-    .toBe(0);
+  await expect(
+    page.locator(`[data-node-row][data-node-id="${nodeId}"]`),
+    `${what}: the row Escape took out is still drawn`
+  ).toHaveCount(0, { timeout: END_MS });
 }
 
 /**
@@ -816,7 +764,7 @@ async function runNewRowsAndDeleteSuite(
           await timeHeldKey(
             page,
             "Tab",
-            fieldIndentTest,
+            unplacedIndentTest,
             { anchor: anchorRow, fieldAttr: NEW_ROW_FIELD, nodeId },
             `${what} field Tab`,
             { cdp, failMessage: FIELD_TAB_BEFORE_ROOM, rate }

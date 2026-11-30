@@ -89,6 +89,16 @@ import { RowText, useOutOfTabOrder } from "./RowText";
 import { titleReading } from "./statement-rules";
 import { indentOf } from "./tree-fold";
 
+/** Who made a row's node, as the row draws it: the name the page draws an author with
+ *  (`AgentText.author`), never an id (R9, R22), the kind of author, which picks its shape, and
+ *  whether it is the reader, whose name is drawn in the ink and whose words carry the ink rule
+ *  (R34). */
+export interface RowAuthor {
+  readonly kind: AuthorKind;
+  readonly name: string;
+  readonly reader: boolean;
+}
+
 /**
  * One row of the issue's outline, with everything its node shows on its face (R1, R6, R9, R11,
  * R34, and the architect's rulings 4, 5 and 6).
@@ -155,10 +165,8 @@ export function NodeRow({
   /** The name of the person whose answer this ask carries (`AgentText.author`), where it
    *  carries one. */
   answerer?: string;
-  /** Who made the node: the name the page draws an author with (`AgentText.author`), never an
-   *  id (R9, R22), the kind of author, which picks its shape, and whether it is the reader, whose
-   *  name is drawn in the ink and whose words carry the ink rule (R34). */
-  author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
+  /** Who made the node (`RowAuthor`). */
+  author: RowAuthor;
   /** Whether the view draws this row only as the ancestor of a match: the row is faint and
    *  marked, and the arrow keys reach it as they reach any other row (R2). */
   context: boolean;
@@ -340,7 +348,7 @@ const RowCard = memo(function RowCard({
   threadRead,
 }: {
   answerer?: string;
-  author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
+  author: RowAuthor;
   /** The row's own id (`useId`), which the ids of the parts of its face are made from
    *  (`rowNameIds`), so the row's name outside points at the elements it names here. */
   base: string;
@@ -932,7 +940,7 @@ export function RowMargin({
   tagTo,
   tone,
 }: {
-  author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
+  author: RowAuthor;
   context: boolean;
   id: string;
   node: TreeNode;

@@ -5,8 +5,8 @@ import { focusOnDocument } from "../../shell/roving";
 import type { TreeNode } from "../issue-tree";
 import type { EndKey } from "../node-caret";
 import { rowSelectorOf } from "../tree-focus";
-import { type DrawnRow, placeOf, placesAlong } from "../tree-fold";
-import { rowKeyOf } from "../tree-keys";
+import { type DrawnRow, placesAlong } from "../tree-fold";
+import { placeOfRow, rowKeyOf, rowOfPath } from "../tree-keys";
 import type { EditedRow, MoveKeyBridge } from "../useNodeEditing";
 import { takeToRow } from "../useTreeKeymap";
 import { queueNewRowMove } from "./new-rows";
@@ -220,14 +220,13 @@ export function useMoveKeys({
   const held = moving.current;
   if (key !== undefined && held !== undefined && editing?.row === held.row && !drawn(held.row)) {
     const path = ownPathTo(root, held.id);
-    const node = path?.at(-1);
-    if (path !== undefined && node !== undefined) {
-      const trail = path.slice(0, -1).map((above) => above.id);
-      // A node the path down to it draws under more than one parent is drawn at more than one
-      // place, and its rows are told apart by their place alone (`tree-fold.ts`' `shared`).
-      const shared = path.some((one) => one.alsoUnder.length > 0);
-      const to = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
-      const drawnPlace = placeOf(trail, node.id);
+    const own = path === undefined ? undefined : rowOfPath(path);
+    if (own !== undefined) {
+      const { trail } = own;
+      // The key the outline draws the node's own row under, read off the path down to it as the
+      // drawing reads it (`tree-keys.ts`' `rowOfPath`).
+      const to = rowKeyOf(own);
+      const drawnPlace = placeOfRow(own);
       if (to !== held.row && drawn(to)) {
         const from = held.row;
         held.row = to;

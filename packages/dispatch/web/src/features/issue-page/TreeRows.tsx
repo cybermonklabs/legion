@@ -13,11 +13,11 @@ import { documentOfNode } from "./issue-artifacts";
 import { isStatement, type TreeNode } from "./issue-tree";
 import { LensActContext, useLensAct } from "./lenses/LensMenu";
 import { takesCaret, useRoomFacts } from "./model-rows/room-target";
-import { IndentGuides, NodeRow } from "./NodeRow";
+import { IndentGuides, NodeRow, type RowAuthor } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { type AuthorKind, authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
 import { type DrawnRow, indentOf, type PageRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -125,10 +125,7 @@ export function TreeRows({
   // reader stand: a row drawn again for another row's change is handed the author it was handed,
   // so its card is not drawn again (`NodeRow.tsx`' `RowCard`).
   const authorOf = useMemo(() => {
-    const made = new WeakMap<
-      TreeNode,
-      { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean }
-    >();
+    const made = new WeakMap<TreeNode, RowAuthor>();
     return (node: TreeNode) => {
       let author = made.get(node);
       if (author === undefined) {

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { replaceEqualDeep, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -252,10 +252,10 @@ export function IssueTree({
   const [stop, setStop] = useState<string | undefined>(undefined);
   // The rows as this tree last drew them, and the place of the row the tab stop rests on, as it
   // last stood among them (`placeOfKey`). The page holds a row by its key, which is the node's
-  // own id where the drawing holds the node at one place (`rowKeyOf`), while the reader's folds
-  // and the rows `treeRows` draws up to are kept by the row's place: these turn the one into the
-  // other, and the stop's place is remembered because a read that drops its row is the reason it
-  // is named at all.
+  // own id where no node on its path sits under two parents (`rowKeyOf`), while the reader's
+  // folds and the rows `treeRows` draws up to are kept by the row's place: these turn the one
+  // into the other, and the stop's place is remembered because a read that drops its row is the
+  // reason it is named at all.
   const drawnRows = useRef<readonly DrawnRow[]>([]);
   const stopPlace = useRef<string | undefined>(undefined);
   // Focus branch is the page's, held above the tree with the Contents list's requests
@@ -433,19 +433,26 @@ export function IssueTree({
     opened,
     releasedHere.size === 0 ? pathPlaces : pathPlaces.filter((place) => !releasedHere.has(place))
   );
-  // The fold is seeded with the path the breadcrumb holds, so a row is keyed by its path from
-  // the issue whether or not the reader has zoomed: the row they are editing, the tree's one
-  // tab stop, the rows they folded and the pages they drew are held by that key, and a zoom
-  // either way leaves them where they are (`rowKeyOf`). The node the address names and the node
-  // a key or a write is taking the reader to, each named by its id alone, and the row the tab
-  // stop rests on, named by its own key, are each drawn with every child before it, past its
-  // parent's page where it stands there (R15).
-  const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
+  // The fold is seeded with the path the breadcrumb holds, and with whether a node of it sits
+  // under two parents, so a row is keyed by its path from the issue whether or not the reader
+  // has zoomed: the row they are editing, the tree's one tab stop, the rows they folded and the
+  // pages they drew are held by that key, and a zoom either way leaves them where they are
+  // (`rowKeyOf`). The node the address names and the node a key or a write is taking the reader
+  // to, each named by its id alone, and the row the tab stop rests on, named by its own key, are
+  // each drawn with every child before it, past its parent's page where it stands there (R15).
+  const rootedAbove = rootedPath.slice(0, -1);
   const named = [target?.id, wanted].filter((id): id is string => id !== undefined);
   const placed = [stopPlace.current, drawnTo].filter(
     (place): place is string => place !== undefined
   );
-  const drawn = treeRows(rooted, shown, rootedAbove, named, placed);
+  const drawn = treeRows(
+    rooted,
+    shown,
+    rootedAbove.map((one) => one.id),
+    named,
+    placed,
+    rootedAbove.some((one) => one.alsoUnder.length > 0)
+  );
   // The issue is no row: the header is the issue, so the nodes under it are the tree's top
   // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
   // is the node the reader reads from there.
@@ -564,8 +571,9 @@ export function IssueTree({
   // What the twisty, the arrow keys and `o` do to one row, by its key: the reader's fold, which
   // lasts for the load and leaves every other row of the node as it was (`tree-fold.ts`'s
   // `withFold`). A fold is kept by the row's place, which tells the rows of a node drawn under
-  // two parents apart; the key is the node's own id where the drawing holds it at one place, so
-  // the key the row is folded by is read as the place that row is drawn at (`placeOfKey`).
+  // two parents apart; the key is the node's own id where no node on its path sits under two
+  // parents, so the key the row is folded by is read as the place that row is drawn at
+  // (`placeOfKey`).
   const unfold = useCallback((row: string, open: boolean) => {
     const place = placeOfKey(drawnRows.current, row) ?? row;
     setOpened((held) => withFold(held, place, open));
@@ -792,7 +800,10 @@ export function IssueTree({
     const next = page.of.children[page.of.children.length - page.left];
     if (!focus || next === undefined) return;
     const trail = [...page.trail, page.of.id];
-    setDrawnFrom({ key: rowKeyOf({ kind: "node", level: page.level, node: next, trail }) });
+    // The row is keyed as the drawing keys it (`TreeRow.shared`): shared under a shared row, and
+    // where its own node sits under another parent too.
+    const shared = page.shared === true || next.alsoUnder.length > 0;
+    setDrawnFrom({ key: rowKeyOf({ kind: "node", level: page.level, node: next, shared, trail }) });
   };
   // The rows drawn now, so the first row a read draws after them takes the focus.
   const focusFirstRead = (): void => {
@@ -1579,21 +1590,15 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
 const NO_THREADS: ReadonlyMap<string, ThreadMark> = new Map();
 
 /** `marks` (`threadMarks`), each one that `held` holds the same of - the same newest write of the
- *  same thread, on the same row - as `held` holds it, so its row is handed the mark it had. */
+ *  same thread, on the same row - as `held` holds it, so its row is handed the mark it had: a
+ *  mark is plain values, which `replaceEqualDeep` gives back the held object for where they are
+ *  the same. */
 function keptMarks(
   held: ReadonlyMap<string, ThreadMark>,
   marks: ReadonlyMap<string, ThreadMark>
 ): ReadonlyMap<string, ThreadMark> {
   const kept = new Map<string, ThreadMark>();
-  for (const [node, mark] of marks) {
-    const was = held.get(node);
-    const same =
-      was !== undefined &&
-      was.at === mark.at &&
-      was.issueKey === mark.issueKey &&
-      was.threadId === mark.threadId;
-    kept.set(node, same ? was : mark);
-  }
+  for (const [node, mark] of marks) kept.set(node, replaceEqualDeep(held.get(node), mark));
   return kept;
 }
 

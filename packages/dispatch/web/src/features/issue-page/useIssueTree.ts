@@ -240,26 +240,6 @@ const builtTrees = new WeakMap<
   readonly { readonly reads: IssueTreeReads; readonly root: TreeNode }[]
 >();
 
-/** How many trees have been built here, which the case that counts the builds of a press reads
- *  (`treeBuilds`). */
-let builds = 0;
-
-/**
- * How many trees `builtTree` has built since the page was loaded: Graph's outline builds none at
- * a press of a change, which is drawn over the tree already built (`IssueTree.tsx`), and builds
- * again at the answer that writes the change into the held read. A case counts the builds of a
- * press by the difference of two readings; nothing on the page reads it.
- */
-export function treeBuilds(): number {
-  return builds;
-}
-
-/** `buildIssueTree` of `reads`, counted (`treeBuilds`). */
-function build(reads: IssueTreeReads): TreeNode {
-  builds += 1;
-  return buildIssueTree(reads);
-}
-
 /**
  * `buildIssueTree` of `reads`, built once for one set of reads: a tree already built from the
  * same answer of the tree read and the same other reads, each the same object, is that tree.
@@ -270,13 +250,13 @@ function build(reads: IssueTreeReads): TreeNode {
  */
 function builtTree(reads: IssueTreeReads): TreeNode {
   const answer = reads.tree;
-  if (answer === undefined) return build(reads);
+  if (answer === undefined) return buildIssueTree(reads);
   const held = builtTrees.get(answer) ?? [];
   const found = held.find((one) =>
     TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input])
   );
   if (found !== undefined) return found.root;
-  const root = build(reads);
+  const root = buildIssueTree(reads);
   builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
   return root;
 }

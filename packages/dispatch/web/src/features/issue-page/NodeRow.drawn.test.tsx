@@ -66,7 +66,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
-import { styleNames } from "./outline-fixtures";
+import { expectOnlyGuidesInside, styleNames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
@@ -3343,18 +3343,7 @@ test("a row's depth is its own padding, and no element inside the row reads it",
       "padding-left",
     ]);
     expect(row.style.paddingLeft).toBe("calc(var(--row-indent) * 4)");
-    for (const inside of row.querySelectorAll<HTMLElement>("*")) {
-      const own = styleNames(inside).filter((name) => name.startsWith("--"));
-      if (own.length === 0) continue;
-      expect(
-        own,
-        "an element inside the row holds a custom property other than a guide's level"
-      ).toEqual(["--guide"]);
-      expect(
-        inside.childElementCount,
-        "the guide holding that level draws elements inside it"
-      ).toBe(0);
-    }
+    expectOnlyGuidesInside(row, "row");
   } finally {
     view.unmount();
   }

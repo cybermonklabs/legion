@@ -46,7 +46,8 @@ const PLACE_SEPARATOR = ">";
 
 /** Where a row stands: the path from the issue down to its node, `trail` and then the node's
  *  own id. It tells the rows of one node drawn under two parents apart, and every row below
- *  each of them, and it is the key the page knows each row by (`rowKeyOf`). */
+ *  each of them: it is the key of a shared row (`TreeRow.shared`, `rowKeyOf`), and what the
+ *  reader's folds and the pages of children they drew are kept by (`OpenedBranches`). */
 export function placeOf(trail: readonly string[], id: string): string {
   return [...trail, id].join(PLACE_SEPARATOR);
 }
@@ -78,11 +79,13 @@ export interface TreeRow {
   readonly folded?: number;
   readonly level: number;
   readonly node: TreeNode;
-  /** Whether the drawing this row belongs to holds its node at more than one place (`treeRows`):
-   *  a node under two parents, or a node below one. Absent, and so false, for a node the drawing
-   *  holds at one place, whose row is told apart by that node alone (`rowKeyOf`). A row built
-   *  outside a drawing, to read the key a node's own row is drawn under, says it where the path
-   *  down to the node passes through a node that sits under more than one parent. */
+  /** Whether the row is told apart by its place (`rowKeyOf`): where its node, or a node on the
+   *  path from the issue down to it, sits under more than one parent (`TreeNode.alsoUnder`). Such
+   *  a node is drawn under each parent, and so is every node below it. The flag is read off that
+   *  path alone, never off what one drawing holds, so a row keeps its key whether or not its
+   *  node's other placement is folded, paged or zoomed away, and a row built outside a drawing
+   *  (`tree-keys.ts`' `rowOfPath`) reads the key the drawing draws it under. Absent, and so
+   *  false, for every other row, which its node alone tells apart. */
   readonly shared?: boolean;
   /** The ids of the nodes this row sits under, the outermost first and its own parent last;
    *  empty for the root. One node is drawn under two parents (R23), so this is what tells its
@@ -99,6 +102,9 @@ export interface PageRow {
   readonly level: number;
   /** The node whose children it pages. */
   readonly of: TreeNode;
+  /** Whether the row of the node whose children it pages is told apart by its place, as that
+   *  `TreeRow`'s `shared`: each child it draws is too. */
+  readonly shared?: boolean;
   /** The ids of the nodes that node sits under, as its own `TreeRow`'s trail. */
   readonly trail: readonly string[];
 }
@@ -121,6 +127,8 @@ export const NOTHING_OPENED: OpenedBranches = { closed: new Set(), pages: new Ma
  * it left above the tree (`IssueTree.tsx`). It seeds the trails, so every row is keyed by its
  * path from the issue however much of the tree is drawn, and the folds, the pages, the editing
  * and the tree's one tab stop a key holds survive a zoom in both directions (`placeOf`).
+ * `aboveShared` says whether a node of that path sits under more than one parent, which makes
+ * every row drawn shared (`TreeRow.shared`), as it is drawn without the zoom.
  *
  * `named` are the nodes an address or a write names by their id alone: each is drawn with every
  * child before it, down the path to it from `root` that `pathTo` finds, past its parent's page
@@ -132,45 +140,46 @@ export function treeRows(
   opened: OpenedBranches = NOTHING_OPENED,
   above: readonly string[] = [],
   named: readonly string[] = [],
-  placed: readonly string[] = []
+  placed: readonly string[] = [],
+  aboveShared = false
 ): DrawnRow[] {
   const start = placeOf(above, root.id);
   const reached = reachedChildren(root, start, named, placed);
   const rows: DrawnRow[] = [];
-  const walk = (node: TreeNode, level: number, trail: readonly string[], place: string): void => {
+  // A row is shared where its node, or a node above it from the issue down, sits under more than
+  // one parent (R23): such a node is a row under each, and so is every node below it. Those rows
+  // are told apart by their place and nothing else, and every other row by its node, which a move
+  // leaves as it is (`rowKeyOf`). The walk hands the flag down, so it reads the path alone.
+  const walk = (
+    node: TreeNode,
+    level: number,
+    trail: readonly string[],
+    place: string,
+    shared: boolean
+  ): void => {
     const holds = node.children.length > 0;
     const unfolded = level === 1 || !opened.closed.has(place);
+    const flag = shared ? { shared: true } : {};
     rows.push({
       ...(holds ? { expanded: unfolded } : {}),
       ...(holds && !unfolded ? { folded: node.held } : {}),
       kind: "node",
       level,
       node,
+      ...flag,
       trail,
     });
     if (!holds || !unfolded) return;
     const drawn = Math.max(opened.pages.get(place) ?? CHILD_PAGE, reached.get(place) ?? 0);
     const below = [...trail, node.id];
     for (const child of node.children.slice(0, drawn)) {
-      walk(child, level + 1, below, childPlace(place, child.id));
+      const childShared = shared || child.alsoUnder.length > 0;
+      walk(child, level + 1, below, childPlace(place, child.id), childShared);
     }
     const left = node.children.length - drawn;
-    if (left > 0) rows.push({ kind: "page", left, level: level + 1, of: node, trail });
+    if (left > 0) rows.push({ kind: "page", left, level: level + 1, of: node, ...flag, trail });
   };
-  walk(root, 1, above, start);
-  // Which nodes this drawing holds at more than one place (R23): a node under two parents is a
-  // row under each, and so is every node below it. Those rows are told apart by their place and
-  // nothing else, and every other row by its node, which a move leaves as it is (`rowKeyOf`).
-  // Counted over the rows once the walk is done, since a row is drawn before the walk reaches the
-  // second place of its node.
-  const places = new Map<string, number>();
-  for (const row of rows) {
-    if (row.kind === "node") places.set(row.node.id, (places.get(row.node.id) ?? 0) + 1);
-  }
-  rows.forEach((row, at) => {
-    if (row.kind !== "node" || (places.get(row.node.id) ?? 0) < 2) return;
-    rows[at] = { ...row, shared: true };
-  });
+  walk(root, 1, above, start, aboveShared || root.alsoUnder.length > 0);
   return rows;
 }
 

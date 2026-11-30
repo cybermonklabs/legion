@@ -14,8 +14,8 @@ import { issueDetails, KEY } from "../decisions-filter/decisions-fixtures";
 import { buildIssueTree } from "../issue-tree";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
-import { placeOf, treeRows } from "../tree-fold";
-import { rowKeyOf } from "../tree-keys";
+import { treeRows } from "../tree-fold";
+import { placeOfRow, rowKeyOf } from "../tree-keys";
 import {
   outlineQuery,
   readOlderComments,
@@ -306,13 +306,13 @@ function subtreeRows(
   const level = rows[at]?.level ?? 0;
   const below = rows.findIndex((row, index) => index > at && row.level <= level);
   const subtree = rows.slice(at, below < 0 ? rows.length : below);
-  // A node the drawing holds at more than one place is told apart by its place, and a move draws
-  // its rows under other keys: the fixture's check under two statements, and the result below it,
-  // are those rows (`tree-fold.ts`' `shared`).
+  // A row under a node that sits under more than one parent is told apart by its place, and a
+  // move draws its rows under other keys: the fixture's check under two statements, and the
+  // result below it, are those rows (`tree-fold.ts`' `shared`).
   const own = subtree.filter((row) => row.kind === "node" && row.shared !== true);
   return {
     keys: own.map(rowKeyOf),
-    places: own.map((row) => placeOf(row.trail, row.kind === "page" ? row.of.id : row.node.id)),
+    places: own.map(placeOfRow),
     shared: subtree.filter((row) => row.kind === "node" && row.shared === true).map(rowKeyOf),
   };
 }
@@ -339,7 +339,7 @@ test("a pending move under a new parent gives each row of the moved subtree the 
     after.places,
     "the control: with the trail in the key the move draws every row of the subtree anew"
   ).not.toEqual(before.places);
-  // The rows of a node the drawing holds at more than one place are told apart by their place,
+  // The rows under a node that sits under more than one parent are told apart by their place,
   // and the move draws each of them under another key.
   expect(
     after.shared,

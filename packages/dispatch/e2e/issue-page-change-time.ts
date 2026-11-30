@@ -1107,18 +1107,22 @@ export const moveTest: EndTest =
 
 /**
  * Tests Tab on an unplaced new row (`nodeId` via `data-node-id`) indenting under `anchor`
- * (via `data-node-read-id`), with the caret still in `nodeId`.
+ * (via `data-node-read-id`), with the caret still in `nodeId`: in its words, or, where
+ * `fieldAttr` is given, in the field the row draws at its pick (the element carrying that
+ * attribute), which is all a pick whose room is held can draw.
  */
 export const unplacedIndentTest: EndTest =
-  ({ anchor, nodeId }) =>
+  ({ anchor, fieldAttr, nodeId }) =>
   () => {
+    const byField = fieldAttr !== undefined;
     const root = document.querySelector("[data-issue-page]") ?? document;
     const rows = [...root.querySelectorAll("[data-node-row]")];
     const readIdOf = (el: Element | undefined) => el?.getAttribute("data-node-read-id") ?? null;
     const nodeIdOf = (el: Element | undefined) => el?.getAttribute("data-node-id") ?? null;
     const a = rows.findIndex((row) => readIdOf(row) === anchor);
     const m = rows.findIndex((row) => nodeIdOf(row) === nodeId);
-    if (a === -1 || m === -1) return `anchor(${a}) unplaced(${m}) missing`;
+    if (a === -1 || m === -1)
+      return `anchor(${a}) ${byField ? "new row" : "unplaced"}(${m}) missing`;
     const level = (el: Element | undefined) => Number(el?.getAttribute("aria-level") ?? "");
     const aLevel = level(rows[a]);
     const mLevel = level(rows[m]);
@@ -1127,10 +1131,10 @@ export const unplacedIndentTest: EndTest =
     const focused = document.activeElement;
     const inCaret =
       focused instanceof HTMLElement &&
-      focused.isContentEditable &&
+      (byField ? focused.hasAttribute(fieldAttr) : focused.isContentEditable) &&
       nodeIdOf(focused.closest("[data-node-row]") ?? undefined) === nodeId;
     if (mLevel === aLevel + 1 && lower === anchor && inCaret) return true;
-    return `mLevel=${mLevel} aLevel=${aLevel} lower=${lower} inCaret=${inCaret}`;
+    return `mLevel=${mLevel} aLevel=${aLevel} lower=${lower} ${byField ? "inField" : "inCaret"}=${inCaret}`;
   };
 
 /**
@@ -1231,5 +1235,21 @@ export function logSlowedSpread(
 ): void {
   console.log(
     `slowed, recorded, not gated | ${change}: 1440x900 (2x) ${formatSpread(desktop)}; 390x844 (4x) ${formatSpread(phone)}`
+  );
+}
+
+/** The words an owed act's readings are recorded in: the heading that says the act is recorded
+ *  and gated nowhere, since with no row of the outline memoized at this base each press renders
+ *  every drawn row. The bound holds at the head whose base memoizes them. */
+export const OWED_HEADING = "change-time owed, recorded, not gated";
+
+/** Prints the ten readings of an owed act and asserts nothing of them. */
+export function logOwedSpread(
+  change: string,
+  desktop: readonly number[],
+  phone: readonly number[]
+): void {
+  console.log(
+    `${OWED_HEADING} | ${change}: 1440x900 ${formatSpread(desktop)}; 390x844 ${formatSpread(phone)}`
   );
 }

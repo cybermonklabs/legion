@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../issue-tree";
 import { focusIsLoose, rowSelectorOf } from "../tree-focus";
 import { type DrawnRow, placeOf } from "../tree-fold";
-import { rowKeyOf } from "../tree-keys";
+import { placeOfRow, rowKeyOf, rowOfPath } from "../tree-keys";
 import { abortOnReaderAct } from "../useNodeEditing";
 import { moveToRow, takeToRow } from "../useTreeKeymap";
 import { ownPathTo } from "./own-path";
@@ -14,7 +14,7 @@ import type { RowDelete, RowReveal } from "./row-edits";
  *  ids that name its new parent's row (`moved`); a write of the node that was refused or dropped,
  *  each time the outline draws the node's own row at another place, or under another key, than
  *  the row the focus is on stands at and under (`kept`: `at`, the place of the node's own row
- *  `tree-fold.ts`' `placeOf` gives, and `from`, that row's key, which a node drawn at one place
+ *  `tree-fold.ts`' `placeOf` gives, and `from`, that row's key, which a row its node tells apart
  *  keeps through a move); then the key of the row that takes the focus once it is drawn, where it
  *  stands, and the node it goes on following there where it came from `kept` (`focus`). */
 type Pending =
@@ -153,9 +153,9 @@ export function useRowReveal({
       return;
     }
     const path = ownPathTo(root, waiting.id);
-    const node = path?.at(-1);
+    const own = path === undefined ? undefined : rowOfPath(path);
     const parent = path?.at(-2);
-    if (path === undefined || node === undefined || parent === undefined) {
+    if (own === undefined || parent === undefined) {
       // A read that lacks the node: its row leaves, and the drop rule gives the focus on.
       if (waiting.kind === "kept") {
         acts.current?.abort();
@@ -163,15 +163,13 @@ export function useRowReveal({
       }
       return;
     }
-    const trail = path.slice(0, -1).map((above) => above.id);
-    // The outline draws the node at more than one place where a node on the path down to it sits
-    // under more than one parent, and those rows are told apart by their place alone
-    // (`tree-fold.ts`' `shared`); every other row is told apart by its node.
-    const shared = path.some((one) => one.alsoUnder.length > 0);
-    const key = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
-    // Where the node's own row stands, which a move changes whatever its key: the key of a node
-    // the drawing holds at one place is that node's own id, and a move leaves it as it is.
-    const at = placeOf(trail, node.id);
+    // The key the outline draws the node's own row under, read off the path down to it as the
+    // drawing reads it, whether the drawing holds the row yet or not (`tree-keys.ts`'
+    // `rowOfPath`).
+    const key = rowKeyOf(own);
+    // Where the node's own row stands, which a move changes whatever its key: the key of a row
+    // its node tells apart is that node's own id, and a move leaves it as it is.
+    const at = placeOfRow(own);
     // The issue is the tree's root, which the read names by its key, its `TreeNode.id`.
     if (waiting.kind === "moved" && !waiting.parents.includes(parent.readId ?? parent.id)) return;
     if (waiting.kind === "kept" && at === waiting.at && key === waiting.from) return;
@@ -183,7 +181,7 @@ export function useRowReveal({
     }
     // The row is not drawn: the fold above it is opened and its place named, and the effect is
     // asked again in that same batch, since the tree it reads is the tree it read.
-    unfoldPath(trail);
+    unfoldPath(own.trail);
     // `drawTo` names the row by its place, which is what the drawing reads (`IssueTree.tsx`).
     drawTo(at);
     pending.current = { at, key, kind: "focus", ...(kept === undefined ? {} : { kept }) };

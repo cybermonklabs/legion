@@ -59,9 +59,11 @@ import { FocusedNodeProvider } from "../focused-node";
 import { IssueTree } from "../IssueTree";
 import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
+import * as issueTreeModel from "../issue-tree";
 import { buildIssueTree, type TreeAsk, type TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
 import * as nodeRow from "../NodeRow";
+import { NEW_ROW_FIELD_ATTRIBUTE } from "../node-caret";
 import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS, type Preset } from "../page-words";
@@ -74,7 +76,7 @@ import { nodeRowSelectorOf } from "../tree-focus";
 import { CHILD_PAGE, treeRows } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
-import { treeBuilds, treeReferences } from "../useIssueTree";
+import { treeReferences } from "../useIssueTree";
 import type { OnEditing, OnEditor } from "../useNodeEditing";
 import { roomCannotOpen } from "../useNodeEditing";
 import {
@@ -885,7 +887,8 @@ function rowUnder(
 /** The row `rows` draws `rows[at]` under: the nearest row before it at a level above its own
  *  (`aria-level`), which is what the outline draws a row under. Undefined for a row at the
  *  outline's top level, which stands under the issue and under no row. A row's key says it no
- *  more: a node the drawing holds at one place is told apart by that node (`rowKeyOf`). */
+ *  more: a row under no node that sits under two parents is told apart by its node
+ *  (`rowKeyOf`). */
 function parentRow(rows: readonly HTMLElement[], at: number): HTMLElement | undefined {
   const level = Number(rows[at]?.getAttribute("aria-level") ?? "0");
   for (let above = at - 1; above >= 0; above -= 1) {
@@ -1669,19 +1672,23 @@ test("a move's press builds no tree, and its answer builds the tree again", asyn
     deletes: [deleted.dry_run],
     patches: [{ ...moved.indent, gate: out.promise }],
   });
+  // Each tree the page builds, which `useIssueTree.ts` builds alone.
+  const builds = spyOn(issueTreeModel, "buildIssueTree");
+  stubs.push(builds);
+  const built = () => builds.mock.calls.length;
   const view = draw();
   await openMenu(view, user);
   await waitInAct(50);
-  const atPress = treeBuilds();
+  const atPress = built();
   await user.click(entry(view, CONTROL_LABELS.edit_indent));
   await waitFor(() => expect(rowUnder(view, STATEMENT_2, STATEMENT_3)).not.toBeNull());
   await waitInAct(50);
-  const pressed = treeBuilds();
+  const pressed = built();
   expect(pressed - atPress, "the press built a tree").toBe(0);
   await act(async () => out.resolve());
-  await waitFor(() => expect(treeBuilds(), "the answer built no tree").toBeGreaterThan(pressed));
+  await waitFor(() => expect(built(), "the answer built no tree").toBeGreaterThan(pressed));
   await waitInAct(50);
-  expect(treeBuilds() - pressed, "the answer built more than its read's two trees").toBe(2);
+  expect(built() - pressed, "the answer built more than its read's two trees").toBe(2);
 });
 
 // The landing (this issue's R1): the row a change lands on holds the focus in the commit that
@@ -2632,14 +2639,8 @@ test("a row moved past the loaded pages keeps its place in the viewport as the p
       y: top,
     } as DOMRect;
   });
-  const scrolls: number[] = [];
-  const scroll = spyOn(window, "scrollBy").mockImplementation((...args: unknown[]) => {
-    const [first, second] = args;
-    scrolls.push(
-      typeof first === "object" ? Number((first as ScrollToOptions).top) : Number(second)
-    );
-  });
-  stubs.push(tops, scroll);
+  stubs.push(tops);
+  const scrolls = recordScrolls();
   const live = drawLive(undefined, undefined, underQuestion);
   const at = () => rowIds(live.view).indexOf(rowId(paragraph));
   await pickOn(live, user, paragraph, CONTROL_LABELS.edit_outdent);
@@ -4073,7 +4074,7 @@ function roomEditor(live: LiveOutline): Promise<EditorView> {
 function fieldOf(live: LiveOutline, id: string): HTMLTextAreaElement | null {
   return (
     live.view.container.querySelector<HTMLTextAreaElement>(
-      `${nodeRowSelectorOf(id)} [data-new-row-field]`
+      `${nodeRowSelectorOf(id)} [${NEW_ROW_FIELD_ATTRIBUTE}]`
     ) ?? null
   );
 }
@@ -4138,7 +4139,7 @@ test("New row below from the menu draws the new row with the focus in its field 
         commits.push(
           made === undefined
             ? "no new row"
-            : made.querySelector("[data-new-row-field]") === null
+            : made.querySelector(`[${NEW_ROW_FIELD_ATTRIBUTE}]`) === null
               ? "new row drawn, no field"
               : "new row drawn with its field"
         );
@@ -4278,7 +4279,7 @@ test("a pick of New row below from the menu with the room held renders the outli
     await waitInAct(50);
     const field = document.activeElement;
     expect(
-      field instanceof HTMLTextAreaElement && field.hasAttribute("data-new-row-field"),
+      field instanceof HTMLTextAreaElement && field.hasAttribute(NEW_ROW_FIELD_ATTRIBUTE),
       "the pick put no caret in a new row's field"
     ).toBe(true);
     expect(rowIds(view).length, "the pick drew no new row").toBe(before.length + 1);

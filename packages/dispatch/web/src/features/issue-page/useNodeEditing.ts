@@ -725,6 +725,17 @@ export function useNodeEditing({
     // goes on - some microtasks before it is handed over, where a look at the row can fall.
     let unhanded = false;
     let handing: number | undefined;
+    // Reads, a task from now, whether the row drawn then still draws what the editor it waits
+    // for is seen by (`draws`), with no editor handed over (`unhanded`); the wait starts again
+    // where it does not.
+    const awaitHanding = (draws: (row: HTMLElement) => boolean): void => {
+      handing = window.setTimeout(() => {
+        const now = box.querySelector<HTMLElement>(rowSelector);
+        unhanded = hold.current === "awaited" && now !== null && draws(now);
+        if (unhanded) changed();
+        else handing = undefined;
+      }, 0);
+    };
     // Ends the editing with no caret placed - the reader moved on from the row first, or the
     // editor's hold on its edits cannot go on - and answers whether it did: a press ends it once
     // it has ended (`press`), so nothing moves under it. `rowsFocus` is whether the focus is the
@@ -798,15 +809,10 @@ export function useNodeEditing({
         box.addEventListener("focusin", lookSoon, lookOptions);
       }
       if (hold.current === "awaited" && handing === undefined && drawsBlock(row, blockId)) {
-        handing = window.setTimeout(() => {
-          // An editor made for a connection the room then refused draws the block and goes
-          // unhanded, and the editor for the next connection comes after a sync: where the
-          // block is no longer drawn, the wait starts again with the next editor that draws it.
-          const now = box.querySelector<HTMLElement>(rowSelector);
-          unhanded = hold.current === "awaited" && now !== null && drawsBlock(now, blockId);
-          if (unhanded) changed();
-          else handing = undefined;
-        }, 0);
+        // An editor made for a connection the room then refused draws the block and goes
+        // unhanded, and the editor for the next connection comes after a sync: where the
+        // block is no longer drawn, the wait starts again with the next editor that draws it.
+        awaitHanding((now) => drawsBlock(now, blockId));
       }
       // A new row of Graph draws no block for the editor to draw yet (R3), so the editor it
       // waits for is the one the page draws in the row: a page that draws it and hands none over
@@ -817,12 +823,7 @@ export function useNodeEditing({
         bridge.current?.fresh?.(rowKey) === true &&
         editableIn(row) !== null
       ) {
-        handing = window.setTimeout(() => {
-          const now = box.querySelector<HTMLElement>(rowSelector);
-          unhanded = hold.current === "awaited" && now !== null && editableIn(now) !== null;
-          if (unhanded) changed();
-          else handing = undefined;
-        }, 0);
+        awaitHanding((now) => editableIn(now) !== null);
       }
       // The hold cannot go on where what it is built of did not load, or where the page has
       // handed the row no editor to hold.
@@ -1268,7 +1269,7 @@ function inEditorBox(row: HTMLElement, node: Node | null): boolean {
 /** The editable of the editor the page has drawn in `row`, where it has drawn one: what a new
  *  row of Graph waits for, since the editor draws no block of it until its words are written
  *  (`place`). */
-function editableIn(row: HTMLElement): HTMLElement | null {
+export function editableIn(row: HTMLElement): HTMLElement | null {
   return row.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}] [contenteditable="true"]`);
 }
 

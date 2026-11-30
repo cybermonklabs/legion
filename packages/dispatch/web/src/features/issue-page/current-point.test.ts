@@ -269,16 +269,28 @@ test("a tie goes to the node later in reading order", () => {
 
 /** A check drawn under two requirements, `spec#b-r1` first in reading order and `spec#b-r2`
  *  after it, holding `under`: transcluded under the first where `copyFirst`, else under the
- *  second. The branch under the transcluded placement repeats the edited one's nodes, each of
- *  them no transclusion of its own, as `issue-tree.ts` builds it. */
+ *  second. Each placement names the other requirement it is drawn under, and the branch under
+ *  the transcluded placement repeats the edited one's nodes, each of them no transclusion of its
+ *  own, as `issue-tree.ts` builds it. */
 function placedTwice(copyFirst: boolean, under: readonly TreeNode[]): TreeNode {
-  const requirement = (id: string, transcluded: boolean) =>
+  const requirement = (id: string, other: string, transcluded: boolean) =>
     node({
-      children: [node({ children: under, id: CHECK, transcluded, type: "check" })],
+      children: [
+        node({
+          alsoUnder: [{ answered: false, gone: false, ref: `dispatch://${KEY}/${other}` }],
+          children: under,
+          id: CHECK,
+          transcluded,
+          type: "check",
+        }),
+      ],
       id,
       type: "requirement",
     });
-  return issue([requirement("spec#b-r1", copyFirst), requirement("spec#b-r2", !copyFirst)]);
+  return issue([
+    requirement("spec#b-r1", "spec#b-r2", copyFirst),
+    requirement("spec#b-r2", "spec#b-r1", !copyFirst),
+  ]);
 }
 
 // A node placed twice is the point at its edited placement, whichever placement comes first and

@@ -1,4 +1,4 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { isViewer } from "./event-refresh";
@@ -165,7 +165,7 @@ export function dropOwnReads(
       dropDecisionsRead(targets, issue);
     } else if (
       version === "query" &&
-      targets.some(({ queryKey }) => queryKey[0] === DECISIONS_FAMILY && queryKey[1] === issue)
+      targets.some(({ queryKey }) => isDecisionsRead(queryKey, issue))
     ) {
       // The write's one read of the Decisions read: no later event of the write reads it.
       held.writes.set(key, { decisions: false });
@@ -231,7 +231,12 @@ function versionKind(
 /** Takes `issue`'s Decisions read out of `targets`. */
 function dropDecisionsRead(targets: RefreshTarget[], issue: string): void {
   for (let at = targets.length - 1; at >= 0; at -= 1) {
-    const key = targets[at]?.queryKey;
-    if (key?.[0] === DECISIONS_FAMILY && key[1] === issue) targets.splice(at, 1);
+    const target = targets[at];
+    if (target !== undefined && isDecisionsRead(target.queryKey, issue)) targets.splice(at, 1);
   }
+}
+
+/** Whether `queryKey` names `issue`'s Decisions read. */
+function isDecisionsRead(queryKey: QueryKey, issue: string): boolean {
+  return queryKey[0] === DECISIONS_FAMILY && queryKey[1] === issue;
 }

@@ -1185,6 +1185,11 @@ function setLine(
   if (line === undefined) next.delete(node);
   else next.set(node, line);
   state.lines.set(issue, next);
+  tell(state);
+}
+
+/** Tells each hook of `state` that its lines or its moved counts changed. */
+function tell(state: NodeWriteState): void {
   for (const listener of [...state.listeners]) listener();
 }
 
@@ -1199,7 +1204,7 @@ function tellCountMoved(
 ): void {
   const state = stateOf(client);
   state.moved.set(issue, { count, node, seq: (state.moved.get(issue)?.seq ?? 0) + 1 });
-  for (const listener of [...state.listeners]) listener();
+  tell(state);
 }
 
 /** Writes the row's line: `lead`, then how many moves were dropped, where any were. */
@@ -1964,6 +1969,9 @@ export function useDrawnTree(
   return drawnOver(answer, changes);
 }
 
+/** Nothing to stop hearing: the subscription of a hook that asks about no node. */
+const HEARS_NOTHING = (): void => undefined;
+
 /**
  * Whether the page's own delete took the node of read id `node` out of the read Graph draws of
  * `issue` (this issue's R1 and R3): the node of a delete pressed and not answered yet, or of one
@@ -1971,18 +1979,26 @@ export function useDrawnTree(
  * node of its subtree on Graph's read as the cache holds it that the drawn read leaves out - each
  * but those Dispatch keeps (`cutForDelete`). No page past the loaded ones holds such a node for
  * the page, so an address that names one reads none for it (`slots/body.tsx`). False where `node`
- * is undefined. The caller is drawn again at each change of the issue's changes.
+ * is undefined, which hears no change. The caller is drawn again at a change of the issue's
+ * changes that changes the answer, and at no other.
  */
 export function useCutByPage(issue: string, node: string | undefined): boolean {
   const client = useQueryClient();
-  const changes = useIssueChanges(issue);
-  if (node === undefined) return false;
-  const cuts = [...changes.taken, ...changes.pending].flatMap((change) =>
-    change.kind === "cut" ? [change.node] : []
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      node === undefined ? HEARS_NOTHING : subscribeIssueChanges(client, issue, listener),
+    [client, issue, node]
   );
-  if (cuts.includes(node)) return true;
-  const server = serverRead(client, issue);
-  if (cuts.length === 0 || server === undefined) return false;
-  if ((drawnRead(client, issue)?.nodes ?? []).some((each) => each.id === node)) return false;
-  return cuts.some((cut) => heldSubtree(server, cut)?.some((each) => each.id === node) === true);
+  return useSyncExternalStore(subscribe, () => {
+    if (node === undefined) return false;
+    const changes = changesOf(client, issue);
+    const cuts = [...changes.taken, ...changes.pending].flatMap((change) =>
+      change.kind === "cut" ? [change.node] : []
+    );
+    if (cuts.includes(node)) return true;
+    const server = serverRead(client, issue);
+    if (cuts.length === 0 || server === undefined) return false;
+    if ((drawnRead(client, issue)?.nodes ?? []).some((each) => each.id === node)) return false;
+    return cuts.some((cut) => heldSubtree(server, cut)?.some((each) => each.id === node) === true);
+  });
 }

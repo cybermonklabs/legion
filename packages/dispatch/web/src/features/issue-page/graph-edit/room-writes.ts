@@ -134,11 +134,25 @@ export function caretAtBlockEnd(
   state: typeof ProseMirrorState,
   blockId: string
 ): boolean {
-  const block = blockIn(view.state.doc, blockId);
-  if (block === undefined) return false;
-  const end = view.state.doc.resolve(block.from + block.size - 1);
-  view.dispatch(view.state.tr.setSelection(state.Selection.near(end, -1)));
+  const transaction = view.state.tr;
+  if (!selectBlockEnd(transaction, state, blockId)) return false;
+  view.dispatch(transaction);
   view.focus();
+  return true;
+}
+
+/** Sets the selection of `transaction` at the end of the words of the block `blockId` of the
+ *  document it makes, and answers whether that document holds the block: where it does not, the
+ *  transaction is left as it was. */
+function selectBlockEnd(
+  transaction: ProseMirrorState.Transaction,
+  state: typeof ProseMirrorState,
+  blockId: string
+): boolean {
+  const block = blockIn(transaction.doc, blockId);
+  if (block === undefined) return false;
+  const end = transaction.doc.resolve(block.from + block.size - 1);
+  transaction.setSelection(state.Selection.near(end, -1));
   return true;
 }
 
@@ -168,11 +182,7 @@ export function writeRetype(
   const commands = create({
     blockSchema: schema,
     dispatch: (transaction) => {
-      const block = blockIn(transaction.doc, blockId);
-      if (block !== undefined) {
-        const end = transaction.doc.resolve(block.from + block.size - 1);
-        transaction.setSelection(state.Selection.near(end, -1));
-      }
+      selectBlockEnd(transaction, state, blockId);
       view.dispatch(transaction.setMeta(GRAPH_EDIT_META, true));
     },
     getState: () => view.state,

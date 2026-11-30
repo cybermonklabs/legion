@@ -47,7 +47,8 @@ export function useMovedRowAnchor(
     }
     const hold = held.current;
     if (hold === undefined) return;
-    if (!hold.stop.signal.aborted) hold.follow();
+    // A hold started in this effect measured its row just now, with nothing drawn since.
+    if (pressed === undefined && !hold.stop.signal.aborted) hold.follow();
     if (
       hold.stop.signal.aborted ||
       (!pending.some((change) => change.node === hold.node) && !nodeBusy(client, issue, hold.node))

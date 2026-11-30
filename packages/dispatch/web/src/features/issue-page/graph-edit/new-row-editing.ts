@@ -8,12 +8,7 @@ import { editorBlockSchema } from "../../doc/schema";
 import { importWhenOnline } from "../../shell/DeploymentResilience";
 import { focusOnDocument } from "../../shell/roving";
 import type { TreeNode } from "../issue-tree";
-import {
-  EDITOR_BOX_ATTRIBUTE,
-  loadEditsHold,
-  moveKeyOf,
-  NEW_ROW_FIELD_ATTRIBUTE,
-} from "../node-caret";
+import { loadEditsHold, moveKeyOf, NEW_ROW_FIELD_ATTRIBUTE } from "../node-caret";
 import { rowSelectorOf } from "../tree-focus";
 import { type DrawnRow, placeOf, placesAlong } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
@@ -21,6 +16,7 @@ import type { TreeAnswer } from "../tree-read/tree-read";
 import {
   abortOnReaderAct,
   type EditedRow,
+  editableIn,
   type MoveKeyBridge,
   type NodeEditing,
 } from "../useNodeEditing";
@@ -296,7 +292,7 @@ export function useNewRowEditing({
       const row = at?.rowKey;
       if (at?.field === undefined || held === undefined || row === undefined) return;
       const words = held.element.value;
-      const caret = held.element.selectionStart ?? words.length;
+      const caret = held.element.selectionStart;
       const move = moveKeyOf(event);
       if (move !== undefined) {
         event.preventDefault();
@@ -350,8 +346,8 @@ export function useNewRowEditing({
       if (drawn === undefined) continue;
       mine.phase = "asked";
       mine.key = rowKeyOf(drawn);
-      // A drawing that holds the row at more than one place draws it under that place, and not
-      // under the block id it was made with (`rowKeyOf`): the store hears that key before the
+      // A row under a node that sits under more than one parent is drawn under its place, and
+      // not under the block id it was made with (`rowKeyOf`): the store hears that key before the
       // editing opens on it, and hears nothing of the key it holds already (`nameNewRow`).
       nameNewRow(client, issue, blockId, mine.key);
       holdFocus(mine.key);
@@ -467,7 +463,7 @@ export function useNewRowEditing({
           }
           // With words it lets the caret go and keeps the row: the room writes its block with
           // those words when its editor is made (`handOver`).
-          typeInNewRowField(client, issue, at.blockId, words, held.element.selectionStart ?? 0);
+          typeInNewRowField(client, issue, at.blockId, words, held.element.selectionStart);
           leaveNewRowField(client, issue, at.blockId);
           held.element.blur();
           rowOf(row)?.focus();
@@ -598,8 +594,7 @@ export function useNewRowEditing({
       // A row made where no editor of the room is drawn draws a field of its own and takes the
       // reader's typing there at once (R3); one made with an editor open - Enter at the end of a
       // block, a pick on a row being edited - takes the caret in that editor, as it does today.
-      const field =
-        body.current?.querySelector(`[${EDITOR_BOX_ATTRIBUTE}] [contenteditable="true"]`) === null;
+      const field = body.current !== null && editableIn(body.current) === null;
       drawNewRow(client, issue, {
         ...(author === undefined ? {} : { author }),
         blockId,
@@ -667,9 +662,7 @@ export function useNewRowEditing({
         // itself on screen as the outline's hold draws it focused (`useRowOnScreen`).
         const field = element?.querySelector<HTMLTextAreaElement>(`[${NEW_ROW_FIELD_ATTRIBUTE}]`);
         if (field !== null && field !== undefined) {
-          const at = mine.caret ?? field.value.length;
-          if (document.activeElement !== field) field.focus({ preventScroll: true });
-          field.setSelectionRange(at, at);
+          caretInField(field, mine.caret ?? field.value.length);
         } else if (element !== null && !element.contains(document.activeElement)) {
           moveToRow(element);
         }
@@ -684,8 +677,8 @@ export function useNewRowEditing({
       const key = drawn === undefined ? undefined : rowKeyOf(drawn);
       if (key !== undefined) {
         mine.key = key;
-        // The row the drawing holds at more than one place is drawn under that place and not
-        // under the block id the row was made with, which the store hears of here; a key the
+        // A row under a node that sits under more than one parent is drawn under its place and
+        // not under the block id the row was made with, which the store hears of here; a key the
         // store holds already tells nothing (`nameNewRow`).
         nameNewRow(client, issue, blockId, key);
       }
@@ -695,9 +688,7 @@ export function useNewRowEditing({
           `[${NEW_ROW_FIELD_ATTRIBUTE}]`
         );
         if (field !== null && field !== undefined && focusOnDocument()) {
-          const at = row.caret ?? field.value.length;
-          field.focus({ preventScroll: true });
-          field.setSelectionRange(at, at);
+          caretInField(field, row.caret ?? field.value.length);
         }
       } else if (row.stage === "drawn" && !waitsForRoom(row, editing, client, issue)) {
         // Edited and left, or never edited - a row its editing refused.
@@ -813,4 +804,11 @@ export function useNewRowEditing({
     };
     return editor;
   }, [client, field, issue, newRow, retype, schema]);
+}
+
+/** Puts the caret in a new row's `field` at `at`, taking the focus into the field itself where it
+ *  is not there, in one move. */
+function caretInField(field: HTMLTextAreaElement, at: number): void {
+  if (document.activeElement !== field) field.focus({ preventScroll: true });
+  field.setSelectionRange(at, at);
 }

@@ -186,11 +186,7 @@ export function NewRowField({ edit, node }: { edit: RowEdit; node: TreeNode }): 
       onCompositionEnd={() => acts.composing(blockId, false)}
       onCompositionStart={() => acts.composing(blockId, true)}
       onInput={(event) =>
-        acts.typed(
-          blockId,
-          event.currentTarget.value,
-          event.currentTarget.selectionStart ?? event.currentTarget.value.length
-        )
+        acts.typed(blockId, event.currentTarget.value, event.currentTarget.selectionStart)
       }
       onKeyDown={(event) => acts.key(blockId, event.nativeEvent)}
       ref={hold}

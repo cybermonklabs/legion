@@ -4,7 +4,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { node } from "./composer-fixture";
-import { styleNames } from "./outline-fixtures";
+import { expectOnlyGuidesInside, styleNames } from "./outline-fixtures";
 import { TreeRows } from "./TreeRows";
 import type { DrawnRow } from "./tree-fold";
 
@@ -80,18 +80,7 @@ test("the control that draws more of the outline holds its level in its own padd
     expect(control.style.paddingLeft).toBe("calc(var(--row-indent) * 4 + var(--row-words))");
     // The guides it draws down the levels above it hold their own level, and each draws nothing
     // inside itself, so nothing inherits one.
-    for (const inside of control.querySelectorAll<HTMLElement>("*")) {
-      const own = styleNames(inside).filter((name) => name.startsWith("--"));
-      if (own.length === 0) continue;
-      expect(
-        own,
-        "an element inside the control holds a custom property other than a guide's level"
-      ).toEqual(["--guide"]);
-      expect(
-        inside.childElementCount,
-        "the guide holding that level draws elements inside it"
-      ).toBe(0);
-    }
+    expectOnlyGuidesInside(control, "control");
   } finally {
     view.unmount();
   }
