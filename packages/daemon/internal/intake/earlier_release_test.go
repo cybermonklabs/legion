@@ -29,8 +29,9 @@ type earlierRelease struct {
 	events           []string
 }
 
-// leaveEarlierRelease creates the public consumers with the filters used by the release under
-// test. Dispatch and GitHub each acknowledge one event to establish a floor. Dispatch leaves
+// leaveEarlierRelease creates the earlier release's Dispatch consumer on the issue family and
+// the project's merge-holds document, and its GitHub consumer with one filter per repository.
+// Dispatch and GitHub each acknowledge one event to establish a floor. Dispatch leaves
 // an issue and a document in flight, with an open failure on the document. The stream retains
 // more events, some of which match the filters the daemon uses at boot.
 func leaveEarlierRelease(t *testing.T, rig *heldRig) earlierRelease {

@@ -86,13 +86,12 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	}, nil
 }
 
-// DaemonEarlierConsumers are the durable consumers of the notification stream that earlier releases
-// of the daemon made for project and that this release no longer opens, each spelled as the release
-// that made it spelled it. The daemon deletes each at every start (intake's deletePreviousConsumers)
+// DaemonEarlierConsumers lists the project's retired durable consumers of the notification
+// stream by name. The daemon deletes each at every start (intake's deletePreviousConsumers)
 // and deletes no other consumer, and WithinProjects grants each delete by name, so a daemon held to
 // its projects deletes its own projects' and no other's. legion-go-<project>-dispatch-server is the
-// durable on Dispatch's server.started announcement, which releases v13.19.0 to v19.29.3 opened and
-// v19.30.0 stopped opening. It is never a consumer of DaemonConsumers' table.
+// durable that earlier releases opened on Dispatch's server.started announcement. It is not in
+// DaemonConsumers' table.
 //
 // A release that renames one of the table's consumers adds the old name here. The delete of each
 // name here, $JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<name>, must be in the grant of the

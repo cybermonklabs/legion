@@ -27,10 +27,10 @@ import (
 
 // A daemon whose NATS user lacks the creates of its private consumers and of their probes still
 // finishes its boot's reconcile, starts its intake and applies public events, while the admission
-// hold waits on the private Dispatch filters it cannot read (R4 of dispatch://INFRA-6180: "A
+// hold waits on the private Dispatch filters it cannot read. The rule is "A
 // refused create of a private consumer is logged and tried again. Neither refusal stops the
 // daemon." A probe of a private filter is a consumer of the table under private.<P>., so a refused
-// probe create is such a refusal: dispatch://INFRA-6180/comment/da621f62-1041-4302-a4f6-d22903f532dd).
+// probe create is such a refusal.
 //
 // The daemon connects by a seed whose static user holds the held grant for CAPTURE with
 // `_INBOX.>` for its replies and without every call on a private consumer of the table (the

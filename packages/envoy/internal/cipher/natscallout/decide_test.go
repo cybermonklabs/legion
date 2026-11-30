@@ -254,7 +254,7 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	}
 }
 
-// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
+// The lane deny reaches the services the auth service admits:
 // a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
 // listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
 // Dispatch's denies GitHub's lane and the listener's resume lane, each in both forms of the lane,
