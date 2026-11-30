@@ -1877,35 +1877,46 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 // to one project and one person, and the exchange holds that pairing to Dispatch at every trade,
 // for each of the three settings that write a named entry and for a result entry, whose grant
 // names its one project the same way.
+// The two subtests run beside each other, each with its own Dispatch stand-in.
 func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T) {
 	t.Parallel()
-	access := newFakeAccess()
-	access.sees[person] = []string{"PRIV"}
-	f := newResultsFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
-	key := newKey(t)
-	f.registers(t, account, "pod-uid-1", "implementer-g1")
-	status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
-	status, body = f.exchange(t, exchangeForm(f.workflowToken(t, "4242", nil), oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
-	status, body = f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "8")), key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
+	t.Run("an account entry, a workflow entry and a result entry", func(t *testing.T) {
+		t.Parallel()
+		access := newFakeAccess()
+		access.sees[person] = []string{"PRIV"}
+		f := newResultsFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+		key := newKey(t)
+		f.registers(t, account, "pod-uid-1", "implementer-g1")
+		status, body := f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
+		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
+		status, body = f.exchange(t, exchangeForm(f.workflowToken(t, "4242", nil), oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
+		status, body = f.exchange(t, askingForThePlaceholder(f.resultRunForm(t, "8")), key)
+		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
 
-	machines := newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
-		c.Exchange.Projects = access
+		access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
+		f.introspectsProjects(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
+			oauthwire.ProjectScopeNamed, []string{project})
+		if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
+			t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Extra[oauth.ClaimProjectScope], grant.Extra[oauth.ClaimProjects], oauthwire.ProjectScopeResults, project)
+		}
 	})
-	form := exchangeForm(machines.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
-	status, body = machines.exchange(t, form, key)
-	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
+	t.Run("a Google entry", func(t *testing.T) {
+		t.Parallel()
+		access := newFakeAccess()
+		access.sees[person] = []string{"PRIV"}
+		machines := newSignInFixtureWith(t, func(c *oauth.Config) {
+			c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: project, Person: person})
+			c.Exchange.Projects = access
+		})
+		key := newKey(t)
+		form := exchangeForm(machines.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, "example-machine")
+		status, body := machines.exchange(t, form, key)
+		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "its entry names the project "+project+", which its person "+person+" cannot see")
 
-	access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
-	f.introspectsProjects(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
-		oauthwire.ProjectScopeNamed, []string{project})
-	if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
-		t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Extra[oauth.ClaimProjectScope], grant.Extra[oauth.ClaimProjects], oauthwire.ProjectScopeResults, project)
-	}
-	machines.introspectsProjects(t, machines.exchanged(t, form, key), oauthwire.ProjectScopeNamed, []string{project})
+		access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
+		machines.introspectsProjects(t, machines.exchanged(t, form, key), oauthwire.ProjectScopeNamed, []string{project})
+	})
 }
 
 // TestATokenStoredBeforeTheListIsNotLive: a token minted before this release stored its one

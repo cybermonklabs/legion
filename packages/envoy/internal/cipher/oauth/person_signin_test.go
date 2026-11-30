@@ -92,24 +92,31 @@ func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config)) *signInFixtu
 	return newSignInFixtureAtWith(t, "", adjust)
 }
 
+// newGoogleStandIn builds a sign-in fixture with only its Google issuer and no provider.
+// Its personToken and machineToken methods work, but its exchange methods must not be called.
+func newGoogleStandIn(t *testing.T, issuer string) *signInFixture {
+	t.Helper()
+	google := oidctest.New(t)
+	googleKey := google.PublishKey(t, "google-key")
+	if issuer == "" {
+		issuer = google.URL()
+	}
+	return &signInFixture{google: google, googleKey: googleKey, issuer: issuer, revoked: map[string]bool{}, moved: map[string]bool{},
+		otherAccount: map[string]bool{}, replaced: map[string]bool{}}
+}
+
 // newSignInFixtureAtWith is the fixture both of those build: its tokens carrying issuer
 // (newSignInFixtureAt), and adjust applied to the configuration last (newSignInFixtureWith).
 func newSignInFixtureAtWith(t *testing.T, issuer string, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	google := oidctest.New(t)
-	googleKey := google.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), google.URL())
+	f := newGoogleStandIn(t, issuer)
+	googleKeys, err := oidc.NewKeys(context.Background(), f.google.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
-	if issuer == "" {
-		issuer = google.URL()
-	}
-	f := &signInFixture{google: google, googleKey: googleKey, issuer: issuer, revoked: map[string]bool{}, moved: map[string]bool{},
-		otherAccount: map[string]bool{}, replaced: map[string]bool{}}
 	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
 		c.Exchange.Policy = newPolicy(t, nil, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
-		c.Exchange.Google = oauth.IssuerConfig{Issuer: issuer, Audience: machineAudience, Keys: googleKeys}
+		c.Exchange.Google = oauth.IssuerConfig{Issuer: f.issuer, Audience: machineAudience, Keys: googleKeys}
 		c.Exchange.PersonAudience = deviceAudience
 		// The credential a trade mints, written in the exchange's own transaction as
 		// cmd/cipherd writes it, so the access token's row may name it.
@@ -508,7 +515,7 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 // runs and nothing of the sign-in path is reachable.
 func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	t.Parallel()
-	f := newSignInFixture(t)
+	f := newGoogleStandIn(t, "")
 	plain := newExchangeFixtureWithoutPerson(t, f)
 	key := newKey(t)
 	status, body := plain.exchange(t, signInForm(
@@ -524,8 +531,8 @@ func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	}
 }
 
-// newExchangeFixtureWithoutPerson is a second provider on a database of its own, listing the same
-// fleet and the same Google issuer as f and no device-flow audience at all.
+// newExchangeFixtureWithoutPerson builds the test's only provider on a database of its own.
+// It trusts f's Google issuer, lists the sign-in fleet, and has no device-flow audience.
 func newExchangeFixtureWithoutPerson(t *testing.T, f *signInFixture) *exchangeFixture {
 	t.Helper()
 	googleKeys, err := oidc.NewKeys(context.Background(), f.google.URL())
