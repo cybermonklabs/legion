@@ -137,16 +137,17 @@ func TestASearchSnippetTheTagsCannotPlaceIsReadAlone(t *testing.T) {
 	}
 }
 
-// A tag is set back as the deployment's parser reads it. Every database of the deployment runs
-// under glibc's en_US.UTF8 ctype (read from pg_database, and declared in the deployment
-// repository's Postgres program), where the default parser reads each character of glibc's
-// space class above ASCII (U+1680, U+2000 to U+2006, U+2008 to U+200A, U+2028, U+2029, U+205F
-// and U+3000) as the space before a tag's attributes or between them, and each character of its
-// alpha class (Unicode's Alphabetic: the letters, Other_Alphabetic such as U+05B0 and Nl such as
-// U+2160) as part of a tag's name. Each source below is a tag ts_debug read under glibc's C.utf8
-// ctype, the pod's nearest to en_US.UTF8, and each headline is what ts_headline answered for it
-// there with headlineOptions (PostgreSQL 18.7): the tag is a space, so the snippet must set it
-// back.
+// A tag is set back as the parser of Dispatch's own database reads it.
+// infra/gcp/dispatch_cloud.go declares the `dispatch` database with no charset or collation, and
+// Cloud SQL gives such a database character set UTF8 and collation en_US.UTF8 ("Create and
+// manage databases", https://cloud.google.com/sql/docs/postgres/create-manage-databases), a
+// glibc locale, under which the default parser reads each character of glibc's space class above
+// ASCII (U+1680, U+2000 to U+2006, U+2008 to U+200A, U+2028, U+2029, U+205F and U+3000) as the
+// space before a tag's attributes or between them, and each character of its alpha class
+// (Unicode's Alphabetic: the letters, Other_Alphabetic such as U+05B0 and Nl such as U+2160) as
+// part of a tag's name. Each source below is a tag ts_debug read under glibc's C.utf8 ctype, the
+// pod's nearest to en_US.UTF8, and each headline is what ts_headline answered for it there with
+// headlineOptions (PostgreSQL 18.7): the tag is a space, so the snippet must set it back.
 func TestASearchSnippetKeepsATagTheDeploymentsCtypeReads(t *testing.T) {
 	t.Parallel()
 	headline := snippetStart + "zqai" + snippetStop + "   kept"
