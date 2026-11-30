@@ -939,15 +939,17 @@ def report_events(results, selection, timings):
                 action = 'pass'
             else:
                 continue
-            elapsed = sum(row.elapsed for row in rows if row.elapsed is not None)
+            seconds = f'{sum(row.elapsed for row in rows if row.elapsed is not None):.2f}'
             yield dict(test, Action='output', OutputType='frame',
-                       Output=f'--- {action.upper()}: {name} ({elapsed:.2f}s)\n')
-            yield dict(test, Action=action, Elapsed=elapsed)
-        elapsed = sum(seconds for _, seconds in timings.get(model, ()))
+                       Output=f'--- {action.upper()}: {name} ({seconds}s)\n')
+            yield dict(test, Action=action, Elapsed=float(seconds))
+        seconds = f'{sum(elapsed for _, elapsed in timings.get(model, ())):.3f}'
         label = 'FAIL' if bad else 'ok  '
-        yield dict(package, Action='output', OutputType='frame',
-                   Output=f"{label}\t{package['Package']}\t{elapsed:.3f}s\n")
-        yield dict(package, Action='fail' if bad else 'pass', Elapsed=elapsed)
+        summary = dict(package, Action='output', Output=f"{label}\t{package['Package']}\t{seconds}s\n")
+        if bad:
+            summary['OutputType'] = 'frame'
+        yield summary
+        yield dict(package, Action='fail' if bad else 'pass', Elapsed=float(seconds))
 
 
 def write_report(path, results, selection, go_events, timings):

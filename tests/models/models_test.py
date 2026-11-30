@@ -712,12 +712,20 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual(own[2]['Output'], row.line() + '\n')
                 self.assertNotIn('time=', own[2]['Output'])
 
+    def test_passing_package_output_is_not_a_frame(self):
+        duration = 2.0123455901
+        row = self.row('good', 'go-tests', 'PASS', elapsed=duration)
+        events = list(models.report_events([row], self.selection, {'fixture': [('go-tests', duration)]}))
+        self.assertEqual(events[-2], {'Package': 'models:fixture', 'Action': 'output',
+                                      'Output': 'ok  \tmodels:fixture\t2.012s\n'})
+        self.assertEqual(events[-1], {'Package': 'models:fixture', 'Action': 'pass', 'Elapsed': 2.012})
+
     def test_report_reader_finds_property_times_on_terminal_events(self):
-        rows = [self.row(None, 'typecheck', 'PASS', elapsed=0.5),
-                self.row('good', 'build', 'PASS', elapsed=1.25),
-                self.row('good', 'go-tests', 'PASS', elapsed=2.0),
-                self.row('bad', 'go-tests', 'FAIL', elapsed=0.75)]
-        timings = {'fixture': [('typecheck', 0.5), ('build', 1.25), ('go-tests', 2.0), ('go-tests', 0.75)]}
+        rows = [self.row(None, 'typecheck', 'PASS', elapsed=0.5004),
+                self.row('good', 'build', 'PASS', elapsed=1.2542),
+                self.row('good', 'go-tests', 'PASS', elapsed=2.0018),
+                self.row('bad', 'go-tests', 'FAIL', elapsed=0.7578)]
+        timings = {'fixture': [(row.check, row.elapsed) for row in rows]}
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / 'report.jsonl'
             models.write_report(path, rows, self.selection, [], timings)
@@ -725,13 +733,13 @@ class ReportTest(unittest.TestCase):
         # Like go_legs_groups.py, read Elapsed from the event that ends each test.
         seconds = {e['Test']: float(e.get('Elapsed', 0.0)) for e in events
                    if e.get('Test') and e['Action'] in ('pass', 'fail', 'skip')}
-        self.assertEqual(seconds, {'good': 3.25, 'bad': 0.75})
+        self.assertEqual(seconds, {'good': 3.26, 'bad': 0.76})
         output = [e for e in events if e['Action'] == 'output']
         self.assertTrue(all('Elapsed' not in e for e in output))
-        self.assertIn('--- PASS: good (3.25s)\n', [e['Output'] for e in output])
-        self.assertIn('--- FAIL: bad (0.75s)\n', [e['Output'] for e in output])
-        self.assertEqual(events[-2]['Output'], 'FAIL\tmodels:fixture\t4.500s\n')
-        self.assertEqual(events[-1]['Elapsed'], 4.5)
+        self.assertIn('--- PASS: good (3.26s)\n', [e['Output'] for e in output])
+        self.assertIn('--- FAIL: bad (0.76s)\n', [e['Output'] for e in output])
+        self.assertEqual(events[-2]['Output'], 'FAIL\tmodels:fixture\t4.514s\n')
+        self.assertEqual(events[-1]['Elapsed'], 4.514)
 
     def test_typecheck_is_not_a_property_pass(self):
         row = self.row(None, 'typecheck', 'PASS')
