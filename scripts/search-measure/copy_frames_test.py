@@ -40,7 +40,7 @@ RECORDS = [{"kind": "result", "value": n} for n in range(3)]
 
 
 def encode(*records):
-    # Generated frames for the follower's state tests; F2, the real capture, has its own test.
+    # Generate frames for the follower's state tests. A separate test reads the captured log.
     stream = io.StringIO()
     writer = FrameWriter(stream)
     for record in records:
@@ -207,8 +207,7 @@ class FrameTest(unittest.TestCase):
                 check_log(path)
 
     def test_the_probe_jobs_log_through_the_kubelet_reads_whole(self):
-        # F2: the probe Job's container log as the kubelet gave it under gVisor (copy_run.py run
-        # --spec runs/probe.json). It holds a record larger than a frame, joined from chunks.
+        # The kubelet log of a probe Job under gVisor contains a record split into chunks.
         records = check_log(TESTDATA / "copy_frames_probe.txt")
         self.assertEqual([record["kind"] for record in records], [
             "start", "versions", "resources", "probe_chunk", "resources", "probe_env", "resources",
@@ -237,7 +236,7 @@ def completed(args, payload):
 
 
 def log_entry(index, line):
-    # A stand-in entry for the state tests; F9, the real capture, has its own test.
+    # Use a stand-in entry for the state tests. A separate test reads the captured page.
     return {"timestamp": TIMESTAMPS[index], "textPayload": line.removesuffix("\n"),
             "resource": {"type": "k8s_container", "labels": {
                 "namespace_name": "example-ns", "pod_name": POD_NAME, "container_name": CONTAINER,
@@ -301,7 +300,7 @@ class FollowTest(unittest.TestCase):
     def follow(self, **options):
         options = {"run": self.kubectl, "popen": self.popen, "logging_page": self.cloud,
                    "sleep": self.sleeps.append, "now": lambda: NOW} | options
-        return follow("example-ns", LABEL, CONTAINER, self.path, "example-project", **options)
+        return follow("example-ns", "example-job", CONTAINER, self.path, "example-project", **options)
 
     def test_the_stream_ends_while_running_reconnect_and_drop_repeats(self):
         self.pod_lists.insert(0, [])
@@ -347,15 +346,13 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(saved, {"name": POD_NAME, "status": status})
 
     def test_pod_failed_without_end_names_oomkilled(self):
-        # F8: the OOM probe's pod as kubectl read it, the phase still Running when the container
-        # was already OOMKilled with exit code 128.
+        # The captured pod still reports Running after its container was OOMKilled.
         status = json.loads((TESTDATA / "pod-oomkilled.json").read_text(encoding="utf-8"))["status"]
         self.assert_failed(status, r"OOMKilled \(exit 128\); the Job: BackoffLimitExceeded",
                            job_failure=lambda: "BackoffLimitExceeded")
 
     def test_pod_failed_without_end_names_deadlineexceeded(self):
-        # F8: the deadline probe's pod. The Job controller ends a Job past its deadline, and the
-        # pod reads only Error, exit 143; DeadlineExceeded is the Job's own reason.
+        # Only the Job controller reports DeadlineExceeded. The pod reports Error, exit 143.
         status = json.loads((TESTDATA / "pod-deadline.json").read_text(encoding="utf-8"))["status"]
         self.assert_failed(status, r"Error \(exit 143\); the Job: DeadlineExceeded",
                            job_failure=lambda: "DeadlineExceeded")
@@ -387,8 +384,7 @@ class FollowTest(unittest.TestCase):
             self.follow(job_failure=lambda: "DeadlineExceeded")
 
     def test_the_captured_cloud_logging_page_rebuilds_the_probe_run(self):
-        # F9: entries:list for the probe Job's pod, one page as Cloud Logging answered it, with
-        # the deployment's names replaced. The pod is gone, so the follower reads it alone.
+        # This sanitized Cloud Logging page contains the log of a probe Job whose pod is gone.
         page = json.loads((TESTDATA / "cloud-logging-entries.json").read_text(encoding="utf-8"))
         self.pod_lists = [[]]
         self.pages = [{"entries": page["entries"][-1:]}, page]

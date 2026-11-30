@@ -6,10 +6,9 @@ for failures. start_heartbeat(writer) returns a stop function that joins the thr
 Stop it before calling writer.end() on every exit. END seals the stream, including
 when the last record is an error. A caller must inspect error records itself.
 
-The CLI calls follow(namespace, label, container, raw_log_path, logging_project)
-with a Job label such as `batch.kubernetes.io/job-name=example-job`, the container
-`copy-run`, and a fresh or empty file under $TMPDIR. The kubectl prefix selects the
-worker. An optional job_finished callback checks the manager if no pod has appeared, and
+The CLI calls follow(namespace, job, container, raw_log_path, logging_project)
+with a Job name, the container `copy-run`, and a fresh or empty file under $TMPDIR.
+An optional job_finished callback checks the manager if no pod has appeared, and
 an optional job_failure callback gives the Job's own failure reason, such as
 DeadlineExceeded, which the Job controller writes on the Job and not on the pod.
 Follow saves validated frames without timestamps or repeats and returns the decoded
@@ -102,7 +101,7 @@ def _b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
-def _pack(record):
+def pack(record):
     return gzip.compress(json.dumps(record, separators=(",", ":")).encode(), mtime=0)
 
 
@@ -133,7 +132,7 @@ class FrameWriter:
     def write(self, record: dict):
         if not _has_kind(record) or record["kind"] == "chunk":
             raise ValueError("record needs a nonempty kind other than chunk")
-        packed = _pack(record)
+        packed = pack(record)
         with self._lock:
             if self._ended:
                 raise ValueError("cannot write after END")
@@ -143,8 +142,8 @@ class FrameWriter:
                 return
             count = (len(packed) + _CHUNK_BYTES - 1) // _CHUNK_BYTES
             for index, start in enumerate(range(0, len(packed), _CHUNK_BYTES)):
-                self._write_frame(_pack({"kind": "chunk", "index": index, "count": count,
-                                         "data": _b64(packed[start:start + _CHUNK_BYTES])}))
+                self._write_frame(pack({"kind": "chunk", "index": index, "count": count,
+                                        "data": _b64(packed[start:start + _CHUNK_BYTES])}))
 
     def _write_frame(self, packed):
         payload = _b64(packed)
@@ -373,14 +372,13 @@ def _open_private(path, flags):
     return os.open(path, flags, 0o600)
 
 
-def follow(namespace, label, container, raw_log_path, logging_project, *, kubectl=("kubectl",),
+def follow(namespace, job, container, raw_log_path, logging_project, *,
            run=subprocess.run, popen=subprocess.Popen, sleep=time.sleep, now=_utc_now,
            logging_page=None, job_finished=None, job_failure=None):
     """Follow one pod, resume at the last timestamp, and validate any Cloud Logging tail."""
-    if not label.startswith(_JOB_LABEL) or not (job := label[len(_JOB_LABEL):]):
-        raise ValueError("expected a batch.kubernetes.io/job-name label")
+    label = _JOB_LABEL + job
     reader = _FrameReader()
-    cmd = [*kubectl, "-n", namespace]
+    cmd = ["kubectl", "-n", namespace]
     page = partial(_logging_page, run=run) if logging_page is None else logging_page
     path = require_under_tmpdir(raw_log_path)
     with open(path, "a", encoding="ascii", opener=_open_private) as raw_log:

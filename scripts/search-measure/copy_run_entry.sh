@@ -27,13 +27,15 @@ bootstrap() {
 
     step=packages
     export DEBIAN_FRONTEND=noninteractive
+    local packages=(ca-certificates curl postgresql-18 postgresql-18-pgvector
+                    postgresql-server-dev-18 python3 openssl jq git util-linux build-essential)
     # The harness starts its own database as uid 1000.
     printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
     chmod 0755 /usr/sbin/policy-rc.d
     install -d /etc/postgresql-common/createcluster.d /etc/apt/keyrings
     printf 'create_main_cluster = false\n' > /etc/postgresql-common/createcluster.d/no-main-cluster.conf
     apt-get update -q
-    apt-get install -y -q --no-install-recommends ca-certificates curl
+    apt-get install -y -q --no-install-recommends "${packages[@]:0:2}"
     curl --disable -fsSL --retry 5 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc \
         https://www.postgresql.org/media/keys/ACCC4CF8.asc
     printf '%s\n' '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /etc/apt/keyrings/pgdg.asc' \
@@ -48,8 +50,7 @@ bootstrap() {
         'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
         > /etc/apt/preferences.d/pgdg
     apt-get update -q
-    apt-get install -y -q --no-install-recommends postgresql-18 postgresql-18-pgvector \
-        postgresql-server-dev-18 python3 openssl jq git util-linux build-essential
+    apt-get install -y -q --no-install-recommends "${packages[@]:2}"
     apt-get clean
 
     step=run-plan
@@ -92,6 +93,7 @@ bootstrap() {
     exec setpriv --reuid=1000 --regid=1000 --init-groups env \
         HOME=/scratch/home USER=copy-run LOGNAME=copy-run TMPDIR=/scratch/tmp \
         GOPATH=/scratch/go GOCACHE=/scratch/go-cache GOTOOLCHAIN=auto \
+        COPY_RUN_PACKAGES="${packages[*]}" \
         python3 "$tree/scripts/search-measure/copy_run_job.py" "$plan" >&3 3>&-
 }
 

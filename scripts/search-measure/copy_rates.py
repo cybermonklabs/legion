@@ -12,14 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from dispatch_read import ReadOnlyDispatch
-from quality_dispatch import SetArtifacts
-
 CACHE_PORT = 8443
 DEADLINE_SECONDS = 43_200
 MARGIN_SECONDS = 3_600
 BOUND_SECONDS = DEADLINE_SECONDS - MARGIN_SECONDS
 DEFAULT_RESTORE_SECONDS = 7_200
+DEFAULT_AZURE_DEPLOYMENT = "embed-v-4-0"
 
 _AZURE_DEPLOYMENT = "DISPATCH_AZURE_EMBED_DEPLOYMENT"
 _VERTEX_LOCATION = "DISPATCH_VERTEX_LOCATION"
@@ -63,7 +61,7 @@ class Estimate:
     whole_embedding_seconds_above_zero: bool
 
 
-def _kind(rows):
+def embedder_kind(rows):
     kind = rows.get("DISPATCH_EMBEDDER", "").strip()
     if not kind and rows.get("DISPATCH_DEV_EMBEDDER", "").strip() == "1":
         return "dev"
@@ -75,7 +73,7 @@ def _match_rows(rows, kind):
     for row, _ in _MATCH_FIELDS[kind]:
         value = rows.get(row, "").strip()
         if row == _AZURE_DEPLOYMENT:
-            value = value or "embed-v-4-0"
+            value = value or DEFAULT_AZURE_DEPLOYMENT
         if not value:
             raise ValueError(f"{row} is required for DISPATCH_EMBEDDER={kind}")
         values[row] = value
@@ -84,7 +82,7 @@ def _match_rows(rows, kind):
 
 def identity(rows):
     """Return the current embedder's vector identity, or raise ValueError if unsupported."""
-    kind = _kind(rows)
+    kind = embedder_kind(rows)
     if kind == "dev" and not rows.get("DISPATCH_EMBEDDER", "").strip():
         return "dev:hashed-words-v1"
     if kind == "bedrock":
@@ -128,7 +126,7 @@ def _inspect_builds(builds, source, test):
     sets = []
     for build in builds:
         name, rows = build["name"], build["rows"]
-        kind = _kind(rows)
+        kind = embedder_kind(rows)
         for row in sorted(rows):
             if row.startswith("DISPATCH_NEXT_"):
                 next_rows.append(f"{name}: {row} is set. A copy run times current embedders only.")
@@ -197,9 +195,9 @@ def _rate(rows, kind, entries, test):
 def estimate(builds, source, *, items, restore_seconds, rates, test):
     """Return an Estimate for ordered builds on a 'copy' or 'seeded' database.
 
-    Pass the S9 object as rates, or None if no record exists. The caller can
-    pass a zero-argument loader instead to defer the artifact read until after
-    the row checks. test is a dict. An unknown charge makes sum_seconds None.
+    Pass the decoded embedder rate record as rates, or None if no record exists.
+    Pass a zero-argument loader instead to defer the artifact read until after
+    the row checks. An unknown charge makes sum_seconds None.
     """
     if source not in ("copy", "seeded"):
         raise ValueError("source must be 'copy' or 'seeded'")
@@ -210,7 +208,7 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     preflight_ok = not reasons
     entries = ()
     if (preflight_ok and not (test.get("unmatched_embedder") or "rate_items_per_minute" in test)
-            and any(_kind(build["rows"]) in _MATCH_FIELDS for build in builds)):
+            and any(embedder_kind(build["rows"]) in _MATCH_FIELDS for build in builds)):
         record = rates() if callable(rates) else rates
         if record is not None:
             entries = record["entries"]
@@ -218,7 +216,7 @@ def estimate(builds, source, *, items, restore_seconds, rates, test):
     results = []
     for build, key, whole in zip(builds, sets, _whole_embeddings(builds, sets, source)):
         rows = build["rows"]
-        kind = _kind(rows)
+        kind = embedder_kind(rows)
         rate = measured = tokens = None
         seconds = None if whole is None or (whole and kind != "dev") else 0
         if preflight_ok and kind in _MATCH_FIELDS:
@@ -274,32 +272,30 @@ def format_estimate(result):
     return "\n".join(lines)
 
 
-def _read_json_artifact(issue, name, client):
-    artifacts = SetArtifacts(issue, client=client)
+def _read_json_artifact(artifacts, name):
     if artifacts.files.get(name) not in artifacts.versions:
         return None
-    # This reader returns the newest file's bytes and version token for any file name.
-    data, _ = artifacts.read_judgments(name)
+    data = artifacts.read_file(artifacts.files[name])
     try:
         record = json.loads(data)
     except ValueError:
-        raise ValueError(f"{issue}: {name} is not valid JSON") from None
+        raise ValueError(f"{artifacts.issue}: {name} is not valid JSON") from None
     if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] != 1:
-        raise ValueError(f"{issue}: {name} must be a version 1 object")
+        raise ValueError(f"{artifacts.issue}: {name} must be a version 1 object")
     return record
 
 
-def read_rate_record(issue, client: ReadOnlyDispatch):
-    """Read the newest embedder-rates.json as an S9 object, or None if absent."""
-    record = _read_json_artifact(issue, "embedder-rates.json", client)
+def read_rate_record(artifacts):
+    """Read the newest embedder-rates.json, or return None if absent."""
+    record = _read_json_artifact(artifacts, "embedder-rates.json")
     if record is not None and not isinstance(record.get("entries"), list):
-        raise ValueError(f"{issue}: embedder-rates.json must contain an entries list")
+        raise ValueError(f"{artifacts.issue}: embedder-rates.json must contain an entries list")
     return record
 
 
-def restore_seconds(issue, client: ReadOnlyDispatch):
-    """Read restore seconds from the newest S6 artifact, or use 7,200 if absent."""
-    record = _read_json_artifact(issue, "copy-run-times.json", client)
+def restore_seconds(artifacts):
+    """Read restore seconds from the newest copy-run-times.json, or use 7,200 if absent."""
+    record = _read_json_artifact(artifacts, "copy-run-times.json")
     if record is None:
         return DEFAULT_RESTORE_SECONDS
     return _number(record.get("restore_seconds"), "copy-run-times.json restore_seconds")
@@ -312,7 +308,7 @@ def _item_count(value, field):
 
 
 def seeded_items(plan_json):
-    """Return the item total from the decoded S7 seed plan."""
+    """Return the item total from the decoded seed plan."""
     return _item_count(plan_json["total"], "seed plan total")
 
 
@@ -322,7 +318,7 @@ def copy_items(coverage_json):
 
 
 def run_seed_plan(tree, scale, *, run=subprocess.run):
-    """Run dispatch-seed --plan in the given repository tree and decode its S7 output."""
+    """Run dispatch-seed --plan in the given repository tree and decode its JSON output."""
     result = run(["go", "run", "./cmd/dispatch-seed", "--plan", "--scale", str(scale)],
                  cwd=Path(tree) / "packages" / "envoy", check=True, capture_output=True, text=True)
     return json.loads(result.stdout)

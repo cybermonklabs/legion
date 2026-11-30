@@ -18,7 +18,7 @@ import copy_frames
 import copy_run
 import quality_set_test
 from quality_dispatch import read_seeded_items
-from quality_run import MODES, read_saved_run, run_set, write_saved_run
+from quality_run import MODES, run_set, write_saved_run
 from quality_set import REFERENCE_SET_ISSUE
 from quality_score import ScoreRefused
 
@@ -53,7 +53,7 @@ def restore_records():
                {"kind": "restore_seconds", "seconds": 600}]
     reports.extend({"kind": "timing", "part": part, "seconds": seconds, "status": 0}
                    for seconds, part in enumerate(("download", "load", "keys", "rewrite", "indexes", "analyze")))
-    return [{"kind": "restore", "report": row} for row in reports]
+    return [{"kind": "restore", "report": row} for row in reports] + [{"kind": "copy_ready", "seconds": 825}]
 
 
 def hit(kind, identifier, rank=1, block=None):
@@ -330,12 +330,24 @@ class ManifestTest(CommandTest):
                 self.assertEqual(pod(manifest)["activeDeadlineSeconds"], 43_200)
 
     def test_probe_can_lower_deadline_and_bound_memory(self):
-        request = spec("probe", deadline_seconds=120, probe={"memory_limit": "512Mi", "action": "example"})
+        request = spec("probe", deadline_seconds=120, probe={"memory_limit": "512Mi", "action": "oom"})
         manifest = self.manifest(request)
         self.assertEqual(manifest["spec"]["activeDeadlineSeconds"], 120)
         self.assertEqual(pod(manifest)["activeDeadlineSeconds"], 120)
         self.assertEqual(container(manifest)["resources"]["limits"]["memory"], "512Mi")
         self.assertEqual(copy_run.decode_run_plan(container(manifest)["args"][0])["probe"], request["probe"])
+
+    def test_probe_record_keeps_the_checks_without_the_chunk_payload(self):
+        versions = {"kind": "versions", "packages": {"postgresql-18": "18.1"}}
+        env = {"kind": "probe_env", "whole": True}
+        metadata = {"kind": "probe_metadata", "status": 404}
+        self.runner.extra_records = [versions, env, metadata, {"kind": "probe_chunk", "data": "YWI="}]
+        self.manifest(spec("probe"))
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["versions"], [versions])
+        self.assertEqual(record["probe_env"], [env])
+        self.assertEqual(record["probe_metadata"], [metadata])
+        self.assertEqual(record["probe_chunk"], [{"kind": "probe_chunk", "length": 2}])
 
     def test_the_set_in_the_job_carries_no_context_field(self):
         query = quality_set_test.agent(context=quality_set_test.context(), filters={"project": "ACME"})
@@ -430,14 +442,27 @@ class ManifestTest(CommandTest):
         self.assertEqual(self.runner.kube[-1], ["delete", "job", "example-copy-run-abcde", "--ignore-not-found"])
 
     def test_a_framed_job_error_fails_even_with_end(self):
-        self.runner.frames = self.runner.frame_log({"kind": "error", "step": "probe"})
+        self.runner.frames = self.runner.frame_log(
+            {"kind": "start"},
+            {"kind": "server_failure", "build": "example", "step": "boot",
+             "exit_status": 17, "log_lines": 4, "log_tail": ["not for the refusal"]},
+            {"kind": "error", "step": "boot", "message": "Build exited before it started"},
+            {"kind": "error", "step": "cleanup", "message": "Cleanup failed"},
+        )
         self.assertEqual(self.invoke(spec("probe")), 1)
         self.assertIn("reported an error", self.error)
+        self.assertIn("boot: Build exited before it started", self.error)
+        self.assertIn("cleanup: Cleanup failed", self.error)
+        self.assertIn("example at boot: exit status 17, 4 log lines", self.error)
+        self.assertNotIn("not for the refusal", self.error)
         self.assertEqual(self.runner.kube[-1][0], "delete")
         log = next(entry.removeprefix("Raw log: ") for entry in self.out if entry.startswith("Raw log: "))
+        self.assertIn(log, self.error)
         verified = []
         self.assertEqual(copy_run.main(["check-log", "--log", log], out=verified.append), 0)
-        self.assertEqual(verified, ["Verified 1 records"])
+        self.assertEqual(verified, ["Verified 4 records", "start: 1", "server_failure: 1", "error: 2",
+                                    "error at boot: Build exited before it started",
+                                    "error at cleanup: Cleanup failed"])
 
     def test_server_dry_run_refusal_starts_no_job(self):
         self.runner.dry_run_status = 1
@@ -496,6 +521,15 @@ class RefusalTest(CommandTest):
     def test_a_deadline_override_outside_a_probe_run_is_refused(self):
         self.refused(spec(deadline_seconds=120), "deadline_seconds is allowed only on a probe")
 
+    def test_an_unknown_probe_action_is_refused_before_any_job(self):
+        self.refused(spec("probe", probe={"action": "example"}), "probe.action: expected check, oom or deadline")
+
+    def test_a_cache_upstream_with_a_bad_port_is_refused_before_any_job(self):
+        for port in ("invalid", "65536"):
+            with self.subTest(port=port):
+                cache = {"mode": "cache", "upstreams": [f"https://example.invalid:{port}/models"]}
+                self.refused(spec(cache=cache), "cache.upstreams: expected an HTTP(S) URL")
+
     def test_a_named_script_its_builds_tree_lacks_is_refused_before_any_job(self):
         path = "scripts/search-measure/not-on-main.sh"
         self.runner.missing.add(f"{MAIN}:{path}")
@@ -546,9 +580,19 @@ class RefusalTest(CommandTest):
         self.assertEqual(self.invoke(request, "--estimate", client=client), 0)
         self.assertIn("Items: 40", self.out[0])
         self.assertIn("Restore seconds: 500", self.out[0])
-        self.assertIn("/api/v1/search/coverage", client.calls)
-        self.assertIn("/api/v1/issues/ACME-1/artifacts/embedder-rates-json/versions/3", client.calls)
+        self.assertEqual(client.calls, [
+            "/api/v1/search/coverage", "/api/v1/issues/ACME-1/artifacts",
+            "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3",
+            "/api/v1/issues/ACME-1/artifacts/embedder-rates-json/versions/3",
+        ])
         self.assertFalse(self.runner.kube)
+
+    def test_a_missing_quota_refuses_an_estimate_without_downloading_rates(self):
+        client = Dispatch()
+        rows = {key: value for key, value in AZURE.items() if key != QUOTA}
+        self.refused(spec(builds=[build(rows=rows)], rates_issue="ACME-1"), QUOTA, "--estimate", client=client)
+        self.assertEqual(client.calls, ["/api/v1/issues/ACME-1/artifacts",
+                                        "/api/v1/issues/ACME-1/artifacts/copy-run-times-json/versions/3"])
 
     def test_tool_commit_must_be_clean_and_advertised_as_a_branch_head(self):
         self.runner.dirty = "?? new-file\n"
@@ -730,7 +774,7 @@ class ScoringJoinTest(CommandTest):
         for issue, value in rates:
             self.assertEqual(issue, "ACME-1")
             self.assertTrue(value.pop("measured_at").endswith("Z"))
-            self.assertEqual(value, {"version": 1, "restore_seconds": 600,
+            self.assertEqual(value, {"version": 1, "restore_seconds": 825,
                                      "parts": {"download": 0, "load": 1, "keys": 2, "rewrite": 3, "indexes": 4,
                                                "analyze": 5},
                                      "export_night": "2026-01-01", "job": "example-copy-run-abcde", "tool_commit": HEAD})

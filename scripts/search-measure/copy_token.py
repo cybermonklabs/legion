@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Keep the Job's gateway identity token in a file without logging the token.
 
-The Job can start this module as a subprocess, forward its stdout JSON lines,
-and treat a nonzero exit as a run failure. Call wait_for_first_token before
-starting builds that need the file. Times in the records are Unix seconds.
+The Job runs run_writer on a thread and frames its records. Call
+wait_for_first_token before starting builds that need the file.
+Times in the records are Unix seconds.
 """
 
 import argparse
@@ -30,15 +30,15 @@ _JWT = re.compile(r"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+")
 
 
 class InvalidToken(ValueError):
-    """The response is not a JWT with a usable expiry."""
+    """The response is not a JWT or lacks a usable expiry."""
 
 
 class TokenUnavailable(RuntimeError):
     """The run must stop; the message is safe to frame or print."""
 
 
-def token_expiry(token):
-    """Read the JWT's exp claim as Unix seconds without checking the signature."""
+def decode_jwt(token):
+    """Read the JWT header and claims without checking the signature."""
     match = _JWT.fullmatch(token) if isinstance(token, str) else None
     if match:
         try:
@@ -46,11 +46,22 @@ def token_expiry(token):
                 json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
                 for part in match.groups()
             )
-            exp = claims.get("exp") if isinstance(claims, dict) else None
-            if isinstance(header, dict) and type(exp) in (int, float) and math.isfinite(exp):
-                return exp
-        except (ValueError, OverflowError, RecursionError):
+            if isinstance(header, dict) and isinstance(claims, dict):
+                return header, claims
+        except (ValueError, RecursionError):
             pass
+    raise InvalidToken("expected a JWT with a header and claims")
+
+
+def token_expiry(token):
+    """Read the JWT's exp claim as Unix seconds without checking the signature."""
+    try:
+        _, claims = decode_jwt(token)
+        exp = claims.get("exp")
+        if type(exp) in (int, float) and math.isfinite(exp):
+            return exp
+    except (InvalidToken, OverflowError):
+        pass
     raise InvalidToken("expected a JWT with a numeric expiry")
 
 

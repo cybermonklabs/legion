@@ -5012,7 +5012,8 @@ Measure ranking and latency on a copy of the production corpus in a `builds` Job
 [`corpus-copy.sh`](../../scripts/corpus-copy.sh) restores the nightly evaluation export only in that Job as the evaluation account.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 In the Job, `search-smoke.sh --no-snippets` prints totals and result identifiers without snippets or delete marks.
-`search-latency-compare.sh` alternates `TestSearchLatencyOnCorpus` between two checkouts in the same Job and checks the latency difference.
+Name `search-latency-compare.sh` in the `head` build's scripts with `{main_tree}` as its argument.
+It alternates `TestSearchLatencyOnCorpus` between `main` and `head` on the same copy.
 See [Measuring search on a copy of the corpus](../../scripts/README.md#measuring-search-on-a-copy-of-the-corpus).
 
 ## Answering a question

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import copy_rates as rates
+from quality_dispatch import SetArtifacts
 
 ISSUE = "ACME-1"
 ARTIFACTS = f"/api/v1/issues/{ISSUE}/artifacts"
@@ -68,7 +69,7 @@ class RateTest(unittest.TestCase):
         client = ArtifactClient(filename, "embedder-rates-json", {
             2: (TESTDATA / filename).read_bytes(), 1: b'{"version": 1, "entries": []}',
         })
-        record = rates.read_rate_record(ISSUE, client)
+        record = rates.read_rate_record(SetArtifacts(ISSUE, client=client))
         self.assertEqual(client.fetched, [f"{ARTIFACTS}/embedder-rates-json/versions/2"])
         return record
 
@@ -164,12 +165,12 @@ class RateTest(unittest.TestCase):
         client = ArtifactClient(name, slug, {
             n: (TESTDATA / f"copy-run-times-v{n}.json").read_bytes() for n in (2, 1)
         })
-        self.assertEqual(rates.restore_seconds(ISSUE, client), 5000)
+        self.assertEqual(rates.restore_seconds(SetArtifacts(ISSUE, client=client)), 5000)
         self.assertEqual(client.fetched, [f"{ARTIFACTS}/{slug}/versions/2"])
         client = ArtifactClient(name, slug, {})
-        self.assertEqual(rates.restore_seconds(ISSUE, client), 7200)
+        self.assertEqual(rates.restore_seconds(SetArtifacts(ISSUE, client=client)), 7200)
         client.listing.clear()
-        self.assertEqual(rates.restore_seconds(ISSUE, client), 7200)
+        self.assertEqual(rates.restore_seconds(SetArtifacts(ISSUE, client=client)), 7200)
         self.assertEqual(client.fetched, [])
 
     def test_the_sum_above_39600_is_refused_and_prints_each_number(self):
@@ -214,7 +215,7 @@ class RateTest(unittest.TestCase):
         self.assertTrue(result.whole_embedding_seconds_above_zero)
 
     def test_a_later_production_build_with_another_identity_is_rewritten_not_embedded(self):
-        # D8: each unmarked build of production's model gets production's vectors by a rewrite.
+        # A rewrite gives each unmarked build of production's model the same vectors.
         other = azure(deployment="eval-Cohere-Embed-V5-Pro")
         builds = [build("main", azure(), production_model=True),
                   build("head-other-identity", other, production_model=True),

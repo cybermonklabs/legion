@@ -14,22 +14,25 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
+import copy_cache
 import copy_frames
 import copy_rates
 import quality_run
+from copy_run_job import SET_PART, TABLES
 from copy_token import DEFAULT_PERIOD
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, write_artifact
 from quality_gate import aimed_classes, start_check
-from quality_score import TOP, ScoreRefused
+from quality_score import TOP
 from quality_set import REFERENCE_SET_ISSUE, item_key
 
 HERE = Path(__file__).resolve().parent
@@ -155,6 +158,11 @@ def _strings(values, field):
         _string(value, field, empty=True)
 
 
+def _check_commit(value, field):
+    if not isinstance(value, str) or not (value in ("main", "head") or SHA.fullmatch(value)):
+        raise Refused(f"{field}: expected main, head or a 40-hex SHA")
+
+
 def _validate_rows(rows, name, source):
     if not isinstance(rows, dict):
         raise Refused(f"{name}.rows: expected an object")
@@ -169,9 +177,9 @@ def _validate_rows(rows, name, source):
                 raise Refused(f"{name}: {key} must be {TOKEN_FILES[key]}")
         elif key in CREDENTIAL_ROWS or key.endswith(CREDENTIAL_SUFFIXES):
             raise Refused(f"{name}: {key} names a credential")
-    kind = rows.get("DISPATCH_EMBEDDER", "").strip()
+    kind = copy_rates.embedder_kind(rows)
     dev = rows.get("DISPATCH_DEV_EMBEDDER", "").strip() == "1"
-    if kind == "bedrock" or not (kind or dev):
+    if kind == "bedrock":
         raise Refused(f"{name}: Bedrock is not supported (DISPATCH_EMBEDDER is unset or bedrock)")
     if dev and source == "export":
         raise Refused(f"{name}: DISPATCH_DEV_EMBEDDER is not allowed on a copy")
@@ -183,8 +191,7 @@ def _validate_build(build, source):
     build = {"rows": {}, "mark": False, "production_model": False, "scripts": [], **build}
     name, commit = build["name"], build["commit"]
     _string(name, "build.name")
-    if not isinstance(commit, str) or not (commit in ("main", "head") or SHA.fullmatch(commit)):
-        raise Refused(f"{name}.commit: expected main, head or a 40-hex SHA")
+    _check_commit(commit, f"{name}.commit")
     for field in ("mark", "production_model"):
         if type(build[field]) is not bool:
             raise Refused(f"{name}.{field}: expected a boolean")
@@ -279,9 +286,7 @@ def load_spec(path, profile, *, env=None):
         if type(scale) not in (float, int) or not math.isfinite(scale) or scale <= 0:
             raise Refused("source.scale: expected a positive finite number")
         if "seed_commit" in source:
-            commit = source["seed_commit"]
-            if not isinstance(commit, str) or not (commit in ("main", "head") or SHA.fullmatch(commit)):
-                raise Refused("source.seed_commit: expected main, head or a 40-hex SHA")
+            _check_commit(source["seed_commit"], "source.seed_commit")
         if "round_trip" in source:
             _validate_round_trip(source["round_trip"])
             if source["round_trip"].get("prepare_vectors") and not spec["builds"]:
@@ -298,10 +303,13 @@ def load_spec(path, profile, *, env=None):
         _int(raw["deadline_seconds"], "deadline_seconds", maximum=copy_rates.DEADLINE_SECONDS)
     if spec["probe"] is not None and (kind != "probe" or not isinstance(spec["probe"], dict)):
         raise Refused("probe: expected an object on a probe run only")
-    if spec["probe"] and "memory_limit" in spec["probe"]:
-        value = spec["probe"]["memory_limit"]
-        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[MG]i", value):
-            raise Refused("probe.memory_limit: expected a positive Mi or Gi quantity")
+    if spec["probe"]:
+        if spec["probe"].get("action", "check") not in ("check", "oom", "deadline"):
+            raise Refused("probe.action: expected check, oom or deadline")
+        if "memory_limit" in spec["probe"]:
+            value = spec["probe"]["memory_limit"]
+            if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*[MG]i", value):
+                raise Refused("probe.memory_limit: expected a positive Mi or Gi quantity")
     _string(spec["record_issue"], "record_issue")
     if spec["rates_issue"] is not None:
         _string(spec["rates_issue"], "rates_issue")
@@ -338,9 +346,10 @@ def load_spec(path, profile, *, env=None):
         if cache["mode"] not in ("cache", "passthrough") or not cache["upstreams"]:
             raise Refused("cache: expected mode cache or passthrough and at least one upstream")
         for url in cache["upstreams"]:
-            parsed = urlsplit(url)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname or "@" in parsed.netloc or "?" in url or "#" in url:
-                raise Refused("cache.upstreams: expected an HTTP(S) URL without user info, query or fragment")
+            try:
+                copy_cache._upstream(url)
+            except ValueError:
+                raise Refused("cache.upstreams: expected an HTTP(S) URL without user info, query or fragment") from None
     for build in spec["builds"]:
         if "{cache_endpoint}" not in build["rows"].values() and "cache_upstream" not in build:
             continue
@@ -356,7 +365,7 @@ def _uses_gateway(spec):
 
 
 def _uses_azure(spec):
-    return any(rows.get("DISPATCH_EMBEDDER", "").strip() == "azure"
+    return any(copy_rates.embedder_kind(rows) == "azure"
                or rows.get("DISPATCH_ANSWERER", "").strip() == "azure"
                or rows.get("DISPATCH_AZURE_FEDERATED_TOKEN_FILE") == "{azure_token_file}"
                for rows in (build["rows"] for build in spec["builds"]))
@@ -370,7 +379,7 @@ def _uses_metadata_token(spec):
 
 def service_account(profile, spec):
     models = _uses_azure(spec) or _uses_metadata_token(spec) or spec["cache"] is not None or any(
-        build["rows"].get("DISPATCH_EMBEDDER", "").strip() in ("vertex", "vertex-endpoint")
+        copy_rates.embedder_kind(build["rows"]) in ("vertex", "vertex-endpoint")
         for build in spec["builds"])
     if spec["source"]["kind"] == "export" or models:
         name = profile["service_account"]
@@ -382,6 +391,10 @@ def service_account(profile, spec):
 
 def _git(runner, tree, *args, check=True):
     return runner.run(["git", *args], cwd=tree, capture_output=True, text=True, check=check)
+
+
+def _resolve_commit(commit, main, tool):
+    return {"main": main, "head": tool}.get(commit, commit.lower())
 
 
 def resolve_commits(spec, tree, runner):
@@ -398,7 +411,7 @@ def resolve_commits(spec, tree, runner):
     main_commit = heads["refs/heads/main"]
     builds = []
     for build in spec["builds"]:
-        commit = {"main": main_commit, "head": tool_commit}.get(build["commit"], build["commit"].lower())
+        commit = _resolve_commit(build["commit"], main_commit, tool_commit)
         for script in build["scripts"]:
             path = script["path"]
             if _git(runner, tree, "cat-file", "-e", f"{commit}:{path}", check=False).returncode:
@@ -439,8 +452,7 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
     job_profile["azure"] = profile["azure"] | {"token_path": str(_azure_path(profile))}
     source = spec["source"].copy()
     if "seed_commit" in source:
-        commit = source["seed_commit"]
-        source["seed_commit"] = {"main": main_commit, "head": tool_commit}.get(commit, commit.lower())
+        source["seed_commit"] = _resolve_commit(source["seed_commit"], main_commit, tool_commit)
     return {key: spec[key] for key in ("set", "record_issue", "cache", "gateway_token", "test", "probe")} | {
         "builds": plan_builds, "profile": job_profile, "tool_commit": tool_commit, "main_commit": main_commit,
         "session_id": session_id, "run_id": run_id, "source": source,
@@ -448,7 +460,7 @@ def build_run_plan(profile, spec, builds, estimate, *, tool_commit, main_commit,
 
 
 def encode_run_plan(plan):
-    return base64.b64encode(gzip.compress(json.dumps(plan, separators=(",", ":")).encode(), mtime=0)).decode("ascii")
+    return base64.b64encode(copy_frames.pack(plan)).decode("ascii")
 
 
 def decode_run_plan(argument):
@@ -458,11 +470,7 @@ def decode_run_plan(argument):
     return plan
 
 
-def strip_set(artifacts, version, *, seeded):
-    return _strip_query_set(artifacts.read(version), seeded=seeded)
-
-
-def _strip_query_set(query_set, *, seeded):
+def strip_set(query_set, *, seeded):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for query in query_set.queries:
@@ -479,7 +487,7 @@ def set_environment(data):
     if data is None:
         return []
     packed = base64.b64encode(data).decode("ascii")
-    return [{"name": f"DISPATCH_EVAL_SET_PART_{index}", "value": packed[start:start + SET_PART_SIZE]}
+    return [{"name": f"{SET_PART}{index}", "value": packed[start:start + SET_PART_SIZE]}
             for index, start in enumerate(range(0, len(packed), SET_PART_SIZE))]
 
 
@@ -553,11 +561,11 @@ def estimate_run(spec, builds, tree, runner, client):
         items = copy_rates.seeded_items(copy_rates.run_seed_plan(tree, source["scale"], run=runner.run))
     else:
         items = 0
-    issue = spec["rates_issue"]
-    restore = (copy_rates.restore_seconds(issue, client()) if issue else copy_rates.DEFAULT_RESTORE_SECONDS)
+    artifacts = SetArtifacts(spec["rates_issue"], client=client()) if spec["rates_issue"] else None
+    restore = copy_rates.restore_seconds(artifacts) if artifacts else copy_rates.DEFAULT_RESTORE_SECONDS
     return copy_rates.estimate(builds, "copy" if kind == "export" else "seeded", items=items,
                                restore_seconds=restore if kind != "probe" else 0, test=spec["test"],
-                               rates=lambda: copy_rates.read_rate_record(issue, client()) if issue else None)
+                               rates=lambda: copy_rates.read_rate_record(artifacts) if artifacts else None)
 
 
 def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
@@ -598,11 +606,18 @@ def run_job(profile, manifest, runner, *, out=print, started=lambda job: None):
     try:
         out(f"Job: {job}")
         started(job)
-        records = copy_frames.follow(namespace, f"batch.kubernetes.io/job-name={job}", CONTAINER,
+        records = copy_frames.follow(namespace, job, CONTAINER,
                                      raw_log, profile["cloud_logging_project"], run=runner.run,
                                      popen=runner.popen, job_finished=job_finished, job_failure=job_failure)
-        if any(record.get("kind") == "error" for record in records):
-            raise Refused(f"Job {job} reported an error; see {raw_log}")
+        if any(record["kind"] == "error" for record in records):
+            details = []
+            for record in records:
+                if record["kind"] == "error":
+                    details.append(f"{record['step']}: {record['message']}")
+                elif record["kind"] == "server_failure":
+                    details.append(f"{record['build']} at {record['step']}: "
+                                   f"exit status {record['exit_status']}, {record['log_lines']} log lines")
+            raise Refused(f"Job {job} reported an error: {'; '.join(details)}; see {raw_log}")
         return records
     finally:
         failed = sys.exc_info()[0] is not None
@@ -648,7 +663,7 @@ def select_set(spec, builds, main_commit, read_dispatch):
 
 
 def rebuild_saved_runs(records, builds, query_set, scratch):
-    """Recover S4 files, refusing a missing mode or missing, duplicate or foreign query IDs."""
+    """Recover saved run files, refusing a missing mode or missing, duplicate or foreign query IDs."""
     expected = {(build["name"], mode): (index, build) for index, build in enumerate(builds, 1)
                 for mode in quality_run.MODES} if query_set is not None else {}
     query_ids = {query.id for query in query_set.queries} if query_set is not None else set()
@@ -752,17 +767,11 @@ def _timestamp(value):
     return stamp.astimezone(timezone.utc)
 
 
-def _now():
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
 def _export_hour(night):
     return datetime.combine(date.fromisoformat(night), time(2), timezone.utc)
 
 
 def bucket_report(records, prefix):
-    from copy_run_job import TABLES
-
     inventories = {row["phase"]: row["objects"] for row in records if row["kind"] == "bucket_objects"}
     report = {"inventories": inventories, "unexpected": None}
     if "start" not in inventories or "end" not in inventories:
@@ -789,7 +798,7 @@ def _record_manifest(manifest, job):
     kept["metadata"]["name"] = job
     for container in kept["spec"]["template"]["spec"]["containers"]:
         for variable in container["env"]:
-            if variable["name"].startswith("DISPATCH_EVAL_SET_PART_"):
+            if variable["name"].startswith(SET_PART):
                 variable["value"] = "sha256:" + hashlib.sha256(variable["value"].encode()).hexdigest()
     return kept
 
@@ -804,7 +813,7 @@ def record_restore_time(spec, record, scratch, publish):
     if spec["source"]["kind"] != "export" or spec["source"].get("list_only"):
         return
     restore = record["restore"]
-    totals = [row["seconds"] for row in restore if row["kind"] == "restore_seconds"]
+    totals = [row["seconds"] for row in record.get("copy_ready", ())]
     parts = {row["part"]: row["seconds"] for row in restore
              if row["kind"] == "timing" and row["status"] == 0}
     required = ("download", "load", "keys", "rewrite", "indexes", "analyze")
@@ -824,14 +833,17 @@ def _run_record(spec, plan, estimate, profile_source, manifest, job, records, pa
     night = next((row["night"] for row in restore if row["kind"] == "night" and row["status"] == "selected"), None)
     record = {"version": 1, "job": job, "manifest": _record_manifest(manifest, job),
               "profile": profile_source, "source": spec["source"]["kind"], "estimate": asdict(estimate),
-              "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": _now(),
+              "tool_commit": plan["tool_commit"], "main_commit": plan["main_commit"], "finished_at": quality_run._now(),
               "set": plan["set"], "gate": spec["gate"], "dry_run": spec["dry_run"], "builds": builds,
               "restore": restore, "export_night": night,
               "bucket": bucket_report(records, plan["profile"]["export_prefix"])}
     kinds = {"coverage", "coverage_ready", "timing", "resources", "script", "cache", "token",
-             "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure"}
+             "seed_plan", "restored_coverage", "schema_migrations", "planted_orphan", "server_failure",
+             "probe_env", "probe_metadata", "versions", "omitted_migration", "copy_ready"}
     for row in records:
         kind = row["kind"]
+        if kind == "probe_chunk":
+            record.setdefault(kind, []).append({"kind": kind, "length": len(base64.b64decode(row["data"]))})
         if kind in kinds:
             target = builds[row["build"]] if row.get("build") in builds else record
             target.setdefault(kind, []).append(row)
@@ -908,7 +920,7 @@ def _changed_at(client, kind, identifier):
             return None
         raise
     if kind in ("comment", "ask", "message"):
-        row = ItemReads._record(row, kind, identifier)
+        row = ItemReads.record(row, kind, identifier)
     stamps = [row["created_at"], row.get("updated_at"), row.get("edited_at"), row.get("deleted_at")]
     if kind == "document":
         stamps.extend(version["created_at"] for version in row["versions"] or ())
@@ -1007,7 +1019,7 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     set_data = None
     if query_set is not None:
         spec["set"]["version"] = query_set.version
-        set_data = _strip_query_set(query_set, seeded=spec["source"]["kind"] == "seeded")
+        set_data = strip_set(query_set, seeded=spec["source"]["kind"] == "seeded")
     plan = build_run_plan(profile, spec, builds, estimate, tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
@@ -1039,7 +1051,14 @@ def main(argv=None, **options):
     try:
         if args.command == "check-log":
             records = copy_frames.check_log(args.log)
-            options.get("out", print)(f"Verified {len(records)} records")
+            out = options.get("out", print)
+            out(f"Verified {len(records)} records")
+            # A probe's log holds thousands of chunk records: count each kind, and print each error.
+            for kind, count in Counter(record["kind"] for record in records).items():
+                out(f"{kind}: {count}")
+            for record in records:
+                if record["kind"] == "error":
+                    out(f"error at {record.get('step')}: {record['message']}")
             return 0
         if args.command == "keyword-agreement":
             result = keyword_agreement(_json(args.record), quality_run.read_saved_run(args.production_run),

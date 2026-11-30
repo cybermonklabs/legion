@@ -152,6 +152,14 @@ class MetadataProbeTest(unittest.TestCase):
             "GET", "/computeMetadata/v1/instance/service-accounts/default/identity"
             "?audience=example.invalid&format=full", headers={"Metadata-Flavor": "Google"})
 
+    def test_shape_accepts_a_token_at_the_byte_cap_without_requiring_an_expiry(self):
+        token = b"e30.e30.signature"
+        at_limit = token.ljust(16_384)
+        self.assertEqual(job.jwt_shape(at_limit), {"header": {}, "claims": {}})
+        for invalid in (at_limit + b" ", token + b"\xff", b"not-a-token"):
+            with self.subTest(length=len(invalid)), self.assertRaisesRegex(job.JobError, "invalid identity token"):
+                job.jwt_shape(invalid)
+
     @patch.object(job, "HTTPConnection")
     def test_metadata_denials_are_expected_and_the_response_body_is_not_read(self, connect):
         answer = connect.return_value.getresponse.return_value.__enter__.return_value
@@ -399,8 +407,8 @@ class ScriptTest(JobFixture):
         path = self.tool / "measure.py"
         path.write_text(
             'import json, os, sys\n'
-            'keys = ("DATABASE_URL", "FIXTURE_DATABASE_URL", "DISPATCH_SIGNING_KEY", "COPY_RUN_URL",'
-            ' "COPY_RUN_TOKEN_FILE", "STUB_NAME")\n'
+            'keys = ("DATABASE_URL", "FIXTURE_DATABASE_URL", "DISPATCH_BENCH_DATABASE_URL",'
+            ' "DISPATCH_SIGNING_KEY", "COPY_RUN_URL", "COPY_RUN_TOKEN_FILE", "STUB_NAME")\n'
             'print(json.dumps({"cwd": os.getcwd(), "values": {k: os.environ.get(k) for k in keys},'
             ' "args": sys.argv[1:]}))\nraise SystemExit(9)\n', encoding="utf-8")
         run.database = job.local_database(job.PG_PORT, "dispatch_seed")
@@ -413,8 +421,48 @@ class ScriptTest(JobFixture):
         self.assertEqual(payload, {"cwd": str(self.tool), "args": [
             url, run.database, str(run.token_file), str(self.server), str(self.tool), str(run.work)],
             "values": {"DATABASE_URL": run.database, "FIXTURE_DATABASE_URL": run.database,
+                       "DISPATCH_BENCH_DATABASE_URL": run.database,
                        "DISPATCH_SIGNING_KEY": run.signing_key, "COPY_RUN_URL": url,
                        "COPY_RUN_TOKEN_FILE": str(run.token_file), "STUB_NAME": None}})
+
+    def test_a_head_script_can_read_main_without_building_it(self):
+        for args in ([], ["{main_tree}"]):
+            with self.subTest(args=args):
+                self.plan.update(main_commit=self.other, set=None)
+                build = self.build("head")
+                build["scripts"] = [{"path": "read-main.py", "args": args}]
+                self.plan["builds"] = [build]
+                run = self.job()
+                main = run.work / "base"
+                path = self.tool / "read-main.py"
+                path.write_text(
+                    'import sys\nfrom pathlib import Path\n'
+                    'print((Path(sys.argv[1]) / "base.txt").read_text() if len(sys.argv) > 1 else "head only")\n',
+                    encoding="utf-8")
+
+                def checkout(commit):
+                    self.assertEqual(commit, self.other)
+                    main.mkdir()
+                    (main / "base.txt").write_text("base contents", encoding="utf-8")
+                    run.trees[commit] = main
+
+                def build_binary(commit, program, filename=None):
+                    self.assertEqual(commit, self.commit, f"Unexpected {program} build")
+                    run.binaries[commit, program] = self.server
+                    return self.server
+
+                def seed(*_):
+                    run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+                with (patch.object(run, "checkout", side_effect=checkout),
+                      patch.object(run, "build", side_effect=build_binary),
+                      patch.object(run, "seed", side_effect=seed), patch.object(run, "psql", return_value="")):
+                    run.run()
+                self.assertEqual(main.exists(), bool(args))
+
+        scripts = [r for r in self.records() if r["kind"] == "script"]
+        self.assertEqual([(r["exit_status"], r["output"]) for r in scripts],
+                         [(0, "head only\n"), (0, "base contents\n")])
 
     def test_a_script_the_run_stops_still_frames_its_output_with_no_exit_status(self):
         # cp-gateway-token run B: the token writer ends the run while the reading script runs,
@@ -462,29 +510,63 @@ class RestoreTest(JobFixture):
             '  esac\n'
             '  shift 2\n'
             'done\n'
-            'printf \'{"migrations":"%s","account":"%s","night":"%s","identity":"%s"}\\n\''
+            'printf \'{"kind":"test_arguments","migrations":"%s","account":"%s","night":"%s","identity":"%s"}\\n\''
             ' "$migrations" "$account" "$night" "$identity" > "$report"\n'
             'printf "DATABASE_URL=postgresql://postgres@127.0.0.1:%s/dispatch_corpus?sslmode=disable\\n" "$port"\n',
             encoding="utf-8")
-        run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", "azure:example.invalid/embed")
+        with patch.object(job, "job_elapsed", return_value=825):
+            run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", "azure:example.invalid/embed")
         self.assertEqual(run.database, job.local_database(job.PG_PORT, "dispatch_corpus"))
-        [report] = [r["report"] for r in self.records() if r["kind"] == "restore"]
-        self.assertEqual(report, {"migrations": str(main / "packages/envoy/internal/dispatch/store/migrations"),
+        records = self.records()
+        [report] = [r["report"] for r in records if r["kind"] == "restore"]
+        self.assertEqual(report, {"kind": "test_arguments",
+                                  "migrations": str(main / "packages/envoy/internal/dispatch/store/migrations"),
                                   "account": self.profile["google_account"], "night": "2026-01-02",
                                   "identity": "azure:example.invalid/embed"})
+        self.assertIn({"kind": "copy_ready", "seconds": 825}, records)
 
     def test_restore_names_missing_migration_versions_without_framing_stderr(self):
         self.plan["source"] = {"kind": "export"}
         run = self.job()
         script = self.tool / "packages/envoy/scripts/corpus-copy.sh"
         script.parent.mkdir(parents=True)
+        message = "schema_migrations.sql.gz: versions 23 and 35 are missing"
+        report = {"kind": "refused", "message": message}
         script.write_text(
-            "echo 'private restore detail' >&2\n"
-            "echo 'dispatch-migrate: no migration in the supplied set carries these versions: "
-            "[23 35] (none applied)' >&2\nexit 1\n", encoding="utf-8")
-        with self.assertRaisesRegex(job.JobError, "do not contain versions: 23 35"):
+            'while [[ $1 != --report ]]; do shift; done\n'
+            f"printf '%s\\n' '{json.dumps(report)}' > \"$2\"\n"
+            "echo 'private restore detail' >&2\nexit 1\n", encoding="utf-8")
+        with self.assertRaisesRegex(job.JobError, "versions 23 and 35 are missing"):
             run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
-        self.assertNotIn("private restore detail", json.dumps(self.records()))
+        records = self.records()
+        self.assertIn({"kind": "restore", "report": report}, records)
+        self.assertNotIn("copy_ready", {r["kind"] for r in records})
+        self.assertNotIn("private restore detail", json.dumps(records))
+
+
+class RoundTripRewriteTest(JobFixture):
+    def test_a_round_trip_restores_for_the_first_unmarked_production_model(self):
+        self.plan["source"]["round_trip"] = {}
+        self.plan["set"] = None
+        marked = self.build("marked", production=True, mark=True)
+        first, later = self.build("first", production=True), self.build("later", production=True)
+        self.plan["builds"] = [marked, first, later]
+        run = self.job()
+
+        def command(args, **_):
+            if args[0] == "bash":
+                self.assertEqual(args[args.index("--rewrite-identity") + 1], first["identity"])
+                expected = job.local_database(job.PG_PORT + 1, "dispatch_corpus")
+                return 0, f"DATABASE_URL={expected}\n"
+            self.assertEqual(Path(args[0]).name, "pg_dump")
+            return 0, ""
+
+        with (patch.object(run, "build"), patch.object(run, "seed"),
+              patch.object(run, "psql", return_value=""), patch.object(run, "serve"),
+              patch.object(run, "command", side_effect=command)):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+            run.run()
+        self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
 
 class RoundTripTest(unittest.TestCase):

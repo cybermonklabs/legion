@@ -28,8 +28,9 @@ import copy_cache
 import copy_coverage
 import copy_token
 import quality_run
+import quality_score
 from copy_frames import FrameWriter, start_heartbeat
-from copy_rates import CACHE_PORT, DEADLINE_SECONDS
+from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
 from dispatch_read import ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
 from quality_set import item_key
@@ -42,14 +43,9 @@ PUBLIC_REPOSITORY = "https://github.com/cybermonklabs/legion.git"
 PG_PORT = 55432
 GATEWAY_FILE = Path("/run/copy-run-gateway/token")
 SET_PART = "DISPATCH_EVAL_SET_PART_"
-PLACEHOLDER = re.compile(r"\{(url|database_url|token_file|binary|tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
-TABLES = tuple("""
-schema_migrations projects issues artifacts artifact_versions comments asks messages
-document_blocks document_block_texts document_search comment_block_texts ask_block_texts
-message_blocks embeddings embedder_active embedding_issue_sources embeddings_project_key_backfill
-search_term_stats search_term_totals search_term_queue comment_blocks ask_blocks comment_block_state
-message_block_state ask_block_state document_block_versions
-""".split())
+PLACEHOLDER = re.compile(
+    r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
+TABLES = tuple((TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt").read_text(encoding="ascii").split())
 REWRITE_SQL = r"""
 BEGIN;
 SET LOCAL session_replication_role = replica;
@@ -97,8 +93,6 @@ FROM information_schema.tables
 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 ORDER BY table_name;
 """
-PACKAGES = ("postgresql-18", "postgresql-18-pgvector", "postgresql-server-dev-18",
-            "python3", "openssl", "jq", "curl", "git", "util-linux", "build-essential", "ca-certificates")
 
 
 class JobError(RuntimeError):
@@ -107,7 +101,7 @@ class JobError(RuntimeError):
 
 def installed_versions(plan):
     versions = subprocess.check_output(
-        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *PACKAGES], text=True)
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *os.environ["COPY_RUN_PACKAGES"].split()], text=True)
     textsearch = "skipped"
     if plan["test"].get("no_textsearch") is not True:
         sharedir = subprocess.check_output([PG_BIN / "pg_config", "--sharedir"], text=True).strip()
@@ -191,17 +185,14 @@ def probe_env():
 
 def jwt_shape(body):
     # Report member names and types. Never frame a value, the signature, or a parse error.
+    if len(body) > 16_384:
+        raise JobError("Metadata returned an invalid identity token")
     try:
-        parts = re.fullmatch(rb"([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+", body.strip())
-        if parts and len(body) <= 16_384:
-            header, claims = (json.loads(base64.urlsafe_b64decode(part + b"=" * (-len(part) % 4)))
-                              for part in parts.groups())
-            if isinstance(header, dict) and isinstance(claims, dict):
-                return {"header": {key: type(value).__name__ for key, value in header.items()},
-                        "claims": {key: type(value).__name__ for key, value in claims.items()}}
-    except (ValueError, RecursionError):
-        pass
-    raise JobError("Metadata returned an invalid identity token")
+        header, claims = copy_token.decode_jwt(body.strip().decode("ascii"))
+    except (UnicodeDecodeError, copy_token.InvalidToken):
+        raise JobError("Metadata returned an invalid identity token") from None
+    return {"header": {key: type(value).__name__ for key, value in header.items()},
+            "claims": {key: type(value).__name__ for key, value in claims.items()}}
 
 
 def probe_metadata():
@@ -504,9 +495,8 @@ class CopyJob:
                 raise JobError("Expected a resolved commit SHA")
             with self.stage("checkout", commit=commit):
                 tree = self.work / commit
-                self.command(["git", "init", tree])
-                self.command(["git", "fetch", "--depth=1", "--no-tags", PUBLIC_REPOSITORY, commit], cwd=tree)
-                self.command(["git", "checkout", "--detach", commit], cwd=tree)
+                self.command(["git", "fetch", "--depth=1", "--no-tags", PUBLIC_REPOSITORY, commit], cwd=self.tool_tree)
+                self.command(["git", "worktree", "add", "--detach", tree, commit], cwd=self.tool_tree)
                 self.trees[commit] = tree
         return self.trees[commit]
 
@@ -559,7 +549,7 @@ class CopyJob:
         data = self.work / "restore-pg"
         report = self.work / "restore.jsonl"
         self.pg_data.append(data)
-        main = self.trees[self.plan["main_commit"]]
+        main = self.checkout(self.plan["main_commit"])
         args = ["bash", self.tool_tree / "packages/envoy/scripts/corpus-copy.sh",
                 "--source", source, "--pg-data", data, "--port", str(port), "--pg-bin", PG_BIN,
                 "--dispatch-migrate", migrate, "--migrations-dir",
@@ -576,27 +566,28 @@ class CopyJob:
             args.append("--no-textsearch")
         log = self.work / "restore.log"
         with self.stage("restore"):
+            refusal = None
             try:
                 status, output = self.command(args, capture=True, check=False, error_log=log)
             finally:
                 if report.exists():
                     with report.open(encoding="utf-8") as lines:
                         for row in lines:
-                            self.emit("restore", report=json.loads(row))
+                            record = json.loads(row)
+                            self.emit("restore", report=record)
+                            if record["kind"] == "refused":
+                                refusal = record["message"]
             if status:
-                with log.open(encoding="utf-8", errors="replace") as lines:
-                    for line in lines:
-                        if match := re.fullmatch(
-                                r"dispatch-migrate: no migration in the supplied set carries these versions: "
-                                r"\[([0-9]+(?: [0-9]+)*)\] \(none applied\)\n?", line):
-                            raise JobError(f"Main's migrations do not contain versions: {match[1]}") from None
+                if refusal is not None:
+                    raise JobError(refusal)
                 raise JobError(f"corpus-copy.sh failed (status {status})")
             expected = local_database(port, "dispatch_corpus")
             if output.splitlines()[-1:] != [f"DATABASE_URL={expected}"]:
                 raise JobError("Restore did not return its loopback database URL")
             self.database = expected
+            self.emit("copy_ready", seconds=job_elapsed())
 
-    def round_trip(self, options, builds, migrate):
+    def round_trip(self, options, builds, migrate, rewrite):
         if options.get("prepare_vectors"):
             self.serve(0, builds[0], None, prepare_only=True)
         with self.stage("dump"):
@@ -617,7 +608,7 @@ class CopyJob:
             if "omit_version" in options:
                 omit_dump_version(dump / "schema_migrations.sql.gz", options["omit_version"])
                 self.emit("omitted_migration", version=options["omit_version"])
-        self.restore(dump, migrate, None, port=PG_PORT + 1)
+        self.restore(dump, migrate, rewrite, port=PG_PORT + 1)
         self.migration_versions("restored")
 
     def migration_versions(self, phase, **fields):
@@ -649,10 +640,11 @@ class CopyJob:
     def placeholders(self, build, tree, binary, out, url):
         endpoint = None
         if self.cache:
-            deployment = build["rows"].get("DISPATCH_AZURE_EMBED_DEPLOYMENT", "").strip() or "embed-v-4-0"
+            deployment = build["rows"].get("DISPATCH_AZURE_EMBED_DEPLOYMENT", "").strip() or DEFAULT_AZURE_DEPLOYMENT
             endpoint = f"https://127.0.0.1:{CACHE_PORT}/u/{build.get('cache_upstream', 0)}/{quote(deployment, safe='')}"
         return {"url": url, "database_url": self.database, "token_file": self.token_file,
                 "binary": binary, "tree": tree, "out": out, "gateway_token_file": self.gateway_file,
+                "main_tree": self.trees.get(self.plan["main_commit"]),
                 "azure_token_file": self.plan["profile"]["azure"]["token_path"], "cache_endpoint": endpoint}
 
     def prepare_identity(self, build, previous):
@@ -721,6 +713,7 @@ class CopyJob:
         path = tree / script["path"]
         values = self.placeholders(build, tree, binary, directory, url)
         env = self.env | {"DATABASE_URL": self.database, "FIXTURE_DATABASE_URL": self.database,
+                          "DISPATCH_BENCH_DATABASE_URL": self.database,
                           "DISPATCH_SIGNING_KEY": self.signing_key, "COPY_RUN_URL": url,
                           "COPY_RUN_TOKEN_FILE": str(self.token_file), "DISPATCH_TOKEN_FILE": str(self.token_file)}
         args = [path, *(expand_placeholders(arg, values) for arg in script["args"])]
@@ -754,7 +747,7 @@ class CopyJob:
                 for result in row["results"]:
                     key = item_key(result["kind"], result["id"])
                     returned.add(key)
-                    if result["rank"] <= 10:
+                    if result["rank"] <= quality_score.TOP:
                         top.setdefault(key, result)
         reader = ItemReads(ReadOnlyDispatch(base=url, token=self.bearer), self.work / "item-reads")
         items = []
@@ -826,8 +819,11 @@ class CopyJob:
                 return
         builds = self.plan["builds"]
         tool, main = self.plan["tool_commit"], self.plan["main_commit"]
-        for commit in dict.fromkeys([main, *(build["commit"] for build in builds)]):
+        commits = dict.fromkeys(build["commit"] for build in builds)
+        for commit in sorted(commits, key=lambda commit: commit != main):
             self.build(commit, "dispatch", "envoy-dispatch")
+        if any("{main_tree}" in arg for build in builds for script in build["scripts"] for arg in script["args"]):
+            self.checkout(main)
         migrate = self.build(tool, "dispatch-migrate")
         restore_identity = next((build["identity"] for build in builds
                                  if build["production_model"] and not build["mark"]), None)
@@ -841,7 +837,7 @@ class CopyJob:
                 self.emit("restored_coverage", **json.loads(self.psql(RESTORED_COVERAGE_SQL)))
         self.start_services()
         if "round_trip" in self.source:
-            self.round_trip(self.source["round_trip"], builds, migrate)
+            self.round_trip(self.source["round_trip"], builds, migrate, restore_identity)
         set_path = None
         if self.plan["set"] is not None:
             with self.stage("decode-set"):

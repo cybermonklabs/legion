@@ -43,7 +43,7 @@ class Upstream(BaseHTTPRequestHandler):
         if status == 200 and self.path.startswith("/models/embeddings?"):
             request = json.loads(body)
             dimensions = request["dimensions"]
-            # F4, the real Azure answer captured in cp-query-cache, replaces this stand-in shape.
+            # This stand-in returns an Azure-shaped response with vectors out of order.
             value = {"data": [{"index": i, "embedding": ([number, i] + [0] * dimensions)[:dimensions]}
                               for i in reversed(range(len(request["input"])))]}
         elif status != 200:

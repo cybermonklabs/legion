@@ -149,6 +149,7 @@ The command submits a server dry run before it creates a Job.
 It prints the Job name and the path of the raw log under `TMPDIR`.
 It deletes the Job after following the log, including on failure or interrupt.
 `check-log` checks frame checksums, sequence numbers, and the final frame count without contacting Kubernetes.
+It prints the count of each record kind, then the step and message of each error record.
 
 ### Profile
 
@@ -197,7 +198,7 @@ The command leaves these placeholders for the Job:
 | `gateway_token` | `null` or `{"period_seconds":1200}`. A build row with `{gateway_token_file}` also requests the token writer. The period defaults to 1,200 seconds. |
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
-| `probe` | Optional object for probe actions. `memory_limit` sets the probe's memory request and limit, for example `\"512Mi\"`. |
+| `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
 | `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. The command checks the change's gate before it contacts Kubernetes. |
 | `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
@@ -212,6 +213,22 @@ Other builds run in groups by embedder identity and embedded text version, in or
 A marked build embeds the whole database again.
 Each `scripts` entry contains a repository-relative `path`, optional string array `args`, and optional boolean `starts_server`.
 The command checks the script in the commit of its own build.
+Named scripts receive the copy's database URL in `DATABASE_URL` and `DISPATCH_BENCH_DATABASE_URL`.
+Use `{main_tree}` in a script argument to pass the worktree for the run's `main` commit.
+
+To compare search latency on one copy, add this entry to the `head` build's `scripts` list:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-latency-compare.sh",
+  "args": ["{main_tree}"]
+}
+```
+
+The Job checks out `main` for the script even if no build serves `main`.
+The script alternates the benchmark between `main` and `head` on the same database.
+The Job records the script's output and exit status.
+
 For a build using `{cache_endpoint}`, `cache_upstream` selects a zero-based index in `cache.upstreams`.
 The default is `0`, so two builds can share the first upstream.
 

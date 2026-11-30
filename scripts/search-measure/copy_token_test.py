@@ -125,7 +125,7 @@ class TokenWriterTest(unittest.TestCase):
     def test_c_cached_tokens_renew_before_expiry_for_thirty_minutes(self):
         self.read_each_minute(30)
         self.run_through(FakeTokenSource("C", self.clock), 30 * 60, period=330)
-        # T2's period-only times are the failing schedule; D15 first asks at 330 s left.
+        # Scheduling only by period misses the refresh due with 330 s left.
         self.assertEqual([900 - at for at in self.ask_times()[:6]], [900, 570, 330, 270, 210, 150])
         self.assertEqual([(row["at"] - START, row["exp"] - START) for row in self.records if "exp" in row],
                          [(0, 900), (750, 1650), (1500, 2400)])
@@ -185,7 +185,7 @@ class TokenWriterTest(unittest.TestCase):
 
     def test_metadata_request_uses_the_callers_audience_and_format(self):
         audience = "https://example.invalid/gateway?scope=a+b&format=other"
-        # The probe Job's sanitized capture replaces the F3 fixture used by FakeTokenSource.
+        # The fake source mints a token in the shape of the sanitized metadata fixture.
         token = FakeTokenSource("A", self.clock)(audience)
         answer = MagicMock(status=200)
         answer.__enter__.return_value = answer

@@ -1702,16 +1702,15 @@ In the build's `scripts` list, use an entry like this:
 }
 ```
 
-Run `search-latency-compare.sh` in that Job as the evaluation account.
-It compares a base checkout (usually `main`) with this one on the same copy.
+To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
+to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
+The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
 It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
-```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
-```
+See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
 ## build-dispatch-build.sh
 
