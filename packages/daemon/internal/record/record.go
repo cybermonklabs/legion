@@ -345,6 +345,45 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
+	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its
+	// final reviewed head, the merge commit, the base it merged into, the repository the merge fact
+	// named and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
+	// It stands on the issue's own row, which PutIssue neither writes nor clears, so a whole new
+	// record of the issue keeps the merge it holds.
+	Merge Merge
+	// CloseWaitSince is since when the issue's close waits: the merge's time, or the time a change
+	// was applied for. Nil for an issue whose close waits for nothing.
+	CloseWaitSince *time.Time
+	// CloseWait is the stored wait on the issue's row (StoredWait): each item the issue's close
+	// waits for with its state and since when it stands, the time of the issue's newest entry into
+	// verifying, and the time of the close once it closed. It is JSON, kept as it was written, and
+	// nil where none was stored.
+	CloseWait json.RawMessage
+	// ClosedOnChecksAt is when the issue closed because the checks of its goal passed, nil for
+	// every issue that closed otherwise or has not closed. A failed result on a closed issue tells
+	// the controller only where it is set.
+	ClosedOnChecksAt *time.Time
+	// NextChange is the generation of the issue's open next change: one that started and has
+	// neither merged nor ended with no pull request. It is 0 while none is open.
+	NextChange uint64
+	// NextChangeFollows is the number of the merged pull request the issue's newest next change
+	// started from, 0 where none started. It tells the change's own pull request from the merge it
+	// follows.
+	NextChangeFollows int
+	// BranchStartedGeneration is the newest generation of the issue whose start of the working
+	// copy at the issue's branch has run, 0 for none. Only Store.MarkBranchStarted writes it, and
+	// only raises it, and PutIssue keeps the stored value, as it does for claim_left: the start
+	// runs on the claim's own lane, and every write site that records the issue holds a copy read
+	// before its own fact, which would otherwise write the mark away or write an older one back.
+	BranchStartedGeneration uint64
+	// NextChanges counts the next changes the issue has started, over its whole life.
+	NextChanges int
+	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
+	// landed. A next change waits for it, or for the hour after the merge.
+	MergerCompletionOwed bool
+	// StandingToldAt is when the owning architect was last told of the terms that still hold the
+	// close, nil for never.
+	StandingToldAt *time.Time
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and
@@ -353,6 +392,23 @@ type Issue struct {
 	// which would otherwise write the entry away or write an older one back.
 	ClaimLeft *ClaimLeft
 }
+
+// Merge is one merge of an issue's work as the record keeps it: the pull request's number, the
+// final head that was reviewed (Head), the merge commit (SHA), the base branch the pull request
+// merged into, the repository the merge fact named, and GitHub's merged_at of that pull request.
+// A field that was not read is empty, and no reader invents it: an older issue's snapshot that a
+// door saved from a retained row can know its number and not its commit, its base or its time.
+type Merge struct {
+	Number   int
+	Head     string
+	SHA      string
+	Base     string
+	Repo     string
+	MergedAt time.Time
+}
+
+// Merged says whether the snapshot records a merge at all: it names the pull request that merged.
+func (m Merge) Merged() bool { return m.Number > 0 }
 
 // ClaimLeftReason is why a claim release left the issue's Dispatch claim where it stands: one word
 // for each arm of the release that leaves a claim on purpose. ClaimLeftReasons lists them all.
@@ -2038,6 +2094,13 @@ type ProductionCheck struct {
 	ClosedAt       *time.Time
 	Outcome        CheckOutcome
 	FailedLooks    int
+	// RelookSeq is the Dispatch sequence of the event that opened the check's newest look after a
+	// close not_run, so a redelivery opens no second one. 0 for none.
+	RelookSeq int64
+	// Generation is the issue generation the check is of. 0 binds no generation: a check opened by
+	// a release before the column runs on as that release ran it, and never meets a generation's
+	// production term. OpenedGeneration is the same number where both are written.
+	Generation uint64
 	// LookID is the secret id of the current look: only the look's own task gives it to the
 	// checking role, and the role's report of the look gives it back (workflow's startLook makes
 	// it with crypto/rand's Text). LookIDLook and LookIDOpenedAt are the look number and the check
@@ -2671,6 +2734,8 @@ type Store interface {
 	// moves an issue onto another repository, and this release's rename pass writes a configured
 	// rename's new name on a recorded issue through RenameIssueRepository beside it, which
 	// dispatch://INFRA-3532's own change removes.
+	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
+	// issue keeps it.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
@@ -3126,6 +3191,41 @@ type Store interface {
 	// ClearGeneration does, answering the issues whose gates it emptied in the same way
 	// (workflow.Engine.ClearTreeGeneration, the only caller).
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget KeptForget) ([]string, error)
+	// PutDefect records a reason of a next change of the issue (Defect) and answers its id.
+	PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error)
+	// OpenDefects is every defect of issue that no withdrawal ended and no merged change carried,
+	// oldest first.
+	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	// Defects is every reason of a next change the issue holds, of any kind and whatever its
+	// state, oldest first.
+	Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
+	// Defect is the defect id of issue, of any kind and whether or not it holds still, nil where
+	// issue holds no defect of that id: the one read that tells a withdrawal what it would end.
+	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
+	// ClearWaitWithdrawals takes out of issue's stored wait (StoredWait.Withdrawn) each withdrawal
+	// of shown, matched by its defect and its time: the withdrawals a version of the stored wait
+	// already said, so the next version does not say them again. A withdrawal the wait gained since
+	// that version stays.
+	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
+	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
+	// answers false where issue holds no such row: none of that id, a check's or a production
+	// check's reason, one already withdrawn, or one a merged change carried. The reason is
+	// required.
+	WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, id int64, reason string, at time.Time) (bool, error)
+	// CarryDefects marks each open defect of ids on issue as carried by generation: the change of
+	// that generation takes it, so its merge starts no second change for it.
+	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) error
+	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
+	// change that carried it merged, so it holds the close no more.
+	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
+	// CloseDefectsByPerson ends each open defect of issue, of any kind, as closed by a person
+	// (DefectClosedByPerson) at at: a person's done closed the issue. It answers how many it ended.
+	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (int64, error)
+	// PutCheckRead stores read as the issue's newest read of the checks' states, where no read of a
+	// later moment stands. It answers whether it was stored.
+	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)
+	// NewestCheckRead is the issue's newest stored read, nil where none is stored.
+	NewestCheckRead(ctx context.Context, tx pgx.Tx, issue string) (*CheckRead, error)
 	// RaiseStepStarts counts one more start of place on issue, marks its run open, and answers
 	// the write of that start's record, which run builds from the count with that start in it:
 	// the start of a step's record raises it in its own transaction (workflow's startStep), and
@@ -3393,6 +3493,12 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
+	// MarkBranchStarted records generation as the newest generation of issue whose start of the
+	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer.
+	// It only raises the mark — a generation at or below the recorded one writes nothing — so a
+	// late write of an earlier generation's start never lowers it, and a key with no record matches
+	// no row and writes nothing.
+	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.

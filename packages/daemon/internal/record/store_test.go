@@ -86,10 +86,11 @@ func issueFixture(key string) Issue {
 }
 
 // written is got with the movement taken off, after holding it to what PutIssue promises of that
-// column: moved_at is not null and no write of the record names it (PutIssue's own carve-out,
-// which keeps a stale copy from writing a movement away), so a row read back always carries the
-// moment it was written, which no fixture can name. Every comparison below is of the fields
-// PutIssue writes, so the movement is checked here, once, and left out of them.
+// column and of the merge: moved_at is not null and no write of the record names it (PutIssue's
+// own carve-out, which keeps a stale copy from writing a movement away), so a row read back always
+// carries the moment it was written, which no fixture can name; and the merge snapshot is no write
+// of PutIssue's either, so a row PutIssue wrote reads none. Every comparison below is of the
+// fields PutIssue writes, so the two are checked here, once, and the movement is left out of them.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
@@ -97,6 +98,9 @@ func written(t *testing.T, got *Issue) *Issue {
 	}
 	if got.MovedAt.IsZero() {
 		t.Fatalf("issue %s reads back carrying no movement: moved_at is not null and every row is stamped when it is written", got.Key)
+	}
+	if got.Merge.Merged() {
+		t.Fatalf("issue %s reads back with the merge %+v, want none: PutIssue writes none", got.Key, got.Merge)
 	}
 	bare := *got
 	bare.MovedAt = time.Time{}

@@ -188,8 +188,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 
 // IssueRecordFields is every field of `record.Issue`, in the order the record declares them. No
 // field of it is a secret and none is the operator route's alone, so every entry is served to
-// the agent surfaces or withheld, as bookkeeping or, for ReleasedForWaitAt, MovedAt,
-// TreeStalledToldAt and MembersOwed, for the reason its own entry gives.
+// the agent surfaces or withheld, as bookkeeping or for the reason its own entry gives.
 var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Key", Column: ColumnAgents, Keys: []string{"key"}, Reason: "the issue the whole view is about"},
 	{Field: "Tree", Column: ColumnAgents, Keys: []string{"tree"},
@@ -248,6 +247,26 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "when the parent last waited on its children, which the late-completion guard compares a phase entry against after the return: the daemon's own mark, reaching no surface"},
 	{Field: "MembersOwed", Column: ColumnWithheld,
 		Reason: "the mark that a re-admission still owes its tree's members their return, which the root's promotion or the pass that finds its tree running clears in the same transaction that brings them back: it is the daemon's own record of a return still to make, and a reader acts on what it causes, the members' starts and their places in `admission.waiting`"},
+	{Field: "Merge", Column: ColumnWithheld,
+		Reason: "the issue's newest merge snapshot: the pull request that merged, its final reviewed head, the merge commit, the base and repository it merged into, and GitHub's merged_at. It is the daemon's own record of the merge, and a reader is told of a merge by the pull request's own record"},
+	{Field: "CloseWaitSince", Column: ColumnWithheld,
+		Reason: "since when the issue's close waits, the daemon's own mark of how long the wait has stood: a reader acts on the work the wait holds and never on the mark itself"},
+	{Field: "CloseWait", Column: ColumnWithheld,
+		Reason: "the stored wait, each item the issue's close waits for with its state and since when it stands, kept as the JSON it was written as: the daemon's own record of the wait, which a reader acts on through the items themselves and not through the stored copy"},
+	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
+		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: it is the daemon's own record of how the issue closed, and a closed issue waits for nothing"},
+	{Field: "NextChange", Column: ColumnWithheld,
+		Reason: "the generation of the issue's open next change, the guard that keeps a second change of the issue from starting while one is open: a reader sees the open change as the issue's own `generation` and `phase`, and never acts on the guard"},
+	{Field: "NextChangeFollows", Column: ColumnWithheld,
+		Reason: "the number of the merged pull request the issue's newest next change started from, which tells that change's own pull request from the merge it follows: it is the daemon's own record of the merge a change began at"},
+	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
+		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
+	{Field: "NextChanges", Column: ColumnWithheld,
+		Reason: "the count of the next changes the issue has started over its whole life: the daemon's own tally, which no surface carries"},
+	{Field: "MergerCompletionOwed", Column: ColumnWithheld,
+		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the hour after the merge passes: a reader acts on the change's start and never on the mark"},
+	{Field: "StandingToldAt", Column: ColumnWithheld,
+		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 }
