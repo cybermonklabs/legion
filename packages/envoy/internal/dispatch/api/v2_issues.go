@@ -38,8 +38,10 @@ var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: a
 
 // stepRecordText is what a step route's description says of the record it answers.
 const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
-	"rating_reason a retro's alone, and experiment and variant the experiment a draw put the issue in and the " +
-	"variant it drew there, each null where the run holds none"
+	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
+	"variant it drew there, and start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, each null where the run " +
+	"holds none"
 
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
@@ -1284,22 +1286,16 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 // made no call.
 func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInput {
 	held := sent
-	text := func(member *string, value string) *string {
-		if member == nil || *member == "" {
-			return member
-		}
-		return &value
-	}
-	held.Task = text(sent.Task, stored.Task)
-	held.Kind = text(sent.Kind, stored.Kind)
-	held.Role = text(sent.Role, stored.Role)
-	held.Type = text(sent.Type, stored.Type)
-	held.Agent = text(sent.Agent, stored.Agent)
-	held.Session = text(sent.Session, stored.Session)
-	held.Model = text(sent.Model, stored.Model)
-	held.SetModel = text(sent.SetModel, stored.SetModel)
-	held.Result = text(sent.Result, stored.Result)
-	held.Report = text(sent.Report, stored.Report)
+	held.Task = heldText(sent.Task, stored.Task)
+	held.Kind = heldText(sent.Kind, stored.Kind)
+	held.Role = heldText(sent.Role, stored.Role)
+	held.Type = heldText(sent.Type, stored.Type)
+	held.Agent = heldText(sent.Agent, stored.Agent)
+	held.Session = heldText(sent.Session, stored.Session)
+	held.Model = heldText(sent.Model, stored.Model)
+	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Result = heldText(sent.Result, stored.Result)
+	held.Report = heldText(sent.Report, stored.Report)
 	if sent.Step != nil {
 		held.Step = &stored.Place
 	}
@@ -1326,6 +1322,16 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 		}
 	}
 	return held
+}
+
+// heldText is a text member of a step body as the record stored holds it (stepHeld,
+// commitsHeld): a member the body leaves out, or sends null or "", states nothing and stands as
+// sent, and any other stands as value, the record's.
+func heldText(member *string, value string) *string {
+	if member == nil || *member == "" {
+		return member
+	}
+	return &value
 }
 
 // putIssueStepRatingV2 answers PUT /api/v2/issues/{key}/steps/{id}/rating: the write PUT
@@ -1380,6 +1386,29 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 	held.Experiment, held.Variant = nil, nil
 	if stored.Experiment != nil {
 		held.Experiment, held.Variant = &stored.Experiment.Experiment, &stored.Experiment.Variant
+	}
+	return held
+}
+
+// commitsHeld is the record stored in the commits body's own type, as stepHeld writes a step body,
+// for the no-op rule of the commits row at both its paths (putIssueStepCommits): each member sent
+// states, the commits, the fix_check and the run's identity, as the record holds it, and each other
+// member and the actor, which is no field of the record, as sent.
+func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
+	held := sent
+	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)
+	held.EndCommit = heldText(sent.EndCommit, stored.EndCommit)
+	held.FixCheck = heldText(sent.FixCheck, stored.FixCheck)
+	held.Task = heldText(sent.Task, stored.Task)
+	held.Kind = heldText(sent.Kind, stored.Kind)
+	held.Role = heldText(sent.Role, stored.Role)
+	held.Type = heldText(sent.Type, stored.Type)
+	held.Agent = heldText(sent.Agent, stored.Agent)
+	if sent.Step != nil {
+		held.Step = &stored.Place
+	}
+	if sent.Generation != nil {
+		held.Generation = &stored.Generation
 	}
 	return held
 }
