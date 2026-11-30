@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -19,20 +18,27 @@ import (
 // defined outside it, which no definition a writer sends holds.
 const referringDefinition = "pmdoc definition of a label defined outside this markdown"
 
-// definitionLine is a footnote definition's opening line: up to three spaces, then `[^label]:`.
-var definitionLine = regexp.MustCompile(`(?m)^ {0,3}\[\^([^\]\s]+)\]:`)
-
-// DefinedFootnoteLabels is every footnote label markdown opens a definition of, by its opening
-// lines, each once, in order: the labels an edit's insert or replacement defines, which the
-// batch's other operations may refer to.
+// DefinedFootnoteLabels is every footnote label markdown defines, each once, in order: the labels
+// of the footnote definitions its own parse holds, which are the labels an edit's insert or
+// replacement defines and the batch's other operations may refer to. A `[^label]:` line the
+// parser reads as no definition - in a fenced or an indented code block - defines nothing, where a
+// match of the line alone counted it, and a reference to it was written as a footnote reference
+// that no definition of the document answers (INFRA-4345 R5).
+//
+// The parse reads a front-matter block opening the markdown as front matter, as markdown written
+// where the document begins is read: of the two ways to be wrong where the markdown lands
+// elsewhere, a label missed leaves a reference to it the text main stores, and the other would
+// write a reference with no definition. Markdown the parse refuses defines nothing: the write that
+// sends it is refused, or reads it as text.
 func DefinedFootnoteLabels(markdown string) []string {
-	var labels []string
-	for _, match := range definitionLine.FindAllStringSubmatch(markdown, -1) {
-		if !slices.Contains(labels, match[1]) {
-			labels = append(labels, match[1])
-		}
+	if !strings.Contains(markdown, "[^") {
+		return nil
 	}
-	return labels
+	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	if err != nil {
+		return nil
+	}
+	return FootnoteLabelsOf(doc)
 }
 
 // FootnoteLabelsOf is every footnote label tree defines, each once, in document order.
@@ -51,21 +57,24 @@ func FootnoteLabelsOf(tree *Node) []string {
 
 // referredLabels is each of labels, the labels defined outside markdown, that markdown writes a
 // reference to, compared as the parser compares labels (FootnoteLabelKey), and does not define
-// itself.
+// itself. What markdown defines takes a parse of it (DefinedFootnoteLabels), made only once some
+// label is referred to.
 func referredLabels(markdown string, labels []string) []string {
-	if !strings.Contains(markdown, "[^") {
+	if len(labels) == 0 || !strings.Contains(markdown, "[^") {
 		return nil
 	}
-	own := DefinedFootnoteLabels(markdown)
 	key := FootnoteLabelKey(markdown)
 	var referred []string
 	for _, label := range labels {
-		if slices.Contains(own, label) || !strings.Contains(key, FootnoteLabelKey("[^"+label+"]")) {
-			continue
+		if strings.Contains(key, FootnoteLabelKey("[^"+label+"]")) {
+			referred = append(referred, label)
 		}
-		referred = append(referred, label)
 	}
-	return referred
+	if len(referred) == 0 {
+		return nil
+	}
+	own := DefinedFootnoteLabels(markdown)
+	return slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
 }
 
 // ParseFragmentReferring is ParseFragment of markdown in which a reference to one of labels, the

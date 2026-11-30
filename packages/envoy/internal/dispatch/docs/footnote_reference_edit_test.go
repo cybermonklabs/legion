@@ -1,23 +1,36 @@
 package docs
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // A `[^label]` an edit writes is a footnote reference where the document, or the same batch,
 // defines that label: a replace whose with ends in `[^1]` in the batch that inserts `[^1]: ...` at
-// the end, an insert of a paragraph referring to a definition the document holds, and a replace
-// that does the same. A reference no definition names keeps the text main stores, so no text main
-// stores is refused (INFRA-4345 R5, from dispatch://INFRA-1134's two cases on GTM-8's proposal,
-// where each read back `\[^1]`).
+// the end, an insert of a paragraph referring to a definition the same batch inserts, a replace
+// whose with writes such a paragraph and another block, an insert of a paragraph referring to a
+// definition the document holds, and a replace that does the same. A reference no definition
+// names keeps the text main stores, so no text main stores is refused, and a `[^1]:` line inside
+// a code block the batch inserts is code, which defines nothing (INFRA-4345 R5, from
+// dispatch://INFRA-1134's two cases on GTM-8's proposal, where each read back `\[^1]`).
 func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
 		ops            []model.EditOp
 		want           string
+		// referring is the text of a paragraph whose `[^1]` the tree must hold as a footnote
+		// reference node: the rendering shows what a read prints, and the node shows the store
+		// holds a reference rather than text a renderer happens to write bare.
+		referring string
+		// plain is the text of a paragraph that must hold its `[^1]` as text: a reference with no
+		// definition renders the same `[^1]`, and a reference node adds no text to its paragraph's.
+		plain string
 	}{
 		{
 			name:     "a replace and the insert of its definition, in one batch",
@@ -27,6 +40,28 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
 			},
 			want: "Intro.\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			name:     "an insert of a paragraph and the insert of its definition, in one batch",
+			markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "Intro.", Markdown: "It happens.[^1]"},
+				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
+			},
+			want:      "Intro.\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+			referring: "It happens.",
+		},
+		{
+			// The with writes blocks, whose read-back, like an insert's, waits for the batch's
+			// definition.
+			name:     "a replace writing blocks and the insert of its definition, in one batch",
+			markdown: "Intro.\n\nIt happens.\n",
+			ops: []model.EditOp{
+				{Op: "replace", Find: "It happens.", With: "It happens.[^1]\n\nMore."},
+				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
+			},
+			want:      "Intro.\n\nIt happens.[^1]\n\nMore.\n\n[^1]: Each range is a note.\n",
+			referring: "It happens.",
 		},
 		{
 			name:     "an insert of a paragraph referring to the document's definition",
@@ -46,6 +81,16 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			ops:      []model.EditOp{{Op: "replace", Find: "It happens.", With: "It happens.[^9]"}},
 			want:     "It happens.[^9]\n",
 		},
+		{
+			name:     "a definition line in a code block the batch inserts keeps main's text",
+			markdown: "Intro.\n",
+			ops: []model.EditOp{
+				{Op: "insert", After: "Intro.", Markdown: "It happens.[^1]"},
+				{Op: "insert", After: "end", Markdown: "```\n[^1]: Each range is a note.\n```"},
+			},
+			want:  "Intro.\n\nIt happens.[^1]\n\n```\n[^1]: Each range is a note.\n```\n",
+			plain: "It happens.[^1]",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := parseInput(test.markdown)
@@ -62,6 +107,91 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			}
 			if markdown != test.want {
 				t.Fatalf("the document reads\n%q\nwant\n%q", markdown, test.want)
+			}
+			if test.plain != "" {
+				held := false
+				pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+					held = held || node.Type == "paragraph" && pmdoc.TextContent(node) == test.plain
+					return true
+				})
+				if !held {
+					t.Fatalf("the tree holds no paragraph whose text is %q, want its `[^1]` as text", test.plain)
+				}
+			}
+			if test.referring == "" {
+				return
+			}
+			var labels []string
+			pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
+				if node.Type == "paragraph" && pmdoc.TextContent(node) == test.referring {
+					for _, child := range node.Children {
+						if child.Type == "footnote_reference" {
+							label, _ := child.Attrs["label"].(string)
+							labels = append(labels, label)
+						}
+					}
+				}
+				return true
+			})
+			if !slices.Equal(labels, []string{"1"}) {
+				t.Fatalf("the paragraph %q holds footnote references to %q, want one reference to 1", test.referring, labels)
+			}
+		})
+	}
+}
+
+// A write referring to a footnote label that a later operation of its batch defines is read back
+// once the batch has applied every operation, and refused where the batch's last tree still reads
+// back otherwise: here the definition is inserted into a callout that a later operation deletes,
+// so the reference reads back as text. The refusal names that write's operation and field, and
+// the paragraph that reads back otherwise, whichever path wrote the reference (INFRA-4345 R5).
+func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *testing.T) {
+	t.Parallel()
+	const misread = `outside Proof schema: the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "It happens.[^1]", not "It happens.")`
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::\n"
+	// The definition lands inside the callout, beside the paragraph its anchor quotes, and goes
+	// with the callout.
+	defineThenDelete := []model.EditOp{
+		{Op: "insert", After: "Body.", Markdown: "[^1]: Each range is a note."},
+		{Op: "delete", Block: "c1"},
+	}
+	for _, test := range []struct {
+		name, markdown, field string
+		write                 model.EditOp
+	}{
+		{
+			name:     "an insert",
+			markdown: "Intro.\n\n" + callout,
+			field:    "markdown",
+			write:    model.EditOp{Op: "insert", After: "Intro.", Markdown: "It happens.[^1]"},
+		},
+		{
+			name:     "a replace writing blocks",
+			markdown: "Intro.\n\nIt happens.\n\n" + callout,
+			field:    "with",
+			write:    model.EditOp{Op: "replace", Find: "It happens.", With: "It happens.[^1]\n\nMore."},
+		},
+		{
+			name:     "a one-line replace",
+			markdown: "Intro.\n\nIt happens.\n\n" + callout,
+			field:    "with",
+			write:    model.EditOp{Op: "replace", Find: "It happens.", With: "It happens.[^1]"},
+		},
+	} {
+		ops := append([]model.EditOp{test.write}, defineThenDelete...)
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyBatch(newBatchTree(tree), ops, nil, "")
+			var invalid *ErrInvalidOp
+			want := "operation 0: invalid document operation field \"" + test.field + "\": " + misread
+			if !errors.As(err, &invalid) || err.Error() != want {
+				t.Fatalf("the batch answered %v, want %q", err, want)
+			}
+			if !strings.Contains(invalid.Reason, "reads back otherwise") {
+				t.Fatalf("the refusal's reason is %q, want the read-back's", invalid.Reason)
 			}
 		})
 	}
