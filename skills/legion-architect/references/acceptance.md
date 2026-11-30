@@ -24,7 +24,7 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt says what to do on it.
-  After the base changes, a head pushed before it goes back to `implementing` for a merge of the default branch: no check ran against that base.
+  After the base changes, send the issue back for a merge of the default branch forward, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
