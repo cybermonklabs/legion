@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError } from "./client";
+import { GITHUB } from "./queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
@@ -189,6 +190,84 @@ test("an idle read last fetched over a second ago is fetched at once", async () 
   }
 });
 
+/** Hides the page as a browser does: `visibilityState` reads `hidden`, and `visibilitychange`
+ *  fires on the document, bubbling to the window, where TanStack's `focusManager` listens. */
+function hideTab(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+/** Shows the page again: the override goes, and `visibilitychange` fires once more. */
+function showTab(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+// The client is never mounted, so TanStack's own refetch on focus does not run here: a fetch on
+// show is the scheduler's.
+test("a hidden tab starts no read for an event", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+
+    expect(detail.starts).toEqual([0]);
+  } finally {
+    detail.stop();
+    showTab();
+  }
+});
+
+test("a tab that shows again reads each held read once", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  const list = servedQuery(queryClient, ["issues", "project", "CORE"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "project", "CORE"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(detail.starts).toEqual([0]);
+    expect(list.starts).toEqual([0]);
+
+    showTab();
+    await advance(3_000);
+
+    expect(detail.starts).toEqual([0, 5_000]);
+    expect(list.starts).toEqual([0, 5_000]);
+  } finally {
+    detail.stop();
+    list.stop();
+    showTab();
+  }
+});
+
+// The client is never mounted, so the scheduler's hold is `focusManager`'s one listener here.
+test("a hidden tab holds no subscription to its visibility once it owes no read", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(focusManager.hasListeners()).toBe(true);
+
+    queryClient.removeQueries({ queryKey: ["issue", "CORE-1"] });
+
+    expect(focusManager.hasListeners()).toBe(false);
+  } finally {
+    detail.stop();
+    showTab();
+  }
+});
+
 test("a read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   let fetched = 0;
@@ -232,14 +311,14 @@ test("a live-owned read is never touched, by a target or by the whole-cache refr
 test("the whole-cache refresh keeps the same rules: a recent fetch waits out its second, an idle read nothing renders is only marked stale", async () => {
   const queryClient = newClient();
   const projects = servedQuery(queryClient, ["projects"], 50);
-  queryClient.setQueryData(["github", "acme/widgets/pull/1"], { state: "open" });
+  queryClient.setQueryData(["inactive-dispatch-read"], { state: "open" });
   try {
     await advance(300);
     refreshQueries(queryClient);
     await advance(3_000);
 
     expect(projects.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
-    expect(queryClient.getQueryState(["github", "acme/widgets/pull/1"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["inactive-dispatch-read"])?.isInvalidated).toBe(true);
   } finally {
     projects.stop();
   }
@@ -391,4 +470,33 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
   refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
   refreshQueries(queryClient);
   expect(heard).toBe(3);
+});
+
+test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+  const client = newClient();
+  const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
+  const queries = [
+    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
+    github(["github", "/repos/acme/widgets/issues/7"]),
+    servedQuery(client, ["issues", "project", "CORE"], 10),
+  ];
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(1_100);
+    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    for (const key of ["github-link", "github-link-checks", "github"]) {
+      expect(
+        client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
+      ).toBe(false);
+    }
+    // An explicit refresh still reaches a GitHub query: only the event feed's catch-all skips it.
+    refreshQueries(client, [{ queryKey: ["github"] }]);
+    await advance(1_100);
+    expect(queries[2].starts.length).toBe(2);
+  } finally {
+    for (const query of queries) query.stop();
+    client.clear();
+  }
 });

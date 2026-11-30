@@ -19,11 +19,9 @@ import type { Clipboard } from "./paste";
  * this `stored` string.
  */
 
-/** Where the paste lands, as the e2e row placed it. */
 export type PasteTarget =
   /** The caret collapsed after the first occurrence of this text (`openWithCaret(..., "end")`). */
   | { readonly caretAfter: string }
-  /** That text selected, as `selectEditorText` selects it. */
   | { readonly selectText: string }
   /** Every cell of the rectangle between the cells reading these two texts; one cell when both
    *  name it, which the e2e row selects by dragging out of the cell and back into it. */
@@ -65,8 +63,6 @@ function targetName(target: PasteTarget): string {
   return from === to ? `onto the cell ${from}` : `onto ${from} to ${to}`;
 }
 
-/** The target a row writes as either the text its caret lands after or the two cells of its
- *  rectangle, which is how the rows of the loops below name where they paste. */
 function targetAt(target: string | readonly [string, string]): PasteTarget {
   return typeof target === "string" ? { caretAfter: target } : { cells: target };
 }

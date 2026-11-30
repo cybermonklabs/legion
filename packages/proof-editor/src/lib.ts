@@ -282,7 +282,6 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusBlock(blockId: string): void;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
-  /** Highlights the blocks a host has selected without changing the document. */
   setActiveBlocks(blockIds: readonly string[]): void;
   /** Draws a host's marks on blocks by their stable `blockId` - a class each, and a title where
    *  it names one - without changing the document. Replaces what the last call drew; an empty
@@ -340,7 +339,6 @@ function installCollabCursorsWhenReady(
       const mapping = ystate?.binding?.mapping;
       if (mapping && typeof mapping.size === 'number' && mapping.size > 0) mappingReady = true;
     } catch {
-      // ignore and retry
     }
 
     if (!mappingReady) {
@@ -475,7 +473,6 @@ export async function createProofEditor(
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
-    // Register remark plugins for proof marks and dispatchAsk parsing
     .use(remarkProofMarksPlugin)
     .use(remarkDispatchMarksPlugin)
     // After the mark plugins, whose own block-level span is a pair of HTML blocks until they have
@@ -490,10 +487,8 @@ export async function createProofEditor(
     .use(libraryRemarkNestedLinksPlugin)
     // After the mark plugins, so a block-level mark span is a mark node when the fit check reads it.
     .use(opts.blockSchema ? liveTypedBlocksRemarkPlugin(opts.blockSchema) : [])
-    // Register contexts
     .use(heatmapCtx)
     .use(agentCursorCtx)
-    // Register plugins
     .use(proofMarks ? authoredTrackerPlugin : [])
     .use(heatmapPlugin)
     .use(agentCursorPlugin)
