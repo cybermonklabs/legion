@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,9 +228,11 @@ type callAnswer struct {
 }
 
 // sendCall sends req to the helper at sock on a goroutine of its own and returns the channel its
-// one answer comes on. The call's own deadline is the moment the shared wait gives up
-// (testwait.GiveUpAt, read here on the test's goroutine), and under -timeout 0, where no wait has
-// an end, it has none, so no span of the test's ends it; its caller waits for the answer with
+// one answer comes on. The channel holds that answer until it is received (a buffer of one), so a
+// row that waits for something else reads whether the answer has come from the channel's length
+// and leaves the answer for replyOf. The call's own deadline is the moment the shared wait gives
+// up (testwait.GiveUpAt, read here on the test's goroutine), and under -timeout 0, where no wait
+// has an end, it has none, so no span of the test's ends it; its caller waits for the answer with
 // testwait.Receive, which gives up at that same moment, naming what it waited for. A call the
 // helper never answers ends there on that goroutine.
 func sendCall(t *testing.T, sock string, req Request) <-chan callAnswer {
@@ -257,6 +258,16 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 		t.Fatalf("%s: %v", what, reply.err)
 	}
 	return reply.resp
+}
+
+// registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
+// register with a wait of wait sent when that clock stood at start: the connection's first
+// deadline, 5 s on (server.go:183), the register's wait (waitForRegister, server.go:873), and the
+// connection's deadline for a register with a wait, the wait and 5 s on (server.go:213-215). A row
+// fires none of them: the register answers once its session enrolls.
+func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
+	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
+	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
 }
 
 // goroutineState is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
@@ -964,15 +975,17 @@ func TestRecoverDropsDeadRecords(t *testing.T) {
 	// rig logs in, so its first try fails for want of a credential, and the bounded revoke
 	// (Server.revoke) arms its retry 2 s later on the server's fake, which nothing has moved from
 	// its start. The row waits for that retry before it logs in, since a first try that ran after
-	// the install would succeed and arm none, and fires it once the login is in.
+	// the install would succeed and arm none, and fires it once the login is in. A second try
+	// that fails arms the third 2 s on (server.go:2011-2017), which nothing in the row fires, and
+	// fails the row at once.
 	retry := r.clock.Now().Add(2 * time.Second)
 	r.clock.AwaitArmedAt(t, "the dead record's revoke retry, 2 s after its first try failed with no credential", retry)
 	r.login(t)
-	r.clock.Set(retry)
-	waitFor(t, func() bool {
+	before := moveTo(r.clock, retry)
+	awaitOnFake(t, r.clock, "the dead record's retried revoke to reach the broker", before, nil, func() (string, bool) {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
-		return len(r.fake.deletes) == 1
+		return fmt.Sprintf("the broker's deletes: %v", r.fake.deletes), len(r.fake.deletes) == 1
 	})
 	_, deletes, _ := r.fake.snapshot()
 	if len(deletes) != 1 || deletes[0] != "enr-dead" || len(r.srv.Registry.List()) != 0 {
@@ -1125,26 +1138,6 @@ func TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T
 	}
 }
 
-// gatedTransport holds a request whose path contains match until gate closes, letting a test
-// keep the fake's token endpoint poll open while it observes a machine login sit "pending"
-// across a second socket round trip, and let it through when the test says.
-type gatedTransport struct {
-	http.RoundTripper
-	gate  <-chan struct{}
-	match string
-}
-
-func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.Contains(req.URL.Path, g.match) {
-		select {
-		case <-g.gate:
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		}
-	}
-	return g.RoundTripper.RoundTrip(req)
-}
-
 // TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue drives the socket
 // protocol end to end for the pass-through ops: enroll-session-key before any machine login names
 // the login command (the same fail-closed error Broker.EnrollSessionKey's launcherProof call
@@ -1156,12 +1149,6 @@ func (g *gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
-	gate, open := testGate(t)
-	r.srv.Broker.HTTP = &http.Client{Transport: &gatedTransport{
-		RoundTripper: r.fake.srv.Client().Transport,
-		gate:         gate,
-		match:        "/v1/oauth/token",
-	}}
 	before := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	if before.OK || before.Code != CodeEnrollFailed || !strings.Contains(before.Error, "agent-secrets machine login") {
 		t.Fatalf("enroll-session-key before any login must name the login command: %+v", before)
@@ -1175,9 +1162,8 @@ func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *t
 		t.Fatalf("a repeat login while pending must return the same code: %+v vs %+v", login1, login2)
 	}
 	// The login's first token poll waits on the Broker's fake, so both pending reads above came
-	// before any poll. Move the fake to that poll, whose request then waits at the gate.
+	// before any poll. Moving the fake to that poll lets it run, and the fake issues the login.
 	fireFirstPoll(t, r.srv.Broker)
-	open() // the token poll the gate held answers now, and the login is issued
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 	status := r.call(t, Request{Op: "login-status"})
 	if !status.OK || status.LoginState != "issued" {

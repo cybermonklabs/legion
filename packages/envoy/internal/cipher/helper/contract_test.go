@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -168,11 +169,12 @@ func (cr *contractRig) approve(t *testing.T, code string) string {
 }
 
 // fireFirstRenew fires the first renew of cr's session, for a rig built by newContractRigOn whose
-// Server's fake nothing has moved. The session's first renew waits a third of what is left of its
-// hour's lease on the Server's fake (renewLoop), the one timer armed there more than a minute past
-// the fake's start: the register's wait and a connection's deadline stand seconds out. Nothing has
-// moved the fake, so its moment is its start.
-func (cr *contractRig) fireFirstRenew(t *testing.T) {
+// Server's fake nothing has moved, and returns the deadlines the move left pending (moveTo), which
+// the row's wait for what the renew does compares with (awaitOnFake). The session's first renew
+// waits a third of what is left of its hour's lease on the Server's fake (renewLoop), the one
+// timer armed there more than a minute past the fake's start: the register's wait and a
+// connection's deadline stand seconds out. Nothing has moved the fake, so its moment is its start.
+func (cr *contractRig) fireFirstRenew(t *testing.T) []time.Time {
 	t.Helper()
 	start := cr.clock.Now()
 	renew := testwait.Until(t, "the session's first renew, armed on the Server's fake more than a minute past its start", func() ([]time.Time, bool) {
@@ -184,7 +186,38 @@ func (cr *contractRig) fireFirstRenew(t *testing.T) {
 		}
 		return late, len(late) == 1
 	})
-	cr.clock.Set(renew[0])
+	return moveTo(cr.clock, renew[0])
+}
+
+// registerOnFake sends a register that waits up to wait seconds, for a rig built by
+// newContractRigOn whose Server's fake the row does not move while the register waits, and
+// returns its answer (replyOf). The session's enroll retries on that fake: an enroll that fails
+// waits a second there before the next (enrollLoop's retryUntilStop, server.go:1495, 1384), which
+// nothing in the row fires, and the register then waits its whole wait on the same fake
+// (waitForRegister, server.go:828-833, 873). So the row waits until the register has answered or
+// a session reads enrolled (awaitOnFake), and fails at once on any other wait the code arms on the
+// fake than the register's own (registerWaits), each counted from the moment the register was
+// sent.
+func (cr *contractRig) registerOnFake(t *testing.T, wait int) Response {
+	t.Helper()
+	start := cr.clock.Now()
+	before := cr.clock.Armed()
+	replies := sendCall(t, cr.sock, Request{Op: "register", WaitSeconds: wait})
+	awaitOnFake(t, cr.clock, "the register's answer, or its session enrolled", before, registerWaits(start, time.Duration(wait)*time.Second), func() (string, bool) {
+		if len(replies) > 0 {
+			return "the register has answered", true
+		}
+		var states []string
+		for _, sess := range cr.srv.Registry.List() {
+			st := sess.snapshot()
+			if st.State == "enrolled" {
+				return "a session reads enrolled", true
+			}
+			states = append(states, fmt.Sprintf("%s (last error %q)", st.State, st.LastError))
+		}
+		return fmt.Sprintf("no answer yet; the sessions read %v", states), false
+	})
+	return replyOf(t, replies, `the helper's answer to "register"`)
 }
 
 // call is rig.call for cr's helper: it sends one request (sendCall) and waits for its answer
@@ -197,7 +230,7 @@ func (cr *contractRig) call(t *testing.T, req Request) Response {
 // waitForIssued blocks until b's login reads issued, which for a login under way is when the
 // background login poller installs the machine credential. That poll (pollLogin) waits the
 // broker's interval on the Broker's clock (loginWait), a contract rig's fake, and so comes when
-// the row fires it (approve), not 5 s later on the wall clock.
+// the row fires it (approve).
 func waitForIssued(t *testing.T, b *Broker) {
 	t.Helper()
 	testwait.Until(t, "the machine login to reach issued", func() (loginState, bool) {
@@ -464,7 +497,7 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	t.Parallel()
 	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
 	credentialID := cr.login(t)
-	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
+	reg := cr.registerOnFake(t, 10)
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register: %+v, want the session enrolled", reg)
 	}
@@ -475,10 +508,18 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 		t.Fatalf("revoke the machine login = %d: %s", status, body)
 	}
 	// The row fires the session's first renew once the revoke has ended the session it renews.
-	cr.fireFirstRenew(t)
+	before := cr.fireFirstRenew(t)
 
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
-	awaitLogLine(t, cr.logBuf, refused, "the helper never logged its credential refused")
+	// The refused renew sends the session to revoke its lapsed enrollment, which the broker
+	// refuses 401 LAUNCHER_INVALID. The helper logs that line as it drops the credential
+	// (clearOnInvalid, broker.go:1765-1783, 1810) and only then arms the revoke's retry on the
+	// Server's fake (revokeLapsed, server.go:1794-1801, 1384), so the row expects no other wait on
+	// that fake: a renew that fails another way arms a wait nothing fires, and fails the row.
+	awaitOnFake(t, cr.clock, "the helper never logged its credential refused", before, nil, func() (string, bool) {
+		log := cr.logBuf.String()
+		return "log:\n" + log, strings.Contains(log, refused)
+	})
 	log := cr.logBuf.String()
 	if !strings.Contains(log, `msg="renew refused; revoking the lapsed enrollment before enrolling again"`) ||
 		!strings.Contains(log, "code=ENROLLMENT_NOT_LIVE enrollment_id="+reg.EnrollmentID) {

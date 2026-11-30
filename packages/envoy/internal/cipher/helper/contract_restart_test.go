@@ -261,7 +261,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	cr := newContractRigOn(t, ciphertest.WithLease(time.Hour))
 	first := cr.login(t)
-	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
+	reg := cr.registerOnFake(t, 10)
 	if !reg.OK || reg.State != "enrolled" || reg.EnrollmentID == "" {
 		t.Fatalf("register: %+v", reg)
 	}
@@ -281,9 +281,11 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	}
 	// The row fires the session's first renew once the retire is done and the lease it replaces
 	// is read.
-	cr.fireFirstRenew(t)
-	// The session renews its enrollment with its own proof after its login retired.
-	waitUpTo(t, func() bool {
+	before := cr.fireFirstRenew(t)
+	// The session renews its enrollment with its own proof after its login retired. A renew that
+	// fails keeps the lease and waits again on the Server's fake (renewLoop, server.go:1768-1770),
+	// a wait nothing in the row fires, and fails the row at once.
+	awaitOnFake(t, cr.clock, fmt.Sprintf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID), before, nil, func() (string, bool) {
 		var live bool
 		var now time.Time
 		if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select revoked_at is null, lease_expires_at from enrollments where id = $1`, reg.EnrollmentID).Scan(&live, &now); err != nil {
@@ -292,8 +294,8 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 		if !live {
 			t.Fatalf("the session's enrollment %s ended when its login was retired", reg.EnrollmentID)
 		}
-		return now.After(lease)
-	}, fmt.Sprintf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID))
+		return fmt.Sprintf("the enrollment's lease ends at %v, the lease read before the renew at %v", now, lease), now.After(lease)
+	})
 	if s := cr.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 || s.Sessions[0].EnrollmentID != reg.EnrollmentID {
 		t.Fatalf("sessions after the retire = %+v; want the one session on enrollment %s", s.Sessions, reg.EnrollmentID)
 	}

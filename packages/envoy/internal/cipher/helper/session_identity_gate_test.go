@@ -21,6 +21,7 @@ package helper
 import (
 	"context"
 	"crypto/ecdsa"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -758,8 +759,34 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	// (waitForRegister), and the confirming renew the 503 failed retries a second later on that
 	// same fake (confirmInherited's retry), which nothing has moved from its start. So the row
 	// sends the register, fires that retry once it is armed, and only then reads the answer.
-	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
-	fireArmedAt(t, r.clock, start.Add(time.Second), "the inherited enrollment's confirming renew retried 1 s after the 503")
+	// The first confirm's bound (DefaultFirstConfirmBound on the same fake) is no longer pending
+	// then: the first attempt cancels it as it returns, before the retry is armed
+	// (server.go:1681-1682, 1384).
+	const waitSeconds = 5
+	wait := waitSeconds * time.Second
+	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: waitSeconds})
+	retry := start.Add(time.Second)
+	r.clock.AwaitArmedAt(t, "the inherited enrollment's confirming renew retried 1 s after the 503", retry)
+	before := moveTo(r.clock, retry)
+	// A retried renew that fails too arms the next retry 2 s on (server.go:1659, 1384-1385), which
+	// nothing in the row fires, and fails the row at once. The register's own waits run out on the
+	// fake: the connection's deadlines, armed before the register made its session
+	// (registerWaits), and its wait, armed from start, or from the retry where the register's
+	// handler reached it only after the move.
+	ownWaits := registerWaits(start, wait)
+	awaitOnFake(t, r.clock, "the register's answer, or its session enrolled, once the confirming renew's retry ran", before, func(at time.Time) bool {
+		return ownWaits(at) || at.Equal(retry.Add(wait))
+	}, func() (string, bool) {
+		if len(replies) > 0 {
+			return "the register has answered", true
+		}
+		sess := r.srv.Registry.Get(os.Getpid())
+		if sess == nil {
+			return "no answer yet, and no session registered", false
+		}
+		st := sess.snapshot()
+		return fmt.Sprintf("no answer yet; the session reads %s (last error %q)", st.State, st.LastError), st.State == "enrolled"
+	})
 	if resp := replyOf(t, replies, "the helper's answer to the register"); !resp.OK {
 		t.Fatalf("register: %+v", resp)
 	}
