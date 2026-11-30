@@ -5,15 +5,17 @@
 # and adds tests that prove each fix. The test runs the tool over lists of lines and reads what it
 # prints for each line and how it exits:
 #
-# - the three lines of the plan (a test red at its base, one green there, and a regex that matches
-#   nothing) read RED, GREEN and NO-TEST, and the tool exits 1;
+# - three lines together, a test the base fails, a test the base passes and a regex that matches
+#   nothing, read RED, GREEN and NO-TEST, and the tool exits 1;
 # - each kind reads each verdict it can give: go (a test that does not build at the base, a skip, a
 #   subtest, a parent that fails before its subtest starts, a base that does not build without the
 #   line's files, a file the checkout has not committed, GOFLAGS passed through, a passing test
 #   that prints failure lines, regexes whose alternatives stand at different depths, a base whose
 #   every file of the package a build constraint leaves out, a package the base lacks, a subtest
-#   whose name holds a no-break space), bun (a workspace package that must resolve to the base's
-#   copy, an installed package that must resolve at all, a skip, no match, an import the base
+#   whose name holds a no-break space, a run that ends inside the test the regex names, a build
+#   that needs a module the cache does not hold, a module no go.work lists, and a test file the
+#   change renames), bun (a workspace package that must resolve to the base's copy, an installed
+#   package that must resolve at all, a skip, no match, an import the base
 #   lacks, a package nobody installed, a teardown whose assertion the base breaks, a setup that
 #   fails, two files in one line), e2e (a case that fails in the worktree and would pass in the
 #   checkout, a case that passes, a case the script does not have, two cases in one line, a case
@@ -21,16 +23,23 @@
 #   that the line's Go file keeps from building at the base, a base whose own driver does not
 #   build, and a driver that builds after the copy) and cmd (a script that reads the base and exits
 #   non-zero, a command that exits 0, a command and a directory the base lacks, a script the line
-#   does not copy, an interpreter that is not there, a command that exits 127 itself, a script bash
-#   finds on PATH, the line's own TMPDIR, a bash command string, exported BASHOPTS and SHELLOPTS
-#   unchanged by the launcher, PWD and OLDPWD for a non-shell command);
-# - each test that must read red at the base passes in the checkout first, so the base is what
-#   fails;
+#   does not copy, an interpreter that is not there, an interpreter the line's own file lacks, a
+#   command that exits 127 itself, a script bash finds on PATH, the line's own TMPDIR, a bash
+#   command string, exported BASHOPTS and SHELLOPTS unchanged by the launcher, PWD and OLDPWD for
+#   a non-shell command);
+# - four controls run in the checkout before the cases, so that the base and not the test is what
+#   fails there: the teardown that checks the empty total, the subtest whose name holds a no-break
+#   space, the version check and the e2e driver cases. The other lines that must read red are not
+#   controlled that way, and three of them fail in the checkout too (the setup that throws, the
+#   command that exits 127, and the case that dies): the tool reads a line at the base alone, so
+#   RED there is the change's evidence only for a line that passes at the head;
 # - a list whose every line is red, a BUILD-FAILED among them, exits 0;
 # - the tool leaves nothing behind in the checkout, in its git directory or in TMPDIR, even when a
 #   TERM stops it while a test runs;
 # - a bad list or argument exits 2 before any test runs, and so does a list that holds no line, a
-#   cmd line with no field -- and one with no command after it.
+#   cmd line with no field -- and one with no command after it; a TMPDIR inside the checkout is
+#   refused before any test runs, and a file named through a symlink of the base that leads out of
+#   the worktree is refused mid-run, after the lines before it have printed.
 set -euo pipefail
 
 # Hermetic: the developer's global and system git configuration (commit.gpgsign, core.hooksPath)
@@ -87,6 +96,11 @@ write .gitignore 'node_modules/'
 write go.mod 'module example.com/scratch
 
 go 1.22'
+# A workspace that lists the root module alone: a module of the change beside it is a module the
+# workspace does not list, which a run of go that reads this file could not build.
+write go.work 'go 1.22
+
+use .'
 write calc/calc.go 'package calc
 
 // Add is wrong at the base: it adds one too many.
@@ -188,6 +202,16 @@ assert os.environ.get("PWD") == cwd, "PWD does not identify the working director
 assert os.environ.get("OLDPWD") == sys.argv[1], "OLDPWD does not identify the launch directory"
 print("PWD matches the working directory; OLDPWD matches the launch directory")'
 write version.txt '1'
+# A directory of the base that is a symlink out of the checkout, and the Go test file it leads to,
+# which lives beside the repository and not in it: a line that names a file through the link reads
+# a path of the worktree that leads out of the worktree, and the tool refuses it.
+mkdir -p "${scratch}/outside"
+printf '%s\n' 'package escape
+
+import "testing"
+
+func TestEscape(t *testing.T) {}' >"${scratch}/outside/escape_test.go"
+ln -s ../outside "${repo}/escape"
 scratch_git add -A
 scratch_git commit -q -m 'the base'
 base_commit="$(scratch_git rev-parse HEAD)"
@@ -208,6 +232,38 @@ import "testing"
 func TestAddOfTwoAndTwoIsFour(t *testing.T) {
 	if got := Add(2, 2); got != 4 {
 		t.Fatalf("Add(2, 2) = %d, want 4", got)
+	}
+}'
+# The change renames a test file of the base and adds a test to the file it renames it to. No list
+# can name the base's own copy, which declares TestNeg as well: the tool removes it.
+scratch_git mv calc/neg_test.go calc/negation_test.go
+write calc/negation_test.go 'package calc
+
+import "testing"
+
+func TestNeg(t *testing.T) {
+	if Neg(2) != -2 {
+		t.Fatal("Neg(2) is not -2")
+	}
+}
+
+func TestNegOfZero(t *testing.T) {
+	if Neg(0) != 0 {
+		t.Fatal("Neg(0) is not 0")
+	}
+}'
+# A test that ends the run inside itself where the base breaks its first assertion: go reports the
+# test's start and no result of it.
+write calc/exit_test.go 'package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestExitsInsideItself(t *testing.T) {
+	if Add(2, 2) != 4 {
+		os.Exit(3)
 	}
 }'
 write calc/neg_more_test.go 'package calc
@@ -325,6 +381,50 @@ func TestFreshPackageReadsTwo(t *testing.T) {
 		t.Fatalf("version.txt holds %q (%v)", version, err)
 	}
 }'
+# A module of its own whose test needs a module nobody downloaded: its go.sum names the module, so
+# the build asks for the download that GOPROXY=off refuses, and the line reads no test.
+write offline/go.mod 'module example.com/offline
+
+go 1.22
+
+require example.com/absent v1.0.0'
+write offline/go.sum 'example.com/absent v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+example.com/absent v1.0.0/go.mod h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+write offline/offline_test.go 'package offline
+
+import (
+	"testing"
+
+	"example.com/absent"
+)
+
+func TestNeedsADownload(t *testing.T) {
+	if absent.Answer() != 42 {
+		t.Fatal("the answer is not 42")
+	}
+}'
+# A module of its own that the base's go.work does not list, and a test of it that the base fails.
+write apart/go.mod 'module example.com/apart
+
+go 1.22'
+write apart/apart_test.go 'package apart
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestApartReadsTwo(t *testing.T) {
+	version, err := os.ReadFile("../version.txt")
+	if err != nil || strings.TrimSpace(string(version)) != "2" {
+		t.Fatalf("version.txt holds %q (%v)", version, err)
+	}
+}'
+# A program of the change whose interpreter is not there: a command the line itself copies in.
+write bin/new-tool '#!/no/such/interpreter
+echo "the new tool ran"'
+chmod +x "${repo}/bin/new-tool"
 write lib/index.ts 'export function total(xs: number[]): number {
   return xs.reduce((a, b) => a + b, 0);
 }
@@ -706,9 +806,12 @@ run_tool "$(list go \
   'go calc ^TestNegOfNegIsItself$|^TestTable$/^zero$ calc/neg_more_test.go calc/sub_test.go' \
   'go live ^TestVersionIsTwo$ live/version_test.go' \
   'go fresh ^TestFreshPackageReadsTwo$ fresh/fresh_test.go' \
-  "go calc ^TestUnicode\$/^a${nbsp}b\$ calc/unicode_test.go")"
+  "go calc ^TestUnicode\$/^a${nbsp}b\$ calc/unicode_test.go" \
+  'go calc ^TestExitsInsideItself$ calc/exit_test.go' \
+  'go offline ^TestNeedsADownload$ offline/go.mod offline/go.sum offline/offline_test.go' \
+  'go apart ^TestApartReadsTwo$ apart/go.mod apart/apart_test.go')"
 expect_status 1
-expect_lines 16
+expect_lines 19
 expect_verdict 1 BUILD-FAILED 'undefined: Mul'
 expect_verdict 2 NO-TEST 'skipped'
 expect_verdict 3 RED 'TestTable/two_and_two'
@@ -718,8 +821,9 @@ expect_verdict 5 NO-TEST 'before a test the regex names ran: --- FAIL: TestWithS
 # The base's own package does not build: no fault of the line's file, so no BUILD-FAILED.
 expect_verdict 6 NO-TEST 'does not build'
 expect_verdict 7 RED 'TestWorkInProgress'
-# With no build tag, the tagged file is no part of the build.
-expect_verdict 8 NO-TEST 'no tests to run'
+# With no build tag, the tagged file is no part of the build, and the base's own test file of calc
+# is one the change renames away, which the tool removes: the package is left with no test file.
+expect_verdict 8 NO-TEST 'the package has no test files'
 # The test prints two failure lines of its own and passes: only its result counts.
 expect_verdict 9 GREEN '--- PASS: TestLoggedTranscript'
 # An alternative at another depth changes nothing about the parent that ran only to reach new,
@@ -735,6 +839,23 @@ expect_verdict 15 RED 'TestFreshPackageReadsTwo'
 # Go rewrites the no-break space to _ in the subtest's name and in the pattern alike: the selected
 # subtest ran, and fails at the base.
 expect_verdict 16 RED '--- FAIL: TestUnicode/a_b'
+# The run ended inside the test the regex names, which started and reported no result.
+expect_verdict 17 RED 'TestExitsInsideItself started and did not end'
+# The build asks for a module nobody downloaded, and the tool reads no network.
+expect_verdict 18 NO-TEST 'GOPROXY=off'
+# The base's go.work does not list this module, and the tool reads each module's own go.mod.
+expect_verdict 19 RED 'TestApartReadsTwo'
+expect_nothing_left
+
+case_name='go: a test added to a file the change renames reads no red'
+run_tool "$(list renamed 'go calc ^TestNegOfZero$ calc/negation_test.go')"
+expect_status 1
+expect_lines 1
+# The base holds calc/neg_test.go, which the change renames away, and it declares TestNeg as the
+# line's file does: a list cannot name a path the checkout no longer has, so the tool removes what
+# the change removes in the line's directory. TestNegOfZero passes at the base, and a line that
+# proves nothing must say so rather than read red from two declarations of one name.
+expect_verdict 1 GREEN 'TestNegOfZero'
 expect_nothing_left
 
 case_name='go: the caller GOFLAGS reaches go test'
@@ -791,30 +912,38 @@ run_tool "$(list cmd \
   'cmd . a-command-string -- bash -c true' \
   'cmd . bad-interpreter -- ./bin/bad-interpreter' \
   'cmd . exits-127 -- ./bin/exits-127' \
-  'cmd . no-permission -- ./bin/pass-on-path.sh')"
+  'cmd . no-permission -- ./bin/pass-on-path.sh' \
+  'cmd . new-tool bin/new-tool -- ./bin/new-tool')"
 expect_status 1
-expect_lines 11
+expect_lines 12
 # Red only when the script reads the base's version.txt, which holds 1; the checkout's holds 2.
 expect_verdict 1 RED 'exit 4 from bash scripts/version-check.sh: reading version.txt | version.txt holds 1 | want 2'
 expect_verdict 2 GREEN 'exit 0 from test -f version.txt'
-# The exec itself returned: nothing of the command ran.
-expect_verdict 3 BUILD-FAILED 'the command never started: the exec of no-such-command-anywhere failed:'
+# The exec itself returned: nothing of the command ran, and the command is no file of the line.
+expect_verdict 3 NO-TEST 'the command never started, and it is no file of the line'
+[[ $output == *'the exec of no-such-command-anywhere failed:'* ]] || fail 'expected line 3 to quote why the exec failed'
 # The script is the change's, and only a line that lists it copies it to the base. Bash started and
 # found no script, so the run is bash's own, a RED: a line that proves nothing of the change, which
 # is why a cmd line lists each script of the change its command runs.
 expect_verdict 4 RED 'exit 127 from bash scripts/version-check.sh: bash: scripts/version-check.sh: No such file or directory'
 expect_verdict 5 GREEN 'exit 0 from test -f src/count.test.ts'
-# fresh is the change's directory, and the line copies nothing into it: the launcher cannot enter it.
-expect_verdict 6 BUILD-FAILED 'the command never started: could not enter '
+# fresh is the change's directory, and the line copies nothing into it: the launcher cannot enter
+# it, and `true` tells the base from nothing.
+expect_verdict 6 NO-TEST 'so nothing of the base ran: could not enter '
 [[ $output == *'fresh: no such file or directory'* ]] || fail 'expected line 6 to quote why the directory could not be entered'
 expect_verdict 7 GREEN "TMPDIR is the line's own, and empty"
 expect_verdict 8 GREEN 'exit 0 from bash -c true'
-# The file is there and executable, and the exec of it fails, since its interpreter is not there.
-expect_verdict 9 BUILD-FAILED 'the command never started: the exec of ./bin/bad-interpreter failed:'
+# The file is the base's, there and executable, and the exec of it fails, since its interpreter is
+# not there: the base's own program, no file of the line.
+expect_verdict 9 NO-TEST 'the command never started, and it is no file of the line'
 [[ $output == *'fork/exec ./bin/bad-interpreter: no such file or directory'* ]] || fail 'expected line 9 to quote why the exec failed'
 # It started and exited 127 itself, the status of a command that cannot start: its own run, a RED.
 expect_verdict 10 RED 'exit 127 from ./bin/exits-127: about to exit 127'
-expect_verdict 11 BUILD-FAILED 'fork/exec ./bin/pass-on-path.sh: permission denied'
+expect_verdict 11 NO-TEST 'fork/exec ./bin/pass-on-path.sh: permission denied'
+# The command is a file the line copies in, so its failure to start is the line's own.
+expect_verdict 12 BUILD-FAILED 'the command, a file of the line, never started'
+[[ $output == *'fork/exec ./bin/new-tool: no such file or directory'* ]] ||
+  fail 'expected line 12 to quote why the exec of the line'"'"'s own file failed'
 expect_nothing_left
 
 case_name='cmd: a script bash finds on PATH runs at the base'
@@ -865,7 +994,7 @@ run_tool "$(list errexit \
   'cmd . shell-options -- bash bin/shell-options.sh')" SHELLOPTS=errexit
 expect_status 1
 expect_lines 3
-expect_verdict 1 BUILD-FAILED
+expect_verdict 1 NO-TEST 'the command never started'
 expect_verdict 2 RED 'exit 127 from ./bin/exits-127: about to exit 127'
 expect_verdict 3 GREEN "${direct_options//$'\n'/ | }"
 expect_nothing_left
@@ -974,6 +1103,20 @@ expect_status 143
 expect_lines 0
 expect_nothing_left
 
+case_name='a file named through a symlink of the base that leads out of the worktree is refused, after the line before it has printed'
+run_tool "$(list symlink \
+  'go calc ^TestAddOfTwoAndTwoIsFour$ calc/add_test.go' \
+  'go escape ^TestEscape$ escape/escape_test.go')"
+# escape is a symlink of the base to a directory beside the checkout, so escape/escape_test.go is
+# a file of the checkout and no file of the worktree: the copy is refused, mid-run, after the line
+# before it has read its verdict.
+expect_status 2
+expect_lines 1
+expect_verdict 1 RED 'TestAddOfTwoAndTwoIsFour'
+grep -q 'leads out of the worktree of the base' "${scratch}/err" ||
+  fail 'expected stderr to say the path leads out of the worktree of the base'
+expect_nothing_left
+
 # A refusal comes before any test runs, so it prints no line on stdout.
 refused() {
   case_name=$1
@@ -1023,6 +1166,20 @@ grep -q 'usage: ' "${scratch}/err" || fail 'expected the usage on stderr'
 
 case_name='after every case'
 expect_nothing_left
+
+# Last, after the checkout's own snapshot is read for the last time: this case writes a directory
+# in the checkout to give the tool a TMPDIR inside it, which the snapshot would otherwise read as
+# a change the tool left behind.
+case_name='a TMPDIR inside the checkout is refused before any test runs'
+inside_tmp="${repo}/tmp-inside-the-checkout"
+mkdir -p "$inside_tmp"
+run_tool "$(list inside 'go calc ^TestAddOfTwoAndTwoIsFour$ calc/add_test.go')" TMPDIR="$inside_tmp"
+expect_status 2
+expect_lines 0
+grep -q 'is inside the checkout, and the tool writes nothing there' "${scratch}/err" ||
+  fail 'expected stderr to say TMPDIR is inside the checkout'
+[[ -z "$(ls -A "$inside_tmp")" ]] || fail "the tool left $(ls -A "$inside_tmp") in the TMPDIR it refused"
+rm -rf -- "$inside_tmp"
 
 if ((failures > 0)); then
   echo "red-at-base.test.sh: ${failures} expectation(s) failed" >&2

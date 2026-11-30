@@ -6,10 +6,11 @@
 #
 # How it works. The tool reads the whole list first, and refuses it (exit 2, no test run) when a
 # line is malformed or names a path the checkout does not have. Then, for each line, it makes a git
-# worktree of the base in a directory of its own (mktemp -d under TMPDIR), copies the line's files
-# into it from the checkout it runs in, runs the line's test there, prints one line that says how
-# the test ended at the base, and removes the worktree before the next line, so that each line runs
-# on the base and its own files alone. The verdicts:
+# worktree of the base in a directory of its own (mktemp -d under TMPDIR), removes from the line's
+# own directories what the change deletes or renames away, copies the line's files into it from the
+# checkout it runs in, runs the line's test there, prints one line that says how the test ended at
+# the base, and removes the worktree before the next line, so that each line runs on the base and
+# its own files alone. The verdicts:
 #
 #   RED           the test ran and failed
 #   BUILD-FAILED  the line's files do not build at the base, such as a test that calls code the base
@@ -19,8 +20,28 @@
 #                 skipped, the run failed before a test started, or the base does not build there
 #                 without the line's files, so that a failure would prove nothing about the test
 #
+# What RED says, and what it does not. Each line runs at the base alone, never at the head, so RED
+# says the line failed at the base and nothing more. It is the change's evidence only for a line
+# that passes at the head in the same environment: a test that fails wherever it runs - a flaky
+# one, a database test with no database, a timeout on a service that is absent - reads RED here as
+# well, and the caller is the one that knows its line passes at the head.
+#
+# What the change removed. A file the change deletes, or renames away, is in the worktree of the
+# base still, and no list can name it, since a path the checkout does not hold is refused. Beside
+# the line's own files it can keep the package from building - two declarations of one test, where
+# the change renames the file that holds it - which is no failure of the line's files. So before it
+# reads the base's own build, the tool removes from the worktree each path that the diff from the
+# base to HEAD deletes, a path renamed away among them, in a directory of the line: the directory
+# the line runs in, and the directory each of its files lands in. A base that needs such a file
+# then does not build without the line's files, and the line reads NO-TEST. As a second guard, a
+# build whose errors say a name is redeclared, or name another declaration of it, reads NO-TEST:
+# no list of files can avoid that error.
+#
 # RED and BUILD-FAILED count as red. The tool exits 0 when every line is red, 1 when a line is not,
-# and 2 when it refuses its arguments or the list, or cannot make a worktree.
+# and 2 when it refuses its arguments or the list, or cannot make a worktree. A refusal of the
+# arguments or of the list comes before any line runs, and prints no verdict; exit 2 also comes
+# mid-run, after lines have printed, when a file of a line leads out of the worktree through a
+# symlink of the base, or when the launcher of a cmd line's command records no start.
 #
 # The list holds one test on each line, its fields separated by blanks (a regex writes a blank as
 # \s):
@@ -68,13 +89,14 @@
 #        or hook of it ran, is BUILD-FAILED; an import of a package that is not installed is
 #        NO-TEST. A pass with no failure is GREEN; skips or todos alone, and "matched 0 tests", are
 #        NO-TEST.
-#   e2e  <dir> is the e2e script, such as scripts/e2e/check-states.sh, and the third field is one
-#        case, or several with commas between them. The run, at the top of the worktree, is
+#   e2e  <dir> is the e2e script, a .sh file of the checkout, and the third field is one case, or
+#        several with commas between them. The run, at the top of the worktree, is
 #          <NAME>_E2E_CASES=<cases> bash <script>
-#        where NAME is the script's file name without .sh, in capitals, with each - as _:
-#        scripts/e2e/check-states.sh reads CHECK_STATES_E2E_CASES. A case reports its start and its
-#        result, as this repository's e2e scripts do: the line "== <case>" when it starts, then
-#        "ok <case>" (or "ok <case> (<n>s)") when it passes, or "FAIL <case>: <why>". A FAIL of a
+#        where NAME is the script's file name without .sh, in capitals, with each - as _. A script
+#        that reads no such variable runs every case it holds, and the line's cases are read from
+#        what it prints all the same. A case reports its start and its result, as this
+#        repository's e2e scripts do: the line "== <case>" when it starts, then "ok <case>" (or
+#        "ok <case> (<n>s)") when it passes, or "FAIL <case>: <why>". A FAIL of a
 #        case of the line is RED, and so is a run that exits other than 0 after a case of the line
 #        started and before its ok. A run in which each case of the line started and passed is
 #        GREEN. A case that never started, or one that started and printed no ok in a run that
@@ -98,23 +120,27 @@
 #        after. A small Go launcher (scripts/red-at-base/command-launch) enters <dir> and starts the
 #        command without a shell or shell options of its own. It preserves the caller's exported
 #        BASHOPTS and SHELLOPTS, sets PWD and OLDPWD as entering <dir> requires, and resolves PATH
-#        there, including relative entries. BUILD-FAILED means only that entering <dir> or starting
-#        the command failed (a missing command, missing shebang interpreter, or no permission).
+#        there, including relative entries. A command that never started - a missing program, a
+#        missing <dir>, a missing shebang interpreter, or no permission - ran nothing of the base,
+#        so it reads NO-TEST, unless the program is one of the line's own files: a file of the
+#        change that cannot start at the base is the line's own failure, BUILD-FAILED.
 #        Every other run is the command's own: an exit of 0 is GREEN, and any other exit, 127
 #        included, is RED, the run's last lines quoted. So `bash missing.sh` started, since bash
 #        ran, and reads RED with bash's own words: a cmd line names among its files each script of
-#        the change its command runs, or the base's copy runs, or none does. A cmd line reads no
-#        NO-TEST, so a command that cannot tell the base from the change, such as one that fails for
-#        want of its own setup, reads RED there: such a line proves something only when its command
-#        fails at the base for the change's reason.
+#        the change its command runs, or the base's copy runs, or none does. A command that ran and
+#        cannot tell the base from the change, such as one that fails for want of its own setup,
+#        reads RED there: such a line proves something only when its command fails at the base for
+#        the change's reason.
 #
 # What a run reads. Each run gets the tool's own environment, so a database URL, GOCACHE, GOTMPDIR
-# and GOFLAGS reach the test as the caller set them. The tool needs no network: go runs with
-# GOPROXY=off, so a module the module cache does not hold fails the run (NO-TEST) instead of a
-# download, and bun runs with --no-install. GOWORK is unset, so go reads the base's own go.work.
+# and GOFLAGS reach the test as the caller set them; GOPROXY and GOWORK are the tool's own, set to
+# off for every run it starts, the go runs, the e2e script and a cmd line's command alike. So the
+# tool needs no network - a module the module cache does not hold fails the run (NO-TEST) instead
+# of a download, and bun runs with --no-install - and go reads each module's own go.mod, so that a
+# package of a module no go.work lists builds as well as one of a module a go.work lists.
 # The tool's two Go programs, each a directory of scripts/red-at-base beside it (a module of their
 # own, which no Go workspace of the repository lists), are built from a copy in the tool's own
-# directory with the caller's GOCACHE, and with no GOFLAGS, no GOWORK and no switch of toolchain
+# directory with the caller's GOCACHE, and with no GOFLAGS, GOWORK off and no switch of toolchain
 # (GOTOOLCHAIN=local). A worktree of the base holds no installed packages (git ignores
 # node_modules), so the tool mirrors each node_modules directory of the checkout into the worktree.
 # A symlink is copied as the link it is: a relative link to a workspace package of the
@@ -291,6 +317,16 @@ while IFS= read -r raw || [[ -n $raw ]]; do
 done <"$list"
 ((${#kinds[@]} > 0)) || refuse "the list $list holds no line to run, and a run over nothing proves nothing"
 
+# ---- what the change removed, and the base still holds -------------------------------------------
+# Each path the diff from the base to HEAD deletes, a path renamed away among them (rename
+# detection off reads a rename as the deletion it is at its old path). No line can name one, since
+# a path the checkout does not hold is refused, and the base's copy stands beside the line's files
+# until the tool removes it (the header's "What the change removed").
+removed_at_head=()
+while IFS= read -r -d '' removed_path; do
+  removed_at_head+=("$removed_path")
+done < <(git -C "$repo" diff -z --no-renames --diff-filter=D --name-only "$base_commit" HEAD 2>/dev/null)
+
 # ---- the tool's own directory, and its removal at every exit -------------------------------------
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/red-at-base.XXXXXX")"
 readonly tmp
@@ -362,6 +398,49 @@ copy_files() {
   done
 }
 
+# parent_directory <path>: the directory the path lies in, "." for a path at the top.
+parent_directory() {
+  local parent=${1%/*}
+  [[ $parent != "$1" ]] || parent=.
+  printf '%s' "$parent"
+}
+
+# line_directories <kind> <dir> <file>...: the directories of the line, once each and in its
+# order: the one it runs in, where that is a directory of the checkout, and the one each of its
+# files lands in.
+line_directories() {
+  local kind=$1 directory=$2 path seen=$'\n'
+  shift 2
+  if [[ $kind != e2e ]]; then
+    seen+="$directory"$'\n'
+    printf '%s\n' "$directory"
+  fi
+  for path in "$@"; do
+    directory="$(parent_directory "$path")"
+    [[ $seen != *$'\n'"$directory"$'\n'* ]] || continue
+    seen+="$directory"$'\n'
+    printf '%s\n' "$directory"
+  done
+}
+
+# remove_changed_files <directory>...: from the worktree, each path the change removed in one of
+# the directories given, before the base's own build is read, so that the base the line runs
+# against is the one the change leaves (the header's "What the change removed").
+remove_changed_files() {
+  local path directory
+  ((${#removed_at_head[@]} > 0)) || return 0
+  for path in "${removed_at_head[@]}"; do
+    [[ -e ${wt}/${path} || -L ${wt}/${path} ]] || continue
+    for directory in "$@"; do
+      [[ "$(parent_directory "$path")" == "$directory" ]] || continue
+      inside "${wt}/${path}" || continue
+      rm -f -- "${wt}/${path}"
+      echo "   removed $path, which the change removes from $directory" >&2
+      break
+    done
+  done
+}
+
 # mirror_dir <from> <to>: one node_modules directory of the checkout, as the header's "What a run
 # reads" says.
 mirror_dir() {
@@ -398,7 +477,9 @@ mirror_installed_packages() {
 status=0
 # run_in <directory> <command>...: the command, in the directory and with no input, its output in
 # the run's log and its exit status in status. The output goes to a file and not through a pipe,
-# so that a process a test leaves behind cannot hold the tool.
+# so that a process a test leaves behind cannot hold the tool. The log is removed and made again
+# for each run, so that such a process, which holds the file it was given and writes at its own
+# offset in it, writes into a file no later run reads.
 run_in() {
   local directory=$1
   shift
@@ -408,6 +489,7 @@ run_in() {
     echo
   } >&2
   status=0
+  rm -f -- "$log"
   (cd -- "$directory" && exec "$@") </dev/null >"$log" 2>&1 || status=$?
 }
 
@@ -436,7 +518,7 @@ readonly command_launcher="${programs}/bin/command-launch"
 build_program() {
   [[ -d $programs ]] || cp -R -- "$programs_source" "$programs" ||
     refuse "the tool could not copy its Go programs from $programs_source"
-  run_logged "$programs" env -u GOWORK -u GOFLAGS GOTOOLCHAIN=local GOPROXY=off go build -o "${programs}/bin/$1" "./$1"
+  run_logged "$programs" env -u GOFLAGS GOWORK=off GOTOOLCHAIN=local GOPROXY=off go build -o "${programs}/bin/$1" "./$1"
   ((status == 0)) || refuse "the tool could not build its $2 (its build is above)"
 }
 
@@ -449,14 +531,14 @@ check_base_package() {
   shift
   (($# == 0)) || with=" with $*"
   [[ -d ${wt}/${dir} ]] || return 0
-  run_logged "$wt" env -u GOWORK GOPROXY=off go -C "${wt}/${dir}" list -e "$@" \
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" list -e "$@" \
     -f '{{len .GoFiles}} {{len .CgoFiles}} {{len .TestGoFiles}} {{len .XTestGoFiles}}' .
   files="$(awk '/^[0-9]+ [0-9]+ [0-9]+ [0-9]+$/ { print $1 + $2 + $3 + $4; exit }' "$log")"
   if ((status == 0)) && [[ $files == 0 ]]; then
     echo "   the base builds no Go file in $dir$with, so the line's files are the package there" >&2
     return 0
   fi
-  run_logged "$wt" env -u GOWORK GOPROXY=off go -C "${wt}/${dir}" test -c "$@" -o /dev/null .
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c "$@" -o /dev/null .
   ((status == 0)) ||
     result="NO-TEST"$'\t'"the base does not build in $dir$with without the line's files, so no failure there would be the test's: $(first_error)"
 }
@@ -510,11 +592,17 @@ missing_symbols() {
 
 # check_line_driver <dir>: result set to BUILD-FAILED when the e2e driver in dir, the package's test
 # binary with the tag e2e, does not build with the line's files copied in; every error is printed
-# (-gcflags=-e), so that the line names all the base lacks.
+# (-gcflags=-e), so that the line names all the base lacks. A build that says a name is redeclared
+# is NO-TEST instead, since no list of files can avoid that error (the header's "What the change
+# removed").
 check_line_driver() {
   local dir=$1 lacks
-  run_logged "$wt" env -u GOWORK GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
   ((status != 0)) || return 0
+  if grep -q -E 'redeclared|other declaration of' -- "$log"; then
+    result="NO-TEST"$'\t'"the e2e driver in $dir declares one name twice, which no list of files can avoid: $(first_error)"
+    return 0
+  fi
   lacks="$(missing_symbols)"
   ((${#lacks} <= 600)) || lacks="${lacks:0:600}..."
   result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
@@ -633,8 +721,9 @@ run_command() {
     echo
   } >&2
   status=0
-  TMPDIR="$command_tmp" env "${command_environment[@]}" "$command_launcher" "$start_mark" "$directory" "$@" \
-    </dev/null >"$log" 2>&1 || status=$?
+  rm -f -- "$log"
+  TMPDIR="$command_tmp" env GOWORK=off GOPROXY=off "${command_environment[@]}" \
+    "$command_launcher" "$start_mark" "$directory" "$@" </dev/null >"$log" 2>&1 || status=$?
   [[ -f $start_mark ]] || refuse "the command launcher recorded no start outcome (exit $status): $(last_lines)"
   start_failure="$(<"$start_mark")"
   cat -- "$log" >&2
@@ -647,13 +736,30 @@ last_lines() {
     END { for (i = (n > 3 ? n - 2 : 1); i <= n; i++) printf "%s%s", (i > (n > 3 ? n - 2 : 1) ? " | " : ""), line[i] }' "$log"
 }
 
-# command_verdict <command> <exit status>: "<VERDICT><tab><what decided it>" for a cmd line.
+# command_is_line_file <directory> <program> <file>...: true when the line's command names a file
+# the line copies into the worktree, so that a failure to start it is that file's own.
+command_is_line_file() {
+  local directory=$1 program=$2 resolved path
+  shift 2
+  [[ $program == */* ]] || return 1
+  resolved="$(realpath -m -- "${directory}/${program}")"
+  for path in "$@"; do
+    [[ "$(realpath -m -- "${wt}/${path}")" != "$resolved" ]] || return 0
+  done
+  return 1
+}
+
+# command_verdict <command> <exit status> <verdict for a failed start>: "<VERDICT><tab><what
+# decided it>" for a cmd line.
 command_verdict() {
   local last
   last="$(last_lines)"
   ((${#last} <= 600)) || last="...${last: -600}"
-  if [[ -n $start_failure ]]; then
-    printf 'BUILD-FAILED\tthe command never started: %s%s' "$start_failure" "${last:+: $last}"
+  if [[ $start_failure != '' && $3 == BUILD-FAILED ]]; then
+    printf 'BUILD-FAILED\tthe command, a file of the line, never started: %s%s' "$start_failure" "${last:+: $last}"
+  elif [[ -n $start_failure ]]; then
+    printf 'NO-TEST\tthe command never started, and it is no file of the line, so nothing of the base ran: %s%s' \
+      "$start_failure" "${last:+: $last}"
   elif (($2 == 0)); then
     printf 'GREEN\texit 0 from %s%s' "$1" "${last:+: $last}"
   else
@@ -684,6 +790,8 @@ for i in "${!kinds[@]}"; do
     echo "== line $number: $kind $dir $test ${line_files[i]}"
   } >&2
   make_worktree
+  mapfile -t directories < <(line_directories "$kind" "$dir" "${files[@]}")
+  remove_changed_files "${directories[@]}"
   result=''
   drivers=()
   if [[ $kind == go ]]; then
@@ -700,7 +808,7 @@ for i in "${!kinds[@]}"; do
     mirror_installed_packages
     case $kind in
     go)
-      run_in "$wt" env -u GOWORK GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
+      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
       # The reader writes the run's text to stderr, and its verdict to stdout.
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
@@ -725,14 +833,16 @@ for i in "${!kinds[@]}"; do
         name=${dir##*/}
         name=${name%.sh}
         name=${name^^}
-        run_logged "$wt" env "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" bash "$dir"
+        run_logged "$wt" env GOWORK=off GOPROXY=off "${name//[^A-Z0-9]/_}_E2E_CASES=${test}" bash "$dir"
         result="$(e2e_verdict "$test" "$status")"
       fi
       ;;
     cmd)
       read -r -a command_line <<<"${commands[i]}"
       run_command "${wt}/${dir}" "${command_line[@]}"
-      result="$(command_verdict "${commands[i]}" "$status")"
+      start_verdict=NO-TEST
+      ! command_is_line_file "${wt}/${dir}" "${command_line[0]}" "${files[@]}" || start_verdict=BUILD-FAILED
+      result="$(command_verdict "${commands[i]}" "$status" "$start_verdict")"
       ;;
     esac
   fi
