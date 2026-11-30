@@ -559,10 +559,10 @@ func threeBadRequests(t *testing.T) {
 			sourceStrings(sources), owned.architectureSource)
 	}
 	// The same for the spec source: its removal under another project's key must leave it listed.
-	if sources := decodeBody[[]model.SpecSource](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/TEST/spec-sources", nil, "alice")); !slices.ContainsFunc(sources, func(source model.SpecSource) bool {
+	if sources := listSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source specSourceRead) bool {
 		return source.Repo == owned.specSource
 	}) {
-		t.Errorf("GET /api/v1/projects/TEST/spec-sources lists %+v after the probe, without the source %s it sent under OTH", sources, owned.specSource)
+		t.Errorf("GET /api/v1/projects/TEST/spec-sources lists %v after the probe, without the source %s it sent under OTH", specSourceStrings(sources), owned.specSource)
 	}
 	if len(probed) < 5 {
 		t.Fatalf("only %d route(s) were probed with another project's identifier, which is too few to prove anything", len(probed))
@@ -984,11 +984,14 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		values ('TEST', $1, 'main', 1, '{"kind":"system","id":"test"}')`, owned.architectureSource); err != nil {
 		t.Fatalf("seed an architecture source: %v", err)
 	}
-	// A spec source, written through its own route as a person names one.
+	// A spec source, written into its table as the architecture source above is: the route that
+	// names one first proves the GitHub App can read the repository (putSpecSource), and the test
+	// server holds no App.
 	owned.specSource = "acme/spec"
-	if source := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/TEST/spec-sources/"+owned.specSource,
-		map[string]any{"branch": "main"}, "alice"); source.Code != http.StatusOK {
-		t.Fatalf("seed a spec source: status=%d body=%s", source.Code, source.Body.String())
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into spec_sources (project_key, repo, branch, created_by)
+		values ('TEST', $1, 'main', '{"kind":"system","id":"test"}')`, owned.specSource); err != nil {
+		t.Fatalf("seed a spec source: %v", err)
 	}
 	// A priority is written through its own route, as a person writes one, because its history
 	// answers a row only for a priority the store holds: at a placeholder id it answers 404, and

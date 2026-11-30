@@ -2562,7 +2562,10 @@ export class DispatchClient {
   }
 
   /** `PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: name `repo` (`owner/name`) a spec
-   *  source of the project, read from `branch`, or move it to that branch, and turn it on. */
+   *  source of the project, read from `branch`, or move it to that branch. A source stays on until
+   *  it is removed. 409 SOURCE_ACCESS when the GitHub App cannot read `repo` or `branch` is not
+   *  one of its branches; a move to another branch needs the person scope (403
+   *  OAUTH_SCOPE_REQUIRED otherwise). */
   async putSpecSource(
     project: string,
     repo: string,
@@ -2577,12 +2580,12 @@ export class DispatchClient {
   }
 
   /** `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`: remove `repo` from the
-   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. */
-  async deleteSpecSource(project: string, repo: string, actor: Actor): Promise<void> {
+   *  project's spec sources; 404 SOURCE_NOT_FOUND when it is none. The route needs the person
+   *  scope, so a credential without it is 403 OAUTH_SCOPE_REQUIRED, and its writer is the person
+   *  the credential acts for. */
+  async deleteSpecSource(project: string, repo: string): Promise<void> {
     const [owner, name] = ownerAndName(repo);
-    await this.#json("DELETE", ["api", "v1", "projects", project, "spec-sources", owner, name], {
-      actor,
-    });
+    await this.#json("DELETE", ["api", "v1", "projects", project, "spec-sources", owner, name]);
   }
 
   async resolveAsk(id: string, input: ResolveAskInput): Promise<AskWithTrees> {

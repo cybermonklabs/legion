@@ -26,8 +26,8 @@ import (
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. Six are not, the two review routes, the two routes of the
-// proven-sessions setting and the two writes of the spec sources setting, and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
+// nor is the document header's review route, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
@@ -231,11 +231,42 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 }
 
+// TestTheCatalogueLeavesOutEachToolItsListNames: each tool goingToolsLeftOut names is a dispatch
+// tool, named once and with a reason, that goingToolRoutes gives no row, and the /api/v1
+// description names it.
+func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
+	t.Parallel()
+	specs := map[string]bool{}
+	for _, spec := range contracts.DispatchTools {
+		specs[spec.Name] = true
+	}
+	description := goingCatalogueDescription()
+	named := map[string]bool{}
+	for _, left := range goingToolsLeftOut {
+		if named[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s twice", left.Tool)
+		}
+		named[left.Tool] = true
+		if !specs[left.Tool] {
+			t.Errorf("goingToolsLeftOut names %s, which is no dispatch tool", left.Tool)
+		}
+		if strings.TrimSpace(left.Reason) == "" {
+			t.Errorf("goingToolsLeftOut gives %s no reason", left.Tool)
+		}
+		if _, held := goingToolRoutes[left.Tool]; held {
+			t.Errorf("goingToolRoutes gives %s rows, which goingToolsLeftOut leaves out", left.Tool)
+		}
+		if !strings.Contains(description, left.Tool) || !strings.Contains(description, left.Reason) {
+			t.Errorf("the catalogue's description %q does not name %s and its reason", description, left.Tool)
+		}
+	}
+}
+
 // TestTheMutatingRoutesNoToolSpecNames: the catalogue's gap, named rather than refused. A write
 // of the served table no catalogue action performs is an operation the bar cannot yet propose,
-// or, for the two review routes and the two routes of the proven-sessions setting, one it must
-// never propose, and the list is committed here so a write added later is either given a tool or
-// added to it.
+// or, for the writes of the tools goingToolsLeftOut names and the document header's review
+// route, one it must never propose, and the list is committed here so a write added later is
+// either given a tool or added to it.
 func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()

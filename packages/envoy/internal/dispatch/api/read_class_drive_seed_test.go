@@ -47,8 +47,10 @@ const (
 	precheckRelatedProject = "RELA"
 	// driveRepo is the repository the drive project's issues name, on driveGitHub.
 	driveRepo = "acme/widgets"
-	// driveSpecRepo is the repository the drive project names a spec source.
-	driveSpecRepo = "acme/spec"
+	// driveSpecRepo is the repository the drive project names a spec source: the architecture
+	// repository, the one whose branches driveGitHub answers for, since a save proves its branch
+	// (checkSourceAccess).
+	driveSpecRepo = "legion/arch"
 	// driveSessionsJSON is every session the listener stand-in lists: S alone, live, seen at a
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +

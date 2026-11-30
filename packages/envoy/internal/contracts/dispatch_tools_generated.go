@@ -552,7 +552,7 @@ var DispatchTools = []DispatchTool{
 	},
 	{
 		Name:        "dispatch_spec_source",
-		Description: "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. action add names repo a spec source read from branch, or moves it to that branch; list prints each source; remove takes repo off the list. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
+		Description: "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. action add names repo a spec source read from branch, or moves it to that branch; list prints each source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). remove, and an add that moves a source to another branch, need the person scope: a credential without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 SOURCE_NOT_FOUND when remove names no source of the project.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "add, list or remove.", Values: []string{"add", "list", "remove"}},
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose spec sources to change or list, such as CORE."},
