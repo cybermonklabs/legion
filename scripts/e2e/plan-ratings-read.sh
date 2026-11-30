@@ -44,13 +44,13 @@ read_dispatch plans --project "$project"
 
 # Each line after the header is one finished issue, as `dispatch plans` prints it
 # (packages/envoy-client/src/dispatch-commands/plans.ts):
-#   <issue> closed <closed_at> plan <none|<source> (<n> tasks: <steps|->)> ratings <none|<r>/<most> "<reason>", …> time <-|<h>h<m>m> failed steps <n> on set model <-|<on>> off <-|<off>> unknown <-|<unknown>>[ fixes <fixes>][ variant <experiment>/<variant>]
+#   <issue> closed <closed_at> plan <none|<source> (<n> tasks: <steps|->)> ratings <none|<r>/<most> "<reason>", …> time <-|<h>h<m>m> failed steps <n> on set model <-|<on>> off <-|<off>> unknown <-|<unknown>>[ fixes <n>][ variant <experiment>/<variant>]
 # The line ends with ` variant <experiment>/<variant>` where the records of the issue's newest run
-# name an experiment, and at `fixes <n>` where they name none. A Dispatch older than the count of
-# fixes sends none, and the command then leaves ` fixes <n>` out, so the line ends at
-# `unknown <n>` or at its variant. Each reason is a JSON string, so a quotation mark or a line
-# break in it keeps the issue on one line. The ratings are separated by `, ` outside those
-# strings. A count against the set model is `-` where the Dispatch that answered counts none.
+# name an experiment. ` fixes <n>` comes before it where the Dispatch that answered counts the
+# fixes, and a Dispatch older than that count sends none, so the line leaves the pair out. Each
+# reason is a JSON string, so a quotation mark or a line break in it keeps the issue on one line.
+# The ratings are separated by `, ` outside those strings. A count against the set model is `-`
+# where the Dispatch that answered counts none. The verdict does not judge the count of fixes.
 awk -v project="$project" -v issue="$issue" '
   function unknown(why) { print "UNKNOWN: " why; status = 2; exit }
   # ratingsOf reads the ratings text of one line: the number of ratings it lists, 0 for `none`,
@@ -104,7 +104,7 @@ awk -v project="$project" -v issue="$issue" '
     finished++
     if ($1 != issue) next
     found++
-    words = split(tail, parts, " ")
+    split(tail, parts, " ")
     spent = parts[2]
     failed = parts[5]
     if (plan == "none") faults[++count] = issue " lists no plan: " line
@@ -113,9 +113,9 @@ awk -v project="$project" -v issue="$issue" '
     if (spent == "-") spent = "unknown"
     said = "plan " plan ", ratings " ratings ", time " spent ", failed steps " failed
     # The tail is `time <t> failed steps <n> on set model <on> off <off> unknown <unknown>`, then
-    # ` fixes <n>` where Dispatch counts them, then ` variant <experiment>/<variant>` where the
-    # line names one: its last two words, wherever the count of fixes leaves them.
-    if (parts[words - 1] == "variant") said = said ", variant " parts[words]
+    # ` fixes <n>` where the line holds the count, then ` variant <experiment>/<variant>` where the
+    # line names one: the variant is the word after the word `variant`.
+    if (match(tail, / variant /)) said = said ", variant " substr(tail, RSTART + RLENGTH)
   }
   END {
     if (status) exit status

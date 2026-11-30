@@ -40,7 +40,7 @@ func defaultPlanPrinted() string {
 
 // plansPrintedWith is what `dispatch plans --project SR1` prints of one finished issue whose
 // ratings print as ratings, the answer the tests below parse. Its record names no agent, so each
-// count is 0, and no run of it fixed a CI check, so it prints fixes 0.
+// count is 0.
 func plansPrintedWith(ratings string) string {
 	return "SR1: 1 finished issues\nSR1-1 closed 2026-11-17T00:00:00Z plan " + defaultPlanPrinted() +
 		" ratings " + ratings + " time 0h1m failed steps 0 on set model 0 off 0 unknown 0 fixes 0"
@@ -68,11 +68,11 @@ func TestTheReadScriptsPassIsReadAsTheCommandPrintedTheRatings(t *testing.T) {
 
 // planLine is one finished issue as `dispatch plans` prints it: `<ISSUE> closed <closed_at> plan
 // <plan> ratings <ratings> time <time> failed steps <n> on set model <on> off <off> unknown
-// <unknown> fixes <fixes>` (envoy-client's plans.ts), where a Dispatch older than the count of
-// fixes sends none and the line leaves ` fixes <fixes>` out. It is the line of an issue in no
-// experiment's group, which every issue read here and in the live proof is; the line of an issue
-// of a group adds ` variant <experiment>/<variant>` at its end. printedRatings is the ratings'
-// text as printed, and ratings is that text read.
+// <unknown> fixes <n>` (envoy-client's plans.ts), the line of an issue in no experiment's group,
+// which every issue read here and in the live proof is; the command leaves ` fixes <n>` out where
+// the Dispatch that answered sends no count of fixes, and the line of an issue of a group adds
+// ` variant <experiment>/<variant>` at its end. printedRatings is the ratings' text as printed,
+// and ratings is that text read.
 type planLine struct {
 	text, issue, closed, plan, printedRatings, time string
 	ratings                                         []printedRating
@@ -102,10 +102,11 @@ type printedRating struct {
 // plan-ratings-read.sh's awk anchors it.
 var planHeaderPattern = regexp.MustCompile(`^(\S+): (\d+) finished issues$`)
 
-// planLinePattern reads one finished issue's line, which ends in its three counts and, where
-// Dispatch counts them, its count of fixes, as plan-ratings-read.sh's awk anchors it. The ratings
-// are read apart (parseRatings).
-var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+)(?: fixes \d+)?$`)
+// planLinePattern reads one finished issue's line, as plan-ratings-read.sh's awk anchors it: it
+// ends in its three counts, then its count of fixes where the line holds one, then its variant
+// where it names one. The ratings are read apart (parseRatings), and no check of the driver reads
+// the count of fixes or the variant.
+var planLinePattern = regexp.MustCompile(`^(\S+) closed (\S+) plan (none|(?:default|owner) \(\d+ tasks: [^)]*\)) ratings (none|.*) time (-|\d+h\d+m) failed steps (\d+) on set model (-|\d+) off (-|\d+) unknown (-|\d+)(?: fixes \d+)?(?: variant [a-z0-9-]+/[a-z0-9-]+)?$`)
 
 // parsePlans reads the output of `dispatch plans --project project`: the header `<project>: <n>
 // finished issues`, then exactly n lines of issues.
@@ -190,10 +191,12 @@ func parseRatings(text string) ([]printedRating, error) {
 // a rating is `<n>/<most> ` and then its reason as one JSON string, so a `null` in the reason's
 // place or a space before it is no rating, and the header is `<project>: <n> finished issues` with
 // nothing after it. The scale is the daemon's (steprecord.RatingLeast to steprecord.RatingMost):
-// its top is a rating, and a rating past either end, or out of another number, is none. The three
-// counts, each a whole number or `-`, come next, then the count of fixes, which the next test
-// reads. A line that ends at its failed steps, as the command printed it before the counts, is no
-// finished issue.
+// its top is a rating, and a rating past either end, or out of another number, is none. The line
+// ends in the three counts, each a whole number or `-`, then its count of fixes where the Dispatch
+// that answered sends one, then its variant where the issue is in an experiment's group. A line
+// that ends at its failed steps is no finished issue, since the command prints the three counts
+// there, `-` for each a Dispatch sends none of; nor is one whose end after the counts is anything
+// but a count of fixes, a variant `<experiment>/<variant>`, or the two in that order.
 func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	if parsed, err := parsePlans("SR1", plansPrintedWith(`4/5 "x"`)); err != nil || len(parsed) != 1 || len(parsed[0].ratings) != 1 || parsed[0].ratings[0] != (printedRating{rating: 4, reason: "x"}) {
@@ -222,38 +225,22 @@ func TestThePlansParserReadsOnlyWhatTheCommandPrints(t *testing.T) {
 		}
 	}
 	for _, ending := range []string{"", " on set model 7 off 1", " on set model seven off 1 unknown 2", " on set model 7 off 1 unknown 2 more"} {
-		printed := strings.Replace(plansPrintedWith(`4/5 "x"`), " on set model 0 off 0 unknown 0 fixes 0", ending, 1)
+		printed := strings.Replace(plansPrintedWith(`4/5 "x"`), " on set model 0 off 0 unknown 0", ending, 1)
 		if parsed, err := parsePlans("SR1", printed); err == nil || !strings.Contains(err.Error(), "is no finished issue") {
 			t.Errorf("the line ending %q after its failed steps parsed as %+v, %v; want an error naming the line: the command prints the three counts there", ending, parsed, err)
 		}
 	}
-}
-
-// After the three counts plans.ts prints the issue's count of fixes, ` fixes <n>`, a whole number,
-// and a Dispatch older than the count sends none, so the line then ends at the three counts. Each
-// such line parses with its counts read in their place. The parser reads the issues of no
-// experiment's group alone, as every issue of the live proof is one, so a line that ends with the
-// ` variant <experiment>/<variant>` plans.ts prints last for an issue of a group is no finished
-// issue here, after a count of fixes or with none. Nor is a count of fixes in another form, one
-// that is not last before the variant, or one before the three counts.
-func TestThePlansParserReadsTheCountOfFixesAfterTheCounts(t *testing.T) {
-	t.Parallel()
-	const counts = " on set model 7 off 1 unknown 2"
-	ending := func(end string) string {
-		return strings.Replace(plansPrintedWith(`4/5 "x"`), " on set model 0 off 0 unknown 0 fixes 0", end, 1)
-	}
-	want := setModelCounts{on: "7", off: "1", unknown: "2"}
-	for _, end := range []string{counts + " fixes 0", counts + " fixes 12", counts} {
-		if parsed, err := parsePlans("SR1", ending(end)); err != nil || len(parsed) != 1 || parsed[0].counts != want {
-			t.Errorf("the line ending %q after its failed steps parsed as %+v, %v; want the counts %+v", end, parsed, err, want)
+	for _, tail := range []string{" unknown 0", " unknown 0 variant planning/b", " unknown 0 fixes 0 variant planning/b"} {
+		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
+		if parsed, err := parsePlans("SR1", out); err != nil || len(parsed) != 1 {
+			t.Errorf("the line ending %q parsed as %+v, %v; want one finished issue: the command leaves out a count of fixes the Dispatch sends none of, and ends the line of an issue of an experiment's group with its variant", tail, parsed, err)
 		}
 	}
-	for _, end := range []string{
-		counts + " fixes", counts + " fixes two", counts + " fixes -", counts + " fixes 2 fixes 2", counts + " fixes 2 more", " fixes 2" + counts,
-		counts + " fixes 2 variant planning/b", counts + " variant planning/b", counts + " variant planning/b fixes 2",
-	} {
-		if parsed, err := parsePlans("SR1", ending(end)); err == nil || !strings.Contains(err.Error(), "is no finished issue") {
-			t.Errorf("the line ending %q after its failed steps parsed as %+v, %v; want an error naming the line", end, parsed, err)
+	for _, tail := range []string{" unknown 0 fixes", " unknown 0 fixes 0 1", " unknown 0 fixes 0 variant planning", " unknown 0 fixes 0 variant planning/b now",
+		" unknown 0 fixes 0 variant Planning/b", " unknown 0 variant planning/b fixes 0"} {
+		out := strings.Replace(plansPrintedWith(`4/5 "x"`), " unknown 0 fixes 0", tail, 1)
+		if parsed, err := parsePlans("SR1", out); err == nil {
+			t.Errorf("the line ending %q parsed as %+v, want an error: the command ends each line with its three counts, then its count of fixes where it holds one, then its variant where it names one", tail, parsed)
 		}
 	}
 }
@@ -312,7 +299,7 @@ func TestThePrintedReadHoldsTwoIssuesToTheirOrderRatingsTimesFailedStepsAndCount
 		{walkIssue: walkIssue{key: "SR1-2"}, rating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}, failed: 1, steps: records("2026-11-16T22:50:00Z", "2026-11-16T23:55:00Z")},
 		{walkIssue: walkIssue{key: "SR1-1"}, steps: records("2026-11-16T23:58:00Z", "2026-11-16T23:59:00Z")},
 	}
-	newer := "SR1-2 closed 2026-11-17T01:00:00Z plan " + defaultPlanPrinted() + ` ratings 4/5 "The plan fit the work." time 1h5m failed steps 1 on set model 1 off 0 unknown 1 fixes 0`
+	newer := "SR1-2 closed 2026-11-17T01:00:00Z plan " + defaultPlanPrinted() + ` ratings 4/5 "The plan fit the work." time 1h5m failed steps 1 on set model 1 off 0 unknown 1 fixes 2`
 	older := "SR1-1 closed 2026-11-17T00:00:00Z plan " + defaultPlanPrinted() + " ratings none time 0h1m failed steps 0 on set model 1 off 0 unknown 1 fixes 0"
 	printed := func(lines ...string) string { return "SR1: 2 finished issues\n" + strings.Join(lines, "\n") }
 	if _, err := plansPrintedHold("SR1", printed(newer, older), want); err != nil {
@@ -325,7 +312,7 @@ func TestThePrintedReadHoldsTwoIssuesToTheirOrderRatingsTimesFailedStepsAndCount
 		{"the rated issue's time printed past its minutes", printed(strings.Replace(newer, "time 1h5m", "time 1h65m", 1), older), "prints time 1h65m, want 1h5m"},
 		{"the rated issue's failed step printed as none", printed(strings.Replace(newer, "failed steps 1", "failed steps 0", 1), older), failedStepsPrinted("SR1-2", 0, 1)},
 		{"the rated issue's step printed off its set model", printed(strings.Replace(newer, "on set model 1 off 0", "on set model 0 off 1", 1), older), "SR1-2 prints on set model 0 off 1 unknown 1, want on set model 1 off 0 unknown 1"},
-		{"the rated issue's counts printed as a Dispatch before them prints them", printed(strings.Replace(newer, "on set model 1 off 0 unknown 1 fixes 0", "on set model - off - unknown -", 1), older), "SR1-2 prints on set model - off - unknown -, want on set model 1 off 0 unknown 1"},
+		{"the rated issue's counts printed as a Dispatch before them prints them", printed(strings.Replace(newer, "on set model 1 off 0 unknown 1", "on set model - off - unknown -", 1), older), "SR1-2 prints on set model - off - unknown -, want on set model 1 off 0 unknown 1"},
 	} {
 		if _, err := plansPrintedHold("SR1", control.out, want); err == nil || !strings.Contains(err.Error(), control.why) {
 			t.Errorf("control: %s = %v, want an error saying %q", control.name, err, control.why)
