@@ -49,7 +49,6 @@ import type {
   SessionContext,
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
-import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import {
   asyncJobKinds,
@@ -958,10 +957,13 @@ export default function legionExtension(pi: PiApi): void {
     // turn of this session (`subagentEvent`), and the controller's own claim is not this one's:
     // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
     // this signal reaches a claim session that booted nothing there.
-    if (!subagentEvent(context)) claimSession.firstTurnStarted();
-    // A mark that a `session_stop` pass left with no end after it is an earlier run's, so this run
-    // starts with none (`reportingStopPasses`, below, says when the host publishes no such end).
-    if (!subagentEvent(context)) reportingStopPasses.delete(context.sessionManager.getSessionId());
+    if (!subagentEvent(context)) {
+      claimSession.firstTurnStarted();
+      // A mark that a `session_stop` pass left with no end after it is an earlier run's, so this
+      // run starts with none (`reportingStopPasses`, below, says when the host publishes no such
+      // end).
+      reportingStopPasses.delete(context.sessionManager.getSessionId());
+    }
     // A run of a session whose ends the model fallback reads: no end after this start is the
     // host's republish of an end before it (`src/turn-end.ts`).
     if (await modelFallbackSession(context)) modelFallback.runStarted();
@@ -1138,9 +1140,9 @@ export default function legionExtension(pi: PiApi): void {
   const ladderReportedEnds = new WeakSet<AgentEndEvent>();
 
   /**
-   * The end of a turn the host closed with no `session_stop` pass, made at its `agent_end`: what
-   * that pass does, but for two steps `agent_end` cannot take, since it answers the host nothing
-   * and the host has already ended the run, the daemon's prompt with it.
+   * The end of a turn the host closed with no `session_stop` pass, or whose pass was aborted, made
+   * at its `agent_end`: what that pass does, but for two steps `agent_end` cannot take, since it
+   * answers the host nothing and the host has already ended the run, the daemon's prompt with it.
    *
    * - **The cyber_policy ladder.** It climbs a rung only by answering `session_stop` with a
    *   continuation, which keeps the run and the daemon's prompt open so that the prompt reads the
@@ -1157,14 +1159,17 @@ export default function legionExtension(pi: PiApi): void {
    *   was due, for the warning below, so the report says no reminder is due, which is so: the
    *   daemon then does not read the worker's quiet as explained (`ReportExplainsQuiet`), and its
    *   silence repair is what wakes a worker nothing else does.
+   *
+   * The settle reads `reply`, the run's reply as the turn-outcome report read it (`runReply` in
+   * src/turn-outcome.ts), and not the event's last assistant message: the event carries the
+   * context's messages, so a run that appended no reply of its own ends on an earlier run's
+   * (src/turn-end.ts), and that reply's WAITING line, refusal and words are none of this turn's.
    */
-  const endClosedTurn = async (event: AgentEndEvent, context: SessionContext): Promise<void> => {
-    const reminderDue = await endTurn(context, () =>
-      phaseReminder.settleClosed(turnEndOf(lastAssistantMessage(event)))
-    );
+  const endClosedTurn = async (reply: unknown, context: SessionContext): Promise<void> => {
+    const reminderDue = await endTurn(context, () => phaseReminder.settleClosed(turnEndOf(reply)));
     if (reminderDue !== true) return;
     logger.warn(
-      "legion: the host ended this turn with no session_stop pass, so the phase reminder it earned cannot continue the turn and is not sent",
+      "legion: no session_stop pass continued this turn (none ran, or it was aborted), so the phase reminder it earned is not sent",
       { issue: claimSession.capability(context.sessionManager.getSessionId())?.issue }
     );
   };
@@ -1200,18 +1205,18 @@ export default function legionExtension(pi: PiApi): void {
     const passReported = !subagent && reportingStopPasses.delete(sessionID);
     // The host closed the turn — it goes on with nothing, holds no message, and waits on no
     // background job's result, which starts the next run, or, where the wait ends with no wake,
-    // gets the pass the host deferred until then — and no pass reported it, nor the model
-    // fallback's handler (`reportingStopPasses` and `ladderReportedEnds`, above, say which end
-    // reports which turn). An end at which the host holds a message is no turn's end: the host
-    // starts a run for that message, and that run's end reports the turn, by its pass or here. The
-    // pinned host starts none after an interrupt-reason abort that left only follow-ups or held
-    // steers queued, which no Legion pane queues.
+    // gets the pass the host deferred until then (an end that waits on one sets `willContinue`
+    // too, with `awaitingAsyncWork`) — and no pass reported it, nor the model fallback's handler
+    // (`reportingStopPasses` and `ladderReportedEnds`, above, say which end reports which turn).
+    // An end at which the host holds a message is no turn's end: the host starts a run for that
+    // message, and that run's end reports the turn, by its pass or here. The pinned host starts
+    // none after an interrupt-reason abort that left only follow-ups or held steers queued, which
+    // no Legion pane queues.
     const closedWithNoPass =
       !subagent &&
       !passReported &&
       !ladderReportedEnds.has(event) &&
       event.willContinue !== true &&
-      event.awaitingAsyncWork !== true &&
       !pendingMessages;
     // With the line session_stop logs, this tells a turn the host closed with no session_stop
     // pass, which this end reports (`closedWithNoPass`), from one whose pass ran.
@@ -1223,10 +1228,12 @@ export default function legionExtension(pi: PiApi): void {
     });
     // Side by side: the outcome's send is retried for as long as the daemon restarts, and the
     // activity report waits on nothing of it. The outcome takes its place in the count before
-    // its first await.
+    // its first await, and reads the run's reply there (`runReply`), which a turn closed with no
+    // pass settles on.
+    const outcome = turnOutcomes.report(sessionID, event);
     await Promise.all([
-      turnOutcomes.report(sessionID, event),
-      closedWithNoPass ? endClosedTurn(event, context) : undefined,
+      outcome,
+      closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context) : undefined,
     ]);
   });
 
@@ -1246,20 +1253,20 @@ export default function legionExtension(pi: PiApi): void {
     // An aborted pass (an interrupt, a shutdown) reports nothing, so it leaves the turn unmarked
     // and the turn's `agent_end` reports it.
     if (event.signal.aborted) return undefined;
-    reportingStopPasses.add(sessionID);
     // A cyber_policy refusal climbs the ladder's next rung inside this same turn
     // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
-    // which the reminder then leaves alone, as it leaves every refused turn.
+    // which the reminder then leaves alone, as it leaves every refused turn. A rung reports
+    // nothing and leaves no mark: where the host takes the rung, the turn it continues into
+    // reports as it ends, and where it does not, the run's terminal `agent_end` reports the turn,
+    // by the model fallback's handler (`ladderReportedEnds`).
     if (fallbackSession) {
       const rung = await cyberPolicyLadder.settle(event, context);
-      if (rung !== undefined) {
-        // A rung reports nothing, so it takes the mark off: where the host takes the rung, the
-        // turn it continues into reports as it ends, and where it does not, the run's terminal
-        // `agent_end` reports the turn, by the model fallback's handler (`ladderReportedEnds`).
-        reportingStopPasses.delete(sessionID);
-        return rung;
-      }
+      if (rung !== undefined) return rung;
     }
+    // The pass reports the turn, so it marks it here, after the ladder's await and not before it:
+    // this entry's events arrive one at a time, so no handler reads the mark while the pass awaits
+    // the ladder, and a ladder that throws leaves the turn unmarked, so its `agent_end` reports it.
+    reportingStopPasses.add(sessionID);
     return settleTurn(event.last_assistant_message, context);
   });
 
