@@ -128,7 +128,7 @@ type asOfQuery struct {
 // issueArtifactsQuery is GET /api/v1/issues/{key}/artifacts's query.
 type issueArtifactsQuery struct {
 	// IncludeDeleted, `true`, lists the issue's deleted documents too, each with its deleted_at
-	// and deleted_by.
+	// and deleted_by; any value but true or false is 400.
 	IncludeDeleted bool `query:"include_deleted"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
@@ -139,7 +139,7 @@ type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
 	Unlinked bool `query:"unlinked"`
 	// IncludeDeleted, `true`, lists the deleted documents too, each with its deleted_at and
-	// deleted_by; it may be given beside unlinked.
+	// deleted_by; it may be given beside unlinked, and any value but true or false is 400.
 	IncludeDeleted bool `query:"include_deleted"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`

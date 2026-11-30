@@ -1180,7 +1180,9 @@ row_other_project() {
 
 # include-deleted: both include_deleted=true lists at /api/v1 and /api/v2 list the deleted document
 # with its metadata, who deleted it and when, and no text, while a live document of the same list
-# carries its text where the list is asked for text; the rows stay: both versions are still stored.
+# carries its text where the list is asked for text; include_deleted=1, no boolean, is refused 400
+# INVALID_QUERY on the issue's and the project's lists at both versions; the rows stay: both
+# versions are still stored.
 row_include_deleted() {
   tree
   written "issue:$key" kept.md
@@ -1199,6 +1201,11 @@ row_include_deleted() {
     --arg d "$doc_id" --arg l "$kept" \
     '[(.items[] | select(.id == $d) | [.deleted_by.kind, .deleted_by.id, (.deleted_at | type), has("markdown")]),
       (.items[] | select(.id == $l) | [.markdown | type == "string"])]'
+  local list
+  for list in "v1/issues/$key" "v1/projects/$project" "v2/issues/$key" "v2/projects/$project"; do
+    get "/api/$list/artifacts?include_deleted=1"
+    answers 400 INVALID_QUERY "GET /api/${list%/*}/{key}/artifacts?include_deleted=1 answers 400 INVALID_QUERY"
+  done
   query "$row" "count design.md's stored versions" "select count(*) from artifact_versions where artifact_id = '$doc_id'"
   [[ "$answer" == 2 ]] || fail "$row" "the deleted document's rows stay: both versions" "read $answer version(s)"
   pass "$row" "the deleted document's rows stay: both versions are stored"

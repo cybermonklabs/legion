@@ -10,7 +10,8 @@ body: |-
   `events_artifact_deleted` of `20261130142333`). Every route keyed by a deleted document answers
   `410 ARTIFACT_DELETED` with `deleted_at` and `deleted_by`, except its events, comments, asks,
   reviews, results and references; the lists and both search arms leave it out, and
-  `include_deleted=true` lists it. The delete withdraws the open block asks and approval requests
+  `include_deleted=true` lists it (any value of `include_deleted` but `true` or `false` is
+  `400 INVALID_QUERY`). The delete withdraws the open block asks and approval requests
   of the document (resolution kind `document_deleted`), and a restore on an open issue opens them
   again. The primary document and a document that plays a role are refused
   `409 ARTIFACT_NOT_DELETABLE`, and a file or an image `400 ARTIFACT_KIND_MISMATCH`. The delete no

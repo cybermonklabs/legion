@@ -9,9 +9,15 @@ import (
 // listProjectArtifacts answers GET /api/v1/projects/{key}/artifacts: the project's artifacts and
 // its issues' but their specs, the project's own alone where the request asks unlinked=true, and
 // a deleted document left out unless it asks include_deleted=true, which lists it with its mark.
-// The two flags are read alike and together.
+// The two flags may be given together. A value of include_deleted other than true or false is
+// 400 INVALID_QUERY (includeDeletedQuery); unlinked is read as it always was, any value but true
+// leaving the issues' artifacts in.
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	includeDeleted, ok := includeDeletedQuery(w, r)
+	if !ok {
 		return
 	}
 	project := r.PathValue("key")
@@ -20,7 +26,6 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unlinked := r.URL.Query().Get("unlinked") == "true"
-	includeDeleted := r.URL.Query().Get("include_deleted") == "true"
 	query := `
 		select ` + docs.ArtifactColumns + `
 		from artifacts

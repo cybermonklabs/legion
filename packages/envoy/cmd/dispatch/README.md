@@ -7504,7 +7504,7 @@ Each item below names a path with its method and identity, then its purpose.
   Any other file's kind is read from its bytes, never from the part's declared `Content-Type`:
   it is `image` only when its bytes are a PNG, JPEG, GIF or WebP, stored with `mime` the type its bytes are (a JPEG declared `image/png` is `image/jpeg`), and otherwise a `file` under its declared type, an SVG among them, so no client stores other bytes as an image.
   An upload's name finds the issue's artifact whose name or slug it is, so a name that is an artifact's slug (`plan-md` for `plan.md`) is that artifact's next version, never a second artifact the same reference would also name.
-  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text.
+  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text; an `include_deleted` that is neither `true` nor `false` is `400 INVALID_QUERY`.
   An upload under the name or the slug of a deleted document is `410 ARTIFACT_DELETED`, whose message names `dispatch artifact-restore`: the deleted document keeps its name and its slug until its restore.
 
   - A document an issue first holds under `verification.md`, `plan.md` or `decisions.md` carries that role (`artifacts.role`, `verification`, `plan` or `decisions`), which the row keeps for good:
@@ -7546,7 +7546,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/projects/{key}/artifacts` (GET, POST; cookie, trusted header, or bearer)
 
   List non-primary project artifacts (or only unlinked documents with `?unlinked=true`), or create an unlinked project artifact, its kind read, and a new artifact's name held to 2692 bytes, as an issue upload's are.
-  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text, alone or beside `unlinked=true`.
+  A deleted document is left out of the list, and `include_deleted=true` lists it too, with its `deleted_at` and `deleted_by` and with no text, alone or beside `unlinked=true`; an `include_deleted` that is neither `true` nor `false` is `400 INVALID_QUERY`.
   An upload under the name or the slug of a deleted document is `410 ARTIFACT_DELETED`, as an issue upload is.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.

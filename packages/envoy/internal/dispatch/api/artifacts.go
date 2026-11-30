@@ -59,12 +59,17 @@ const (
 
 // listArtifacts answers GET /api/v1/issues/{key}/artifacts: the issue's artifacts, a deleted
 // document left out unless the request asks include_deleted=true, which lists it with its mark
-// (loadArtifacts).
+// (loadArtifacts); a value of include_deleted other than true or false is 400 INVALID_QUERY
+// (includeDeletedQuery).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"), r.URL.Query().Get("include_deleted") == "true")
+	includeDeleted, ok := includeDeletedQuery(w, r)
+	if !ok {
+		return
+	}
+	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"), includeDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -74,6 +79,20 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
 	WriteJSON(w, http.StatusOK, reads)
+}
+
+// includeDeletedQuery reads the ?include_deleted= of an /api/v1 list of documents, the issue's
+// (listArtifacts) and the project's (listProjectArtifacts), as GET /api/v1/projects/{key}/related
+// reads ?keywords_only= (parseQueryBool): the first value as it stands, untrimmed, and no value or
+// a blank one leaves deleted documents out. Any value but true or false is refused 400
+// INVALID_QUERY, as /api/v2's decoder refuses it on the same lists, and ok is false.
+func includeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
+	includeDeleted, present, valid := parseQueryBool(r.URL.Query(), "include_deleted", false, true)
+	if present && !valid {
+		writeError(w, r, apicode.InvalidQuery, "include_deleted must be true or false")
+		return false, false
+	}
+	return includeDeleted, true
 }
 
 type artifactUploadInput struct {

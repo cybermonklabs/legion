@@ -757,8 +757,8 @@ func requireListedDeleted(t *testing.T, what string, item map[string]any) {
 // mark, who deleted it and when, and no text, beside a live document that carries its text where
 // the list is asked for text; include_deleted=true and unlinked=true (issue=none at /api/v2) list
 // the project's own deleted document alone. The issue's reads (/api/v1, /api/v2 and the summary)
-// leave it out; a value of include_deleted that is no boolean is refused at /api/v2; and the
-// restore lists it again.
+// leave it out; a value of include_deleted that is no boolean (1, yes, TRUE) is refused 400
+// INVALID_QUERY on both lists at both versions; and the restore lists it again.
 func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -811,8 +811,17 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 			t.Errorf("GET %s lists the issue's design.md, want the project's own documents alone", read.target)
 		}
 	}
-	if refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/artifacts?include_deleted=yes", nil, "alice"); refused.Code != http.StatusBadRequest {
-		t.Errorf("include_deleted=yes at /api/v2: status=%d body=%s, want 400", refused.Code, refused.Body.String())
+	for _, list := range []string{
+		issueOwner + "/artifacts", projectOwner + "/artifacts",
+		"/api/v2/issues/" + issue.Key + "/artifacts", "/api/v2/projects/DELL/artifacts",
+	} {
+		for _, value := range []string{"1", "yes", "TRUE"} {
+			target := list + "?include_deleted=" + value
+			refused := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", target, refused.Code, refused.Body.String())
+			}
+		}
 	}
 
 	restoredDocument(t, handler, design.ID)
