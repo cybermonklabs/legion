@@ -1,0 +1,18 @@
+# evaluate-lean-restricted-shared-agent: the copy's evaluate lets a restricted member through
+# for a shared agent-tier secret. The negative control of check v-proofs. Caught by lake build:
+# restricted_denied states that a restricted member is denied every secret, and that proof no
+# longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -278,7 +278,9 @@
+       .ok (denied "" reasonRestrictedMember)
+     else .error err
+   | some secret =>
+-    if r.restricted then .ok (denied secret.source reasonRestrictedMember)
++    -- MUTANT: a restricted member is let through for a shared agent-tier secret.
++    if r.restricted && !(secret.ownership == ownerShared && secret.tier == tierAgent) then
++      .ok (denied secret.source reasonRestrictedMember)
+     else
+       let refusedByRequesters : Option String :=
+         if secret.requesters.isEmpty then none

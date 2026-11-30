@@ -1,0 +1,15 @@
+# evaluate-lean-private-project-served: the copy's project rule lets a private project's secret
+# through to a credential that does not name the project. Caught by lake build:
+# private_project_denied no longer holds. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -187,7 +187,7 @@
+   let state := (r.projectStates.lookup project).getD 0
+   if state == projectPublic then .ok ""
+   else if state == projectPrivate then
+-    if r.projects.contains project then .ok "" else .ok reasonProjectNotNamed
++    .ok "" -- MUTANT: a private project's secret goes to a credential that does not name it.
+   else if state == projectMissing then .ok reasonProjectMissing
+   else .error errNoProjectState
+ 

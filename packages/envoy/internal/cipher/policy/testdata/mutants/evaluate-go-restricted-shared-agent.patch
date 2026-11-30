@@ -1,0 +1,15 @@
+# evaluate-go-restricted-shared-agent: Evaluate lets a restricted member through for a shared
+# agent-tier secret. Caught by the comparison over the committed seed corpus. Applied with patch
+# -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -189,7 +189,7 @@
+ 		}
+ 		return Decision{}, err
+ 	}
+-	if r.Restricted {
++	if r.Restricted && !(secret.ownership == ownerShared && secret.Tier == TierAgent) { // MUTANT
+ 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
+ 	}
+ 	if secret.Requesters != "" {

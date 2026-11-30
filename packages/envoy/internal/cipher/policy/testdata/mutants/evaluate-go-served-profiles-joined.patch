@@ -1,0 +1,15 @@
+# evaluate-go-served-profiles-joined: the error for a source served only through its profiles
+# joins the names to ask for with a comma. Caught by the comparison over the committed seed
+# corpus, which compares the error's text. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/profileset.go
++++ b/packages/envoy/internal/cipher/policy/profileset.go
+@@ -645,7 +645,7 @@
+ 			served = append(served, profile)
+ 		}
+ 	}
+-	text := name + " " + ErrServedOnlyAsProfiles.Error() + ": ask for " + strings.Join(served, " or ")
++	text := name + " " + ErrServedOnlyAsProfiles.Error() + ": ask for " + strings.Join(served, ", ") // MUTANT
+ 	if len(served) == 0 {
+ 		text = name + " " + ErrServedOnlyAsProfiles.Error() + ", and each of them is refused: " + strings.Join(profiles, ", ")
+ 	}

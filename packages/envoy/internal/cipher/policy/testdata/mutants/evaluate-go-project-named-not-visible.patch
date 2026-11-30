@@ -1,0 +1,15 @@
+# evaluate-go-project-named-not-visible: ProjectRule lets a private project's secret through to a
+# credential that names the project though its person may not see it. Caught by the comparison
+# over the committed seed corpus. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -130,7 +130,7 @@
+ 	case ProjectPublic:
+ 		return "", nil
+ 	case ProjectPrivate:
+-		if slices.Contains(r.Projects, project) {
++		if slices.Contains(r.Named, project) { // MUTANT: the projects as named, not the ones the person may see.
+ 			return "", nil
+ 		}
+ 		return ReasonProjectNotNamed, nil

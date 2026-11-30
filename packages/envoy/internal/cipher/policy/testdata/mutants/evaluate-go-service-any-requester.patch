@@ -1,0 +1,14 @@
+# evaluate-go-service-any-requester: Evaluate releases a service's own secret to any requester.
+# Caught by the comparison over the committed seed corpus. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/evaluate.go
++++ b/packages/envoy/internal/cipher/policy/evaluate.go
+@@ -219,7 +219,7 @@
+ 	switch {
+ 	case secret.ownership == ownerService:
+ 		d.Outcome = Deny
+-		if r.Service == secret.Owner && !withheld {
++		if !withheld { // MUTANT: any requester gets a service's own secret.
+ 			d.Outcome = Automatic
+ 		}
+ 	case secret.Tier == TierAgent && !withheld && (secret.ownership == ownerShared ||

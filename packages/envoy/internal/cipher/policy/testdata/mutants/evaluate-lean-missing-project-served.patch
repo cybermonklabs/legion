@@ -1,0 +1,15 @@
+# evaluate-lean-missing-project-served: the copy's project rule lets a secret of a project
+# Dispatch holds no project for through. Caught by lake build: missing_project_denied no longer
+# holds. Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
++++ b/packages/envoy/internal/cipher/policy/lean/Policy/Model.lean
+@@ -188,7 +188,7 @@
+   if state == projectPublic then .ok ""
+   else if state == projectPrivate then
+     if r.projects.contains project then .ok "" else .ok reasonProjectNotNamed
+-  else if state == projectMissing then .ok reasonProjectMissing
++  else if state == projectMissing then .ok "" -- MUTANT: a missing project's secret goes to anyone.
+   else .error errNoProjectState
+ 
+ /-- `Profiles.SourceOf`: the source a profile of that name names, or the name itself. -/
