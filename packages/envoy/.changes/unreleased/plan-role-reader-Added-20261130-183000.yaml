@@ -7,7 +7,7 @@ body: |-
   the role's name, type and model. This release creates no such block: a write that puts one into
   a document that holds none is refused until a release at schema version 13. A build at schema
   version 11 or earlier answers a document that holds one with `409 DOC_NEWER_CONTENT`. Store
-  migration 20261129160000 adds the type's node and moves every block type from 11 to 12. At
+  migration 20261129060000 adds the type's node and moves every block type from 11 to 12. At
   version 12 a build also creates `plan_task`'s `merges`, which version 11 reads.
 time: 2026-11-30T18:30:00Z
 custom:

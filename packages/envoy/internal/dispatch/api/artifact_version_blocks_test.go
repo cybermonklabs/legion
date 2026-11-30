@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -169,34 +168,20 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
 // build reads plan_role from block schema version 12 and creates it only from version 13
 // (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it: 400
-// INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The read is then
-// proved under the shipped manifest with plan_role's creatable_since lowered to the manifest's
-// version, on a server built after that manifest is in place, so the server's cleanup runs before
-// the manifest is put back (pmdoctest.UseBlockSchema).
+// INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server then
+// takes the upload once the process creates what its manifest stages for the next version
+// (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
+// on the version it wrote.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
+	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
-	refusing := newTestHandler(t)
-	refused := postUpload(t, refusing, createArtifactIssue(t, refusing).Key, map[string]any{"name": "plan.md", "content": planText})
-	if code, message := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" ||
-		!strings.Contains(message, `reads typed block "plan_role" but cannot write it yet`) {
-		t.Fatalf("the upload of a plan that defines a role, at this build: status=%d body=%.300s, want 400 INVALID_MARKDOWN saying this build reads typed block \"plan_role\" but cannot write it yet",
-			refused.Code, refused.Body.String())
-	}
-
-	// This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
-	var creating pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &creating); err != nil {
-		t.Fatalf("decode the block schema: %v", err)
-	}
-	index := slices.IndexFunc(creating.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "plan_role" })
-	if index < 0 {
-		t.Fatalf("the block schema declares no plan_role: %s", pmdoc.SchemaJSON())
-	}
-	creating.Types[index].CreatableSince = creating.Version
-	pmdoctest.UseBlockSchema(t, creating)
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
+	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText})
+	expectRefusal(t, "the upload of a plan that defines a role, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
+
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
 	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
 	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")

@@ -183,23 +183,29 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 12 and created only from version 13, and migration 20261129160000 writes
+ *  read from version 12 and created only from version 13, and migration 20261129060000 writes
  *  those numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
  *  holds none (`pmdoc.refuseUncreatable`), which an upload route answers 400 INVALID_MARKDOWN. */
-export const STAGED_TYPE_REFUSAL =
-  'this Dispatch build reads typed block "plan_role" but cannot write it yet';
+export const STAGED_TYPE_REFUSAL = `this Dispatch build reads typed block "${STAGED_TYPE}" but cannot write it yet`;
+
+/** The creatable_since `schema` gives `plan_role`, 1 where it names none (as pmdoc's
+ *  normalizeVersions reads it), and undefined where it declares no such type. */
+function stagedCreatableSince(schema: BlockSchema): number | undefined {
+  const staged = schema.types.find((type) => type.name === STAGED_TYPE);
+  return staged === undefined ? undefined : (staged.creatable_since ?? 1);
+}
 
 /** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261129160000 copies onto the type's node. */
+ *  20261129060000 copies onto the type's node. */
 export function shippedStagedCreatableSince(): number {
-  const staged = shippedSchema.types.find((type) => type.name === STAGED_TYPE);
-  if (staged === undefined) {
+  const since = stagedCreatableSince(shippedSchema);
+  if (since === undefined) {
     throw new Error(`blocks.json declares no ${STAGED_TYPE}`);
   }
-  return staged.creatable_since ?? 1;
+  return since;
 }
 
 /** Writes `version` as the creatable_since of `plan_role`'s type node where it is another one, in
@@ -214,10 +220,10 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
 }
 
 /** Has the store create `plan_role` from this build's own version, where it ships creatable only
- *  from a later one. A caller then waits for the server to serve it so
+ *  from a later one. This models a store whose manifest creates plan_role at version 12, not a
+ *  real version-13 build. A caller then waits for the server to serve it so
  *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
-  // This models a store whose manifest creates plan_role at version 12, not a real version-13 build.
   await writeStagedCreatableSince(builtSchemaVersion);
 }
 
@@ -227,12 +233,8 @@ export async function restoreStagedType(): Promise<void> {
   await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
-/** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none
- *  (as pmdoc's normalizeVersions reads it), and undefined where it serves no such type. */
+/** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
+ *  and undefined where it serves no such type (`stagedCreatableSince`). */
 export async function servedStagedCreatableSince(): Promise<number | undefined> {
-  const staged = (await installedSchema()).types.find((type) => type.name === STAGED_TYPE);
-  if (staged === undefined) {
-    return undefined;
-  }
-  return staged.creatable_since ?? 1;
+  return stagedCreatableSince(await installedSchema());
 }

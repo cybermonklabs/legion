@@ -1,59 +1,46 @@
--- 20261129160000_graph_supertags_plan_role.up.sql
+-- 20261129060000_graph_supertags_plan_role.up.sql
 --
--- The block schema moves to version 12. `pmdoc/schema/blocks.json` gave the schema a sixth typed
--- block type, `plan_role`, declared last, after `check`, whose content is `block+` and whose two
--- attributes are the strings `type` and `model`, each with the default "", a type a build reads
--- from version 12 and creates from version 13, and raised the file's version to 12. A
+-- The block schema moves from version 11 to 12. `pmdoc/schema/blocks.json` gave the schema a
+-- sixth typed block type, `plan_role`, declared last, after `check`, whose content is `block+` and
+-- whose two attributes are the strings `type` and `model`, each with the default "", a type a
+-- build reads from version 12 and creates from version 13, and raised the file's version to 12. A
 -- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
 -- the type of its step, `model` its model and its text its prompt. A build of this release reads a
 -- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); the next release creates it. Version 11 is
--- 20261129030553_graph_supertags_plan_task_merges's, which gives `plan_task` its `merges`
--- attribute, and this migration's number sorts above it, so that it runs after that one, which
--- moves every block type to 11 on every store; so this one moves them from 11 to 12. At 12 a build
--- creates `plan_task`'s `merges`, which 20261129030553 declared read from 11 and created from 12:
--- that migration wrote it as the attribute node `plan_task/merges`, with `creatable_since` 12, and
--- left the `plan_task` type node as it was but for the version, and this one leaves that attribute
--- node as it is. A type is a node of the store, and the server installs the schema it builds from
--- those nodes, not the file, so the change reaches a store only as a migration: a type changes by
--- a migration, in the release of the binary that handles its version (20261109051232). Without
--- this one a binary built for version 12 installs version 11, which declares no `plan_role`, so a
--- document that holds one is a document this build cannot read.
---
--- It sorts above 20261129030553_graph_supertags_plan_task_merges, the type migration that moved
--- every block type to version 11 for the task block's `merges`, which itself sorts above
--- 20261128205540_graph_supertags_plan_task_owner, the one that moved them to 8, and above
--- 20261127114415_graph_supertags_plan_task_parent, the one that moved them to 7, so it runs after
--- all three on every store: the runner applies the pending migrations in ascending order, so the
--- store of the release before, which ran 20261129030553, meets this one as its one pending type
--- migration, and an older store runs 20261129030553 first
--- in the same run. On every store it so moves the five other block types from 11 to 12. It must
--- run after the migration that left them where they stand: run before 20261129030553, the 11 that
--- migration then writes on them would stand below the 12 of `plan_role`. The attributes it writes
--- on each of the five type nodes differ from those 20261129030553 writes only in the version, so
--- this one leaves the file's schema. A migration numbered below 20261125125701 that wrote
--- `plan_role` at version 6 and moved no other type would leave, on a store that also ran
--- 20261127114415, `plan_role` at 6 beside five types at 7. For the same reason as 20261127114415,
--- it sorts above 20261125125703_btree_gin: a pending `create extension` takes the census's size
--- exemptions from every later pending migration, and this migration needs them, so it needs a
--- store where 20261125125703 is applied already. That migration's release note requires its
--- release (from legion-envoy-v35.4.0) to be applied before any release that holds a later
--- migration, so the store this release meets has it.
+-- refuseUncreatable); the next release creates it. At 12 a build also creates `plan_task`'s
+-- `merges`, which 20261129030553_graph_supertags_plan_task_merges wrote as the attribute node
+-- `plan_task/merges` with `creatable_since` 12; this migration leaves that node as it is. A type
+-- is a node of the store, and the server installs the schema it builds from those nodes, not the
+-- file, so the change reaches a store only as a migration, in the release of the binary that
+-- handles its version (20261109051232): without this one a binary built for version 12 installs
+-- version 11, which declares no `plan_role`. This migration sorts above 20261129030553, which
+-- moves every block type to 11, so the runner, which applies the pending migrations in ascending
+-- order, runs it after that one on every store, and it moves them from 11 to 12. It sorts below
+-- 20261129073743_pull_request_window_facts, whose statement the census cannot read past while it
+-- is pending: over a store where 20261129073743 is pending, the census refuses a type migration
+-- that sorts after it.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
 -- bounded write, so this migration writes each node and its tuples as literal rows, with no `on
--- conflict`, and each block type's supertag node by an update of its primary key to a literal.
+-- conflict`, and each block type's supertag node by an update of its primary key to a literal. It
+-- needs the census's size exemptions, which a pending `create extension` takes from every later
+-- pending migration, so, as 20261127114415 does, it sorts above 20261125125703_btree_gin, whose
+-- release note requires its release to be applied before any release that holds a later
+-- migration. The rows are stated here rather than read from the file, since a migration states
+-- what the database held at one version and must not change when the file does;
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file, and
--- TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema runs it alone over a
--- backfilled store that has applied every other migration, 20261127114415 and 20261129030553
--- among them.
---
--- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
--- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert, on graph_nodes' primary key (kind, id),
--- and the runner's one transaction takes back everything it wrote.
+-- after a backfill, with the census at a one-byte limit, and
+-- TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs it alone over a
+-- backfilled store that has applied every other migration. The runner applies the file once, in
+-- one transaction, and the triggers of 20261109051232 announce the change at its commit; its
+-- inserts are not repeatable, so it joins no second run (typeMigrations in
+-- cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
+-- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
+-- time, the `source_event` sentinel 0, since the migration records no event, and a writer of its
+-- own, so a reader of the store can tell its rows from the seed's and from the earlier type
+-- migrations'.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
@@ -65,21 +52,6 @@
 -- the document routes answer 409 DOC_NEWER_CONTENT. It reads `plan_task`'s `merges` from version
 -- 11, so a plan into which a build of this release put one stays a document it reads. A later
 -- return to this release finds the migration recorded and runs nothing.
---
--- The change is stated here as rows rather than read from the file, for the reason the seed
--- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 12: TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the type and
--- attribute nodes to the file field by field, and every block type's node to the file's version
--- (requireEveryBlockTypeCarriesTheFilesVersion).
---
--- The runner applies a migration in one transaction, so the commit is the one moment the schema
--- changes: a server reads the new type and the new version together, or neither. The triggers of
--- 20261109051232 announce the change once, at that commit, however many rows it writes, and every
--- running server installs the schema the nodes then build. now() is the transaction's start, so
--- every row below carries one time. The migration records no event, so every row it writes carries
--- the `source_event` sentinel 0, and its rows carry a writer of their own, so a reader of the store
--- can tell them from the seed's and from the earlier type migrations'.
 
 -- The type node. Its attributes are what the seed builds for a type of the file, with what
 -- 20261115130000 adds for a type that says from which version a build reads and creates it:

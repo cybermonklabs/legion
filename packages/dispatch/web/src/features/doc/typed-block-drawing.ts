@@ -130,7 +130,7 @@ export function renderTypedBlock(
   const identity = node.attrs[BLOCK_IDENTITY_ATTRIBUTE];
   const naming: DOMOutputSpec[] =
     NAMED_BY_IDENTITY[node.type.name] === true && typeof identity === "string" && identity !== ""
-      ? [["span", { "data-proof-block-identity": "", "data-proof-block-title": "" }, identity]]
+      ? [["span", { "data-proof-block-title": "" }, identity]]
       : [];
   const title = shown.find((attribute) => attribute.name === "title");
   const kind = shown.find((attribute) => attribute.name === "kind");

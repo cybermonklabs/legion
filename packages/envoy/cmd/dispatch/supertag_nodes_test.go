@@ -126,7 +126,7 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // list in its own pull request: the change that moves lenses and lens kinds adds `lens_kind`, the
 // change that moves issues and their documents adds `query` and `query version`, the change that
 // moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The type
-// migration 20261129160000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
+// migration 20261129060000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
 // an owner's plan defines. The list is written here as the test's own copy, so a seed that adds or
 // drops a name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
@@ -211,6 +211,14 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 		t.Fatalf("apply the migrations after %d over the backfilled store: %v", backfillVersion, err)
 	}
 
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// requireTheStoreHoldsTheFilesSchemaAndTheBackfill holds a backfilled store the type migrations
+// then ran over to the file, as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a
+// fresh one, and to leaving backfilled, every node and tuple the backfill wrote, as it was.
+func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.Context, pool *store.Pool, backfilled []string) {
+	t.Helper()
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 	requireClosedSupertagList(t, ctx, pool)
@@ -225,28 +233,27 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 12, and taskParentTypeMigration the one that moved every block type to 7. Between the two
-// sort, in this order, 20261128205540_graph_supertags_plan_task_owner, which moved them to 8, and
-// 20261129030553_graph_supertags_plan_task_merges, which moved them to 11. A store of the release
-// before, which holds all three, meets planRoleTypeMigration as its one pending type migration,
-// and it moves the types from 11 to 12.
+// version 12, and taskMergesTypeMigration, 20261129030553_graph_supertags_plan_task_merges, the
+// one that moved every block type to 11, which sorts just below it. A store of the release before,
+// which holds taskMergesTypeMigration, meets planRoleTypeMigration as its one pending type
+// migration, and it moves the types from 11 to 12.
 const (
-	planRoleTypeMigration   = 20261129160000
-	taskParentTypeMigration = 20261127114415
+	planRoleTypeMigration   = 20261129060000
+	taskMergesTypeMigration = 20261129030553
 )
 
-// TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema runs
-// 20261129160000_graph_supertags_plan_role over a backfilled store that has applied every other
-// migration, 20261127114415_graph_supertags_plan_task_parent among them: the store of the release
+// TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema runs
+// 20261129060000_graph_supertags_plan_role over a backfilled store that has applied every other
+// migration, 20261129030553_graph_supertags_plan_task_merges among them: the store of the release
 // before, which meets it alone. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
 // runs it in one run with every type migration after the backfill, a store's that holds none of
 // them. The census of the one pending migration, at the one-byte limit (censusLimit), must admit it
 // for bounded writes of graph_nodes and graph_tuples, and the store must then build the file's
 // schema and keep what the backfill wrote, as in that test. The control is a plan_role migration
-// numbered below 20261125125701 that puts plan_role at version 6 and moves no other block type:
-// run after 20261127114415, it leaves the five other types at 7 and plan_role at 6, below the
-// file's 12, and this test fails.
-func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *testing.T) {
+// that puts plan_role at version 6 and moves no other block type: run with every other migration,
+// it leaves plan_role at 6 and the five other types at 11, below the file's 12, and this test
+// fails.
+func TestThePlanRoleTypeMigrationAfterTheTaskMergesOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
 	ctx := context.Background()
@@ -265,28 +272,18 @@ func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *te
 		t.Fatalf("apply the migrations after %d but %d over the backfilled store: %v", backfillVersion, planRoleTypeMigration, err)
 	}
 	var applied bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, taskParentTypeMigration).Scan(&applied); err != nil || !applied {
-		t.Fatalf("the store records %d: %t, %v; want it applied before %d runs", taskParentTypeMigration, applied, err, planRoleTypeMigration)
+	if err := pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, taskMergesTypeMigration).Scan(&applied); err != nil || !applied {
+		t.Fatalf("the store records %d: %t, %v; want it applied before %d runs", taskMergesTypeMigration, applied, err, planRoleTypeMigration)
 	}
 	forgetVersions(t, ctx, pool, []int{planRoleTypeMigration})
 	if requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, "the store of the release before", math.MaxInt) == 0 {
 		t.Fatalf("%d does not write graph_nodes, so the census judged no type migration over the store of the release before", planRoleTypeMigration)
 	}
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d after %d over the backfilled store: %v", planRoleTypeMigration, taskParentTypeMigration, err)
+		t.Fatalf("apply %d after %d over the backfilled store: %v", planRoleTypeMigration, taskMergesTypeMigration, err)
 	}
 
-	file := readBlockSchemaFile(t)
-	drift := &schemaDrift{}
-	requireClosedSupertagList(t, ctx, pool)
-	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
-	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
-	drift.report(t)
-	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
-	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
-	if after := backfilledRows(t, ctx, pool); !slices.Equal(backfilled, after) {
-		t.Errorf("the migrations after %d moved what the backfill wrote\nbefore: %v\nafter:  %v", backfillVersion, backfilled, after)
-	}
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
 // appliedBeforeLaterMigrations is each migration whose release a deployment applies before any
