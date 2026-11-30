@@ -100,11 +100,11 @@ type WindowReconcile struct {
 	// gives it; a test sets a clocktest.Fake, on which a wait or a deadline passes only where the
 	// test moves the fake. The write fences read the database's clock instead (windowClock), which
 	// every event write stamps, and the write after a failed read (markReviewsUnread,
-	// markApprovalsUnread, readQueue) keeps its bound of a second on the real clock. share is the
-	// GraphQL time a minute the reconcile paces itself to (githubapp.GraphQLWait),
+	// markApprovalsUnread, readQueue) keeps its bound of a second on the real clock.
+	clock clock.Clock
+	// share is the GraphQL time a minute the reconcile paces itself to (githubapp.GraphQLWait),
 	// WindowGraphQLTimePerMinute; a test of the pace replaces it with another share to show what
 	// that share would cost.
-	clock clock.Clock
 	share time.Duration
 	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
 	// moment its one timer is armed for. Nil in production; a test reads through it where the

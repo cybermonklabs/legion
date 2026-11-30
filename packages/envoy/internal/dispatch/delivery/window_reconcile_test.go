@@ -84,9 +84,10 @@ type windowTestGitHub struct {
 	queueRateLimited bool
 	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
 	restRateLimited bool
-	// endlessReviews answers every further page of a pull request's reviews with one more page.
-	endlessReviews bool
-	reviewPages    int
+	// reviewsPastBound answers each further page of a pull request's reviews with one more page,
+	// up to the first page past windowReviewPages pages in all, which it answers as the last.
+	reviewsPastBound bool
+	reviewPages      int
 }
 
 // nameWithOwner is the repository's name as the fake spells it, for a query of variables.
@@ -111,6 +112,10 @@ func windowTestPull(number int, base string) map[string]any {
 // periods, which duty.Exclusive aligns to WindowReconcileInterval from the Unix epoch, so Run's
 // first due, that moment, falls in the period a row's sibling serves at it.
 var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
+
+// windowTestSecondDue is Run's second due on the fake clock (startWindowRun): a period after its
+// first, windowTestStart.
+var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 
 // newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
 // fake GitHub whose search answers #7, approved at its head, whose head row is seeded as the
@@ -172,10 +177,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.endlessReviews:
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsPastBound:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": true, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
+				"pageInfo": map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
@@ -753,9 +758,10 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 // A pull request whose opinionated reviews run past windowReviewPages pages is not read to their
 // end: its reviews are marked unread after that many pages, and the pass reads the rest of the
 // repository. #7's review event came before the pass, so #7 has the facts row the pass marks. The
+// fake answers the first page past the bound as #7's last (reviewsPastBound), so a read that went
+// past the bound ends there and writes #7's reviews as read, which fails the row at once. The
 // pass runs on the shared wait's context: its queries move no time on the reconcile's fake clock,
-// so its own deadline never ends a read that followed the pages to no end, and the shared wait's
-// give-up does, which fails the row.
+// so its own deadline ends no read.
 func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -765,13 +771,13 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	pull := windowTestPull(7, "main")
 	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
 	fake.mu.Lock()
-	fake.pulls, fake.endlessReviews = []map[string]any{pull}, true
+	fake.pulls, fake.reviewsPastBound = []map[string]any{pull}, true
 	fake.mu.Unlock()
 	if err := r.Pass(testwait.Context(t)); err != nil {
-		t.Fatalf("Pass over a pull request with endless review pages: %v", err)
+		t.Fatalf("Pass over a pull request with review pages past the bound: %v", err)
 	}
 	if got := factsRow(t, r, 7); !strings.Contains(got, " reviews ") {
-		t.Fatalf("#7's facts after endless review pages = %s, want its reviews unread", got)
+		t.Fatalf("#7's facts after review pages past the bound = %s, want its reviews unread", got)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()

@@ -122,22 +122,60 @@ func nextNotification(t *testing.T, conn *pgx.Conn, what string) *pgconn.Notific
 	return notification
 }
 
-// notifiedBeforeMarker notifies channel with a marker from pool, in a transaction that commits
-// after every write the test has made, and returns what conn receives before the marker, or nil.
-// Postgres hands a listener the notifications of different transactions in the order they
-// committed, so a notification any earlier write made is received before the marker: this is the
-// later action whose effect proves that nothing more was notified.
-func notifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) *pgconn.Notification {
+// notifyMarker notifies channel from pool with a marker of the test's own, in a transaction that
+// commits after every write the test has made, and returns the marker.
+func notifyMarker(t *testing.T, ctx context.Context, pool *store.Pool, channel string) string {
 	t.Helper()
 	marker := "marker " + testID(t)
 	if _, err := pool.Exec(ctx, `select pg_notify($1, $2)`, channel, marker); err != nil {
 		t.Fatalf("notify %s with the marker: %v", channel, err)
 	}
+	return marker
+}
+
+// notifiedBeforeMarker notifies channel with a marker from pool (notifyMarker), and returns what
+// conn receives before the marker, or nil. Postgres hands a listener the notifications of
+// different transactions in the order they committed, so a notification any earlier write made is
+// received before the marker: this is the later action whose effect proves that nothing more was
+// notified.
+func notifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) *pgconn.Notification {
+	t.Helper()
+	marker := notifyMarker(t, ctx, pool, channel)
 	notification := nextNotification(t, conn, "the marker notified on "+channel)
 	if notification.Channel == channel && notification.Payload == marker {
 		return nil
 	}
 	return notification
+}
+
+// notificationsBeforeMarker is every notification conn receives before a marker notified on
+// channel from pool, in the order received: notifiedBeforeMarker's proof for a row that counts
+// what its writes notified. Each of those writes committed before the marker's transaction, so
+// Postgres hands conn each of their notifications before the marker.
+func notificationsBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) []*pgconn.Notification {
+	t.Helper()
+	marker := notifyMarker(t, ctx, pool, channel)
+	var before []*pgconn.Notification
+	for {
+		notification := nextNotification(t, conn, "the marker notified on "+channel)
+		if notification.Channel == channel && notification.Payload == marker {
+			return before
+		}
+		before = append(before, notification)
+	}
+}
+
+// requireNotifiedBeforeMarker is notifiedBeforeMarker's verdict on name, the write the test made
+// last: it fails the test when conn receives a notification before the marker and heard is false,
+// or none and heard is true.
+func requireNotifiedBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel, name string, heard bool) {
+	t.Helper()
+	switch notified := notifiedBeforeMarker(t, ctx, pool, conn, channel); {
+	case heard && notified == nil:
+		t.Fatalf("%s: nothing was notified before the marker, want a notification on %s", name, channel)
+	case !heard && notified != nil:
+		t.Fatalf("%s: notified %q on %s before the marker, want nothing", name, notified.Payload, notified.Channel)
+	}
 }
 
 // TestAPullRequestUpsertWithNewContentLogsOneChange: a new pull request logs one change carrying

@@ -177,7 +177,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		})
 		// Run's woken loop waits its gap before each refresh a wake asks for, on the reconcile's
 		// fake clock, and the row moves the fake to the gap's end.
-		run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), wake)
+		run := startWindowRun(t, r, wake)
 		readAt := func() (time.Time, bool) {
 			read, err := ReadWindow(ctx, r.pool, "acme/widgets")
 			if err != nil {
@@ -380,11 +380,6 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}
-		switch notified := notifiedBeforeMarker(t, t.Context(), r.pool, conn, MergeWindowChannel); {
-		case read.heard && notified == nil:
-			t.Fatalf("%s: nothing was notified before the marker, want a notification on %s", read.name, MergeWindowChannel)
-		case !read.heard && notified != nil:
-			t.Fatalf("%s: notified %q on %s before the marker, want nothing", read.name, notified.Payload, notified.Channel)
-		}
+		requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, MergeWindowChannel, read.name, read.heard)
 	}
 }

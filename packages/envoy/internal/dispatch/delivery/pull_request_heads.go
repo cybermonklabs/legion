@@ -1816,7 +1816,8 @@ func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool
 // broker is the reconcile's own, so a row this pass re-judges under a newer attribution rule
 // records the move on both issues (UpsertPullRequestHead). Its reads wait between their tries on
 // the real clock (readGitHubPage), as the results route that calls it needs; the reconcile's own
-// refresh waits on the reconcile's clock (refreshPullRequestHead).
+// refresh and the merge window reconcile's head row wait on that reconcile's clock
+// (refreshPullRequestHead).
 func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
@@ -1825,7 +1826,8 @@ func (a *Attributor) RefreshPullRequestHead(
 }
 
 // refreshPullRequestHead is RefreshPullRequestHead with its reads waiting between their tries on
-// waits, the caller's clock: the reconcile's (Reconcile.clock).
+// waits, the caller's clock: the reconcile's (Reconcile.clock) or the merge window reconcile's
+// (WindowReconcile.clock).
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,

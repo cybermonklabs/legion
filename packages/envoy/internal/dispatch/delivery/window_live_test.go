@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
@@ -103,9 +105,9 @@ func TestWindowReconcileLive(t *testing.T) {
 		command.Stdin = bytes.NewReader(input)
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
-		started := time.Now()
+		started := testwait.Now()
 		output, callErr := command.Output()
-		elapsed := time.Since(started)
+		elapsed := testwait.Now().Sub(started)
 		response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(output)), r)
 		if err != nil {
 			t.Errorf("gh %v: %v (%v); %s", args, err, callErr, stderr.String())
@@ -154,11 +156,11 @@ func TestWindowReconcileLive(t *testing.T) {
 		// deadline (windowPassTimeout) ends a pass still reading past its 4 minutes with that
 		// deadline's error, which fails the row. The time read here feeds the log line alone, the
 		// measurement cmd/dispatch/README.md gives.
-		start := time.Now()
+		start := testwait.Now()
 		if err := r.Pass(ctx); err != nil {
 			t.Fatalf("%s complete Pass: %v", repo, err)
 		}
-		t.Logf("%s complete Pass: %s", repo, time.Since(start))
+		t.Logf("%s complete Pass: %s", repo, testwait.Now().Sub(start))
 	}
 	for _, repo := range repos {
 		run(repo)

@@ -14,14 +14,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -137,12 +135,12 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if _, err := sibling.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
-	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	run := startWindowRun(t, r, nil)
 	retry := run.next(t, "the loop's wait after its refused boot attempt")
-	if next := windowTestStart.Add(WindowReconcileInterval); !retry.Before(next) {
-		t.Fatalf("after the refused boot attempt the loop waits until %s, the next period's due %s: the pass the lease refused is not owed", retry, next)
+	if !retry.Before(windowTestSecondDue) {
+		t.Fatalf("after the refused boot attempt the loop waits until %s, the next period's due %s: the pass the lease refused is not owed", retry, windowTestSecondDue)
 	}
-	if !slices.ContainsFunc(loggedRecords(&buffer), func(record map[string]any) bool { return record["msg"] == "dispatch duty: leased pass skipped" }) {
+	if !loggedMessage(loggedRecords(&buffer), "dispatch duty: leased pass skipped") {
 		t.Fatal("the boot attempt wrote no skip line: the sibling's lease refused no pass")
 	}
 	if n := windowPassesRead(t, r); n != 0 {
@@ -424,10 +422,11 @@ type windowRunLoop struct {
 	waits testwait.Stream[time.Time]
 }
 
-// startWindowRun runs r's Run on leases and wake, on a fake clock at windowTestStart, until the
-// row ends, and returns the run.
-func startWindowRun(t *testing.T, r *WindowReconcile, leases duty.Leases, wake <-chan struct{}) *windowRunLoop {
+// startWindowRun runs r's Run on the reconcile lease's own pool (windowReconcileLeaseOf) and wake,
+// on a fake clock at windowTestStart, until the row ends, and returns the run.
+func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
+	leases := windowReconcileLeaseOf(t, r)
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
 	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
@@ -452,13 +451,11 @@ func (run *windowRunLoop) next(t *testing.T, what string) time.Time {
 	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) })
 }
 
-// nextGap is next for a wait before Run's second due (windowTestStart plus
-// WindowReconcileInterval), a wake's gap or a retry: the waits for that due, which the loop
-// reports while no wake is owed, are passed over.
+// nextGap is next for a wait before Run's second due (windowTestSecondDue), a wake's gap or a
+// retry: the waits for that due, which the loop reports while no wake is owed, are passed over.
 func (run *windowRunLoop) nextGap(t *testing.T, what string) time.Time {
 	t.Helper()
-	second := windowTestStart.Add(WindowReconcileInterval)
-	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) && at.Before(second) })
+	return testwait.Next(t, what, &run.waits, func(at time.Time) bool { return at.After(run.clock.Now()) && at.Before(windowTestSecondDue) })
 }
 
 // A failed scheduled pass is followed a gap later by a refresh, with no wake: the approval the
@@ -474,10 +471,10 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	fake.mu.Lock()
 	fake.failSearchOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
 	fake.mu.Unlock()
-	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	run := startWindowRun(t, r, nil)
 	retry := run.next(t, "the loop's wait after its failed boot pass")
-	if next := windowTestStart.Add(WindowReconcileInterval); !retry.Before(next) {
-		t.Fatalf("after the failed boot pass the loop waits until %s, the next period's due %s: no refresh follows the failed pass", retry, next)
+	if !retry.Before(windowTestSecondDue) {
+		t.Fatalf("after the failed boot pass the loop waits until %s, the next period's due %s: no refresh follows the failed pass", retry, windowTestSecondDue)
 	}
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("setup: the failed boot pass read reviews %q, want none: its search failed before #7", got)
@@ -513,7 +510,7 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 	if !duty.Exclusive(t.Context(), r.logger, siblingLeases, windowReconcileLease, windowTestStart, WindowReconcileInterval, func(context.Context) {}) {
 		t.Fatal("the sibling served no period")
 	}
-	run := startWindowRun(t, r, windowReconcileLeaseOf(t, r), nil)
+	run := startWindowRun(t, r, nil)
 	at := run.next(t, "the loop's wait after its boot attempt")
 	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
 		t.Fatalf("ReadWindow's reviews after the boot attempt in a period another process served, the loop waiting until %s, = %q, want %q: the pending refresh did not run", at, got, want)
@@ -544,26 +541,6 @@ func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// notificationsBeforeMarker is every notification conn receives before a marker notified on
-// channel from pool, in the order received: notifiedBeforeMarker's proof for a row that counts
-// what its writes notified. Each of those writes committed before the marker's transaction, so
-// Postgres hands conn each of their notifications before the marker.
-func notificationsBeforeMarker(t *testing.T, ctx context.Context, pool *store.Pool, conn *pgx.Conn, channel string) []*pgconn.Notification {
-	t.Helper()
-	marker := "marker " + testID(t)
-	if _, err := pool.Exec(ctx, `select pg_notify($1, $2)`, channel, marker); err != nil {
-		t.Fatalf("notify %s with the marker: %v", channel, err)
-	}
-	var before []*pgconn.Notification
-	for {
-		notification := nextNotification(t, conn, "the marker notified on "+channel)
-		if notification.Channel == channel && notification.Payload == marker {
-			return before
-		}
-		before = append(before, notification)
-	}
-}
 
 // A mark a null answer for #7 asks for (markUnread) is fenced off by an event that reached #7's
 // row after the read began, also when that event commits while the mark waits on the row. An
