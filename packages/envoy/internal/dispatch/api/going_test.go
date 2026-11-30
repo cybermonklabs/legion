@@ -30,7 +30,7 @@ type goingRig struct {
 func newGoingRig(t *testing.T) goingRig {
 	t.Helper()
 	_, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
-	return goingRig{server: directServer(deps), asker: testViewer(t, context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
+	return goingRig{server: directServer(deps), asker: store.WithViewer(context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
 }
 
 // goingAsker is the actor every run here is recorded for.

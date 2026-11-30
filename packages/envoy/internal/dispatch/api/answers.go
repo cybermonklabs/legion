@@ -63,32 +63,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
 // of the whole list as the page's rows carry it, so a page past the end carries none.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int) (model.MyAnswersResponse, error) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with answered as (
-		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
-		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
-		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by`,
-		// The canonical login on both halves: a row a build stored under a login before sign-in
-		// lower-cased it is the same person's (user_threads_login, as the replies half reads).
-		`user_threads_login(e.actor->>'id') = $1`)+`
-		), mine as (
-			select * from answered
-			union all
-			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by
-			from comments c
-			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
-		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.edited_at,
-		       coalesce(a.state = 'answered' and m.kind = 'answer' and a.answer->>'at' = m.answer->>'at', false) as current,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
-		from mine m
-		join asks a on a.id = m.ask_id::uuid
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
-		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
-		limit $2 offset $3
-	`, model.CanonicalLogin(caller.ID), limit, offset)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), myAnswersStatement, model.CanonicalLogin(caller.ID), limit, offset)
 	if err != nil {
 		return model.MyAnswersResponse{}, err
 	}
@@ -178,3 +153,39 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	reader.resolve()
 	return response, nil
 }
+
+// myAnswersStatement is readMyAnswers' read, $1 the caller's canonical login, $2 the page's limit
+// and $3 its offset.
+//
+// The caller's own words are found by their login, which no row the viewer reads gives as a key,
+// and the indexes that hold them by author (events_ask_answered_by_user,
+// comments_ask_replies_by_user) key an expression no condition under row security keeps. So each
+// half takes the ids of its rows from an owner-run function that applies the table's own rule
+// itself (plan D6, form F3, migration 20261129182417), dispatch_person_answer_events and
+// dispatch_person_ask_replies, and reads each row by its id under row security.
+var myAnswersStatement = `
+		with answered as (
+		` + answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
+		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by`,
+	// The canonical login on both halves: a row a build stored under a login before sign-in
+	// lower-cased it is the same person's (user_threads_login, which both functions compare).
+	`e.id in (select found.id from public.dispatch_person_answer_events($1) found)`) + `
+		), mine as (
+			select * from answered
+			union all
+			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by
+			from comments c
+			where c.id in (select found.id from public.dispatch_person_ask_replies($1) found)
+		)
+		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, ` + askItemRefExpression + ` as ref,
+		       a.question, a.kind, a.state, a.edited_at,
+		       coalesce(a.state = 'answered' and m.kind = 'answer' and a.answer->>'at' = m.answer->>'at', false) as current,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, count(*) over () as total
+		from mine m
+		join asks a on a.id = m.ask_id::uuid
+		left join issues i on i.key = a.issue_key
+		left join artifacts ar on ar.id = a.artifact_id
+		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
+		limit $2 offset $3
+	`

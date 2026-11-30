@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -148,7 +149,7 @@ func TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth(t *testin
 	routeCopy := publishedToSession(t, deps, issue.Key, stranded.ID, "s1")
 
 	// Then the next process's delivery sweep runs.
-	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, stranded.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -213,7 +214,7 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 	landed.Body.Close()
 
 	routeCopy := publishedToSession(t, deps, issue.Key, inFlight.ID, "s1")
-	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, inFlight.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -299,7 +300,7 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		return published, published
 	})
 
-	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, claimed.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {

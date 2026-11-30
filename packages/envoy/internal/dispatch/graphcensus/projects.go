@@ -50,8 +50,9 @@ func authorParty(column string) string {
 // lowered and nothing else, as fold.ASCII lowers them. Postgres's lower() would fold a non-ASCII
 // letter too (U+212A KELVIN SIGN to "k"), and a btrim() with no set trims the space alone, so
 // either would name a person other than the one the writer names. It is the one spelling of that
-// rule in SQL: the going rule of row security (the migration's dispatch_going_request_visible)
-// compares a going request's author with its reader's credential by it too.
+// rule in SQL: row security's rules compare a stored login by it too, through the migration's
+// dispatch_canonical_login, whose body is this SQL over its argument
+// (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL).
 func CanonicalLoginSQL(login string) string {
 	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }

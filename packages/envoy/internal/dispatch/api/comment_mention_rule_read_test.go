@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -85,7 +86,7 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 			recorded, unsure, row)
 	}
 	// The refresh the sender's own loop runs (keepClaims), on its system-work mark.
-	sender.refreshHeldClaims(loopContext(context.Background()))
+	sender.refreshHeldClaims(store.WithSystemWork(context.Background()))
 	again := attemptClaimedAt(t, database, first, "session:s1")
 	if refreshed, _ := recordedClaim(sender, key); !again.After(row) || !refreshed.Equal(again) {
 		t.Fatalf("after a refresh the first's row carries %v (was %v) and the sender records %v, want the claim written again and recorded",

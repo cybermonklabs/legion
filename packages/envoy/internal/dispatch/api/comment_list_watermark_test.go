@@ -400,12 +400,15 @@ func TestTwoWritersCommittingAtOnceEachKeepTheirBump(t *testing.T) {
 		t.Fatalf("write the second comment: %v", err)
 	}
 
-	claimer, err := served.begin(ctx)
+	// A new attempt is opened only by a person's or an agent's Retry (claimCommentDeliveryAttempt),
+	// a request that runs under its caller's viewer: here alice's.
+	retry := asPerson(t, served, "alice")
+	claimer, err := served.begin(retry)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = claimer.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
+	if _, err := openCommentDeliveryAttempt(retry, claimer, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 

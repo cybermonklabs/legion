@@ -148,7 +148,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			holder := createSearchIssue(t, handler, "COORD", "Zymurgy ledger quokka", "")
 			refreshTermStats(t, database, "COORD")
 
-			suggestions := meaningVerdictServer(t, deps).relatedCheck(testViewer(t, context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
+			suggestions := meaningVerdictServer(t, deps).relatedCheck(store.WithViewer(context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "COORD", text: "Zymurgy ledger quokka marmot"})
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
@@ -512,7 +512,7 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	// that pool as the system store beside it.
 	indexDeps.Store, indexDeps.System = testDeps(t, indexStore).Store, indexStore
 
-	suggestions := meaningVerdictServer(t, indexDeps).relatedCheck(testViewer(t, context.Background(), personViewer(t, indexDeps.System, "alice")), relatedInput{project: "MINE", text: text})
+	suggestions := meaningVerdictServer(t, indexDeps).relatedCheck(store.WithViewer(context.Background(), personViewer(t, indexDeps.System, "alice")), relatedInput{project: "MINE", text: text})
 	if suggestions.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions = %+v, want the meaning search to have answered", suggestions)
 	}
@@ -1205,7 +1205,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	createSuggestionProject(t, handler, "OWNER")
 	key := createSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
 
-	suggestions := directServer(deps).relatedCheck(testViewer(t, context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
+	suggestions := directServer(deps).relatedCheck(store.WithViewer(context.Background(), personViewer(t, deps.System, "alice")), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
 	if keys := relatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
 		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}

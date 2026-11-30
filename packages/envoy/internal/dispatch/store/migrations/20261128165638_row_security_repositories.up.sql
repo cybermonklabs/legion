@@ -2,7 +2,7 @@
 --
 -- Class R-repo: a row of a repository passes the repository rule, dispatch_repo_visible(repo), the
 -- rule the GitHub proxy asks too; a pull request with an issue goes through the issue instead
--- (dispatch_issue_visible). A delivery change of no repository (a session group's or the
+-- (dispatch_issue_or_repo_visible). A delivery change of no repository (a session group's or the
 -- settings') passes an open viewer.
 --
 -- Each table below gets row security, not forced, and one policy named viewer, for all commands
@@ -29,12 +29,10 @@ alter table public.delivery_pull_requests enable row level security;
 create policy viewer on public.delivery_pull_requests for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (case when delivery_pull_requests.issue_key is not null then dispatch_issue_visible(delivery_pull_requests.issue_key)
-		else dispatch_repo_visible(delivery_pull_requests.repo) end))
+		or dispatch_issue_or_repo_visible(delivery_pull_requests.issue_key, delivery_pull_requests.repo))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (case when delivery_pull_requests.issue_key is not null then dispatch_issue_visible(delivery_pull_requests.issue_key)
-		else dispatch_repo_visible(delivery_pull_requests.repo) end));
+		or dispatch_issue_or_repo_visible(delivery_pull_requests.issue_key, delivery_pull_requests.repo));
 
 alter table public.delivery_runs enable row level security;
 create policy viewer on public.delivery_runs for all to public

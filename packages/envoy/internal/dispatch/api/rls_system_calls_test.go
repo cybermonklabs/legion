@@ -85,11 +85,13 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
 	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
+	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the live events view's read of the unbroken ids of a log reset beneath the relay: a position in the whole log, where an event the viewer may not read is no missing id (plan D11)"},
+	"live_events.go server.feedEvents System#1":                   {apiSystemWork, "an events subscription's read of the log's newest id and of the relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
+	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "a dropped events subscription's read of the log's newest id and of the new relay cursor's row: positions in the whole log, where a cursor row the viewer may not read would read as a reset (plan D11, events.EventLogWasReset)"},
 
-	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
-	// that stays system work until the step that gives it its viewer.
-	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: system work, as on main, until work step 7 (plan D11, delivery views) keys each view by its subscriber's sight and runs the recompute under that viewer behind store.RequireViewer (row V2)"},
-	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
+	// The reads of D11 that run under a viewer on a context taken from a lifetime.
+	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues are system work over the whole change log, and the view's own read runs under the viewer its opening subscription handed the hub (deliveryLiveSpec.viewer, plan D11); a view no socket opened, which only the hub's own callers make, reads as system work, so it calls no store.RequireViewer"},
+	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer, which it also hands the delivery hub for a view it opens (rows L7, V3)"},
 
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},

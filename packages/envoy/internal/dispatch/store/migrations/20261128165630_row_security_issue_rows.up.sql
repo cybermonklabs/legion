@@ -3,9 +3,10 @@
 -- Class I: a row belongs to the issue it names, and passes where the issue passes the project rule
 -- (dispatch_issue_visible). write_suggestions goes through its source ask, issue or document,
 -- whichever is set; pull_request_heads through its issue, else the repository rule
--- (dispatch_repo_visible). Class L: issue_links through both its issues. Class O: an ask, a
--- comment, a comment watermark and a search queue row through the issue it names, else the
--- document; a queue row of a message on no issue, which names neither, through the message.
+-- (dispatch_repo_visible), the two by dispatch_issue_or_repo_visible. Class L: issue_links through
+-- both its issues. Class O: an ask, a comment, a comment watermark and a search queue row through
+-- the issue it names, else the document; a queue row of a message on no issue, which names
+-- neither, through the message.
 --
 -- Each table below gets row security, not forced, and one policy named viewer, for all commands
 -- and to public, whose USING and WITH CHECK are the same three arms: the statement does not run as
@@ -116,12 +117,10 @@ alter table public.pull_request_heads enable row level security;
 create policy viewer on public.pull_request_heads for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (case when pull_request_heads.issue_key is not null then dispatch_issue_visible(pull_request_heads.issue_key)
-		else dispatch_repo_visible(pull_request_heads.repo) end))
+		or dispatch_issue_or_repo_visible(pull_request_heads.issue_key, pull_request_heads.repo))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (case when pull_request_heads.issue_key is not null then dispatch_issue_visible(pull_request_heads.issue_key)
-		else dispatch_repo_visible(pull_request_heads.repo) end));
+		or dispatch_issue_or_repo_visible(pull_request_heads.issue_key, pull_request_heads.repo));
 
 alter table public.issue_links enable row level security;
 create policy viewer on public.issue_links for all to public

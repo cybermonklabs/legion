@@ -1328,10 +1328,19 @@ func (s *server) queueInheritedPriorityEvents(
 	if len(unseen) == 0 {
 		return queued, nil
 	}
-	return queued, ledger.AfterWrites(func(*store.WriteBatch) error {
+	return queued, s.appendAsOwnerAfterWrites(ctx, tx, ledger, unseen...)
+}
+
+// appendAsOwnerAfterWrites appends events, each the event of an issue the request's viewer does not
+// see, as the owner (store.AsOwner) in the request's own transaction tx, right after the write
+// phase's batch (docs.Ledger.AfterWrites), since the request role may not append an event of an
+// issue it does not see: the hidden issue's bookkeeping of the caller's own write, which neither
+// the write's answer nor its publish names (queueParentEvent, queueInheritedPriorityEvents).
+func (s *server) appendAsOwnerAfterWrites(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, events ...model.Event) error {
+	return ledger.AfterWrites(func(*store.WriteBatch) error {
 		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			for _, hiddenEvent := range unseen {
-				if _, err := s.deps.Events.Append(ctx, tx, hiddenEvent); err != nil {
+			for _, event := range events {
+				if _, err := s.appendEvent(ctx, tx, event); err != nil {
 					return err
 				}
 			}
@@ -1375,7 +1384,7 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 // answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
 // it from the log (plan D5).
 func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
-	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || viewer.ReadsEveryRow() {
 		return s.queueEvent(ledger, event)
 	}
 	var seen bool
@@ -1385,12 +1394,7 @@ func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.L
 	if seen {
 		return s.queueEvent(ledger, event)
 	}
-	return nil, ledger.AfterWrites(func(*store.WriteBatch) error {
-		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-			_, err := s.deps.Events.Append(ctx, tx, event)
-			return err
-		})
-	})
+	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the

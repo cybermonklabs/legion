@@ -174,8 +174,8 @@ func TestConcurrentMentionRetryResolvesNewAttemptUnderLock(t *testing.T) {
 	}
 	first := make(chan deliveryResult, 1)
 	second := make(chan deliveryResult, 1)
-	asAlice := testViewer(t, context.Background(), personViewer(t, database, "alice"))
-	asBob := testViewer(t, context.Background(), personViewer(t, database, "bob"))
+	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
+	asBob := store.WithViewer(context.Background(), personViewer(t, database, "bob"))
 	go func() {
 		attempt, held, err := direct.deliverResolvedCommentMention(
 			asAlice, comment, event, stale, model.Actor{Kind: "user", ID: "alice"}, attemptClaim{}, direct.newTakeoverRetry(),

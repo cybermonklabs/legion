@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -77,7 +78,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	member.ID = "bob"
 	listOnProject(t, database, key, "person", member.ID)
 	ctx := t.Context()
-	ownerCtx := testViewer(t, ctx, personViewer(t, database, by.ID))
+	ownerCtx := store.WithViewer(ctx, personViewer(t, database, by.ID))
 	switchPrivate := func(ctx context.Context, project string, actor model.Actor) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/v1/projects/"+project+"/access", nil)
@@ -107,7 +108,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		}
 	}
 
-	memberCtx := testViewer(t, ctx, personViewer(t, database, member.ID))
+	memberCtx := store.WithViewer(ctx, personViewer(t, database, member.ID))
 	expectRefusal(t, "non-owner's switch to private", switchPrivate(memberCtx, key, member), http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
 	if first, second := keyRequests.Load(), otherRequests.Load(); first != 0 || second != 0 {
 		t.Fatalf("the non-owner's switch sent %d broker count requests for %s and %d for %s, want none", first, key, second, other)

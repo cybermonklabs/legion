@@ -225,7 +225,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 // directly (readPriorities, scanIssuePage) runs under, as the route runs it for her.
 func (c speedCorpusShape) asReader(t *testing.T) context.Context {
 	t.Helper()
-	return testViewer(t, context.Background(), personViewer(t, c.database, "alice"))
+	return store.WithViewer(context.Background(), personViewer(t, c.database, "alice"))
 }
 
 // settleSpeedCorpus leaves the corpus as a deployment's database stands between writes: every

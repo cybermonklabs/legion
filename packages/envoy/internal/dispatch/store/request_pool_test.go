@@ -726,9 +726,12 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `select set_config('role', $1, true), set_config('dispatch.viewer_sees', 'PRIV,PUB', true),
-			set_config('dispatch.viewer_person', 'bob@example.com', true), set_config('dispatch.viewer_open', 'true', true),
-			set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'true', true)`, requestRole); err != nil {
+		// seesBoth's settings statement as the request pool sends it (requestSettingsSQL, queue),
+		// on the bare connection this case reads again after the transaction ends.
+		settings := newViewerContext(seesBoth).settings[asRequestRole]
+		batch := &pgx.Batch{}
+		settings.queue(batch)
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			t.Fatalf("send a viewer's settings: %v", err)
 		}
 		seen := collectKeys(t)(tx.Query(ctx, bothKeys))

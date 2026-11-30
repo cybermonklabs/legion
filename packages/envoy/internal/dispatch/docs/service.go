@@ -168,6 +168,12 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// Request is the request store (api.Deps.Store), whose statements run as dispatch_app under the
+	// viewer the context carries: the document socket's admission reads its room on it under the
+	// viewer of the person its browser signed in as (readAdmittedIssue, plan D1, D11). Store stays
+	// the system store. Nil admits a socket by the room read on Store, as before projects could be
+	// private.
+	Request *store.Store
 }
 
 // VersionedStore is Dispatch's transactional extension of ygo's durable room
@@ -223,6 +229,9 @@ type Service struct {
 	events      *events.Broker
 	identity    identity.Identity
 	origins     text.Origins
+	// request is the request store a document socket's admission reads its room on, under its
+	// person's viewer (Deps.Request); nil reads the room on store.
+	request *store.Store
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
 	formGate          atomic.Pointer[FormGate]
@@ -705,11 +714,15 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
+// its issue's spec (Primary); another reader may set the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -722,9 +735,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
@@ -1098,6 +1111,7 @@ func New(deps Deps) *Service {
 	}
 	service := &Service{
 		store:             deps.Store,
+		request:           deps.Request,
 		persistence:       persist,
 		processID:         processID,
 		events:            deps.Events,

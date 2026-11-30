@@ -405,10 +405,12 @@ func functionBody(t *testing.T, database *store.Store, name string) string {
 // that holds no private project, written out whole, for a generic plan read on a connection of the
 // system pool's, which the request pool, handing out no connection, cannot prepare on: it takes
 // dispatch_app and the viewer's settings for the rest of the transaction, as the request pool's
-// own statement does.
+// own statement does, with each of the six settings that statement sends, the empty credential of
+// a viewer with none.
 const requestRoleOfAnOpenViewer = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
-	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'false', true)`
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'false', true),
+	set_config('dispatch.viewer_credential', '', true)`
 
 // answersPlan is one analyzed plan of an answers read, named for a failure.
 type answersPlan struct {

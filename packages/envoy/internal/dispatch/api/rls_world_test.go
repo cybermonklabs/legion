@@ -188,8 +188,9 @@ func (m *recordingMux) mounted() []string {
 }
 
 // newRLSServer builds a server on database as production builds one: Store the request store and
-// System database (testDeps), a document service on the system store, the header identity, the
-// deployment's shared token, and what config adds.
+// System database (testDeps), a document service on the system store whose socket admission reads
+// on the request store (docs.Deps.Request), the header identity, the deployment's shared token,
+// and what config adds.
 func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *rlsServer {
 	t.Helper()
 	requestBase := database
@@ -207,7 +208,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)

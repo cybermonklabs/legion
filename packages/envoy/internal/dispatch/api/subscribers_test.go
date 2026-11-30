@@ -710,9 +710,12 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		event *model.Event
 		err   error
 	}
+	// The completion runs on the unsubscribe's request context (r.Context()), under the viewer its
+	// caller, alice, resolved to.
+	unsubscribe := asPerson(t, served, "alice")
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := served.completeSubscriptionRemoval(unsubscribe, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {
