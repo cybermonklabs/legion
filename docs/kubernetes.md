@@ -3442,16 +3442,15 @@ Its first statement deletes each `pod-wait-held` notice to the controller, a kin
 Its second takes `stepRole`, the role of an issue's running step, off each issue of a queued catch-up notice.
 A notice row that fails its decode costs more than its own delivery: while it waits on its backoff, `record.Store.WaitingNotices` returns it, `daemon.pacedCatchUps` returns its decode error, and `GET /legion/v1/state` answers an error for the whole project.
 The delivery replaces the issues of a catch-up with its own read of the tree, so the notice loses nothing.
-Its third takes `worker` off each queued merge-forward review, the role of the running step that the reviewer tells beside the architect, so the earlier release sends the review and the reviewer tells the architect alone.
-Its fourth deletes each queued `phase_ended` message, hook prompt, update ask, merge-forward hold or landed, and `supervise` row other than a start that names a phase, whose `role` is none of Legion's six.
+Its third deletes each queued `phase_ended` message, hook prompt, update ask, merge-forward hold or landed, and `supervise` row other than a start that names a phase, whose `role` is none of Legion's six.
 Of the `supervise` rows it deletes, the earlier release's decode refuses a pause's stop (`op` is `pause_stop`), and its outbox fails, where it derives the claim of the row's role, a task's stop (`step_stop`), a suspension (`suspend`), an idle release (`release`), a tree's close (`tree_close`), an issue's close (`issue_close`), a stopped task's retirement (`retire_task`) and a start that names no phase, such as a wake's or the resume of a cancelled release.
 A start that names a phase, such as a phase start at `step`, stays: the earlier release finishes it without acting, since the issue it serves has left that phase once it is finished or stopped.
 Each row the statement deletes is work for a role the earlier release has no claim of: the way back in the migration's header refuses while an issue stands at such a role's step or a claim of such a role remains, so deleting the row loses nothing that release could do.
-Its fifth deletes each queued hook prompt whose move leaves or reaches `step` (its `from` or its `to` is `step`), whatever role it goes to.
+Its fourth deletes each queued hook prompt whose move leaves or reaches `step` (its `from` or its `to` is `step`), whatever role it goes to.
 A step of a role of the deployment that fails moves the issue back from `step`, and a move back can reach such a step, so a hook fires on such a move and prompts each role it names, Legion's own among them: the hook a deployment runs when it writes no `hooks:` key prompts the implementer, the tester and the reviewer on every fifth move back of any kind.
 Only an issue whose plan names a role of the deployment makes such a move, and it is finished or stopped before the rollback, so deleting the prompt loses nothing the earlier release could act on.
 
-Its sixth deletes each queued state event (`state_change`) that names `stepRole` or a claim of a role outside the six, which the earlier release's check of a state change refuses.
+Its fifth deletes each queued state event (`state_change`) that names `stepRole` or a claim of a role outside the six, which the earlier release's check of a state change refuses.
 Such a row holds back every later state row of its project, so Dispatch would hear no state event of the project again, the earlier release's own boot event included.
 The statement deletes the row rather than the change: a row whose one change it took out could not stand, since a state change names at least one field, and Dispatch would keep the role or the claim that a change taken out of a longer row moved.
 Dispatch reads each project's state events in sequence order (`stateMessage.unfollowed` in `packages/envoy/internal/dispatch/legion/state_message.go`).
@@ -3474,10 +3473,6 @@ update outbox set payload = jsonb_set(payload, '{catch_up,issues}', (
     select jsonb_agg(listed.entry - 'stepRole' order by listed.place)
     from jsonb_array_elements(payload->'catch_up'->'issues') with ordinality as listed(entry, place)))
 where kind = 'notice' and jsonb_path_exists(payload, '$.catch_up.issues[*].stepRole')
-  and split_part(issue, '-', 1) = '<PROJECT>';
--- The worker each merge-forward review one project still has queued tells beside the architect.
-update outbox set payload = payload - 'worker'
-where kind = 'merge_forward' and payload ? 'worker'
   and split_part(issue, '-', 1) = '<PROJECT>';
 -- The work one project still has queued for a role of the deployment.
 delete from outbox

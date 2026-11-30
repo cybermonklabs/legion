@@ -694,9 +694,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a merge-forward landed with no head that landed", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardLanded, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42}, reason: "a merge-forward landed or review names the head that landed"},
 		{name: "a merge-forward review with no head that landed", payload: MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Base: "main", Phase: phase.Accepting, PullRequest: 42}, reason: "a merge-forward landed or review names the head that landed"},
 		{name: "a merge-forward hold naming the launch an ask was sent at", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen, SentLaunch: 2}, reason: "only a merge-forward ask sent again at a launch"},
-		{name: "a merge-forward landed naming a worker", payload: MergeForwardMessage{Role: "checker", Step: MergeForwardLanded, Head: "c0de", Landed: "f00d", Base: "main", Phase: phase.Step, PullRequest: 42, Worker: "checker"}, reason: "only a merge-forward review at step names a worker"},
-		{name: "a merge-forward review outside step naming a worker", payload: MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "f00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Worker: claim.RoleTester}, reason: "only a merge-forward review at step names a worker"},
-		{name: "a merge-forward review at step naming one of Legion's roles", payload: MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "f00d", Base: "main", Phase: phase.Step, PullRequest: 42, Worker: claim.RoleTester}, reason: "only a merge-forward review at step names a worker"},
 		{name: "a check look bound without a look", payload: CheckLook{}, reason: "check look bound requires the look it bounds"},
 		{name: "a retro bound without the run it bounds", payload: RetroBound{}, reason: "retro bound requires the run it bounds"},
 		{name: "a retro run on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", RetroRun: 3}, reason: "a supervise retro run names a start"},
@@ -1916,9 +1913,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 // what it decided to the architect and to the worker of the phase the issue stands in, which can
 // act on a request for changes there. A reviewer step that ran before a tester step is asked while
 // the issue stands in testing, so it tells the tester too. In accepting the architect holds the
-// phase, so it alone is told. At step no phase names the worker, so the row names the role of the
-// running step (Worker), and the review tells that role: a read of the phase alone (phase.RoleFor)
-// names nobody there.
+// phase, so it alone is told.
 func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
 	for at, want := range map[phase.Phase]string{
 		phase.Testing:   " Then tell the architect and the tester what you decided, each on its own role topic.",
@@ -1931,12 +1926,6 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 		if got := review.Message("LEGION-208", "sjawhar/legion"); !strings.HasSuffix(got, want) {
 			t.Errorf("the review in %s reads %q, want it to end %q", at, got, want)
 		}
-	}
-	atStep := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
-		Phase: phase.Step, PullRequest: 42, Worker: "checker"}
-	want := " Then tell the architect and the checker what you decided, each on its own role topic."
-	if got := atStep.Message("LEGION-208", "sjawhar/legion"); !strings.HasSuffix(got, want) {
-		t.Errorf("the review at step reads %q, want it to end %q", got, want)
 	}
 }
 

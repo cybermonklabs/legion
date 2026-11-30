@@ -86,8 +86,9 @@ type roleForReader struct {
 // past record.OpenChildHolds, by the stop and by the guard on a start of the phase the issue
 // stands in, so it reads accepting's architect at most and never admitted's. The owner walk reads
 // no role: where it starts is its caller's to say (record.NoticeStartsAtParent, for a notice).
-// Engine.tellConfirmedConflict sends an informational notice to the architect at admitted
-// if the issue has an open pull request. It starts no worker.
+// conflictNoticeRole names the architect at admitted, so Engine.tellConfirmedConflict sends an
+// informational notice to the architect there if the issue has an open pull request. It starts no
+// worker.
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
@@ -125,8 +126,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames", "TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole",
 		"TestAMergeForwardTellsNoRoleTheDeploymentLost"}},
 	// The worker a queued merge forward's review tells beside the architect: the role of the phase
-	// the row names, and at step the role of the running step the row names
-	// (MergeForwardMessage.Worker), since the review is delivered with no issue to read it from.
+	// the row names.
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.tells"}: {calls: 1, tests: []string{
 		"TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}: {calls: 1, tests: []string{
@@ -146,9 +146,11 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.samePhaseExempt"}: {calls: 1, tests: []string{
 		"TestParentWaitsHoldsEveryPhaseStart"}},
 	// The role a confirmed conflict's notice tells, the worker of the phase the issue stands at, so
-	// at step the role of the running step; the architect where the phase is the architect's.
-	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, tests: []string{
-		"TestConfirmedConflictTellsTheCurrentRoleOncePerHead"}},
+	// at step the role of the running step; the architect where the phase is the architect's. The
+	// notice's assignment (Engine.tellConfirmedConflict) and the fence of a row addressed at step
+	// (conflictStepLeft) read it.
+	{file: "internal/workflow/conflict_notice.go", fn: "conflictNoticeRole"}: {calls: 1, tests: []string{
+		"TestConfirmedConflictTellsTheCurrentRoleOncePerHead", "TestAConflictNoticeAtStepFollowsTheRunningStepsRole"}},
 	{file: "internal/workflow/effects.go", fn: "HeldNotice"}: {calls: 1, tests: []string{
 		"TestACarriedRootResumesFromTheApprovedHeadAndTheHold", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}: {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
