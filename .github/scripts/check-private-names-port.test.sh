@@ -92,6 +92,8 @@ chmod +x "$PUBLIC_LEAK_CHECK"
 # A local path as the push's URL names no GitHub repository, so the guard reads the destination as
 # public (its fail-closed answer) and scans, without a gh call.
 remote_url="$work/remote.git"
+# The guard reads what the destination already holds.
+git init --quiet --bare "$remote_url"
 # The engine's private-name rules: the rule file this suite compares against, named as a
 # deployment names its own (the header says why every run needs it). The path is absolute, since
 # the engine runs from each fixture's own directory.

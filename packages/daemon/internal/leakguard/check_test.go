@@ -702,18 +702,14 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh", began))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, neverAnswers(t, "git"))
+		guard := gitFirst(t, `case " $* " in
+*" ls-remote "*) exit 0 ;;
+esac
+exec sleep 86400
+`)
+		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		// A local commit and a ref the destination does not hold yet: the guard asks git for the
-		// repository's remotes and then for the commits the push would add, which are reads the
-		// stand-in git never answers.
-		req := PushRequest{
-			Dir:     t.TempDir(),
-			Remote:  "origin",
-			URL:     "https://github.com/invented-org/invented-repo.git",
-			Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: strings.Repeat("1", 40), RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-		}
 		var err error
 		began := time.Now()
 		answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
