@@ -151,7 +151,7 @@ import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
-import { PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
@@ -2445,7 +2445,7 @@ function InboxBody({
    *  own. Written by the names' effect (below), before the names read it. */
   const readsDrawn = useRef(0);
   // The bar's hand-off (`useLastMarkedPlace`): after a press of the bar that hands the reader on
-  // (R8: a Dismiss, a Move to Inbox, a Snooze once it lands), the target it hands them on to - the
+  // (a Dismiss, a Move to Inbox, a Snooze once it lands), the target it hands them on to - the
   // row of the item after the marked ones, which takes the focus itself, or the list's empty
   // message (`paneSelection.takeHandOff` below), with the list's own stop (`barStop`) holding the
   // focus until the list draws it. Else the mark of the row the reader marked last while the list
@@ -2572,7 +2572,7 @@ function InboxBody({
    *  in it, else the list column. */
   const barStop = (): HTMLElement | null =>
     barOpenRow === undefined ? listScroller.current : paneScroller();
-  // The bar's Snooze hands the reader on (R8) once its write settles (`paneSelection`'s
+  // The bar's Snooze hands the reader on once its write settles (`paneSelection`'s
   // `settleBarSnooze`), read on the layout lane after every commit. Declared here, after the
   // reading view's landing (`useReadingViewLanding`) and the column's own hand-off, because in
   // the short-row list below 1280 px and in the drawer the landing reads where the focus stands.
@@ -3100,7 +3100,7 @@ function InboxBody({
   const selectionBar = (
     <SelectionBar
       barRef={bulkBarRef}
-      count={bulkBarShown ? selectedCount : 0}
+      count={spokenCount}
       label="Selected rows"
       // The rows the reader's selection holds, as the page draws them: each marked row of the
       // list, and the reading view while the row it shows is marked (`row` above), which draws no
@@ -3118,22 +3118,14 @@ function InboxBody({
           ? {
               leading:
                 mode === "reading" && paneSelection.id !== undefined ? (
-                  <button
-                    aria-label="Back to the Inbox list"
-                    className={phoneControl}
-                    data-inbox-back=""
-                    onClick={paneSelection.close}
-                    type="button"
-                  >
-                    <PhoneShape shape="back" />
-                  </button>
+                  <PhoneBackButton onBack={paneSelection.close} />
                 ) : undefined,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
             }
           : undefined
       }
       // The bar gone with the focus, or the control in it that held the focus: the target a press
-      // of the bar hands the reader on to (R8), which the pane's hand-off gives up to the bar's own
+      // of the bar hands the reader on to, which the pane's hand-off gives up to the bar's own
       // (`paneSelection.takeHandOff`), so one landing runs per press. That landing waits, with no
       // scroll, while the rows the press takes away still stand above the row (`landAtPlace`): a
       // scroll to the row where it stands below them would carry the view past the place the
@@ -3173,7 +3165,7 @@ function InboxBody({
           marks={BULK_PICKER_MARKS}
           onPick={(until) => {
             // The reader is handed on to the item after the last of the asks once Dispatch has
-            // taken them (R8): the write's settling lands the hand-off (`settleBarSnooze`, above).
+            // taken them: the write's settling lands the hand-off (`settleBarSnooze`, above).
             barAction.current = "snooze";
             paneSelection.snoozeFromBar(selectedAsks, () => void snoozePick(until));
           }}
@@ -3187,7 +3179,7 @@ function InboxBody({
           aria-label={`${dismissLabel} selected threads`}
           className={BAR_CONTROL_CLASS}
           data-inbox-bulk-dismiss=""
-          // The reader is handed on to the item after the threads at once (R8), and the bar's own
+          // The reader is handed on to the item after the threads at once, and the bar's own
           // landing gives that item's row the focus once they have gone (`returnFocus`, above).
           onClick={() => {
             barAction.current = "dismiss";
@@ -3489,7 +3481,7 @@ function InboxBody({
     // Nothing to read, so nothing to select and no column beside the list. The one question that
     // outlives every row is the one the column is keeping for an unsent answer, and it keeps
     // its column here too: the reader's text is in it. The message takes the keyboard focus a
-    // bar's press that leaves no row hands on to it (R8), so the Inbox's keys still work from
+    // bar's press that leaves no row hands on to it, so the Inbox's keys still work from
     // there.
     presented.current = [];
     presentedBands.current = { headings: [], layout };

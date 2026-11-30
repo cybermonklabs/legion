@@ -512,8 +512,8 @@ html:has([data-issue-page]) {
   }
 }
 
-/* R8's bar sizing. Fold this into ds-control when #6384 merges. The portaled panels
-   and the Inbox reading strip are not part of the bar's line. */
+/* Set the height of controls in the bar's line, with separate painted and touch heights
+   for coarse pointers. The portaled panels and the Inbox reading strip are outside the line. */
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
   --bar-control-height: 28px;
   --bar-control-target: var(--bar-control-height);

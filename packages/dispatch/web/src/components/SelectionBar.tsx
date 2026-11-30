@@ -1354,6 +1354,7 @@ function DrawnBar({
     focused.current = null;
     if (!held.isConnected && focusOnDocument()) wentHolding.current = held;
   });
+  const selectionText = state ?? `${count} selected`;
   return (
     <div
       aria-label={label}
@@ -1389,11 +1390,11 @@ function DrawnBar({
           tabIndex={-1}
         >
           {countAction === undefined ? (
-            <span className="mr-1 font-semibold">{state ?? `${count} selected`}</span>
+            <span className="mr-1 font-semibold">{selectionText}</span>
           ) : (
             // The count's group: the count and what stands after it, which move as one.
             <span className="flex flex-wrap items-center gap-2">
-              <span className="mr-1 font-semibold">{state ?? `${count} selected`}</span>
+              <span className="mr-1 font-semibold">{selectionText}</span>
               {countAction}
             </span>
           )}
@@ -1406,7 +1407,7 @@ function DrawnBar({
             className="min-w-0 flex-1 truncate font-semibold"
             title={typeof state === "string" ? state : undefined}
           >
-            {state ?? `${count} selected`}
+            {selectionText}
           </span>
           {children}
           {overflowAction === undefined && !hasPhoneNotice ? null : (

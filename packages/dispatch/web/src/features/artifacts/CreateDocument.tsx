@@ -1,11 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
+import { PLUS_GLYPH } from "../../components/bar-look";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
@@ -14,6 +14,8 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
+
+export const NEW_DOCUMENT_LABEL = "New document";
 
 /** Why a closed issue takes no new document. The issue's upload control says it too, so one
  *  sentence covers both ways of adding a document there; the repair upload of a document already
@@ -89,7 +91,6 @@ function useDocumentCreate({
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [title, setTitle] = useState("");
   const [takenBy, setTakenBy] = useState<Artifact | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -102,7 +103,6 @@ function useDocumentCreate({
     onSettled: () => submitGuard.release(),
     onSuccess: (made) => {
       setCreating(false);
-      setTitle("");
       void refreshOwnerArtifacts(queryClient, owner);
       // Made, with no answer to open: the form closes, so a second press makes nothing, and the
       // control says what was made (`create.unanswered`).
@@ -110,9 +110,7 @@ function useDocumentCreate({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = title.trim();
+  const submit = (name: string) => {
     if (name === "" || refusal !== null) {
       return;
     }
@@ -146,7 +144,6 @@ function useDocumentCreate({
   const close = () => {
     if (create.isPending) return;
     setCreating(false);
-    setTitle("");
     setTakenBy(undefined);
   };
 
@@ -155,14 +152,11 @@ function useDocumentCreate({
     form: (idle, opener) => (
       <TitleForm
         busyLabel="Creating…"
-        formLabel="New document"
+        formLabel={NEW_DOCUMENT_LABEL}
         idle={idle}
         onCancel={close}
-        onSubmit={submit}
-        onTitleChange={(typed) => {
-          setTitle(typed);
-          setTakenBy(undefined);
-        }}
+        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
+        onTitleSubmit={submit}
         open={creating}
         opener={opener}
         pending={create.isPending}
@@ -170,7 +164,6 @@ function useDocumentCreate({
         refusal={refusal}
         refusalShownBy={refusalShownBy}
         submitLabel="Create"
-        title={title}
       >
         {create.unanswered === undefined ? null : (
           <div className="w-full">
@@ -187,9 +180,6 @@ function useDocumentCreate({
     },
   };
 }
-
-/** The glyph **New document** draws before its words where the control bar draws it. */
-const NEW_DOCUMENT_GLYPH = textGlyph("+");
 
 /**
  * **New document** in an issue's Artifacts tab's control bar: the action the bar draws (a quiet
@@ -220,8 +210,8 @@ export function useNewDocument({
   });
   return {
     action: {
-      icon: NEW_DOCUMENT_GLYPH,
-      label: "New document",
+      icon: PLUS_GLYPH,
+      label: NEW_DOCUMENT_LABEL,
       onPress: create.open ? create.close : create.start,
       refusal,
     },
@@ -243,7 +233,7 @@ export function CreateDocument({
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
     <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
-      New document
+      {NEW_DOCUMENT_LABEL}
     </RefusableButton>
   );
 }

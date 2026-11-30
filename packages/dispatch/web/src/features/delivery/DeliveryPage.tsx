@@ -453,9 +453,8 @@ function Facet({
  * counts here are the answer's, never the page's. A value's count is drawn only while the answer
  * on screen is the one for the window, filters and search the address names (`counted`): while a
  * new read is out the previous answer stays on screen, and its counts would be the last filter's.
- * Under Parent agent's old place, **Edit groups** opened the session-groups editor; it sits at
- * the foot of this panel now, since that facet is a column. The editor it opens stands under the
- * bar, outside it. It lists the sessions of the answer on screen with how many pull requests of
+ * **Edit groups**, at the foot of this panel, opens the session-groups editor under the bar.
+ * It lists the sessions of the answer on screen with how many pull requests of
  * the window each is first on, whatever the facets and the search (`sessionPRCounts` in
  * Dispatch's `api/delivery.go`). It draws each one's count under its window's gate
  * (`windowCounted`): where the address names another window, they are the previous window's,

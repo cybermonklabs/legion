@@ -36,3 +36,18 @@ export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): Rea
     </svg>
   );
 }
+
+/** The leading control that returns from a phone's reading view to the Inbox list. */
+export function PhoneBackButton({ onBack }: { onBack: () => void }): ReactNode {
+  return (
+    <button
+      aria-label="Back to the Inbox list"
+      className={phoneControl}
+      data-inbox-back=""
+      onClick={onBack}
+      type="button"
+    >
+      <PhoneShape shape="back" />
+    </button>
+  );
+}

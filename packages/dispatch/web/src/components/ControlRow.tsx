@@ -13,7 +13,7 @@ import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
 import { borderDefault, borderTransparent, card } from "../theme/classes";
 import { AnchoredPanel } from "./AnchoredPanel";
-import { BarAction, type BarActionProps, type ViewPanelProps } from "./BarAction";
+import { BarAction, type BarActionProps } from "./BarAction";
 import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
@@ -28,10 +28,10 @@ import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
-import { PANEL_FRAME, PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
+import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
-import { ViewPanel } from "./ViewPanel";
+import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
 /** The panel `+N more` opens: a card over the page, as a filter panel is (`PANEL_FRAME`), that
  *  lists the chips the line has no room for one under another, each at its own width. */
@@ -256,21 +256,24 @@ function PanelChips({
   );
 }
 
-/** The bar's own width, read as it is laid out and whenever it changes size: the window
- *  resized, the drawer opened. 0 where the page lays it out nowhere, a test DOM. */
-function useOwnWidth(ref: RefObject<HTMLElement | null>): number {
-  const [width, setWidth] = useState(0);
+/** Whether the bar's laid-out width is below 640 px. A bar with no layout (as in a test DOM)
+ *  is not narrow. */
+function useNarrowBar(ref: RefObject<HTMLElement | null>): boolean {
+  const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const bar = ref.current;
     if (bar === null) return;
-    const read = () => setWidth(bar.getBoundingClientRect().width);
+    const read = () => {
+      const { width } = bar.getBoundingClientRect();
+      setNarrow(width > 0 && width < NARROW_BELOW);
+    };
     read();
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(read);
     sizes.observe(bar);
     return () => sizes.disconnect();
   }, [ref]);
-  return width;
+  return narrow;
 }
 
 /** Whether `action` stands in **More** at every width: kept there by the page, or a check item. */
@@ -360,7 +363,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly switch?: SegmentedControlProps;
   /** **Filter**, the page's panel trigger, which counts the narrowings that differ from the
    *  page's own (`count`). */
-  readonly trigger?: Omit<PanelTriggerProps, "control">;
+  readonly trigger?: ViewPanelProps;
 }
 
 /**
@@ -520,8 +523,7 @@ export function ControlRow<TData = unknown>({
   // **More** when the bar narrows and the action moves there.
   const focusedAction = useRef<Element | null>(null);
 
-  const width = useOwnWidth(rowRef);
-  const narrowBar = width > 0 && width < NARROW_BELOW;
+  const narrowBar = useNarrowBar(rowRef);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -557,16 +559,11 @@ export function ControlRow<TData = unknown>({
     return (line === null ? null : controlIn(line, CONTROL.panelTrigger)) ?? optionsRef.current;
   };
 
-  const inMore = inPhone
-    ? actions.filter((action) => action.checked !== undefined)
-    : narrowBar
-      ? actions
-      : actions.filter(keptInMore);
-  const inBar = inPhone
-    ? actions.filter((action) => action.checked === undefined)
-    : narrowBar
-      ? NO_ACTIONS
-      : actions.filter((action) => !keptInMore(action));
+  const goesInMore = inPhone
+    ? (action: BarActionProps) => action.checked !== undefined
+    : keptInMore;
+  const inMore = narrowControls ? actions : actions.filter(goesInMore);
+  const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   // The display menu, below 640 px, as **More**'s first item where the page sets the bar's narrow
   // display rule.
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
@@ -741,6 +738,9 @@ export function ControlRow<TData = unknown>({
     </div>
   );
 
+  const searchBox =
+    search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
+
   // The box's own placeholder, drawn with no height and seen by nobody, is what keeps the slot
   // from narrowing past it: its width in the box's font - `text-sm`, and the 16 px `styles.css`
   // gives every field below 1280 px - with the box's own side padding and border, and the room a
@@ -756,7 +756,7 @@ export function ControlRow<TData = unknown>({
             {search.placeholder}
           </span>
         )}
-        <SearchBox {...search} className="w-full" inBar size={size} />
+        {searchBox}
       </div>
     );
 
@@ -859,6 +859,7 @@ export function ControlRow<TData = unknown>({
       <BarAction {...main} filled iconOnly={inPhone || narrowBar} key="main" size={size} />
     );
   if (mainAction !== null && !inPhone) end.push(mainAction);
+  const endControls = end.length === 0 ? null : end;
 
   const switchSlot =
     segments === undefined ? null : (
@@ -875,8 +876,7 @@ export function ControlRow<TData = unknown>({
       onClick: () => setOptionsOpen((was) => !was),
       ref: optionsRef,
     },
-    search:
-      search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />,
+    search: searchBox,
   });
   // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
   // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
@@ -909,7 +909,7 @@ export function ControlRow<TData = unknown>({
           )}
           {triggerSlot}
           {chipsBox}
-          <Slot>{end.length === 0 ? null : end}</Slot>
+          <Slot>{endControls}</Slot>
         </>
       ) : (
         phoneBar
@@ -931,7 +931,7 @@ export function ControlRow<TData = unknown>({
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}
             {triggerSlot}
-            <Slot stacked>{end.length === 0 ? null : end}</Slot>
+            <Slot stacked>{endControls}</Slot>
           </div>
         </AnchoredPanel>
       ) : null}

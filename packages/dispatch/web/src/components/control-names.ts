@@ -61,6 +61,12 @@ export function namedControlIn(
   return [...named].find((control) => spokenName(control).trim() === label) ?? null;
 }
 
+/** The bar action with this label, or More where the bar holds its actions there. */
+export function barActionOrMoreIn(root: ParentNode | null, label: string): HTMLElement | null {
+  if (root === null) return null;
+  return namedControlIn(root, CONTROL.barAction, label) ?? controlIn(root, CONTROL.moreMenu);
+}
+
 /** The control bar's own width under which it takes its narrow layout (`ControlRow`). One width,
  *  so that each width has one layout a check can read; a browser row reads the bar against it. */
 export const NARROW_BELOW = 640;

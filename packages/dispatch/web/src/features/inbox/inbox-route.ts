@@ -61,6 +61,11 @@ export interface InboxRoute {
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
+/** An agent narrowing or the Dismissed view leaves no section switch. */
+function allowsSection(route: InboxRoute): boolean {
+  return route.agent === undefined && route.show !== "dismissed";
+}
+
 /** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
 const TEXT = textParam();
 /** `?section=needs-you`, the one section a link names; any other word reads as none. */
@@ -146,7 +151,7 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (show !== "inbox") {
     route.show = show;
   }
-  if (section !== "" && route.agent === undefined && route.show === undefined) {
+  if (section !== "" && allowsSection(route)) {
     route.section = section;
   }
   const sort = SORT.read(params, "sort");
@@ -180,7 +185,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
   const query = copyAddress();
   TEXT.write(query, "agent", route.agent ?? "");
   TEXT.write(query, "item", route.item ?? "");
-  if (route.agent === undefined && route.show !== "dismissed") {
+  if (allowsSection(route)) {
     SECTION.write(query, "section", route.section ?? "");
   }
   TEXT.write(query, "q", route.q ?? "");
@@ -225,10 +230,7 @@ export function useInboxRoute(): readonly [
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
-  const stale =
-    pathname === "/" &&
-    (route.agent !== undefined || route.show === "dismissed") &&
-    params.has("section");
+  const stale = pathname === "/" && !allowsSection(route) && params.has("section");
   useEffect(() => {
     if (stale) go(buildInboxPath(route), { state });
   }, [go, route, stale, state]);

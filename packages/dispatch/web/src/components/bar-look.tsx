@@ -106,6 +106,9 @@ export function textGlyph(char: string): ReactNode {
 /** The funnel's outline, which the table header's column filter draws too (`ColumnFilter`). */
 export const FUNNEL_PATH = "M1.5 2h13l-5 6.2V13l-3 1.5V8.2z";
 
+/** The glyph of a bar action that adds something, such as New priority or New document. */
+export const PLUS_GLYPH = textGlyph("+");
+
 /** **Filter**'s glyph: the funnel the table header's column filter draws. */
 export const FUNNEL_GLYPH = (
   <Glyph>

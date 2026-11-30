@@ -3,12 +3,8 @@ import { type ReactNode, useState } from "react";
 import { barButton } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
-import type { PanelTriggerAppearance, PanelTriggerProps } from "./PanelTrigger";
-import { ViewPanel } from "./ViewPanel";
-
-/** What `ViewPanel` takes: `PanelTrigger`'s props, but its `data-control`, which is the panel's
- *  own (`view-panel`). The control bar's hint slot takes these. */
-export type ViewPanelProps = Omit<PanelTriggerProps, "control">;
+import type { PanelTriggerAppearance } from "./PanelTrigger";
+import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
 /** Why an action cannot be pressed now, as **New document** and **Upload** carry on a closed
  *  issue: the words, and the id of the line under the bar that shows them, which the action names

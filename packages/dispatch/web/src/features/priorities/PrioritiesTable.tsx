@@ -289,7 +289,6 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
           actions={newPriority.action === undefined ? undefined : [newPriority.action]}
           compact={compact}
           searchLabel="Search priorities"
-          searchPlaceholder="Search priorities"
           table={table}
         />
         {/* What New priority opens stands under the bar, outside it. */}

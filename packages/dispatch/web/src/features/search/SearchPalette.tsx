@@ -5,7 +5,10 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
+  type RefObject,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -16,10 +19,10 @@ import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
-import type { PanelTriggerProps } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../lib/input-method-key";
 import {
   backdrop50,
@@ -354,6 +357,68 @@ const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
  *  as the Delivery page's facets are. */
 type FilterListName = "project" | "status";
 
+/** The Author box keeps its draft renders inside the filter panel. */
+function AuthorFilter({
+  clearRef,
+  keptText,
+  takeAuthor,
+}: {
+  clearRef: Ref<() => void>;
+  keptText: RefObject<string>;
+  takeAuthor: () => void;
+}): ReactNode {
+  const [author, setAuthor] = useState(() => keptText.current);
+  const authorBox = useRef<HTMLInputElement>(null);
+  useImperativeHandle(clearRef, () => () => setAuthor(""), []);
+
+  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
+  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
+  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
+  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
+  // and the panel stays open with the text in its box.
+  useEffect(() => {
+    const listening = new AbortController();
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (
+          event.key === "Escape" &&
+          !inputMethodKey(event) &&
+          event.target === authorBox.current
+        ) {
+          keptText.current = "";
+          setAuthor("");
+        }
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => listening.abort();
+  }, [keptText]);
+
+  return (
+    <SearchBox
+      className="w-full"
+      label="Author"
+      onBlur={takeAuthor}
+      onChange={(text) => {
+        keptText.current = text;
+        setAuthor(text);
+      }}
+      onKeyDown={(event) => {
+        // An Enter that ends or moves an input method's composition is the composition's
+        // (`inputMethodKey`).
+        if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
+          event.preventDefault();
+          takeAuthor();
+        }
+      }}
+      placeholder="Author"
+      ref={authorBox}
+      value={author}
+    />
+  );
+}
+
 /**
  * The four narrowings the bar offers, as the props of the control bar's one trigger (`ControlRow`,
  * **Filter**) and the content of the panel it opens: a project, an issue status, an author and
@@ -385,52 +450,24 @@ function useSearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): Omit<PanelTriggerProps, "control"> {
+}): ViewPanelProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
   const filterList = useNestedPanels<FilterListName>(open);
-  const [author, setAuthor] = useState("");
   // The box's text as `takeAuthor` reads it, written with `author`: an Escape empties it before
   // the panel's own handler moves the focus off the box and shuts the panel, each of which takes
   // the author, all inside the one key and so before React has drawn the emptied box.
   const typedAuthor = useRef("");
-  const authorBox = useRef<HTMLInputElement>(null);
+  const clearAuthor = useRef<(() => void) | null>(null);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
-  const typeAuthor = (text: string) => {
-    typedAuthor.current = text;
-    setAuthor(text);
-  };
   const takeAuthor = () => {
     const typed = typedAuthor.current.trim();
     if (typed !== "") {
-      typeAuthor("");
+      typedAuthor.current = "";
+      clearAuthor.current?.();
       set({ author: typed });
     }
   };
-  // Escape in the box drops what was typed. The key is read in the window's capture phase, ahead
-  // of the panel's own handler (`AnchoredPanel`), which stops it at the document before the box
-  // could hear it, so the text is gone whichever of the blur and the shut that handler sets off
-  // runs first. An Escape that ends an IME composition is the input method's (`inputMethodKey`),
-  // and the panel stays open with the text in its box.
-  useEffect(() => {
-    const listening = new AbortController();
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if (
-          event.key === "Escape" &&
-          !inputMethodKey(event) &&
-          event.target === authorBox.current
-        ) {
-          typedAuthor.current = "";
-          setAuthor("");
-        }
-      },
-      { capture: true, signal: listening.signal }
-    );
-    return () => listening.abort();
-  }, []);
-
   return {
     label: "Filter",
     onOpenChange: (next) => {
@@ -475,23 +512,7 @@ function useSearchNarrowing({
           />
         ) : null}
         {filters.author === undefined ? (
-          <SearchBox
-            className="w-full"
-            label="Author"
-            onBlur={takeAuthor}
-            onChange={typeAuthor}
-            onKeyDown={(event) => {
-              // An Enter that ends or moves an input method's composition is the composition's
-              // (`inputMethodKey`).
-              if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
-                event.preventDefault();
-                takeAuthor();
-              }
-            }}
-            placeholder="Author"
-            ref={authorBox}
-            value={author}
-          />
+          <AuthorFilter clearRef={clearAuthor} keptText={typedAuthor} takeAuthor={takeAuthor} />
         ) : null}
         {/* The date box carries its words on screen: a browser draws an empty one as its own
               date format and nothing else, so without them a reader cannot tell what the box

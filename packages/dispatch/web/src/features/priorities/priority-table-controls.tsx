@@ -24,7 +24,6 @@ export function TableToolbar<Row>({
   actions,
   compact,
   searchLabel,
-  searchPlaceholder,
   table,
 }: {
   /** The page's own actions, such as the priorities table's **New priority**. */
@@ -32,7 +31,6 @@ export function TableToolbar<Row>({
   /** A phone's box (`useTableLayout`'s `compact`), which draws no column control. */
   compact: boolean;
   searchLabel: string;
-  searchPlaceholder: string;
   table: Table<Row>;
 }): ReactNode {
   const [viewOpen, setViewOpen] = useState(false);
@@ -68,7 +66,7 @@ export function TableToolbar<Row>({
       search={{
         label: searchLabel,
         onChange: (value) => table.setGlobalFilter(value),
-        placeholder: searchPlaceholder,
+        placeholder: searchLabel,
         value: search,
       }}
       size="toolbar"

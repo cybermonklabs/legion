@@ -1,8 +1,8 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
-import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
-import { CONTROL, controlIn, controlPadding, namedControlIn } from "../../components/control-names";
+import { PLUS_GLYPH } from "../../components/bar-look";
+import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
 import { landWhole } from "../../components/focus-place";
 import {
   borderDefault,
@@ -13,8 +13,6 @@ import {
 } from "../../theme/classes";
 import { usePriorityWrites } from "./priority-writes";
 
-/** The glyph **New priority** draws before its words where the control bar draws it. */
-const PLUS_GLYPH = textGlyph("+");
 const NEW_PRIORITY_LABEL = "New priority";
 
 /** Each button here, at the size of the toolbar it stands by (`controlPadding`'s `toolbar`), so
@@ -24,10 +22,7 @@ const BUTTON = `rounded-lg border text-sm ${controlPadding.toolbar} ${borderDefa
 
 /** The table's New priority action, or More where the bar holds its actions there. */
 export function newPriorityActionIn(root: Element | null): HTMLElement | null {
-  return root === null
-    ? null
-    : (namedControlIn(root, CONTROL.barAction, NEW_PRIORITY_LABEL) ??
-        controlIn(root, CONTROL.moreMenu));
+  return barActionOrMoreIn(root, NEW_PRIORITY_LABEL);
 }
 
 /**
@@ -40,17 +35,16 @@ export function newPriorityActionIn(root: Element | null): HTMLElement | null {
  */
 function NewPriorityForm({
   formRef,
+  keptTitle,
   onAdd,
   onClose,
-  onTitleChange,
-  title,
 }: {
   formRef?: Ref<HTMLFormElement>;
+  keptTitle: RefObject<string>;
   onAdd: (title: string) => void;
   onClose: () => void;
-  onTitleChange: (title: string) => void;
-  title: string;
 }): ReactNode {
+  const [title, setTitle] = useState(() => keptTitle.current);
   return (
     <form
       aria-label={NEW_PRIORITY_LABEL}
@@ -67,7 +61,11 @@ function NewPriorityForm({
         aria-label="Title of the new priority"
         className={`w-full min-w-0 flex-none rounded-lg border text-sm sm:w-auto sm:min-w-64 sm:flex-1 ${controlPadding.toolbar} ${borderDefault} ${surfaceBg} ${textPrimaryOnCanvas}`}
         maxLength={ISSUE_TITLE_MAX}
-        onChange={(event) => onTitleChange(event.target.value)}
+        onChange={(event) => {
+          const typed = event.target.value;
+          keptTitle.current = typed;
+          setTitle(typed);
+        }}
         placeholder="What the new priority is"
         value={title}
       />
@@ -103,13 +101,14 @@ export function useNewPriority({
 }): { action?: BarActionProps; form: ReactNode } {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
-  const [title, setTitle] = useState("");
+  // The action toggles the form without clearing its title; Cancel and Add clear it.
+  const keptTitle = useRef("");
   if (!canWrite) return { form: null };
   // Cancel and Add put the keyboard focus back on New priority (or More) before the form goes,
   // with no scroll of the engine's own (`landWhole`). The landing's second look follows that
   // commit. A refused Add moves the focus no further.
   const close = () => {
-    setTitle("");
+    keptTitle.current = "";
     setAdding(false);
     const button = opener();
     if (button !== null) landWhole(button);
@@ -123,6 +122,7 @@ export function useNewPriority({
     form: adding ? (
       <NewPriorityForm
         formRef={formRef}
+        keptTitle={keptTitle}
         onAdd={(named) => {
           // The press's own promise, which TanStack settles for every press: a `mutate`'s own
           // callbacks run for the newest press alone, and only while this button is drawn. Read
@@ -137,8 +137,6 @@ export function useNewPriority({
           onAdd?.(landed);
         }}
         onClose={close}
-        onTitleChange={setTitle}
-        title={title}
       />
     ) : null,
   };
@@ -196,7 +194,7 @@ export function NewPriority({
   return (
     <>
       <button className={BUTTON} onClick={action.onPress} ref={opener} type="button">
-        New priority
+        {action.label}
       </button>
       {form}
     </>

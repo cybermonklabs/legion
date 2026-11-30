@@ -164,17 +164,13 @@ export function PanelTrigger({
     );
   }
   const tone: BarTone = look?.filled === true ? "filled" : counted ? "tint" : "quiet";
+  const corners = look?.joined === true ? "rounded-l-lg" : "rounded-lg";
   const className =
-    appearance === undefined
-      ? ownTrigger
-      : appearance.kind === "class"
+    look !== undefined
+      ? barButton(size, tone, glyph !== undefined, corners)
+      : appearance?.kind === "class"
         ? appearance.className
-        : barButton(
-            size,
-            tone,
-            glyph !== undefined,
-            appearance.look.joined === true ? "rounded-l-lg" : "rounded-lg"
-          );
+        : ownTrigger;
   return (
     <>
       <button

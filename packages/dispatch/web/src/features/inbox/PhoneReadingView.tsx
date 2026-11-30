@@ -17,7 +17,7 @@ import { canvasText, card } from "../../theme/classes";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
-import { PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
@@ -181,6 +181,7 @@ export function PhoneReadingView({
   useKeyboardFrame(body, true, keepTypingInView);
   // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
   useEffect(() => {
+    if (selectionShown) return;
     const element = body.current;
     if (element === null) return;
     let last = 0;
@@ -190,7 +191,6 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      if (selectionShown) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
@@ -230,15 +230,7 @@ export function PhoneReadingView({
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
-          <button
-            aria-label="Back to the Inbox list"
-            className={phoneControl}
-            data-inbox-back=""
-            onClick={onBack}
-            type="button"
-          >
-            <PhoneShape shape="back" />
-          </button>
+          <PhoneBackButton onBack={onBack} />
           <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           <button

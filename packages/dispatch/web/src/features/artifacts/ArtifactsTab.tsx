@@ -8,7 +8,7 @@ import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/t
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
-import { CONTROL, controlIn, namedControlIn } from "../../components/control-names";
+import { barActionOrMoreIn } from "../../components/control-names";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -43,7 +43,11 @@ import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { artifactVersionUrl, formatArtifactBytes, versionsNewestFirst } from "./ArtifactHeader";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
-import { CLOSED_ISSUE_DOCUMENT_REFUSAL, useNewDocument } from "./CreateDocument";
+import {
+  CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  NEW_DOCUMENT_LABEL,
+  useNewDocument,
+} from "./CreateDocument";
 import {
   ARTIFACTS_NOT_LOADED,
   CLOSED_ISSUE_REMOVE_REFUSAL,
@@ -533,15 +537,9 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     [artifacts.data]
   );
   // The New document form hands the focus back, as it closes, to the action that opened it: the
-  // bar's first action, or **More** where the bar holds its actions there. One function for every
+  // **New document**, or **More** where the bar holds its actions there. One function for every
   // render, since the form's effect reads it (`TitleForm`).
-  const opener = useCallback(
-    () =>
-      tab.current === null
-        ? null
-        : (controlIn(tab.current, CONTROL.barAction) ?? controlIn(tab.current, CONTROL.moreMenu)),
-    []
-  );
+  const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
     opener,
@@ -551,14 +549,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   // The staged file's line hands the focus it goes with - its Upload landed, its Cancel pressed -
   // to the bar's **Upload**, which the same commit draws again among the bar's actions, found by
   // its name, or to **More** where the bar holds its actions there (`ArtifactUploadStaging`).
-  const uploadAction = useCallback(
-    () =>
-      tab.current === null
-        ? null
-        : (namedControlIn(tab.current, CONTROL.barAction, UPLOAD_LABEL) ??
-          controlIn(tab.current, CONTROL.moreMenu)),
-    []
-  );
+  const uploadAction = useCallback(() => barActionOrMoreIn(tab.current, UPLOAD_LABEL), []);
   const filterQuery = filter.trim().toLocaleLowerCase();
   const visibleArtifacts =
     filterQuery === ""
