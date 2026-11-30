@@ -150,9 +150,10 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own - declare what they read themselves, CI_SELF among
-    it."""
+    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
+    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
+    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
+    own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))

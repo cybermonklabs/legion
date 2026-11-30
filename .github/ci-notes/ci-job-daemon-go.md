@@ -105,8 +105,10 @@ The rules the legs keep:
   whose result GitHub makes out of every job of this file, legs included, so no job here waits
   for the legs only to pass their result on
   ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
-  ci-ok report, so a failing leg posts a merge group's failing ci-ok without waiting for the
-  others.
+  ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
+  group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
+  that step, and a leg that fails while its group is behind the front posts nothing; in both cases
+  ci.yaml's ci-ok job carries the failing verdict at the end of the run.
 - **Rebalance from the legs' own times.** Each leg's log prints `ok <package> <seconds>s`. When
   a package's time moves, move packages between legs so no leg is longer than it has to be, and
   keep each leg's longest first.

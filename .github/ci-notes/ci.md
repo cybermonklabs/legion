@@ -3456,30 +3456,20 @@ Standard runners on this public repository bill no money; the cost is runner con
 ## A job split into legs is judged through its caller
 
 ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
-envoy-go-race-api, envoy-go-race-docs), and GitHub gives that caller the combined result of every
-job of the called file: a job that failed fails it, and a cancelled one fails it too. A job that
-its own `if:` skipped fails nothing, so no job of those files carries an `if:` of its own: each
-runs whenever the call runs. ci-ok.sh then fails a selected caller that did not succeed, and
+envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
+the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
+`if:` skipped fails nothing, so no job of those files carries an `if:` of its own: each runs
+whenever the call runs. ci-ok.sh then fails a selected caller that did not succeed, and
 `.github/scripts/runner-shutdown.sh` reads the legs' own check runs, under the caller's name,
 for a runner the platform shut down.
 
-Until 2026-11-30 each of those files also held a job named for its caller, or two in
-daemon-go's: it waited for the legs and failed when one had not passed, so that the check-run
-names `envoy-go / envoy-go`, `daemon-go / daemon-go`, `daemon-go / daemon-go-race`,
-`envoy-go-race / envoy-go-race`, `envoy-go-race-api / envoy-go-race-api` and
-`envoy-go-race-docs / envoy-go-race-docs` kept the meaning they had before the legs. No ruleset
-requires those names: main's requires `ci-ok` and `pr-title` alone
-(`gh api repos/cybermonklabs/legion/rules/branches/main`). Each of those jobs ran 0.1 minute and
-waited for a runner of its own after the last leg and before ci-ok could start. Over the 90 green
-merge-group runs created on 2026-11-30 from 00:00Z to 19:03Z, a job of the six was on the
-critical path of 37, and dropping all six took a modelled median of 0.00, a mean of 1.44 and a
-90th percentile of 5.53 minutes off each run's wall time (3.49 at the mean of the 37), with four
-fewer jobs a run (dispatch://INFRA-6366's critical-path report, change A). So they are gone, and
-so is the phrase they wrote, which runner-shutdown.sh passed over so that their own `exit code 1`
-did not hide a leg's shutdown. `.github/scripts/ci-ok.test.sh` holds each caller to the shape
-this needs: ci-ok needs it, its file holds no job of its id and no job with an `if:`, a failing
-leg fails ci-ok and names the caller, a leg the platform killed reads as a shutdown, and green
-legs pass.
+No job of those files waits for the legs only to restate their result: no ruleset requires a
+check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
+waits for a runner of its own on the run's critical path. `.github/scripts/ci-ok.test.sh` holds
+each caller to this shape: ci-ok needs it, and its file holds no job of its id and no job with an
+`if:`. It also hands ci-ok.sh each caller's result as GitHub would make it: a failed caller fails
+ci-ok and names it, a failed caller whose leg the platform killed reads as a runner shutdown, and
+a caller that succeeded passes.
 
 ## The envoy-infra module, its own workspace and its live tests
 
