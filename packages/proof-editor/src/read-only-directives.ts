@@ -40,11 +40,6 @@ function dropServerAttributes(nodes: MdastNode[], blockSchema: BlockSchema): voi
   }
 }
 
-/**
- * Whether `remarkDecideTypedBlocks` may keep `node`, a container directive, as a typed block: the
- * block schema accepts its name and attributes (`typedBlockRefusal`). Without a block schema no
- * directive is a typed block. Both the read-only parse and the live editor's step decide by it.
- */
 function acceptedTypedBlock(blockSchema: BlockSchema | undefined) {
   return (node: MdastNode): boolean =>
     blockSchema !== undefined && typedBlockRefusal(blockSchema, node) === undefined;

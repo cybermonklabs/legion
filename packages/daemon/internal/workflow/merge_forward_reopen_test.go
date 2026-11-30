@@ -42,9 +42,9 @@ func messagesOfStep(t *testing.T, pool *pgxpool.Pool, step record.MergeForwardSt
 	return messages
 }
 
-// askSentAt is the implementer's ask of conflictHead in testing, sent at launch.
+// askSentAt is the retained implementer ask of conflictHead in testing, sent at launch.
 func askSentAt(launch uint64) record.MergeForwardMessage {
-	return sentAgain(implementerAsked(phase.Testing, record.ConflictCheckNotGreen), launch)
+	return sentAgain(implementerAsked(phase.Testing, record.ConflictRequiresCurrent), launch)
 }
 
 // wantToldThrough checks the last launch a row of the recorded ask reached, or 0 if none did.
@@ -131,7 +131,7 @@ func TestAnAskTheCloseKeptFromItsRoleIsSentOnceAtTheReopen(t *testing.T) {
 			}
 			wantToldThrough(t, pool, "after the reopen", tc.toldThrough)
 			if got := messagesOfStep(t, pool, record.MergeForwardHold); len(got) != holds+1 ||
-				got[holds] != heldIn(claim.RoleTester, phase.Testing, record.ConflictCheckNotGreen) {
+				got[holds] != heldIn(claim.RoleTester, phase.Testing, record.ConflictRequiresCurrent) {
 				t.Fatalf("after the reopen the holds are %+v, want the tester held once more", got)
 			}
 			wantOwed(t, pool, "after the reopen", claim.RoleImplementer)
@@ -259,8 +259,8 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 }
 
 // A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps Earlier and sends the merger the landing and the reviewer the review. The
-// negative control is a reopen that drops the ask: the landing and both messages are missing.
+// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
+// after approval. A reopen that drops the ask loses the landing and the merger's message.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -276,16 +276,13 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
 	applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(forwardHead, 20*time.Minute))
 
-	got := recordedPR(t, pool, "LEGION-208").MergeForward
-	if got == nil || got.Head != conflictHead || got.Landed != forwardHead || !got.ReviewAsked || !reflect.DeepEqual(got.Earlier, asked.Earlier) {
-		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want the ask of %s landed there with the review asked and Earlier %+v kept",
-			forwardHead, got, conflictHead, asked.Earlier)
+	wantAsk := asked
+	wantAsk.Landed = forwardHead
+	if got := recordedPR(t, pool, "LEGION-208").MergeForward; got == nil || !reflect.DeepEqual(*got, wantAsk) {
+		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
 	}
-	landed := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-		return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Landed: forwardHead, Base: "main",
-			Phase: phase.Merging, PullRequest: 42, Why: asked.Why}
-	}
-	want := []record.MergeForwardMessage{landed(claim.RoleMerger, record.MergeForwardLanded), landed(claim.RoleReviewer, record.MergeForwardReview)}
+	want := []record.MergeForwardMessage{{Role: claim.RoleMerger, Step: record.MergeForwardLanded,
+		Head: conflictHead, Landed: forwardHead, Base: "main", Phase: phase.Merging, PullRequest: 42, Why: asked.Why}}
 	if messages := mergeForwardMessages(t, pool); len(messages) < before || !reflect.DeepEqual(messages[before:], want) {
 		t.Fatalf("the reopen queued the merge-forward messages %+v, want %+v", messages[min(before, len(messages)):], want)
 	}

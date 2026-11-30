@@ -170,39 +170,41 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // register its session, whatever the listener would answer. It is delivered unless the listener
 // names a session other than the one the claim records (deliverHeld). end, where set, is the row's
 // end itself, which deletes the row: end's delivered argument says whether the row was delivered,
-// and told is the launch the delivery reached: the launch whose session the listener stored the
-// message for, or the launch the publish went to where the listener named no holder. It is 0
-// when the row ends undelivered (endUndelivered). nil leaves the row's end to its settle.
+// and told is the launch the delivery reached, or zero if none is known. A merge-forward ask
+// sets creditUnnamedHolder to credit the launch read before a publish whose answer names no
+// holder. A conflict notice leaves it unset so that an unconfirmed recipient can still be told.
+// A nil end leaves the row's end to its settle.
 // toldThrough, where m has an end, is the last launch of the claim that was told the message
 // already (the launch before the one a merge-forward ask's row was sent at,
 // record.MergeForwardMessage.SentLaunch), 0 for none: at or below that launch the row ends
 // undelivered without publishing, logging toldAlready.
 type heldMessage struct {
-	issue       record.Issue
-	token       claim.Token
-	role        claim.Role
-	what        string
-	message     string
-	attributes  []any
-	claimEnded  string
-	delivered   string
-	end         func(ctx context.Context, delivered bool, told uint64) error
-	toldThrough uint64
-	toldAlready string
+	issue               record.Issue
+	token               claim.Token
+	role                claim.Role
+	what                string
+	message             string
+	attributes          []any
+	claimEnded          string
+	delivered           string
+	end                 func(ctx context.Context, delivered bool, told uint64) error
+	creditUnnamedHolder bool
+	toldThrough         uint64
+	toldAlready         string
 }
 
 // deliverHeld publishes m's message to the Envoy topic of m's role, and to nothing else, and holds
-// the row until a session of that role takes it: the delivery a merge-queue removal, a merge holds
-// change and a merge-forward message share (mergeQueueRemoval, mergeHoldsChanged,
-// mergeForwardMessage), once each has read what ends its row on its own terms. It stops nothing it
-// reaches, as a hook prompt stops nothing. A released role is woken (wakeForDelivery), and the row
-// waits on its backoff until the woken session holds the role, or, while the wake pacing holds that
-// resume, for its turn, reading the claim again at most parkedWakeBound apart (parkedWait), as it
-// waits while the listener answers that nobody holds the role (notify.ErrNoHolder) or that its
-// holder is unresponsive (notify.ErrHolderUnresponsive). A role with no claim yet, its start still
-// owed, or with a claim no launch has reached, is no end either: the row waits for the claim's
-// first launch to register its session, whatever the listener would answer, since a publish before
-// it reaches no session of the claim and a listener that takes it names no launch told.
+// the row until a session of that role takes it: the delivery a merge-queue removal and a
+// merge-forward message share (mergeQueueRemoval, mergeForwardMessage), once each has read what
+// ends its row on its own terms. It stops nothing it reaches, as a hook prompt stops nothing. A
+// released role is woken (wakeForDelivery), and the row waits on its backoff until the woken
+// session holds the role, or, while the wake pacing holds that resume, for its turn, reading the
+// claim again at most parkedWakeBound apart (parkedWait), as it waits while the listener answers
+// that nobody holds the role (notify.ErrNoHolder) or that its holder is unresponsive
+// (notify.ErrHolderUnresponsive). A role with no claim yet, its start still owed, or with a claim
+// no launch has reached, is no end either: the row waits for the claim's first launch to register
+// its session, whatever the listener would answer, since a publish before it reaches no session of
+// the claim and a listener that takes it names no launch told.
 //
 // It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
 // m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
@@ -230,19 +232,12 @@ type heldMessage struct {
 // forwarded to this launch's session once it claims the role (the listener's
 // settledBeforeForward).
 //
-// Where m has an end, the row ends undelivered at a claim that failed or retired, before the line
-// is logged, or delivered after the publish, with told the launch read before the publish, whose
-// session the listener stored the message for or which the listener named no holder for. A launch's
-// session is fixed once it registered, and a later launch is a later generation, so told is a
-// launch whose session took the message where the listener names one. Where it names none, nothing
-// names another session either: the publish waits until the launch it reads has registered its
-// session, and a second publish to the same role topic would go where the first went, so that
-// launch is taken as told, and a later launch is still told at the end
-// (workflow.MergeForwardAskEnded). An end that fails fails the attempt: undelivered, the row is
-// read again at its retry; delivered, it is published again and ends again, so a launch may be
-// told twice and none is told nothing. A registered launch at or below m.toldThrough, read where
-// the publish would go, was told the message already: nothing is published, and the row ends
-// undelivered there (endUndelivered).
+// Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
+// after the publish. The delivery credits the launch read before the publish if the listener
+// named that launch's session, or if it named no holder and m.creditUnnamedHolder is set.
+// A failed end leaves the row to retry, including the publish if the row was delivered.
+// A registered launch at or below m.toldThrough was told already, so the row ends undelivered
+// without a publish (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	held := r.supervisedClaim(m.token)
 	if supervise.FailedOrRetired(held.State) {
@@ -300,7 +295,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
-			if holder == "" || launch.HoldsSession(holder) {
+			if (holder == "" && m.creditUnnamedHolder) || (holder != "" && launch.HoldsSession(holder)) {
 				told = launch.Generation
 			}
 			return m.end(ctx, true, told)

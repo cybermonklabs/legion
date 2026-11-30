@@ -244,12 +244,9 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // climbs and then hands the head to the reads of its base, which follow it while GitHub goes on
 // answering so (followOnBase, followBase).
 // The reads that followed GitHub's merge state before the daemon stopped were held in memory, and
-// this is what goes on with them after a restart (dispatch://INFRA-4374 R4). GitHub's computing is
-// the whole reason: no rule of classify.MergeStateReadOwed is read for it, and a read that answers
-// a state the round can decide on queues nothing. An issue that stands in merging is the
-// exception: its head sits in the merge queue, where GitHub answers `unknown`, and the start read
-// was its one read (classify.MergeStateReadOnce), so whichever of those answers it found queues
-// nothing either.
+// this is what goes on with them after a restart. A computed merge state queues nothing.
+// An issue in merging queues nothing whatever the start read found, since that was its one read
+// (classify.MergeStateReadOnce).
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	issues, err := w.issuesInWorkflow(ctx)
 	if err != nil {
@@ -303,7 +300,7 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, issue string) {
 		}
 		return
 	}
-	if recorded != nil && classify.MergeStateReadOnce(*recorded, classify.MergeStateFactStartRead) {
+	if recorded != nil && classify.MergeStateReadOnce(*recorded) {
 		w.readOnceOnBase(issue, *pr)
 	} else {
 		w.followOnBase(issue, *pr)
@@ -328,7 +325,7 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string) {
 		if ctx.Err() == nil {
 			w.log.Warn("read the record of an issue whose start read found GitHub still computing its merge state; no ladder reads it", "issue", issue, "error", err)
 		}
-	case recorded != nil && classify.MergeStateReadOnce(*recorded, classify.MergeStateFactStartRead):
+	case recorded != nil && classify.MergeStateReadOnce(*recorded):
 		w.log.Info("github: the start read found GitHub still computing the merge state of an issue in merging, whose head sits in the merge queue; that read was its one read", "issue", issue)
 	default:
 		w.log.Info("github: the start read found GitHub still computing the merge state; a ladder reads the pull request again", "issue", issue)
@@ -377,10 +374,8 @@ func (w *workflowRuntime) handoffCompleted(issue string) {
 // wake takes every issue queued since the last one, in the order of their keys, and reads each once
 // (readIssuePullRequest). A read that fails is logged and nothing is queued again: the issue's next
 // handoff, and the daemon's next start, read it again. Unlike the start read, a read that finds
-// GitHub still computing the head's merge queues no ladder of its own: the merge-state reads a
-// handed-off issue is owed are the workflow's to ask for (the workflow's askMergeState, by
-// mergeStateOwed, which applies the gate classify.MergeStateReadOwed and the review round's own
-// wait).
+// GitHub still computing the head's merge queues no ladder of its own. The workflow
+// decides separately whether a head or base move or a review round needs a read.
 func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 	for {
 		issues, ok := w.handedOff.take(ctx)

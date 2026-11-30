@@ -55,8 +55,6 @@ function withStyleSheetRules<T>(run: () => T): T {
   }
 }
 
-/** The first occurrence of `quote` in the document's text, as a document range: what the e2e's
- *  `selectEditorText` finds in the editor's DOM. */
 function findText(view: EditorView, quote: string): { from: number; to: number } {
   let found: { from: number; to: number } | undefined;
   view.state.doc.descendants((node, pos) => {
@@ -69,7 +67,6 @@ function findText(view: EditorView, quote: string): { from: number; to: number }
   return found;
 }
 
-/** The position of the cell whose whole text is `text`, as the e2e picks a cell by what it reads. */
 function cellAt(view: EditorView, text: string): number {
   const cell = cellPositions(view).find((candidate) => candidate.text === text);
   if (cell === undefined)
@@ -77,7 +74,6 @@ function cellAt(view: EditorView, text: string): number {
   return cell.pos;
 }
 
-/** Puts the selection where the row put it before it pasted. */
 function selectTarget(view: EditorView, target: PasteTarget): void {
   if ("caretAfter" in target) {
     placeCaret(view, findText(view, target.caretAfter).to);
@@ -108,7 +104,6 @@ function copyOfCells(view: EditorView, cells: readonly [string, string]): Clipbo
   return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };
 }
 
-/** The cells the editor draws, row by row. */
 function drawnRows(view: EditorView): string[][] {
   const rows: string[][] = [];
   view.state.doc.descendants((node) => {
@@ -151,7 +146,6 @@ function rowCells(row: string): string[] {
 
 const TABLE_ROW = /^(\s*)\|(.*\|)\s*$/;
 
-/** A cell of a table's alignment row, as `---`, `:---`, `---:` or `:---:`. */
 const DELIMITER_CELL = /^\s*:?-+:?\s*$/;
 
 /** The escaped space the editor writes, against the engine's `&#32;`. */
@@ -163,7 +157,6 @@ const EDITOR_BULLET = /^(\s*)\* /;
 /** A directive's own line, whose attributes the two writers spell differently. */
 const DIRECTIVE_LINE = /^:::.*$/;
 
-/** A directive attribute the writer left without a value, as `title` in `:::callout{#k1 title}`. */
 const BARE_ATTRIBUTE = /(?<=[\s{])([A-Za-z_][\w-]*)(?=[\s}])/g;
 
 /** Whether the row the `index`th line holds is a table's delimiter row: the row under the
@@ -258,8 +251,6 @@ function alignmentOf(cell: string): ColumnAlignment {
   return null;
 }
 
-/** Each table's column alignments in `markdown`, table by table, as its delimiter row spells
- *  them. */
 function storedAlignments(markdown: string): ColumnAlignment[][] {
   const lines = markdown.split("\n");
   const tables: ColumnAlignment[][] = [];
@@ -390,8 +381,6 @@ test("the writer normaliser leaves a body cell reading --- and a cell's escaped 
   expect(withoutWriterStyle("| a \\| b | c |\n")).not.toBe(withoutWriterStyle("| a | b | c |\n"));
 });
 
-/** The matrix's own first case, whose two-column spec aligns neither column: the seed's proof
- *  runs on a case rather than on a table of its own. */
 const [firstCase] = pasteCases;
 
 test("a seeded column carries the alignment its spec spells, not the schema's default", async () => {

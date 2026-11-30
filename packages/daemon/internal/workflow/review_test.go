@@ -468,9 +468,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 		// A push whose new head has not arrived leaves the round waiting on that head, not on
 		// GitHub: the approval of the head the push replaced stands for nothing until the move is
 		// known, so nothing is read. The push moves no head of the record either: the synchronize
-		// that carries the head moves it, and that is the fact a head move of an issue in
-		// implementing through merging is read for (classify.MergeStateFactHeadMove,
-		// dispatch://INFRA-4374 R0) - the head arriving, below.
+		// that carries the head moves it. The head move of an active issue asks for the read.
 		{name: "a push to the branch", fact: push, want: false},
 		{name: "the head arriving", fact: intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 			HeadSHA: headTwo, Before: headOne, Sender: testReviewApp}, approved: headTwo, want: true},
