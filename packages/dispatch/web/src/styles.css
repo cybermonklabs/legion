@@ -560,6 +560,14 @@ html:has([data-issue-page]) {
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
   }
+
+  /* A field inside its design control's label (the Inbox's search box) stands above the label's
+     target, so a press on the field lands on the field itself and one beside it on the label,
+     which hands it on to the field (dispatch://INFRA-6758). */
+  label.ds-control > :is(input, textarea) {
+    position: relative;
+    z-index: 1;
+  }
 }
 
 /* A native select laid invisibly over the design language's control box (`dsOverlaySelect`) is
