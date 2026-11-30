@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { parsePath, useLocation, useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { useFollowRecord } from "./chip-return";
 import {
   type OpenedAddress,
@@ -21,11 +21,10 @@ import { VersionControl } from "./VersionControl";
 
 /** What part N hands the view row's `IssuePresets` beside part D's props (its R3, R4). */
 export interface ViewRowTools {
-  /** Documents, where a document is drawn in place of the outline that no chip opened
-   *  (`useOpenedFromDocuments`): one its list opened, a cold load of its own address, and one any
-   *  other link or in-page navigation opened, each of which goes back through the list. It is the
-   *  control that is on in place of the address's preset, which is Conversation's there (part N's
-   *  R4). The row's own `active` stands everywhere else, so this is given there alone. */
+  /** The control on in place of the document address's own preset (part N's R4): Documents where
+   *  a document is drawn in place of the outline that no chip opened (`useOpenedFromDocuments`),
+   *  and the view a chip was pressed under where a chip opened it (`ChipRecord.address`). The
+   *  row's own `active` stands everywhere else, so this is given only where it differs. */
   readonly active?: Preset;
   readonly filter: string;
   /** How the box writes `?q=`; not given on Documents, which draws no Filter (part N's R4), nor on
@@ -61,6 +60,14 @@ export function useWriteWords(issueKey: string): (words: string) => void {
   };
 }
 
+/** The view control of the address a chip was pressed at (`ChipRecord.address`), parsed the way
+ *  the page parses its own address, or undefined where that address names no route of the issue. */
+function chipPreset(address: string, specSlug: string | undefined): Preset | undefined {
+  const { hash = "", pathname = "", search = "" } = parsePath(address);
+  const route = parseIssuePath(pathname, search);
+  return route === undefined ? undefined : issueAddress(route, search, hash, specSlug).preset;
+}
+
 /**
  * The view row's two small controls, as `IssuePresets` props (part N's R3, R4): the filter by
  * words, which writes `?q=` in place (`useWriteWords`); and the version control, which reads the
@@ -83,13 +90,23 @@ export function useViewRowTools(
   const { planArtifact, primaryArtifact, verificationArtifact } = useIssueDetail(issue, route);
   const address = issueAddress(route, search, hash, primaryArtifact?.slug);
   const opened = useOpenedDocument(issue, route);
+  const { record } = useFollowRecord();
   const openedFromDocuments = useOpenedFromDocuments();
   const openDocument = useOpenDocument(issue.key);
   const { diffs, showDiff, toolbars } = useDocumentToolbars();
   // Documents is on while a document is drawn that goes back through its list, as it is while
-  // the list is.
+  // the list is. A chip's document keeps the view the chip was pressed under, never Documents.
   const documentsOn =
     address.preset === "documents" || (opened !== undefined && openedFromDocuments);
+  const chipView =
+    opened !== undefined && record?.row !== undefined
+      ? chipPreset(record.address, primaryArtifact?.slug)
+      : undefined;
+  const activePreset = documentsOn
+    ? "documents"
+    : chipView !== undefined && chipView !== "documents"
+      ? chipView
+      : address.preset;
   const isClosed = issue.closed_at !== null;
   const onFilterChange = useWriteWords(issue.key);
   // A document opened at a version of its own: its own address at that version, which goes back
@@ -154,9 +171,9 @@ export function useViewRowTools(
       />
     ) : undefined;
   return {
-    ...(documentsOn && address.preset !== "documents" ? { active: "documents" as const } : {}),
+    ...(activePreset !== address.preset ? { active: activePreset } : {}),
     filter: address.filter,
-    ...(documentsOn || address.preset === "dashboard" || address.preset === "threads"
+    ...(activePreset === "documents" || activePreset === "dashboard" || activePreset === "threads"
       ? {}
       : { onFilterChange }),
     opened,
