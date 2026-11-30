@@ -110,8 +110,7 @@ var (
 // drain keeps on an answer it puts in place of a layer's (keepOnlyEveryAnswersHeaders):
 // Deprecation, and Sunset while the end is ahead, which the router sets before any route runs
 // (routes/router.go, endAPIV1), and the Link to the successor, which linkSuccessor sets again when
-// the replacement's status is written (R3.1, R3.4 of dispatch://INFRA-4071/spec). A /api/v2 answer
-// carries none of them.
+// the replacement's status is written. A /api/v2 answer carries none of them.
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 // drainBeforeAnswer serves a route whose requests carry a body - every route but a GET - so that
