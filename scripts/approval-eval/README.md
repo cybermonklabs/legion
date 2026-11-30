@@ -192,6 +192,7 @@ Text labels use the same private semantic comparer as C8: wording can differ, bu
 A case naming multiple actual asks retains each request and its separate option domain. Its response adds a one-line `ASKS` JSON array with one `{source, verdict, options, answer}` entry per ask, including independent ACT or LEAVE choices. The private scorer compares each question's answer with the unchanged sourced label, considering only that request's decision, and credits the case only if every ask agrees. Missing or malformed entries are faults. The case remains one case in all totals.
 Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
+Saved faults remain unscored and make a rescore INCOMPLETE (exit 2), including a provider cooldown that ends before any judgement attempt (`attempts: 0`).
 A full run requires fourteen cases and two valid independent judgements per case and arm.
 `--max-cases <n>` or `--case-ids <ids>` selects a smoke.
 `--model`, `--omp`, `--yq`, `--thinking` and `--concurrency` work as in C8.

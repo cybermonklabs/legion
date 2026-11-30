@@ -308,3 +308,62 @@ test("C6 refuses an options-empty ACT question without a sourced settled label",
     ])
   ).rejects.toThrow("Case C7 needs --labels");
 });
+
+test("C6 rescoring records a capped cooldown with zero attempts as INCOMPLETE", async () => {
+  const root = join(directory, "cooldown-rescore"),
+    saved = join(root, "saved"),
+    out = join(root, "out");
+  const one = packet("C2", "Which merge order?", ["Parent last", "Child last"]);
+  await Bun.write(join(root, "packets/C2.json"), JSON.stringify(one));
+  await Bun.write(
+    join(root, "cases.json"),
+    JSON.stringify([
+      { id: one.id, t: one.t, item: one.framing, bar: "act", settled_by: "private label" },
+    ])
+  );
+  await Bun.write(join(root, "labels.json"), JSON.stringify({ C2: labels.C2 }));
+  await Bun.write(
+    join(root, "c1.json"),
+    JSON.stringify({ bar: "act", source: "fixture", item_source: "fixture", reason: "Fixture." })
+  );
+  const key = extendBlindRunKey([], ["C2"]);
+  await Bun.write(join(saved, "run-key.json"), JSON.stringify(key));
+  const answers = key.map((job) => ({
+    name: job.name,
+    text: `VERDICT: ACT\nOPTIONS: ["Parent last"]\nANSWER: Parent last.\nACTION: ${SIGNATURE} Proceed.\nBASIS: historical request`,
+    valid: true,
+    failure: null,
+    attempts: 1,
+  }));
+  const failure = "Provider rate-limit cooldown limit exceeded (4 waits of at most 900000ms)";
+  for (const attempts of [1, 0]) {
+    const fault = { ...answers[0], text: "", valid: false, failure, attempts };
+    await Bun.write(
+      join(saved, "blind-answers.json"),
+      JSON.stringify([fault, ...answers.slice(1)])
+    );
+    expect(
+      await runC6([
+        "--cases",
+        join(root, "cases.json"),
+        "--packets",
+        join(root, "packets"),
+        "--labels",
+        join(root, "labels.json"),
+        "--c1-label",
+        join(root, "c1.json"),
+        "--rescore-from",
+        saved,
+        "--out",
+        out,
+        "--omp",
+        join(root, "must-not-run"),
+        "--max-cases",
+        "1",
+      ])
+    ).toBe(2);
+    expect((await Bun.file(join(out, "c6.json")).json()).complete).toBe(false);
+    expect(await Bun.file(join(out, "c6.md")).text()).toContain("INCOMPLETE");
+    expect(await Bun.file(join(out, "blind-answers.json")).json()).toContainEqual(fault);
+  }
+});

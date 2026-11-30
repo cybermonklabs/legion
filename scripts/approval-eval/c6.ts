@@ -68,7 +68,7 @@ const SavedAnswer = z.object({
   text: z.string(),
   valid: z.boolean(),
   failure: z.string().nullable(),
-  attempts: z.number().int().positive(),
+  attempts: z.number().int().nonnegative(),
 });
 
 const AskAnswer = z.object({
