@@ -60,8 +60,13 @@ func writeLink(out *strings.Builder, written, _, _ string) {
 	out.WriteString(written)
 }
 
+// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
+// capital letters and digits, a letter first, a hyphen and a number with no leading zero. It is the
+// one definition the bar's chips and the short answer's check (going's issueKeys) read a key by.
+const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`
+
 // issueKey is an issue's key as Dispatch writes one, wherever it stands.
-var issueKey = regexp.MustCompile(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
+var issueKey = regexp.MustCompile(IssueKeyShape)
 
 // wholeKey reports whether the key that stands from start to end of text is a whole token: no
 // letter, digit or mark that joins it to a path, an address, a name or a variable - / : - _ . #

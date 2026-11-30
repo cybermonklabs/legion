@@ -840,14 +840,15 @@ func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
 // TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart is every way the short
 // answer to a chart, a table or a count question can end, as one table: every number the card
 // gives is a count or a total a read the run made returned, or a number the question's words write
-// on their own - a number inside an issue key, a date or a time is none - or the chart beside it
-// that such a read fills draws it, and the card never says that a read goes on, that Dispatch
-// holds no answer, or that a chart is drawn where the server draws none. A reply that does, or
-// that writes a number neither a read returned nor the question writes, a count after one a read
-// returned or a difference the model worked out from two among them, is asked for once more, in
-// the same conversation: where the run can make a read that fills the block the words ask for,
-// with a sentence that names that read and asks for the answer with the counts it holds, and
-// otherwise with one that asks for the answer without a number no read returned and without
+// on their own - a number inside an issue key, a date or a time, a day or a year written beside a
+// month's name among them, is none - or the chart beside it that such a read fills draws it, and
+// the card never says that a read goes on, that Dispatch holds no answer, or that a chart, a
+// graph, a plot or a table is drawn, or "plotted", where the server draws none. A reply that
+// does, or that writes a number neither a read returned nor the question writes, a count after
+// one a read returned or a difference the model worked out from two among them, is asked for once
+// more, in the same conversation: where the run can make a read that fills the block the words
+// ask for, with a sentence that names that read and asks for the answer with the counts it holds,
+// and otherwise with one that asks for the answer without a number no read returned and without
 // naming a chart. The answer to words that name a chart, a table or a count streams as every
 // answer does, so a refused reply's answer has streamed: its stream holds one replace frame,
 // which voids it, and the reader is shown the reply the run accepts alone after that frame. An
@@ -992,6 +993,14 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			reads:   1,
 		},
 		{
+			name:    "counts said to be plotted, with no block, are asked to read",
+			replies: []goingtest.Reply{read, reply(counts+" They are plotted by status.", none), reply(counts, chart)},
+			askedAt: 2,
+			again:   chartToRead,
+			answer:  counts,
+			reads:   1,
+		},
+		{
 			name:    "words that say a read goes on, beside the chart before its read, give no count and are asked to read (noCountBesideUnread)",
 			replies: []goingtest.Reply{reply("The counts are still being read and come once the read ends.", chart), read, reply(counts, chart)},
 			askedAt: 1,
@@ -1058,6 +1067,35 @@ func TestTheShortAnswerToAChartQuestionEndsWithCountsFromAReadOrItsChart(t *test
 			answer:   "DEMO-12 closed on 2026-11-30 at 07:31Z and DEMO has 10 issues done.",
 			shown:    `DEMO\-12 closed on 2026\-11\-30 at 07\:31Z and DEMO has 10 issues done\.`,
 			reads:    1,
+		},
+		{
+			name:     "a day written beside a month's name is no count, and passes",
+			question: "how many events did DEMO have last week",
+			replies:  []goingtest.Reply{read, reply("DEMO had 41 events, most in the week of November 23.", none)},
+			askedAt:  -1,
+			answer:   "DEMO had 41 events, most in the week of November 23.",
+			shown:    `DEMO had 41 events\, most in the week of November 23\.`,
+			reads:    1,
+			facts:    map[string]any{"project": "DEMO", "events": 41},
+		},
+		{
+			name:     "a year written beside a month's name is no count, and passes",
+			question: "how many DEMO issues closed last month",
+			replies:  []goingtest.Reply{read, reply("12 issues closed in November 2026.", none)},
+			askedAt:  -1,
+			answer:   "12 issues closed in November 2026.",
+			reads:    1,
+			facts:    map[string]any{"project": "DEMO", "closed": 12},
+		},
+		{
+			name:     "a number beside no month's name is a count, and one no read returned is asked to read",
+			question: "how many events did DEMO have last week",
+			replies:  []goingtest.Reply{read, reply("DEMO had 41 events, most in week 23.", none), reply("DEMO had 41 events.", none)},
+			askedAt:  2,
+			again:    countsToRead,
+			answer:   "DEMO had 41 events.",
+			reads:    1,
+			facts:    map[string]any{"project": "DEMO", "events": 41},
 		},
 		{
 			name:     "a count a read returned beside the question's own 7 passes",
@@ -1660,12 +1698,14 @@ func TestTheShortAnswerKeepsALinkToAnIssueAReadNames(t *testing.T) {
 }
 
 // TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch: an answer that says Dispatch holds no
-// text of something - each wording a real model wrote of the planner's comment, and a sentence of
-// each form in which Dispatch is the subject of a denied hold or have, whatever it says Dispatch
-// lacks - before the run made a search of its own, is asked for once more, with a sentence that
-// names the search and the issue the words name, on a call that must make that search; the model
-// searches and answers from what it found. So is one that also writes the no-answer words, as
-// that rule comes first. The same answer after a search of the run's own stands.
+// text of something - the planner's comment in three wordings, and a sentence of each form in
+// which Dispatch is the subject of a denied hold or have, whatever text it says Dispatch lacks -
+// after a read of the roster alone, which returns no such text, is asked for once more, with a
+// sentence that names the search and the issue the words name, on a call that must make that
+// search; the model searches and answers from what it found. A word such as "planner" in what
+// the answer says Dispatch lacks makes it no claim about sessions, which the roster would cover.
+// So is one that also writes the no-answer words, as that rule comes first. Each answer after a
+// search of the run's own stands.
 func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1685,20 +1725,13 @@ func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 		answer  string
 	}
 	var rows []row
+	// The planner's comment in three wordings, then each form of the claim, in any case, the
+	// first among them the claim that Dispatch holds no further report of that comment.
 	for _, wording := range []string{
 		"The planner holds the claim on DEMO-7 and is live; Dispatch holds no words from that comment.",
 		"The planner is live on DEMO-7. Dispatch holds no comment text for what it reported there.",
 		"The planner's last activity is a comment on DEMO-7, and Dispatch holds no text of what that comment reported.",
-	} {
-		rows = append(rows, row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch})
-	}
-	// The first is the real model's wording of the planner's comment, written after a read of the
-	// roster alone; the others are each form of the claim, in any case, and the last writes the
-	// no-answer words beside one, which the roster's rows naming DEMO-7 would refuse with another
-	// sentence were this rule not the first.
-	report := "The planner's last activity is a comment on DEMO-7. Dispatch holds no further report of what that comment says."
-	for _, wording := range []string{
-		report,
+		"The planner's last activity is a comment on DEMO-7. Dispatch holds no further report of what that comment says.",
 		"The planner is live on DEMO-7, and Dispatch has no account of what it posted there.",
 		"The planner commented on DEMO-7, but Dispatch does not hold what that comment says.",
 		"The planner commented on DEMO-7, but Dispatch doesn't hold what that comment says.",
@@ -1711,13 +1744,15 @@ func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 		"The planner is live on DEMO-7, and Dispatch currently holds no summary of its comment.",
 		"The planner is live on DEMO-7, and Dispatch itself has no copy of its comment.",
 		"The planner is live on DEMO-7. DISPATCH HOLDS NO NOTE OF WHAT IT REPORTED THERE.",
-		"Dispatch holds no answer, and Dispatch has no copy of what the planner reported on DEMO-7.",
 	} {
-		rows = append(rows, row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch})
+		rows = append(rows,
+			row{name: "asked to search: " + wording, replies: []goingtest.Reply{roster, reply(wording), search, reply(fromSearch)}, asked: true, answer: fromSearch},
+			row{name: "after a search of the run's own the answer stands: " + wording, replies: []goingtest.Reply{roster, search, reply(wording)}, answer: wording})
 	}
-	stands := "The planner is live on DEMO-7; Dispatch holds no words from that comment."
-	rows = append(rows, row{name: "after a search of the run's own the answer stands", replies: []goingtest.Reply{roster, search, reply(stands)}, answer: stands})
-	rows = append(rows, row{name: "after a search of the run's own the answer stands: " + report, replies: []goingtest.Reply{roster, search, reply(report)}, answer: report})
+	// The no-answer words beside such a claim, which the roster's rows naming DEMO-7 would refuse
+	// with another sentence were this rule not the first.
+	both := "Dispatch holds no answer, and Dispatch has no copy of what the planner reported on DEMO-7."
+	rows = append(rows, row{name: "asked to search: " + both, replies: []goingtest.Reply{roster, reply(both), search, reply(fromSearch)}, asked: true, answer: fromSearch})
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1762,6 +1797,291 @@ func TestTheShortAnswerOfNoTextBeforeAnySearchIsAskedToSearch(t *testing.T) {
 			outcome := stream.reported(t)
 			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.answer {
 				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.answer)
+			}
+		})
+	}
+}
+
+// shownAs is text as a text frame carries it: every ASCII punctuation byte behind a backslash
+// (TextData).
+func shownAs(text string) string {
+	var out strings.Builder
+	for i := range len(text) {
+		if strings.IndexByte("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", text[i]) >= 0 {
+			out.WriteByte('\\')
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+// chosenTool is the tool a call's tool_choice requires by its name, or empty where it names none:
+// a tool_choice that is a word, such as "auto" or "none", or none at all.
+func chosenTool(t *testing.T, request goingtest.ReceivedRequest) string {
+	t.Helper()
+	var sent struct {
+		ToolChoice json.RawMessage `json:"tool_choice"`
+	}
+	if err := json.Unmarshal(request.Body, &sent); err != nil {
+		t.Fatalf("the call's body: %v", err)
+	}
+	var named struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	_ = json.Unmarshal(sent.ToolChoice, &named)
+	return named.Function.Name
+}
+
+// TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt: an answer that says Dispatch
+// holds none of something stands only where a read of the run covers what it says Dispatch lacks,
+// and a read covers only what it returns. read_progress returns a project's issues, each by its
+// key, its title and its status, so "Dispatch holds no DEMO issues in testing." stands after a
+// read that returned none in testing; the roster returns the sessions and the claims each holds,
+// so "Dispatch has no session that claims DEMO-9" stands after it. No read a run may call returns
+// the blocks and blocked_by links between issues, so "Dispatch holds no blocked issues in DEMO."
+// after read_progress alone is asked for once more, with a sentence that names the read that
+// returns those links, says the run can make none, and asks for the answer that the question
+// needs the full answer, which reads them, rather than that Dispatch holds no answer: Dispatch
+// holds those links. That answer stands. Where the run made no read that covers
+// what such an answer lacks, it is asked to make the one that does, on a call that must make it:
+// read_progress returns no comment's text, so a claim of a comment's text after it alone is
+// asked to search.
+func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testing.T) {
+	t.Parallel()
+	const (
+		inTesting  = "Dispatch holds no DEMO issues in testing."
+		blocked    = "Dispatch holds no blocked issues in DEMO."
+		unclaimed  = "Dispatch has no session that claims DEMO-9"
+		noReport   = "Dispatch holds no report of what the planner said on DEMO-7."
+		fullAnswer = "This needs the full answer, which reads the issues' links."
+		fromSearch = "The planner said on DEMO-7 that the plan is half done."
+		// The sentences each refusal asks again with.
+		linksAsked    = "Your answer says Dispatch holds none of what it names, which the blocks and blocked_by links between issues decide, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+		rosterAsked   = "Your answer says Dispatch holds no session or claim of what it names, and you have not read the roster in this run, which holds every session and its claims: call read_roster, then write the answer from what it holds, or, where it holds none, say so."
+		progressAsked = "Your answer says Dispatch holds no issue of what it names, and you have not read the progress in this run, which holds the issues and their counts by status: call read_progress, then write the answer from what it holds, or, where it holds none, say so."
+		searchAsked   = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call search_dispatch with DEMO-7, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
+	)
+	progress := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	search := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_search", Name: contracts.GoingSearchTool, Arguments: `{"q":"DEMO-7"}`}}}
+	reply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
+	}
+	for _, c := range []struct {
+		name, words string
+		replies     []goingtest.Reply
+		// askedAt is the call that asks again, which ends with again, or -1 for none; tool is the
+		// read that call's tool choice requires, or empty for none.
+		askedAt            int
+		again, tool, final string
+	}{
+		{
+			name:    "issues in a status read_progress returned none in stand after it",
+			words:   "which DEMO issues are in testing",
+			replies: []goingtest.Reply{progress, reply(inTesting)},
+			askedAt: -1,
+			final:   inTesting,
+		},
+		{
+			name:    "blocked issues after read_progress alone are asked to say the full answer is needed, which stands",
+			words:   "how many blocked issues are in DEMO?",
+			replies: []goingtest.Reply{progress, reply(blocked), reply(fullAnswer)},
+			askedAt: 2,
+			again:   linksAsked,
+			final:   fullAnswer,
+		},
+		{
+			name:    "no session that claims an issue stands after the roster",
+			words:   "who works on DEMO-9",
+			replies: []goingtest.Reply{roster, reply(unclaimed)},
+			askedAt: -1,
+			final:   unclaimed,
+		},
+		{
+			name:    "no session that claims an issue, before any read, is asked to read the roster",
+			words:   "who works on DEMO-9",
+			replies: []goingtest.Reply{reply(unclaimed), roster, reply(unclaimed)},
+			askedAt: 1,
+			again:   rosterAsked,
+			tool:    going.ReadRoster,
+			final:   unclaimed,
+		},
+		{
+			name:    "no session that claims an issue, after read_progress alone, is asked to read the roster",
+			words:   "who works on DEMO-9",
+			replies: []goingtest.Reply{progress, reply(unclaimed), roster, reply(unclaimed)},
+			askedAt: 2,
+			again:   rosterAsked,
+			tool:    going.ReadRoster,
+			final:   unclaimed,
+		},
+		{
+			name:    "issues in a status, before any read, are asked to read the progress",
+			words:   "which DEMO issues are in testing",
+			replies: []goingtest.Reply{reply(inTesting), progress, reply(inTesting)},
+			askedAt: 1,
+			again:   progressAsked,
+			tool:    going.ReadProgress,
+			final:   inTesting,
+		},
+		{
+			name:    "a comment's text, after read_progress alone, is asked to search",
+			words:   "what did the planner say on DEMO-7",
+			replies: []goingtest.Reply{progress, reply(noReport), search, reply(fromSearch)},
+			askedAt: 2,
+			again:   searchAsked,
+			tool:    contracts.GoingSearchTool,
+			final:   fromSearch,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(c.words, stream)
+			request.Reads = map[string]going.ReadFunc{
+				going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{Tables: map[string][]map[string]any{"sessions": {
+						{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "claims": []map[string]any{{"issue": "DEMO-7"}}},
+					}}}, nil
+				},
+				// DEMO's issues by status, none of them in testing, and its open issues.
+				going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{Tables: map[string][]map[string]any{
+						"statuses": {{"status": "todo", "count": 2}, {"status": "in_progress", "count": 1}},
+						"issues": {
+							{"key": "DEMO-30", "title": "The search route", "status": "in_progress"},
+							{"key": "DEMO-31", "title": "The search page", "status": "todo"},
+						},
+					}}, nil
+				},
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) {
+				t.Fatalf("model served %d calls, want %d", len(requests), len(c.replies))
+			}
+			// The call that asks again ends with the refusal and requires the read it names; no
+			// other call ends with a refusal or requires a read.
+			for i, request := range requests {
+				last := request.Messages[len(request.Messages)-1]
+				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+				if want := i == c.askedAt; refusal != want || (want && last.Content != c.again) {
+					t.Errorf("call %d ends with the %s message %q; want the user message %q on call %d alone", i+1, last.Role, last.Content, c.again, c.askedAt+1)
+				}
+				want := ""
+				if i == c.askedAt {
+					want = c.tool
+				}
+				if got := chosenTool(t, request); got != want {
+					t.Errorf("call %d's tool choice names %q, want %q", i+1, got, want)
+				}
+			}
+			if got, want := stream.answer(), shownAs(c.final); got != want {
+				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.final {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.final)
+			}
+		})
+	}
+}
+
+// TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead: where the call that answers a refusal
+// is the run's last of contracts.GoingModelCallMax, which agentloop sends with tool_choice none, the
+// refusal names no read: an answer that says Dispatch holds no text of a comment, after two reads
+// of the roster, is asked with the sentence that names no read rather than asked to search, and an
+// answer to a chart question that gives a count no read returned is asked for the answer without
+// it rather than asked to read the progress. An answer that says Dispatch holds no blocked
+// issues, which no read a run may call covers, is asked there as on any call to say that the
+// question needs the full answer, and never that Dispatch holds no answer.
+func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
+	t.Parallel()
+	const (
+		noneWithoutRead   = "Your answer says Dispatch holds none of what it names, but no read or search you made in this run returned that, and this run can make none now: write the answer without saying that Dispatch holds none of it, or say that Dispatch holds no answer to the question."
+		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
+		linksAsked        = "Your answer says Dispatch holds none of what it names, which the blocks and blocked_by links between issues decide, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+	)
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	reply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
+	}
+	for _, c := range []struct {
+		name, words, refused, again, final string
+	}{
+		{
+			name:    "no text of a comment, before a search of the run's own",
+			words:   "what is the planner doing on DEMO-7",
+			refused: "The planner commented on DEMO-7, but Dispatch does not hold what that comment says.",
+			again:   noneWithoutRead,
+			final:   "The planner is live on DEMO-7.",
+		},
+		{
+			name:    "a count no read returned, to a chart question, before the read that fills the chart",
+			words:   "Show a chart of the DEMO project's issues by status.",
+			refused: "DEMO has 42 issues.",
+			again:   countsWithoutRead,
+			final:   "Dispatch holds no answer to the question.",
+		},
+		{
+			name:    "no blocked issues, which no read a run may call covers",
+			words:   "how many blocked issues are in DEMO?",
+			refused: "Dispatch holds no blocked issues in DEMO.",
+			again:   linksAsked,
+			final:   "This needs the full answer, which reads the issues' links.",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			replies := []goingtest.Reply{roster, roster, reply(c.refused), reply(c.final)}
+			model := goingtest.NewModel(t, replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(c.words, stream)
+			request.Reads = map[string]going.ReadFunc{
+				going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{Tables: map[string][]map[string]any{"sessions": {
+						{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "last_activity_issue": "DEMO-7"},
+					}}}, nil
+				},
+				going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+					t.Error("the run read the progress, which no reply calls")
+					return going.Read{}, nil
+				},
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != contracts.GoingModelCallMax || len(replies) != contracts.GoingModelCallMax {
+				t.Fatalf("model served %d calls, want the run's %d", len(requests), contracts.GoingModelCallMax)
+			}
+			last := requests[len(requests)-1]
+			var sent struct {
+				ToolChoice any `json:"tool_choice"`
+			}
+			if err := json.Unmarshal(last.Body, &sent); err != nil {
+				t.Fatalf("the last call's body: %v", err)
+			}
+			if sent.ToolChoice != "none" {
+				t.Errorf("the last call's tool_choice is %v, want none: it is the run's last", sent.ToolChoice)
+			}
+			if message := last.Messages[len(last.Messages)-1]; message.Role != "user" || message.Content != c.again {
+				t.Errorf("the last call ends with the %s message %q, want the user message %q, which names no read", message.Role, message.Content, c.again)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.final {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.final)
 			}
 		})
 	}

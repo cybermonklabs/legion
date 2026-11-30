@@ -62,9 +62,10 @@ type ChangedData struct {
 // its own so a none frame is written the same way as every other.
 type NoneData struct{}
 
-// ReplaceData says the server's check refused the answer the frames before it carried. It
-// carries no field, and is a type of its own so a replace frame is written the same way as every
-// other.
+// ReplaceData says the answer the frames before it carried is void: the server's check refused
+// it, or a model call of the run began its answer again after words an earlier, finished model
+// call wrote (answerRun.beginAgain), which can happen more than once in a run. It carries no field,
+// and is a type of its own so a replace frame is written the same way as every other.
 type ReplaceData struct{}
 
 // EndData ends a stream that answered, with what the answer came to.

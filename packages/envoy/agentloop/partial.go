@@ -22,13 +22,12 @@ const partialHead = 64
 //
 // The SDK parses the whole reply so far on every text delta of a structured call: it copies the
 // text and scans each byte of it, and hands each snapshot on, which its own check and the run's
-// OnPartial read whole again. Over one reply that is work in the square of its length: a 4 MiB
-// reply in 32 KiB deltas was 130 parses and 280 MB scanned, more than 30 s of the command bar's
-// answer under the race detector before its 4 MiB StreamLimit was ever reached. So nothing is
-// parsed of a reply whose first byte that is not white space can start no JSON value: such a
-// reply is no JSON, which ParseComplete refuses whatever its snapshots said. And past
-// partialEveryDelta a snapshot is parsed only once the text has grown by half since the last.
-// The reply's last value is read whole by ParseComplete either way.
+// OnPartial read whole again: over one reply, work in the square of its length. So
+// nothing is parsed of a reply whose first byte that is not white space can start no JSON value:
+// such a reply is no JSON, which ParseComplete refuses whatever its snapshots said. And past
+// partialEveryDelta a snapshot is parsed only once the text has grown by half since the last, so
+// the parses of a reply add up to at most three times its length. The reply's last value is read
+// whole by ParseComplete either way.
 //
 // The SDK calls ParsePartial from the one goroutine that reads the stream, with the text of the
 // model call in flight, which only grows within a call; a new call's reply starts shorter or

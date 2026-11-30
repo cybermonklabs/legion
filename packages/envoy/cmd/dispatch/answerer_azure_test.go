@@ -133,7 +133,7 @@ func TestNewAnswererOnAzureBesideABedrockEmbedderSignsInAtTheConfiguredScope(t *
 			authority := &signInRecorder{}
 			signIn := httptest.NewServer(authority)
 			t.Cleanup(signIn.Close)
-			model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: "Dispatch holds nothing on that."}})
+			model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: "This deployment signs in at the scope its settings name."}})
 			serveHostsLocally(t, map[string]string{
 				entraAuthorityHost:    signIn.URL,
 				azureChatEndpointHost: model.URL,

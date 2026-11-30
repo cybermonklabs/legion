@@ -137,6 +137,18 @@ func KindsNamed(words string) []string {
 	return named
 }
 
+// lexiconOf is the words that name a kind of block among kinds (blockLexicon) as one pattern,
+// matched in any case.
+func lexiconOf(kinds []string) *regexp.Regexp {
+	var words []string
+	for _, entry := range blockLexicon {
+		if slices.Contains(kinds, entry.kind) {
+			words = append(words, entry.words.String())
+		}
+	}
+	return regexp.MustCompile(`(?i)` + strings.Join(words, "|"))
+}
+
 // Drawn reports whether a block of kind may be drawn beside an answer to words: the words name
 // the kind. A block the model writes for any other question is dropped.
 func Drawn(kind, words string) bool {

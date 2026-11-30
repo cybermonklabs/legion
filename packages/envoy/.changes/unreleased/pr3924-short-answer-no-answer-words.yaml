@@ -9,12 +9,23 @@ body: |-
   search of the issue its last activity is on, with what the session reported there in its own
   words. A link to an issue that a read of the run names by its key, such as a claim the roster
   names, reaches the reader as an item, as a link to an item a search or a read gave does. An
-  answer that says Dispatch holds no text of something, such as a comment's words, before the run
-  made a search of its own, is asked to search for it, and the call that answers must make that
-  search. Such an answer is read by its form, whatever it says Dispatch lacks: a sentence in which
-  Dispatch is the subject of a denied hold or have, such as "Dispatch holds no further report of
-  what that comment says.", or one in which Dispatch "has no", "does not hold", "doesn't have" or
-  "holds nothing", where "Dispatch holds no answer" alone is an answer of no answer.
+  answer that says Dispatch holds none of something stands only where a read the run made covers
+  what it says Dispatch lacks, and a read covers only what it returns: a search of the run's own
+  covers the text of a comment, a document or a message; `read_progress` covers issues and their
+  counts by status, such as "Dispatch holds no DEMO issues in testing."; and the roster covers
+  sessions and the claims they hold, such as "Dispatch has no session that claims DEMO-9". No
+  read the short answer may call returns the `blocks` and `blocked_by` links between issues, so
+  an answer such as "Dispatch holds no blocked issues in DEMO." is asked once more, on any model
+  call, to say instead that the question needs the full answer, which reads those links, such as
+  "This needs the full answer, which reads the issues' links.", and not that Dispatch holds no
+  answer: Dispatch holds the links, and the card keeps Open in panel for the full answer. Any
+  other such answer is asked to make the read that covers it, and the call that
+  answers must make that read: "Dispatch holds no further report of what that comment says.",
+  after a read of the roster alone, is asked to search the issue that comment is on. Such an
+  answer is read by its form, a sentence in which Dispatch is the subject of a denied hold or
+  have, such as one in which Dispatch "has no", "does not hold", "doesn't have" or "holds
+  nothing", where "Dispatch holds no answer" alone is an answer of no answer; what it lacks is
+  read from its own words, so a word such as "planner" in them makes no claim about sessions.
   The answer is checked against the read that fills the block drawn beside it. Where the run made
   that read, an answer that says Dispatch holds no answer, or, beside a chart, a metric or a
   progress block, one that gives none of the counts that read holds, is refused. Where the run has
@@ -30,18 +41,24 @@ body: |-
   count, an answer that writes a whole number that is none of the counts and totals the reads the
   run made returned is refused, whatever block it draws: a number no read returned, or one worked
   out from them, such as a difference of two counts. A number inside an issue key, a date, a time,
-  a priority such as P1 or a link is no such number, nor is one the words themselves write, such
-  as the 7 of "closed in the last 7 days". Where the words ask for a chart or a table, so is an
-  answer that names a chart, a graph, a plot or a table beside no block the server draws. Each of
-  these two is asked to make a read that returns the counts the words ask for where the run can
-  still make one, and otherwise to answer without such a number and without naming a chart or a
-  table. The model is asked for a refused answer once more. Where that refusal asks it to call a
-  read that no block of the answer has the server make, and the run has made none of the reads it
-  names, the call that answers must call one of them, so the answer cannot skip the read. Every
-  short answer, to words of any kind, a chart, a table, a metric, a progress block or a count
-  among them, but one that opens with "Dispatch holds no answer", streams as the model writes
-  it, and the check reads its whole reply as the stream ends; where the check refuses one some
-  of whose words had already streamed, the stream carries a
+  a priority such as P1 or a link is no such number, nor is a day or a year written beside a
+  month's name, such as the 23 of "the week of November 23" or the 2026 of "November 2026", nor
+  one the words themselves write, such as the 7 of "closed in the last 7 days". Where the words
+  ask for a chart or a table, so is an answer that names a chart, a graph, a plot or a table
+  beside no block the server draws, by any word that would name one in a question, such as
+  "plotted" or "tabular". Each of these two is asked to make a read that returns the counts the
+  words ask for where the run can still make one, and otherwise to answer without such a number
+  and without naming a chart or a table. The model is asked for a refused answer once more. Where
+  that refusal asks it to call a read that no block of the answer has the server make, and the
+  run has made none of the reads it names, the call that answers must call one of them, so the
+  answer cannot skip the read. The run's last model call can call no read, so a refusal that call
+  answers asks for none: it asks for the answer without the claim, the number or the chart it
+  refused, or, of the links no read covers, for the answer that the full answer is needed, as on
+  any call; and an answer that says Dispatch holds no answer before the read that would back it
+  stands there. Every short answer, to words of any kind, a chart, a table, a metric, a progress
+  block or a count among them, but one that opens with "Dispatch holds no answer", streams as the
+  model writes it, and the check reads its whole reply as the stream ends; where the check
+  refuses one some of whose words had already streamed, the stream carries a
   `replace` frame before the answer the model is asked for again, which voids every text, item,
   cut, changed and none frame before it, and the bar's card then shows that answer alone with the
   line "Dispatch replaced the first answer." The stream carries a `replace` frame too where a
