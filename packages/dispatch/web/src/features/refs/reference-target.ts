@@ -16,6 +16,8 @@ import { useContext } from "react";
 import { ApiError, api, artifactVersionPath } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
+  beginQuestionMapRead,
+  finishQuestionMapRead,
   issueCollaboratorsQuery,
   issueQuery,
   referenceNameQuery,
@@ -384,7 +386,10 @@ export const blockQuery = (reference: string | undefined) =>
  *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
  *  read again; a document's own read, which every text bound to it draws from, is read again by a
  *  version of the document and by an ask event of its block asks or of an ask its map holds; and
- *  the whole-cache refresh after a gap in the feed reads them all. */
+ *  the whole-cache refresh after a gap in the feed reads them all. The page's names read is not
+ *  sent while the read is in flight, and its end starts that read's quiet again
+ *  (`beginQuestionMapRead` in `api/queries.ts`), since a `#id` label asks for its name only once
+ *  the map answers. */
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,
@@ -394,7 +399,12 @@ export const questionsQuery = (source: TextSource | undefined) =>
       if (source === undefined) {
         throw new Error("the question map is read for one named source");
       }
-      return await api.getReferenceQuestions(source.kind, source.id);
+      const read = beginQuestionMapRead();
+      try {
+        return await api.getReferenceQuestions(source.kind, source.id);
+      } finally {
+        finishQuestionMapRead(read);
+      }
     },
     retry: false,
     ...EVENT_FRESH,

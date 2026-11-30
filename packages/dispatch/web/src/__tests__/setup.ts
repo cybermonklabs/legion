@@ -270,7 +270,8 @@ afterEach(resetRowReferenceReadings);
 // So is the names read the labels of a row gather (`api/queries.ts`'s `referenceNameQuery`): it is
 // sent after a quiet window, so a row that ends inside that window would leave it to be sent
 // inside the next row, after this row put its mocked client back. It is called off before and
-// after each row, for the reason just above.
+// after each row, for the reason just above, and so are the question-map reads in flight it
+// waits on: one a row left unanswered would hold the next row's names read to its cap.
 beforeEach(resetNameGathering);
 afterEach(resetNameGathering);
 

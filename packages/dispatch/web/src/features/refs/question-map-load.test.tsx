@@ -13,6 +13,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { answerAskNames, askNameMember } from "../../__tests__/names-read";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { NAME_GATHER_QUIET_MS } from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -200,7 +201,9 @@ async function openPage(): Promise<Page> {
     view,
   };
   try {
-    await tick(200, 10);
+    // Past the quiet of the names read the `#id`s ask once their maps answer, so it is sent and
+    // answered before the spies are cleared.
+    await tick(NAME_GATHER_QUIET_MS + 50, 10);
     // The control of every row: the page drew each text's link from a read of its own source,
     // so a row that counts no call counts it over 50 mounted reads. Each text of D and E links
     // its one `#id`, and no text of F anything.

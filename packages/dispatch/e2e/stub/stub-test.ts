@@ -96,14 +96,15 @@ async function answerTheLiveSocket(page: Page): Promise<void> {
 /** Answers each names read from the members the recording holds for the addresses it asks,
  *  whichever recorded read answered each one.
  *
- *  The dashboard gathers into one names read every address its labels ask for until 150 ms pass
- *  with none new, and sends it at most 1,000 ms after the first (`referenceNameQuery`,
- *  `web/src/api/queries.ts`). Which addresses share a read therefore depends on when each label
- *  mounts, and a replay, whose every answer comes at once, does not repeat the record run's
- *  timing: it asks the same addresses in other batches, and the HAR router, which matches a
- *  request by its whole URL, aborts each batch the record run did not send. The labels of that
- *  batch then draw their written words in place of their names. A read that asks an address no
- *  recorded names read answered still falls through to the HAR router, which aborts it. */
+ *  The dashboard gathers into one names read every address its labels ask for until 400 ms pass
+ *  with none new, no question-map read ending and none in flight, and sends it at most 1,000 ms
+ *  after the first (`referenceNameQuery`, `web/src/api/queries.ts`). Which addresses share a read
+ *  therefore depends on when each label mounts and when each map answers, and a replay, whose
+ *  every answer comes at once, does not repeat the record run's timing: it asks the same addresses
+ *  in other batches, and the HAR router, which matches a request by its whole URL, aborts each
+ *  batch the record run did not send. The labels of that batch then draw their written words in
+ *  place of their names. A read that asks an address no recorded names read answered still falls
+ *  through to the HAR router, which aborts it. */
 async function answerTheNamesRead(page: Page, har: Har): Promise<void> {
   const members = new Map<string, unknown>();
   for (const { request, response } of har.log.entries) {

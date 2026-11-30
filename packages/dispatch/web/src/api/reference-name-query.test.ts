@@ -1,13 +1,14 @@
-// INFRA-6706 R2 and R3 (N1–N8). The gathered names read (`referenceNameQuery`): batching under
-// both request bounds (count and URL query length with `leading_blocks=true`), 150 ms quiet
-// gathering capped at 1,000 ms, no cancellation on unmount, gone members, 503 retry gathering, and
-// `EVENT_FRESH` on window focus.
+// INFRA-6706 R2 and R3 (N1–N10). The gathered names read (`referenceNameQuery`): batching under
+// both request bounds (count and URL query length with `leading_blocks=true`), 400 ms quiet
+// gathering capped at 1,000 ms, no cancellation on unmount, gone members, 503 retry gathering,
+// `EVENT_FRESH` on window focus, and the quiet a question-map read holds and starts again.
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { focusManager, QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { createElement } from "react";
 
+import { type HeldNotifications, holdNotifications } from "../__tests__/commits";
 import { displayTree } from "../__tests__/display-trees";
 import { onFakeClock, settle } from "../__tests__/fake-clock";
 import {
@@ -18,14 +19,15 @@ import {
 } from "../__tests__/names-read";
 import { answerRequests } from "../__tests__/network";
 import { wrapperOf } from "../__tests__/query-provider";
+import { MarkdownBody } from "../features/refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { RefLink } from "../features/refs/RefLink";
 import { useReferenceTarget } from "../features/refs/reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../features/refs/routes";
 import { ApiError, api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
-import { NAME_GATHER_CAP_MS, NAME_GATHER_QUIET_MS } from "./queries";
+import { NAME_GATHER_CAP_MS, NAME_GATHER_QUIET_MS, referenceNameQuery } from "./queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, QUERY_RETRY_DELAY_MS } from "./query-client";
-import type { ReferenceTarget } from "./types";
+import type { ReferenceQuestions, ReferenceTarget } from "./types";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -191,8 +193,9 @@ test("120 blocks of project documents with the longest slug Dispatch takes are n
   }
 });
 
-// N3
-test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, are named by one read 150 ms after the last; a label that asks 1,100 ms after the first is named by a second read", async () => {
+// N3. Its times are written out, as its title says them, and not read from
+// `NAME_GATHER_QUIET_MS`: so the row fails when the gathering waits for any other quiet time.
+test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, are named by one read 400 ms after the last; a label that asks 1,100 ms after the first is named by a second read", async () => {
   const names = answerReferenceNames((ref) => askNameMember(ref, `Question ${ref.slice(-2)}`));
   restores.push(() => names.mockRestore());
 
@@ -226,13 +229,13 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
       });
       mount("a3");
 
-      // 149 ms after the last arrival: still waiting on the 150 ms quiet window.
+      // 399 ms after the last arrival (679 ms): still waiting on the 400 ms quiet window.
       await act(async () => {
-        jest.advanceTimersByTime(NAME_GATHER_QUIET_MS - 1);
+        jest.advanceTimersByTime(399);
       });
       expect(names).toHaveBeenCalledTimes(0);
 
-      // 150 ms after the last arrival (430 ms): sent as one read with all four addresses.
+      // 400 ms after the last arrival (680 ms): sent as one read with all four addresses.
       await act(async () => {
         jest.advanceTimersByTime(1);
         await settle();
@@ -246,13 +249,13 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
       ]);
       expect(names.mock.calls[0]?.[1]).toEqual({ leadingBlocks: true });
 
-      // A label asking 1,100 ms after the first (670 ms later) is named by a second read.
+      // A label asking 1,100 ms after the first (420 ms later) is named by a second read.
       await act(async () => {
-        jest.advanceTimersByTime(1_100 - (280 + NAME_GATHER_QUIET_MS));
+        jest.advanceTimersByTime(420);
       });
       mount("a4");
       await act(async () => {
-        jest.advanceTimersByTime(NAME_GATHER_QUIET_MS);
+        jest.advanceTimersByTime(400);
         await settle();
       });
       expect(names).toHaveBeenCalledTimes(2);
@@ -261,7 +264,7 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
       for (const hook of mounted) hook.unmount();
     }
 
-    // Cap check: a continuous stream of arrivals every 100 ms (never 150 ms quiet) still flushes
+    // Cap check: a continuous stream of arrivals every 100 ms (never 400 ms quiet) still flushes
     // at NAME_GATHER_CAP_MS (1,000 ms), and an arrival at 1,100 ms goes in a second read.
     names.mockClear();
     const capClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -276,7 +279,7 @@ test("labels that ask at 0, 45, 160 and 280 ms, as the Inbox's four groups do, a
           });
         }
       }
-      // At t = 999 ms, neither 150 ms quiet nor 1,000 ms cap has elapsed.
+      // At t = 999 ms, neither 400 ms quiet nor 1,000 ms cap has elapsed.
       await act(async () => {
         jest.advanceTimersByTime(99);
       });
@@ -543,7 +546,7 @@ test("a names read that answers 503 draws each label's written words, and its re
       expect(view.getByTestId("ask2").textContent).toBe("dispatch://CORE-1/ask/ask-2");
 
       // Step 1: TanStack's retry delay fires and schedules every failed label's retry into one
-      // fresh gathering; Step 2: the gathering's 150 ms quiet window sends them all in ONE read.
+      // fresh gathering; Step 2: the gathering's 400 ms quiet window sends them all in ONE read.
       await act(async () => {
         jest.advanceTimersByTime(QUERY_RETRY_DELAY_MS);
         await settle();
@@ -608,5 +611,162 @@ test("a label's names read is not sent again when the tab comes back 31 s after 
     } finally {
       label.unmount();
     }
+  });
+});
+
+/** The ask the `#q1` of a document's text names on the page of N9 and N10. */
+const askOf = (document: string) => `dispatch://CORE-1/ask/ask-${document}`;
+
+/** The page N9 and N10 draw, on the fake clock: labels of asks, each asking for its name as it
+ *  mounts, and the own texts of documents, each writing `#q1` and reading its question map as it
+ *  mounts, which the row answers when it says. */
+interface QuestionPage {
+  /** Mounts the label of the ask `dispatch://CORE-1/ask/<id>`. */
+  readonly label: (id: string) => void;
+  /** Mounts the text of the document `document`. */
+  readonly text: (document: string) => void;
+  /** Answers the map read of `document`'s text, which names `askOf(document)` as its `#q1`, and
+   *  tells the page of the answer a frame (16 ms) later, as a browser does (`holdNotifications`):
+   *  the text's `#q1` label asks then, and not before. */
+  readonly answerMap: (document: string) => Promise<void>;
+  /** Moves the clock `ms` on. */
+  readonly wait: (ms: number) => Promise<void>;
+  /** The names reads sent so far, each by its addresses, sorted. */
+  readonly sent: () => string[][];
+}
+
+async function onQuestionPage(body: (page: QuestionPage) => Promise<void>): Promise<void> {
+  const names = answerReferenceNames((ref) => askNameMember(ref, `Question ${ref.slice(-5)}`));
+  restores.push(() => names.mockRestore());
+  // Each text's map read, by its document, answered when the row says (`answerMap`).
+  const mapAnswers = new Map<string, (answer: ReferenceQuestions) => void>();
+  const maps = spyOn(api, "getReferenceQuestions").mockImplementation((_kind, id) => {
+    const { promise, resolve } = Promise.withResolvers<ReferenceQuestions>();
+    mapAnswers.set(id, resolve);
+    return promise;
+  });
+  restores.push(() => maps.mockRestore());
+
+  await onFakeClock(async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = wrapperOf(client);
+    const mounted: Array<{ unmount: () => void }> = [];
+    let held: HeldNotifications | undefined;
+    const wait = async (ms: number) => {
+      await act(async () => {
+        jest.advanceTimersByTime(ms);
+        await settle();
+      });
+    };
+    try {
+      await body({
+        answerMap: async (document) => {
+          const answer = mapAnswers.get(document);
+          if (answer === undefined) throw new Error(`the text of ${document} read no question map`);
+          held = holdNotifications();
+          await act(async () => {
+            answer({
+              document,
+              questions: [{ ask: `ask-${document}`, block_id: "q1", reference: askOf(document) }],
+            });
+            await settle();
+          });
+          const questionKey = referenceNameQuery(askOf(document)).queryKey;
+          expect(client.getQueryState(questionKey)).toBeUndefined();
+          await wait(16);
+          held.tell();
+          await act(async () => {
+            await settle();
+          });
+          expect(client.getQueryState(questionKey)?.fetchStatus).toBe("fetching");
+        },
+        label: (id) => {
+          const route: DispatchReferenceRoute = { id, key: "CORE-1", kind: "ask" };
+          mounted.push(renderHook(() => useReferenceTarget(route, { read: "name" }), { wrapper }));
+        },
+        sent: () => names.mock.calls.map(([refs]) => [...refs].sort()),
+        text: (document) => {
+          mounted.push(
+            render(
+              createElement(MarkdownBody, {
+                markdown: "Holding on #q1.",
+                source: { id: document, issue: "CORE-1", kind: "artifact" },
+              }),
+              { wrapper }
+            )
+          );
+        },
+        wait,
+      });
+    } finally {
+      held?.tell();
+      for (const view of mounted) view.unmount();
+    }
+  });
+}
+
+// N9. A page that offers a text's keys late (`document-references.tsx`) reads its question map
+// after the labels before it asked: here from 390 ms to 480 ms, and the `#q1` label asks a frame
+// after, at 496 ms. Its control, the 150 ms quiet, sends the labels before it at 310 ms and the
+// `#q1` label in a second read.
+test("a `#id` label whose question map starts 230 ms after the last label asked and answers 90 ms later, and which asks in the frame after, is named by the same read", async () => {
+  await onQuestionPage(async (page) => {
+    page.label("a0");
+    await page.wait(45);
+    page.label("a1");
+    await page.wait(115);
+    page.label("a2");
+    await page.wait(230);
+    page.text("doc-d");
+    await page.wait(90);
+    await page.answerMap("doc-d");
+
+    // At 999 ms, before the 1,000 ms cap: one read has named the four.
+    await page.wait(503);
+    expect(page.sent()).toEqual([
+      [
+        "dispatch://CORE-1/ask/a0",
+        "dispatch://CORE-1/ask/a1",
+        "dispatch://CORE-1/ask/a2",
+        askOf("doc-d"),
+      ],
+    ]);
+  });
+});
+
+// N10. The quiet after the last label would pass at 500 ms; the map answers at 490 ms, and the
+// `#q1` label asks a frame after, at 506 ms. Its control, the quiet with no restart at a map's
+// end, sends the labels before it at 500 ms and the `#q1` label in a second read.
+test("a `#id` label whose question map answers 10 ms before the quiet would pass, and which asks in the frame after, is named by the same read; a map still in flight when the quiet passes holds the read until it answers, and the 1,000 ms cap sends it if the map has not answered by then", async () => {
+  await onQuestionPage(async (page) => {
+    page.text("doc-d");
+    page.label("a0");
+    await page.wait(100);
+    page.label("a1");
+    await page.wait(NAME_GATHER_QUIET_MS - 10);
+    await page.answerMap("doc-d");
+    // At 999 ms, before the 1,000 ms cap: one read has named the three.
+    await page.wait(493);
+    expect(page.sent()).toEqual([
+      ["dispatch://CORE-1/ask/a0", "dispatch://CORE-1/ask/a1", askOf("doc-d")],
+    ]);
+
+    // A map in flight 49 ms past the quiet holds the read; once it answers and its `#q1` label
+    // asks, the read is sent a quiet later with both.
+    page.text("doc-e");
+    page.label("a2");
+    await page.wait(NAME_GATHER_QUIET_MS + 49);
+    expect(page.sent()).toHaveLength(1);
+    await page.answerMap("doc-e");
+    await page.wait(NAME_GATHER_QUIET_MS);
+    expect(page.sent().slice(1)).toEqual([["dispatch://CORE-1/ask/a2", askOf("doc-e")]]);
+
+    // A map that has not answered 1,000 ms after the first label asked: the cap sends the read.
+    page.text("doc-f");
+    page.label("a3");
+    await page.wait(NAME_GATHER_CAP_MS - 1);
+    expect(page.sent()).toHaveLength(2);
+    await page.wait(1);
+    expect(page.sent().slice(2)).toEqual([["dispatch://CORE-1/ask/a3"]]);
   });
 });

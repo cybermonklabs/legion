@@ -236,10 +236,13 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   });
 };
 
-/** How long a names read waits with no new label asking before it sends (`referenceNameQuery`):
- *  long enough to gather labels that mount across the data arrivals of one page draw into one
- *  request (INFRA-6706 R2). */
-export const NAME_GATHER_QUIET_MS = 150;
+/** How long a names read waits before it sends (`referenceNameQuery`) with no label asking and no
+ *  question-map read ending, and none in flight (`questionMapReads`): long enough to gather into
+ *  one request the labels that mount across the data arrivals of one page draw (INFRA-6706 R2),
+ *  and a `#id` label, which asks only in the frame after its text's question map answers. With
+ *  150 ms, a seeded labels page sent its first read at +317 ms, started its one question-map read
+ *  at +398 ms, and sent its `#q1` label in a second read at +635 ms. */
+export const NAME_GATHER_QUIET_MS = 400;
 
 /** The longest a names read waits from the first label asking before it sends, even while more
  *  labels keep asking (`referenceNameQuery`). */
@@ -259,17 +262,56 @@ interface NameWait {
 /** The references asked of the next names read, each with the queries waiting on it; undefined
  *  while no read is gathering. */
 let gatheringNames: Map<string, NameWait[]> | undefined;
-/** The quiet timer that sends the gathered names read once no new label asks. */
+/** The quiet timer that sends the gathered names read once its quiet passes (`quietPassed`). */
 let gatheringQuietTimer: ReturnType<typeof setTimeout> | undefined;
 /** The cap timer that sends the gathered names read at most `NAME_GATHER_CAP_MS` after the first
  *  label asked. */
 let gatheringCapTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Calls off the names read being gathered, and answers none of the queries waiting on it. The
- *  unit-test preload calls it around each test, since the read outlives the test that started
- *  it: sent inside a later test, after the test that mocked it put the client back, it would
- *  reach the network and fail that later test. */
+/** The question-map reads in flight (`questionsQuery` in `features/refs/reference-target.ts`),
+ *  each by the token `beginQuestionMapRead` gave it. A `#id` label asks for its name only once
+ *  its text's question map answers, and a text that is not its document's own reads two maps in
+ *  a row (`useQuestionMap`), so the gathered names read is not sent while one is in flight, and
+ *  the end of each starts its quiet again (`finishQuestionMapRead`). */
+const questionMapReads = new Set<symbol>();
+
+/** Records a question-map read as in flight until `finishQuestionMapRead` is handed the token
+ *  this returns. */
+export function beginQuestionMapRead(): symbol {
+  const read = Symbol("question-map read");
+  questionMapReads.add(read);
+  return read;
+}
+
+/** Records the question-map read of `read` as ended, answered or failed, and starts the quiet of
+ *  the names read being gathered again, so a `#id` label that asks in the frame after its map
+ *  answers is named by the same read as the labels that asked before it. A token from before
+ *  `resetNameGathering` is no longer held and changes nothing. */
+export function finishQuestionMapRead(read: symbol): void {
+  if (!questionMapReads.delete(read) || gatheringNames === undefined) return;
+  clearTimeout(gatheringQuietTimer);
+  gatheringQuietTimer = setTimeout(quietPassed, NAME_GATHER_QUIET_MS);
+}
+
+/** The end of the quiet: sends the gathered names read, unless a question-map read is in flight,
+ *  when the read waits for that read's end to start the quiet again. The cap timer sends it
+ *  whatever is in flight. */
+function quietPassed(): void {
+  if (questionMapReads.size === 0) readGatheredNames();
+}
+
+/** Calls off the names read being gathered, answering none of the queries waiting on it, and
+ *  forgets the question-map reads in flight. The unit-test preload calls it around each test,
+ *  since both outlive the test that started them: the read, sent inside a later test after the
+ *  test that mocked it put the client back, would reach the network and fail that later test,
+ *  and a map read a test left unanswered would hold every later test's names read to its cap. */
 export function resetNameGathering(): void {
+  endNameGathering();
+  questionMapReads.clear();
+}
+
+/** Ends the names read being gathered: its two timers and the references asked of it. */
+function endNameGathering(): void {
   clearTimeout(gatheringQuietTimer);
   clearTimeout(gatheringCapTimer);
   gatheringQuietTimer = undefined;
@@ -283,7 +325,7 @@ export function resetNameGathering(): void {
  *  a request that fails fails every query waiting on a reference it named. */
 function readGatheredNames(): void {
   const waiting = gatheringNames;
-  resetNameGathering();
+  endNameGathering();
   if (waiting === undefined) return;
   for (const batch of referenceTargetBatches(
     [...waiting.keys()].sort(),
@@ -319,9 +361,11 @@ function readGatheredNames(): void {
 export const LABEL_NAMES_READ = "leading-blocks";
 
 /** The name of one `dispatch://` reference a label draws, read with every other reference asked
- *  until `NAME_GATHER_QUIET_MS` pass with no new address (capped at `NAME_GATHER_CAP_MS` from
- *  the first) in one `GET /api/v1/reference-targets?leading_blocks=true` (INFRA-6706 R2): a page
- *  that draws a hundred labels sends one names read for them, not one read of each target. Its
+ *  until `NAME_GATHER_QUIET_MS` pass with no new address, no question-map read ending and none in
+ *  flight (`quietPassed`), and at most `NAME_GATHER_CAP_MS` after the first, in one
+ *  `GET /api/v1/reference-targets?leading_blocks=true` (INFRA-6706 R2): a page that draws a
+ *  hundred labels sends one names read for them, not one read of each target, and a `#id` label,
+ *  which asks only once its question map answers, shares the read of the labels before it. Its
  *  key is a names read of that one reference (`referenceTargetsQuery`) with `LABEL_NAMES_READ`
  *  (`"leading-blocks"`) written after the addresses, so a refresh of many labels at once gathers
  *  again into one request and no read of the same address without the option shares its answer.
@@ -349,7 +393,7 @@ export const referenceNameQuery = (reference: string) =>
         waits.push(wait);
       }
       clearTimeout(gatheringQuietTimer);
-      gatheringQuietTimer = setTimeout(readGatheredNames, NAME_GATHER_QUIET_MS);
+      gatheringQuietTimer = setTimeout(quietPassed, NAME_GATHER_QUIET_MS);
       return promise;
     },
   });
