@@ -117,9 +117,9 @@ describe.skipIf(withoutMasks)("where the mask can be read", () => {
   );
 });
 
-// Without the mask, the harness arms SIGINT and SIGTERM.
-// A non-interactive shell's `&` job starts with SIGINT and SIGQUIT ignored. The fallback leaves
-// SIGQUIT alone to preserve that job's ignore and SIGHUP alone to preserve `nohup`'s ignore.
+// Where the mask cannot be read, the harness arms what it armed before it read the mask at all:
+// SIGINT and SIGTERM, and no SIGHUP or SIGQUIT listener. So `nohup`'s SIGHUP ignore holds there,
+// and of a non-interactive shell's `&` job's two ignores, SIGQUIT's holds and SIGINT's does not.
 test(
   "where the mask cannot be read, every signal is unknown and only SIGINT and SIGTERM are armed",
   async () => {

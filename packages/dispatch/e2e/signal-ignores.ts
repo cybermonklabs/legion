@@ -46,10 +46,10 @@ export function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
 }
 
 /** The harness arms a stop listener for `signal` if the startup mask says it was not ignored.
- *  If the mask cannot be read, the harness arms SIGINT and SIGTERM.
- *  A non-interactive shell's `&` job starts with SIGINT and SIGQUIT ignored.
- *  The fallback arms no SIGQUIT listener, which could override that job's inherited ignore.
- *  It arms no SIGHUP listener, which could override an ignore inherited from `nohup`. */
+ *  Where the mask cannot be read, whether a signal was ignored is unknown, and the harness arms
+ *  what it armed before it read the mask at all: SIGINT and SIGTERM, and no SIGHUP or SIGQUIT
+ *  listener. So a process started under `nohup` keeps its SIGHUP ignore there, and a
+ *  non-interactive shell's `&` job keeps its SIGQUIT ignore but not its SIGINT one. */
 export function armsStopListener(signal: NodeJS.Signals): boolean {
   const ignoredThen = ignoredAtStart(signal);
   if (ignoredThen === undefined) return signal === "SIGINT" || signal === "SIGTERM";

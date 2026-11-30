@@ -2196,8 +2196,8 @@ test("Margin links an orphaned ask to its original document version", async () =
   );
 });
 
-test("View original keeps an ask id that holds an ampersand or a number sign whole", async () => {
-  const id = "a&b#c";
+test("View original keeps an ask id containing ?, &, # and a space whole", async () => {
+  const id = "a&b#c?d e";
   const { searchParams } = new URL(await orphanedAskHref(id));
   expect(searchParams.get("v")).toBe("1");
   expect(searchParams.get("ask")).toBe(id);

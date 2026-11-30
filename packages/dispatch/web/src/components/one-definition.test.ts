@@ -68,10 +68,10 @@ const SHARED_MARKS: readonly Mark[] = [
 const HAND_JOINED_QUERY: Mark = {
   what: "writes a query parameter by hand — use `lib/page-address.ts`'s `copyAddress` and `addressPath`, or `URL`",
   // A query separator can start a string, follow a path literal, or follow a template
-  // interpolation with or without a path suffix. An interpolation can supply the parameter
-  // name or the separator itself.
+  // interpolation with or without a path suffix. The separator and the parameter name can
+  // each be supplied by an interpolation.
   pattern:
-    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]+)=/,
+    /(?:(?:["'`](?:(?:https?:\/\/|\/)[\w./~%:-]*)?|\}[\w./~%:-]*)[?&](?:[\w.-]+|\$\{[^}\n]+\})|\}\$\{[^}\n]+\}[\w.-]*)=/,
 };
 
 /** The exact request URL expressions the mark sees that do not build app addresses. */
@@ -380,6 +380,7 @@ describe("no page builds a control or an address of its own", () => {
       `\`\${buildIssuePath({\n  kind: "artifact",\n})}&ask=\${id}\``,
       `\`\${path}&ask=\${id}\``,
       `\`\${path}?\${kind}=\${id}\``,
+      `\`\${search.length > 1 ? \`\${search}&\` : "?"}\${PARAMETER}=\${NEW_PAGE}\``,
       `\`?component=\${id}\``,
       `\`/issues/\${key}/artifacts/spec?v=2\``,
       '"/issues/CORE-1/spec?comment=one"',

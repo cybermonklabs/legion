@@ -51,7 +51,9 @@ function keepNewPage(key: string, to: To): Partial<Path> {
   const path = typeof to === "string" ? parsePath(to) : to;
   const search = path.search ?? "";
   if (!keeps(key, path.pathname ?? "", search)) return path;
-  return { ...path, search: `${search.length > 1 ? `${search}&` : "?"}${PARAMETER}=${NEW_PAGE}` };
+  const query = new URLSearchParams(search);
+  query.set(PARAMETER, NEW_PAGE);
+  return { ...path, search: `?${query}` };
 }
 
 /**
