@@ -199,9 +199,10 @@ func TestNoReviewGitHubListsDecidesARoundOnTheRead(t *testing.T) {
 // testdata/legion-smoke-pull-550-reviews.json is GET /repos/sjawhar/legion-smoke/pulls/550/reviews
 // as GitHub answered it, formatted, with a review App's comments and its request for changes
 // (5480463470) at an earlier head, two other Apps' comments, and that App's approval of the head
-// last. The request for changes is the one review there that decides anything
-// (intake.PullRequestReview.Decides), so the read judges it and keeps it as refused, and passes
-// every other over unjudged: the issue stays in reviewing and the reviewer's row records nothing.
+// last (5480515292). The request for changes and the approval are the reviews there whose state
+// can decide (intake.PullRequestReview.Decides), so the read judges both, refuses both for the
+// list and keeps them as refused, and passes every comment over unjudged: the issue stays in
+// reviewing and the reviewer's row records nothing.
 func TestTheReviewsReadDecodesGitHubsOwnAnswer(t *testing.T) {
 	const head = "a2cd06879ab30d0e8fbeca82b2970826a2c3b6b3"
 	answer, err := os.ReadFile("testdata/legion-smoke-pull-550-reviews.json")
@@ -220,18 +221,18 @@ func TestTheReviewsReadDecodesGitHubsOwnAnswer(t *testing.T) {
 	if state, _ := reviewerDecision(t, pool); state != "" || reads.Load() != 1 {
 		t.Fatalf("the reviewer's row records the decision %q after %d reads of the reviews, want none after one", state, reads.Load())
 	}
-	if !w.refusedReviews[5480463470] || len(w.refusedReviews) != 1 {
-		t.Fatalf("refused reviews = %v, want the review App's request for changes 5480463470 alone: the one review there that decides anything, decoded and judged", w.refusedReviews)
+	if !w.refusedReviews[5480463470] || !w.refusedReviews[5480515292] || len(w.refusedReviews) != 2 {
+		t.Fatalf("refused reviews = %v, want the review App's request for changes 5480463470 and its approval 5480515292 alone: the reviews there whose state can decide, decoded and judged", w.refusedReviews)
 	}
 }
 
 // Every refusal stands at every head (workflow's RefusesRound turns on no head), so the read keeps
-// each request for changes it refuses as refused, and judges it once in this process: the read
-// after it logs no second refusal. It reads no author's write access for any of them, a person's
-// or the one App's: a listed review is refused for the list (intake.ResolveAuthorCanWrite reads
-// none for it), even once GitHub gives its author write access, so an account given write access
-// after the read cannot turn a listed review into a decision. An approval is no candidate at all,
-// since it decides no round (intake.PullRequestReview.Decides): it is neither judged nor kept.
+// each review it refuses as refused, and judges it once in this process: the read after it logs no
+// second refusal. It reads no author's write access for any of them, a person's or the review
+// App's: a listed review is refused for the list before its author's write access is read, even
+// once GitHub gives its author write access, so an account given write access after the read
+// cannot turn a listed review into a decision. A listed approval is judged and kept the same way:
+// its state can decide an outside head, so it is a candidate, and the list refuses it here.
 func TestTheReadKeepsEveryReviewItRefuses(t *testing.T) {
 	const passedOver = "this read passes over it and reads the review below it"
 	for _, tc := range []struct {
@@ -241,7 +242,7 @@ func TestTheReadKeepsEveryReviewItRefuses(t *testing.T) {
 	}{
 		{name: "a person's listed request for changes", listed: listedReview(50, "an-outsider", "CHANGES_REQUESTED", captureHead, "2026-10-08T22:15:40Z"), kept: true},
 		{name: "the App's request for changes", listed: listedReview(50, reviewReadApp, "CHANGES_REQUESTED", captureHead, "2026-10-08T22:15:40Z"), kept: true},
-		{name: "a person's listed approval", listed: listedReview(50, "an-outsider", "APPROVED", captureHead, "2026-10-08T22:15:40Z")},
+		{name: "a person's listed approval", listed: listedReview(50, "an-outsider", "APPROVED", captureHead, "2026-10-08T22:15:40Z"), kept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

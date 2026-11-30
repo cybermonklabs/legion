@@ -366,9 +366,9 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 // The read a step's start uses is the newest the daemon holds of the launch. Two children of the
 // root stand in reviewing, each on its own pull request, and the tree's architect owns both.
 //
-// A person approves the first, whose acceptance starts. Its acceptance hands the architect a task,
-// whose confirmation reads the architect too, so the walk waits for that fact first. The approval
-// of the second then reads the architect and is held before its transaction. Meanwhile the
+// The reviewer of the first approves it, whose acceptance starts. Its acceptance hands the architect a task,
+// whose confirmation reads the architect too, so the walk waits for that fact first. The fact that
+// settles the second's approved round then reads the architect and is held before its transaction. Meanwhile the
 // architect answers twice and signs the first off, and that sign-off's newer read is stored. The
 // second acceptance then starts from the stored read, so it counts only the call of its own
 // sign-off. Had it started from the held fact's own read, it would count three.
@@ -380,7 +380,7 @@ func TestAStoredReadNewerThanTheFactsReadIsTheOneUsed(t *testing.T) {
 		second := r.seedChildOn(r.number+2, "Cobalt kettle repair")
 		architect := r.worker(claim.RoleArchitect)
 		worked := architect.workedAlone()
-		r.publishReview(r.number+1, "APPROVED")
+		r.approveChild(first, r.number+1)
 		r.waitPhaseOf(first, phase.Accepting)
 		architect.awaitAlone(worked + 1)
 		reached, release := make(chan struct{}), make(chan struct{})
@@ -399,7 +399,7 @@ func TestAStoredReadNewerThanTheFactsReadIsTheOneUsed(t *testing.T) {
 			close(reached)
 			<-release
 		})
-		r.publishReview(r.number+2, "APPROVED")
+		r.approveChild(second, r.number+2)
 		select {
 		case <-reached:
 		case <-time.After(stepRecordsWait):
