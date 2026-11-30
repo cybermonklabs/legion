@@ -476,8 +476,8 @@ function filterView(
  * which its read answers as context, each marked with its issue (`viewRow`), in the order the read
  * hands them over. Each of its rows carries what the read answers of the task beside the node: its
  * place in the order the read answers, its size, the issue it is another issue's task of, the
- * tasks it waits on and the cycle it stands in (`planFactsOf`), and the Plan view draws its tasks
- * in that order (`plan-filter/plan-order.ts`).
+ * tasks and the issues it waits on and the cycle it stands in (`planFactsOf`), and the Plan view
+ * draws its tasks in that order (`plan-filter/plan-order.ts`).
  * No other view takes a node of another issue as a row.
  */
 function heldFilterView(
@@ -791,28 +791,40 @@ function viewRow(node: TreeAnswerNode, filter: TreeFilter, key: string): boolean
  * the whole number of minutes the read answers as `plan.size`, where it holds one; the issue it
  * belongs to, where that is an issue under `key`; the tasks it waits on (`plan.needs`), each by
  * the id the tree draws it by (`drawnId`) - an issue's half is no task, and a far end the read
- * holds no node of, a task of an issue above (`TreeOrder.Fixed`), is none here; and the cycle the
- * read puts it in, from `planCycles`' map (`cycles`). A size that is no whole number of minutes is
- * no size. Two functions read what the read's `plan` holds: this one, `plan.position`,
- * `plan.size` and `plan.needs`, and `planCycles`, `plan.needs` and `plan.cycle` of every node but
- * an issue's and `plan.start` and `plan.done` of an issue's node; `tree-read/tree-nodes.ts`'
- * `draftServing` reads only whether the read answered a `plan`.
+ * holds no node of, a task of an issue above (`TreeOrder.Fixed`), is none here; the issues it
+ * waits on (`neededIssues`), the issue of each issue's done half in `plan.needs` but `key`, each
+ * once, in the read's order - the read puts the start half of the task's own issue in every
+ * task's `plan.needs` and answers a `needs` tuple that names an issue as that issue's done half
+ * (`packages/envoy/internal/dispatch/refs/plan_order.go`' `waits` and `needed`), so a start half
+ * is no dependency; and the cycle the read puts it in, from `planCycles`' map (`cycles`). A size
+ * that is no whole number of minutes is no size. Two functions read what the read's `plan` holds:
+ * this one, `plan.position`, `plan.size` and `plan.needs`, and `planCycles`, `plan.needs` and
+ * `plan.cycle` of every node but an issue's and `plan.start` and `plan.done` of an issue's node;
+ * `tree-read/tree-nodes.ts`' `draftServing` reads only whether the read answered a `plan`.
  */
 function planFactsOf(
   node: TreeAnswerNode,
   key: string,
   drawnId: (readId: string) => string | undefined,
   cycles: ReadonlyMap<string, string>
-): Pick<TreeNode, "cycle" | "issue" | "needs" | "position" | "size"> {
+): Pick<TreeNode, "cycle" | "issue" | "needs" | "neededIssues" | "position" | "size"> {
   const position = node.plan?.position;
   const written = node.plan?.size;
   const size = typeof written === "string" && written !== "" ? Number(written) : Number.NaN;
+  const ends = node.plan?.needs ?? [];
   const needs = [
     ...new Set(
-      (node.plan?.needs ?? []).flatMap((end) => {
+      ends.flatMap((end) => {
         const id = end.kind === "issue" ? undefined : drawnId(end.id);
         return id === undefined ? [] : [id];
       })
+    ),
+  ];
+  const neededIssues = [
+    ...new Set(
+      ends.flatMap((end) =>
+        end.kind === "issue" && end.half === "done" && end.id !== key ? [end.id] : []
+      )
     ),
   ];
   const cycle = cycles.get(node.id);
@@ -820,6 +832,7 @@ function planFactsOf(
     ...(cycle === undefined ? {} : { cycle }),
     ...(isForeign(node, key) ? { issue: node.issue } : {}),
     ...(needs.length === 0 ? {} : { needs }),
+    ...(neededIssues.length === 0 ? {} : { neededIssues }),
     ...(typeof position === "number" ? { position } : {}),
     ...(Number.isInteger(size) && size >= 0 ? { size } : {}),
   };

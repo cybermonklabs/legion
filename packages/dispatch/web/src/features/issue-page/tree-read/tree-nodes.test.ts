@@ -30,6 +30,7 @@ import {
   treeWordsOf,
 } from "../issue-tree";
 import { GLYPH_TOKENS, NODE_TYPE_NAMES } from "../page-words";
+import { planTaskRows } from "../plan-filter/gantt-rows";
 import { needsChip, planChart, planOrder } from "../plan-filter/plan-order";
 import { presetView } from "../presets";
 import { drawnChip, nameOf } from "../projection-fixture";
@@ -2572,14 +2573,38 @@ function planRows(plan: TreeAnswer): readonly TreeNode[] {
   return presetView({ ...root, views: { plan, trees: { plan: root } } }, "plan", "").root.children;
 }
 
-/** The chart over `rows`: each bar's task, where it starts and what it needs; a cycle's row as
- *  the ids of the tasks in it. */
-function bars(rows: readonly TreeNode[]) {
-  return planChart(planOrder(rows)).rows.map((row) =>
-    row.kind === "bar"
-      ? [row.task.id, row.start, row.needs.map((one) => one.id)]
-      : row.tasks.map((one) => one.id).join(" ")
+/** The moment the chart of the cases below is laid out at. */
+const PLAN_NOW = Date.parse("2026-11-05T12:00:00Z");
+
+/** The Plan view's rows over `rows` (`planTaskRows`), with no steps read and no read of an issue a
+ *  task needs, in the chart's order (`planOrder`). */
+function planEntries(rows: readonly TreeNode[]) {
+  return planOrder(
+    planTaskRows({ issue: issueDetails(), issues: new Map(), steps: undefined, tasks: rows })
   );
+}
+
+/** The chart over `rows` at `PLAN_NOW`: each row's key, the minutes after now its planned bar
+ *  starts at or why it draws none, and the keys of the rows it depends on; a cycle's row as the
+ *  keys of the rows in it. */
+function bars(rows: readonly TreeNode[]) {
+  const layout = planChart(planEntries(rows), {
+    due: undefined,
+    now: PLAN_NOW,
+    ticks: 12,
+    timeZone: "UTC",
+  });
+  return layout.rows.map((line) => {
+    if (line.kind === "cycle") return line.rows.map((one) => one.key).join(" ");
+    const { planned, reason } = line;
+    const start =
+      planned !== undefined
+        ? (planned.from - PLAN_NOW) / 60_000
+        : reason?.kind === "waits"
+          ? `waits on ${reason.key}`
+          : reason?.kind;
+    return [line.row.key, start, line.row.dependsOn.map((one) => one.key)];
+  });
 }
 
 /** A plan node's `plan` in a cycle of the Plan view's answer: no place, and what it waits on. */
@@ -2590,8 +2615,10 @@ function cyclic(needs: NonNullable<TreeAnswerNode["plan"]>["needs"]) {
 // Row 8: only another issue's nodes carry `issue`, and the read issue's own tasks are drawn by
 // their block's id in their document. A child's task that needs the parent's own task (a `needs`
 // pointer holds to no document or issue) waits on it as the Plan view's read answers
-// (`plan.needs`), so its bar starts where that task ends and the chart names the need.
-test("a child's task that needs the parent's own task starts where that task ends", () => {
+// (`plan.needs`), so it is blocked by that task and the chart names the need. As a task of an
+// issue under the issue its start is not known (dispatch://INFRA-5519 R6), so it draws no planned
+// bar.
+test("a child's task that needs the parent's own task is blocked by it, and draws no planned bar", () => {
   const plan = answer(
     [
       block("t1", "plan_task", KEY, PLAN, 0, { plan: place(1, "30"), role: "query" }),
@@ -2616,7 +2643,7 @@ test("a child's task that needs the parent's own task starts where that task end
   const rows = planRows(plan);
   expect(bars(rows)).toEqual([
     [blockNodeId("plan-md", "t1"), 0, []],
-    ["CORE-2/plan-md#x1", 30, [blockNodeId("plan-md", "t1")]],
+    ["CORE-2/plan-md#x1", "start-unknown", [blockNodeId("plan-md", "t1")]],
   ]);
   const [own, child] = rows;
   expect(own && child ? needsChip(child, own)?.ref : undefined).toBe(
@@ -2661,7 +2688,9 @@ test("a task that needs a task of the spec starts where the spec's task ends, no
 // Row 10 (a): a cycle of the read can pass through an issue's half. The parent's `t1` needs the
 // child CORE-2, whose done waits on its task `x1`, and `x1` needs `t1`: the read puts `t1`, CORE-2's
 // done and `x1` in one cycle (`plan.cycle`) and gives none of them a place, so the two tasks are
-// one cycle, after the task with a place.
+// one cycle, after the task with a place. The child's done half that `t1` waits on makes CORE-2 a
+// row of its own (dispatch://INFRA-5519 R6), which the cycle depends on, so it stands just before
+// the cycle's line.
 test("tasks the read puts in one cycle through a child issue's done are one cycle", () => {
   const plan = answer(
     [
@@ -2700,15 +2729,20 @@ test("tasks the read puts in one cycle through a child issue's done are one cycl
     { view: "plan" }
   );
   expect(
-    planOrder(planRows(plan)).map((entry) =>
-      entry.kind === "step" ? entry.task.id : entry.tasks.map((one) => one.id).join(" ")
+    planEntries(planRows(plan)).map((entry) =>
+      entry.kind === "row" ? entry.row.key : entry.rows.map((one) => one.key).join(" ")
     )
-  ).toEqual([blockNodeId("plan-md", "t2"), `${blockNodeId("plan-md", "t1")} CORE-2/plan-md#x1`]);
+  ).toEqual([
+    blockNodeId("plan-md", "t2"),
+    "CORE-2",
+    `${blockNodeId("plan-md", "t1")} CORE-2/plan-md#x1`,
+  ]);
 });
 
 // Row 10 (b): no node waits on an overtaken one. `t1` and `t2` need each other and `t2` is
 // overtaken: the read gives `t1` its place, names `t2` in no task's `plan.needs` and marks no
-// cycle, so `t1` is a step at its place and `t2`, which still waits on `t1`, starts after it.
+// cycle, so `t1` is a row at its place and `t2`, which still waits on `t1`, stands after it. Neither
+// holds a size, so `t1` draws no planned bar for want of an estimate and `t2` waits on it.
 test("a task whose need is overtaken keeps its place, and the two are no cycle", () => {
   const plan = answer(
     [
@@ -2733,7 +2767,11 @@ test("a task whose need is overtaken keeps its place, and the two are no cycle",
     { view: "plan" }
   );
   expect(bars(planRows(plan))).toEqual([
-    [blockNodeId("plan-md", "t1"), 0, []],
-    [blockNodeId("plan-md", "t2"), 1, [blockNodeId("plan-md", "t1")]],
+    [blockNodeId("plan-md", "t1"), "no-estimate", []],
+    [
+      blockNodeId("plan-md", "t2"),
+      `waits on ${blockNodeId("plan-md", "t1")}`,
+      [blockNodeId("plan-md", "t1")],
+    ],
   ]);
 });

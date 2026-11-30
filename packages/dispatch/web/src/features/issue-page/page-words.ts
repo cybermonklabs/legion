@@ -473,6 +473,10 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   chart: "Chart",
   /** The line that lists tasks which need each other, so no order can put one after the rest. */
   cycle: "Steps that need each other",
+  /** The chart's row of Legion's task `default`, the one task Legion runs on an issue with no
+   *  owner's plan, which carries the plan's tasks Legion does not run on their own
+   *  (`plan-filter/gantt-rows.ts`' `planTaskRows`). */
+  legion_run: "Legion's run",
   /** Before the tasks a step needs. */
   needs: "needs",
   /** A bar whose task holds no size, drawn one unit long (R26). */
