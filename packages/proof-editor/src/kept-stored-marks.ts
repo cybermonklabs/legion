@@ -2,6 +2,14 @@ import type { Mark } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
 
+/** The marks a person's transaction stored, and where its cursor stood. */
+interface Kept {
+  marks: readonly Mark[];
+  head: number;
+}
+
+const keptStoredMarksKey = new PluginKey<Kept | null>("keptStoredMarks");
+
 /**
  * The marks a person's transaction stored for the text typed next, held while plugins append
  * transactions after it.
@@ -22,36 +30,28 @@ import { $prose } from "@milkdown/kit/utils";
  * stands there still. A person's next transaction that stores no marks forgets them, as
  * ProseMirror would.
  */
-interface Kept {
-  marks: readonly Mark[];
-  head: number;
-}
-
-const keptStoredMarksKey = new PluginKey<Kept | null>("keptStoredMarks");
-
-export function createKeptStoredMarksPlugin(): Plugin<Kept | null> {
-  return new Plugin<Kept | null>({
-    key: keptStoredMarksKey,
-    state: {
-      init: () => null,
-      apply(tr, kept) {
-        // A transaction a plugin appended, rather than one a person or a peer made.
-        if (tr.getMeta("appendedTransaction") !== undefined) {
-          return kept === null ? null : { marks: kept.marks, head: tr.mapping.map(kept.head) };
-        }
-        if (tr.storedMarksSet && tr.storedMarks !== null) {
-          return { marks: tr.storedMarks, head: tr.selection.head };
-        }
-        return null;
+export const keptStoredMarksPlugin = $prose(
+  () =>
+    new Plugin<Kept | null>({
+      key: keptStoredMarksKey,
+      state: {
+        init: () => null,
+        apply(tr, kept) {
+          // A transaction a plugin appended, rather than one a person or a peer made.
+          if (tr.getMeta("appendedTransaction") !== undefined) {
+            return kept === null ? null : { marks: kept.marks, head: tr.mapping.map(kept.head) };
+          }
+          if (tr.storedMarksSet && tr.storedMarks !== null) {
+            return { marks: tr.storedMarks, head: tr.selection.head };
+          }
+          return null;
+        },
       },
-    },
-    appendTransaction(_transactions, _oldState, newState) {
-      const kept = keptStoredMarksKey.getState(newState);
-      if (kept === null || kept === undefined || newState.storedMarks !== null) return null;
-      if (!newState.selection.empty || newState.selection.head !== kept.head) return null;
-      return newState.tr.setStoredMarks(kept.marks).setMeta("addToHistory", false);
-    },
-  });
-}
-
-export const keptStoredMarksPlugin = $prose(() => createKeptStoredMarksPlugin());
+      appendTransaction(_transactions, _oldState, newState) {
+        const kept = keptStoredMarksKey.getState(newState);
+        if (kept === null || kept === undefined || newState.storedMarks !== null) return null;
+        if (!newState.selection.empty || newState.selection.head !== kept.head) return null;
+        return newState.tr.setStoredMarks(kept.marks).setMeta("addToHistory", false);
+      },
+    })
+);

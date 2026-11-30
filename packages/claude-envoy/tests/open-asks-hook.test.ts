@@ -2270,7 +2270,7 @@ const REVIEWED_WAIT_SITES: readonly {
     bound:
       "readFileText's default readStdin (:129), which reads stdin for a path of `-`; its one " +
       "caller is the dispatch command's entry (bin/dispatch.ts:21). The hook reaches this module " +
-      "only through stored-text.ts:17, for fileTextBytes and unstorableBytes, and never calls " +
+      "only through stored-text.ts:20, for fileTextBytes, unstorableBytes and utf8Text, and never calls " +
       "readFileText: the open-asks mode does not reach it",
   },
   {

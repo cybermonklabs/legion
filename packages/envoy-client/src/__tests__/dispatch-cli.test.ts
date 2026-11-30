@@ -1663,27 +1663,11 @@ describe("the dispatch CLI", () => {
   // same warning on stderr (INFRA-4345 R16), naming the line that differs as the refusal of inline
   // text names it.
   test("an upload's dry run of a markdown --path file Dispatch would respell passes with the call's warning, as the call stores it", async () => {
-    roundTrip = (markdown) => Response.json({ markdown: markdown.replace("* one", "- one") });
-    writeFileSync(join(stateDir, "notes.md"), NOTES);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "notes.md"];
     const warning =
       'dispatch: warning: Dispatch stores notes.md under another spelling: line 3 reads the word "*" at character 1, where Dispatch stores the word "-". The file has 3 lines and the stored text 3; a line number taken from the file can name another line of the stored document.\n';
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({
-      code: 0,
-      stdout: `${JSON.stringify({ issue: "DSP-1", name: "notes.md", path: "notes.md" }, null, 2)}\n`,
-      stderr: warning,
-    });
-    expect(requests).toEqual([{ method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) }]);
-    requests.length = 0;
-    const call = await run(argv, omp);
-    expect(call.code, call.stdout).toBe(0);
-    expect(call.stderr).toBe(warning);
-    expect(requests.filter((request) => request.method === "POST")).toEqual([
-      { method: "POST", path: FILE_ROUND_TRIP, body: fileBody(NOTES) },
-      { method: "POST", path: "/api/v1/issues/DSP-1/artifacts", body: NOTES },
-    ]);
+    const printed = await markdownPathUploaded("notes.md", NOTES, NOTES.replace("* one", "- one"));
+    expect(printed.dryStderr).toBe(warning);
+    expect(printed.callStderr).toBe(warning);
   });
 
   // INFRA-4345 R16: production's file round trip stored a list numbered 1., 1., 1. as 1., 2., 3.,

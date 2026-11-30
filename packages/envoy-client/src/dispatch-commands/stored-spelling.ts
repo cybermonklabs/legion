@@ -402,7 +402,6 @@ export function storedFileSpelling(
   stored: string,
   path: string
 ): { readonly reordered: readonly string[] } | { readonly warning: string } {
-  if (withoutFinalLineFeed(stored) === withoutFinalLineFeed(given)) return { reordered: [] };
   const reordered = attributesReordered(given, stored);
   if (reordered !== undefined) return { reordered };
   const lines = lineCount(given);

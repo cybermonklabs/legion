@@ -17,7 +17,7 @@ import {
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { uploadIsDocument } from "../askgate-marker";
-import { fileTextBytes, unstorableBytes } from "../dispatch-file-text";
+import { fileTextBytes, unstorableBytes, utf8Text } from "../dispatch-file-text";
 import {
   DispatchAnswerMissingError,
   DispatchAnswerNotKeptError,
@@ -416,11 +416,6 @@ async function storedTextCheck(
   }
 }
 
-/** A Markdown file's bytes as the text the store parses, so the text compared is the bytes sent.
- *  They are proven UTF-8 before they are asked about (`documentBytesRefusal`), and a byte order
- *  mark stays U+FEFF, as the command reads every other file (dispatch-file-text.ts). */
-const fileText = new TextDecoder("utf-8", { ignoreBOM: true });
-
 /**
  * The stored-text check of a `--path` file Dispatch stores as a Markdown document: `file.path` the
  * path as the command was given it, `file.bytes` its content as `documentFileBytes` answers it,
@@ -455,7 +450,10 @@ async function storedFileCheck(
   );
   switch (answer.kind) {
     case "stored": {
-      const text = fileText.decode(file.bytes);
+      // The text the store parses, so the text compared is the bytes sent, read as the command
+      // reads every other file: the bytes are UTF-8 (`documentBytesRefusal`), and a byte order
+      // mark stays U+FEFF.
+      const text = utf8Text(file.bytes);
       if (goBlankPattern.test(text)) return { kind: "kept" };
       const spelling = storedFileSpelling(text, answer.stored, file.path);
       if ("warning" in spelling) return { kind: "respelled", warning: spelling.warning };

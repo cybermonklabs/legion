@@ -1,4 +1,7 @@
+import { expect } from "bun:test";
 import { undoDepth } from "@milkdown/kit/prose/history";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -86,4 +89,69 @@ export async function withMarksEditor(
       await handle.destroy();
     }
   });
+}
+
+/** The text of the paragraph under the one the person types into. */
+export const BELOW = "The paragraph below.";
+
+/**
+ * Runs `run` with the caret at the start of an empty paragraph above `BELOW`'s, as a person starts
+ * a paragraph in a document that already holds one, so a range marked past the end of the
+ * paragraph typed into lands in the next one.
+ */
+export async function withEmptyParagraph(run: (editor: MarksEditor) => void): Promise<void> {
+  await withMarksEditor(BELOW, (editor) => {
+    const { view } = editor;
+    const tr = view.state.tr.insert(0, view.state.schema.nodes.paragraph.create());
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)));
+    run(editor);
+  });
+}
+
+/**
+ * Types `text` at the caret one character at a time, as each keystroke reaches the editor: every
+ * plugin's `handleTextInput` is offered it first, the authored tracker's before the input rules',
+ * and it goes in as the browser puts it in where none takes it. Nothing sets the selection between
+ * characters, since a selection change clears the stored marks.
+ */
+export function type(view: EditorView, text: string): void {
+  for (const character of text) {
+    const { from, to } = view.state.selection;
+    const insert = () => view.state.tr.insertText(character, from, to);
+    const taken =
+      view.someProp("handleTextInput", (handleTextInput) =>
+        handleTextInput(view, from, to, character, insert)
+      ) ?? false;
+    if (!taken) view.dispatch(insert());
+  }
+}
+
+/** Selects `from` to `to`, or puts the caret at `from`. */
+export function select(view: EditorView, from: number, to = from): void {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+}
+
+/** The characters of `doc` that carry the mark named `markName`, in order. */
+export function textUnder(doc: ProseMirrorNode, markName: string): string {
+  let text = "";
+  doc.descendants((node) => {
+    if (node.isText && node.marks.some((mark) => mark.type.name === markName)) text += node.text;
+    return true;
+  });
+  return text;
+}
+
+/** Records each dispatch from here on: the transaction dispatched, then those the plugins appended
+ *  to it, applied as `EditorView.dispatch` applies them when no `dispatchTransaction` is set. */
+export function recordDispatches(view: EditorView): (readonly Transaction[])[] {
+  expect(view.props.dispatchTransaction).toBeUndefined();
+  const dispatches: (readonly Transaction[])[] = [];
+  view.setProps({
+    dispatchTransaction: (tr) => {
+      const { state, transactions } = view.state.applyTransaction(tr);
+      dispatches.push(transactions);
+      view.updateState(state);
+    },
+  });
+  return dispatches;
 }

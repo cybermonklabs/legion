@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
-import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import type { Mark } from "@milkdown/kit/prose/model";
+import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import {
+  BELOW,
+  recordDispatches,
+  select,
+  textUnder,
+  type,
+  withEmptyParagraph,
+  withMarksEditor,
+} from "./marks-editor";
 
 // The marks a person's transaction stores for the text typed next, against the transactions the
 // editor's plugins append to it (src/kept-stored-marks.ts, INFRA-4345 R6).
@@ -10,28 +18,6 @@ import { type MarksEditor, withMarksEditor } from "./marks-editor";
 /** The bold run of `SENTENCE`, which the input rule makes bold on its second closing `*`. */
 const RUN = "Status quo is not an excuse.";
 const SENTENCE = `**${RUN}** Reject historical mistakes.`;
-/** The text of the paragraph under the one the person types into. */
-const BELOW = "The paragraph below.";
-
-/** Types `text` at the caret one character at a time, as each keystroke reaches the editor: every
- *  plugin's `handleTextInput` is offered it first, and it goes in as the browser puts it in where
- *  none takes it. Nothing sets the selection between characters, since a selection change clears
- *  the stored marks under test. */
-function type(view: EditorView, text: string): void {
-  for (const character of text) {
-    const { from, to } = view.state.selection;
-    const insert = () => view.state.tr.insertText(character, from, to);
-    const taken =
-      view.someProp("handleTextInput", (handleTextInput) =>
-        handleTextInput(view, from, to, character, insert)
-      ) ?? false;
-    if (!taken) view.dispatch(insert());
-  }
-}
-
-function select(view: EditorView, pos: number): void {
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
-}
 
 /** Presses Mod-b, the bold toggle, as a reader does: the keydown is offered to every plugin's
  *  `handleKeyDown`, as marks-editor's `press` offers its chords, from the window `withDomWindow`
@@ -47,34 +33,10 @@ function toggleBold(view: EditorView): void {
   view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
 }
 
-/** Records each dispatch from here on: the transaction dispatched, then those the plugins appended
- *  to it, applied as `EditorView.dispatch` applies them when no `dispatchTransaction` is set. */
-function recordDispatches(view: EditorView): (readonly Transaction[])[] {
-  expect(view.props.dispatchTransaction).toBeUndefined();
-  const dispatches: (readonly Transaction[])[] = [];
-  view.setProps({
-    dispatchTransaction: (tr) => {
-      const { state, transactions } = view.state.applyTransaction(tr);
-      dispatches.push(transactions);
-      view.updateState(state);
-    },
-  });
-  return dispatches;
-}
-
 /** The names of stored marks, or null where none are stored and the next character takes the
  *  marks of the text before the caret. */
 function storedMarkNames(marks: readonly Mark[] | null): string[] | null {
   return marks?.map((mark) => mark.type.name) ?? null;
-}
-
-function textUnder(doc: ProseMirrorNode, markName: string): string {
-  let text = "";
-  doc.descendants((node) => {
-    if (node.isText && node.marks.some((mark) => mark.type.name === markName)) text += node.text;
-    return true;
-  });
-  return text;
 }
 
 /**
@@ -104,17 +66,6 @@ function appendDocChangeAfterStoredMarks(view: EditorView): Transaction[] {
   });
   view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, plugin] }));
   return appended;
-}
-
-/** Runs `run` with the caret in an empty paragraph above a paragraph of text, as a person starts
- *  a paragraph in a document that already holds one. */
-async function withEmptyParagraph(run: (editor: MarksEditor) => void): Promise<void> {
-  await withMarksEditor(BELOW, (editor) => {
-    const { view } = editor;
-    const tr = view.state.tr.insert(0, view.state.schema.nodes.paragraph.create());
-    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)));
-    run(editor);
-  });
 }
 
 /** Types `RUN` between its opening `**` and its first closing `*`, then the second `*`, and
