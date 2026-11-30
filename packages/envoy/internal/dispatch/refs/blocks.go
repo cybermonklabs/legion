@@ -751,7 +751,7 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 // blocks are the document's blocks in document order, each parent before its children, and
 // markdown the text they index into. The owner key of a document's windows is its artifact id,
 // and the context of each is the document's own title and the heading above the window
-// (itemblocks.DocumentWindows).
+// (itemblocks.DocumentWindows, at text version 1).
 //
 // It is the one writer of a document's windows. A version write records the blocks and marks
 // the document owed the windows that stand for them, which the block-index tick's window arm
@@ -771,7 +771,8 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes)), blockState{
+		itemblocks.DocumentWindows(itemblocks.TextOne, itemblocks.WindowOwner{Kind: itemblocks.DocumentOwner, DocumentName: title},
+			documentBlockTexts(markdown, nodes)), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},

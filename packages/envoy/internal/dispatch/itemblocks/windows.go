@@ -55,8 +55,7 @@ type Window struct {
 // Windows builds the windows one owner's blocks are embedded in, in the order the blocks are
 // given. blocks are the owner's blocks in order, each with its id, its node type and its text,
 // as the indexer that has just written them holds them; context is what gives those blocks
-// their meaning (the owner's title and the nearest heading above for a document, the issue's
-// title for a comment or a message, the question for an ask's parts).
+// their meaning, the context of their owner at a text version (PassageContext).
 //
 // A window is a run of neighbouring blocks holding at most WindowTextChars characters of block
 // text; a heading always starts a new one; and a block longer than that budget on its own
@@ -70,7 +69,8 @@ type Window struct {
 // WindowTextChars runes, so a window of a heading as long as a block may be holds the blocks
 // whole all the same; with that cut no window passes 4,800 runes, far inside what the embedder
 // reads whole (embed.MaxInputRunes, which embed's TestEveryWindowFitsTheEmbedder holds these
-// windows to).
+// windows to). The context moves no window's bounds: a window's id and covers are read from the
+// blocks alone, so an owner's windows at each text version carry the same ids.
 func Windows(context string, blocks []WindowBlock) []Window {
 	var windows []Window
 	var run []WindowBlock
@@ -98,20 +98,21 @@ func Windows(context string, blocks []WindowBlock) []Window {
 	return windows
 }
 
-// DocumentWindows is Windows for a document, whose context is its title and the nearest heading
-// above the window, where Windows takes one context for every block it is given. It calls
-// Windows once for each heading section - the heading and the blocks under it, up to the next
-// heading - with that section's own context, which is what gives each window the heading it
-// stands under. A heading always starts a window, so a section's windows are the windows of a
-// run of blocks and the sections' windows together are the ones one call would make, each with
-// the heading above it as context.
+// DocumentWindows is Windows for a document, whose context at the text version it is given
+// changes with the nearest heading above the window (PassageContext of owner, a document, under
+// that heading), where Windows takes one context for every block it is given. It calls Windows
+// once for each heading section - the heading and the blocks under it, up to the next heading -
+// with that section's own context, which is what gives each window the heading it stands under.
+// A heading always starts a window, so a section's windows are the windows of a run of blocks
+// and the sections' windows together are the ones one call would make, each with the heading
+// above it as context.
 //
 // The heading's own text is in the context of its section and in the first window of it, which
 // covers the heading block: a query matching the heading's words finds that window, and an edit
 // of the heading moves the content hash of every window of its section and of no other.
-func DocumentWindows(title string, blocks []WindowBlock) []Window {
+func DocumentWindows(version TextVersion, owner WindowOwner, blocks []WindowBlock) []Window {
 	var windows []Window
-	section, context := []WindowBlock(nil), title
+	section, context := []WindowBlock(nil), PassageContext(version, owner, "")
 	flush := func() {
 		if len(section) > 0 {
 			windows = append(windows, Windows(context, section)...)
@@ -121,10 +122,7 @@ func DocumentWindows(title string, blocks []WindowBlock) []Window {
 	for _, block := range blocks {
 		if block.Type == headingType {
 			flush()
-			context = title
-			if block.Text != "" {
-				context = strings.TrimPrefix(title+"\n\n"+block.Text, "\n\n")
-			}
+			context = PassageContext(version, owner, block.Text)
 		}
 		section = append(section, block)
 	}

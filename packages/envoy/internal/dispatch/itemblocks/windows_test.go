@@ -1,6 +1,7 @@
 package itemblocks
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,8 +104,9 @@ func TestTheContextIsPartOfEveryWindowsText(t *testing.T) {
 // other.
 func TestDocumentWindowsCarryTheHeadingAboveThem(t *testing.T) {
 	const title = "notes.md"
+	owner := WindowOwner{Kind: DocumentOwner, DocumentName: title}
 	blocks := append([]WindowBlock{{ID: "b0", Type: "paragraph", Text: "Before any heading."}}, windowFixtureBlocks()...)
-	windows := DocumentWindows(title, blocks)
+	windows := DocumentWindows(TextOne, owner, blocks)
 	first, second := title+"\n\nWhat a window is", title+"\n\nWhat a piece is"
 	contexts := []string{title, first, second, second, second, second}
 	if len(windows) != len(contexts) {
@@ -117,11 +119,127 @@ func TestDocumentWindowsCarryTheHeadingAboveThem(t *testing.T) {
 	}
 	edited := slices.Clone(blocks)
 	edited[1] = WindowBlock{ID: "b1", Type: "heading", Text: "What a window holds"}
-	after := DocumentWindows(title, edited)
+	after := DocumentWindows(TextOne, owner, edited)
 	for i := range windows {
 		if moved, under := windows[i].Text != after[i].Text, i == 1; moved != under {
 			t.Errorf("window %s moved = %t, want %t: the edited heading opens the windows covering %v and no other",
 				windows[i].IDSuffix, moved, under, windows[i].Covers)
+		}
+	}
+}
+
+// mainDocumentWindows is DocumentWindows as main holds it (internal/dispatch/itemblocks/windows.go
+// at 2099ee27f8a1), whose context is the document's title and the heading above each window:
+// the code that text version 1 is held to, byte for byte (TestTextOneContextIsMains).
+func mainDocumentWindows(title string, blocks []WindowBlock) []Window {
+	var windows []Window
+	section, context := []WindowBlock(nil), title
+	flush := func() {
+		if len(section) > 0 {
+			windows = append(windows, Windows(context, section)...)
+			section = nil
+		}
+	}
+	for _, block := range blocks {
+		if block.Type == headingType {
+			flush()
+			context = title
+			if block.Text != "" {
+				context = strings.TrimPrefix(title+"\n\n"+block.Text, "\n\n")
+			}
+		}
+		section = append(section, block)
+	}
+	flush()
+	return windows
+}
+
+// At text version 1 every owner's windows carry the context main gives them, byte for byte: a
+// document's are the windows main's DocumentWindows builds from the document's name
+// (mainDocumentWindows), and a comment's, a message's or an ask's are the windows of the context
+// main's window writer reads for it (refs' itemWindowText on main: an ask's question, else the
+// title of the issue the item is written on, which is empty for an item on no issue). Each owner
+// holds every field text version 2 reads too, so a version-1 context that read one of them fails
+// here.
+func TestTextOneContextIsMains(t *testing.T) {
+	const (
+		key, title = "CTX-1", "Embed each passage with its owner"
+		question   = "Which region?"
+	)
+	rows := []struct {
+		shape string
+		owner WindowOwner
+		// main is the context main gives an item's windows; a document's windows are
+		// mainDocumentWindows'.
+		main string
+	}{
+		{"a document with an owner issue", WindowOwner{Kind: DocumentOwner, IssueKey: key, IssueTitle: title, DocumentName: "spec.md"}, ""},
+		{"a document with no owner issue", WindowOwner{Kind: DocumentOwner, DocumentName: "notes.md"}, ""},
+		{"a document with no name", WindowOwner{Kind: DocumentOwner}, ""},
+		{"a comment on an issue", WindowOwner{Kind: CommentOwner, IssueKey: key, IssueTitle: title}, title},
+		{"a comment on a project document", WindowOwner{Kind: CommentOwner, DocumentName: "notes.md", ProjectKey: "CTX"}, ""},
+		{"a message on an issue", WindowOwner{Kind: MessageOwner, IssueKey: key, IssueTitle: title}, title},
+		{"a direct message", WindowOwner{Kind: MessageOwner}, ""},
+		{"an ask on an issue", WindowOwner{Kind: AskOwner, IssueKey: key, IssueTitle: title, Question: question}, question},
+		{"an ask on a project document", WindowOwner{Kind: AskOwner, DocumentName: "notes.md", ProjectKey: "CTX", Question: question}, question},
+	}
+	// A paragraph before any heading, the fixture's two sections, and a heading that holds no
+	// text, under which main's context is the document's name alone.
+	blocks := append([]WindowBlock{{ID: "b0", Type: "paragraph", Text: "Before any heading."}}, windowFixtureBlocks()...)
+	blocks = append(blocks, WindowBlock{ID: "b7", Type: "heading"}, WindowBlock{ID: "b8", Type: "paragraph", Text: "Under a heading of no text."})
+	for _, row := range rows {
+		var got, want []Window
+		if row.owner.Kind == DocumentOwner {
+			got, want = DocumentWindows(TextOne, row.owner, blocks), mainDocumentWindows(row.owner.DocumentName, blocks)
+		} else {
+			context := PassageContext(TextOne, row.owner, "")
+			if context != row.main {
+				t.Errorf("%s: the context at text version 1 is %q, want main's %q", row.shape, context, row.main)
+			}
+			got, want = Windows(context, blocks), Windows(row.main, blocks)
+		}
+		if len(want) == 0 {
+			t.Fatalf("%s: main builds no window of the fixture's blocks", row.shape)
+		}
+		if differ := windowsDiffer(got, want); differ != "" {
+			t.Errorf("%s: at text version 1 %s", row.shape, differ)
+		}
+	}
+}
+
+// windowsDiffer says where two builds of one owner's windows part, and is empty when they are
+// the same windows: the same ids, covers and texts, in the same order.
+func windowsDiffer(got, want []Window) string {
+	for i := range min(len(got), len(want)) {
+		if got[i].IDSuffix != want[i].IDSuffix || !slices.Equal(got[i].Covers, want[i].Covers) || got[i].Text != want[i].Text {
+			return fmt.Sprintf("window %d is %s covering %v with the text %q, want %s covering %v with the text %q",
+				i, got[i].IDSuffix, got[i].Covers, got[i].Text, want[i].IDSuffix, want[i].Covers, want[i].Text)
+		}
+	}
+	if len(got) != len(want) {
+		return fmt.Sprintf("%d windows are built, want %d", len(got), len(want))
+	}
+	return ""
+}
+
+// A text version is 1 or 2: TextVersionOf gives each its own value, which carries the number it
+// was asked for, the zero value is version 1, and every other number is refused.
+func TestATextVersionIsOneOrTwo(t *testing.T) {
+	for number, want := range map[int]TextVersion{1: TextOne, 2: TextTwo} {
+		got, err := TextVersionOf(number)
+		if err != nil || got != want || got.Number() != number {
+			t.Errorf("TextVersionOf(%d) = %+v numbered %d (%v), want text version %d", number, got, got.Number(), err, number)
+		}
+	}
+	if TextOne == TextTwo {
+		t.Error("text versions 1 and 2 are one value")
+	}
+	if (TextVersion{}) != TextOne {
+		t.Error("the zero TextVersion is not text version 1")
+	}
+	for _, number := range []int{-1, 0, 3} {
+		if got, err := TextVersionOf(number); err == nil {
+			t.Errorf("TextVersionOf(%d) = text version %d, want a refusal", number, got.Number())
 		}
 	}
 }
