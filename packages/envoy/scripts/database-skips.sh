@@ -99,6 +99,11 @@ DEFAULT_EXCEPT=''
 EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the airlock-lean job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzKindProfiles needs AIRLOCK_MODEL, or the leanlink build that links the Lean copy, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/cipher/proxyrules TestAirlockAgreesOnFixedSeeds needs AIRLOCK_MODEL, or the leanlink build, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/cipher/policy FuzzEvaluate needs POLICY_MODEL, a built Lean copy of the grant decision, or the leanlink build that links it
+github.com/sjawhar/envoy/internal/cipher/policy TestEvaluateAgreesOnFixedSeeds needs POLICY_MODEL, or the leanlink build, as FuzzEvaluate does
+github.com/sjawhar/envoy/internal/cipher/policy TestTheCopysSpacesAreUnicodeIsSpace needs POLICY_MODEL, or the leanlink build, as FuzzEvaluate does
 github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes

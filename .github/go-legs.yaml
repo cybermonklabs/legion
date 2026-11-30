@@ -257,6 +257,9 @@ packages/envoy:
       - internal/cipher/wake
       - internal/cipher/exchange
       - internal/cipher/proxyrules
+      - internal/cipher/proxyrules/lean
+      - internal/cipher/policy/lean
+      - internal/leanwire
       - cipheraddr
       - internal/cipher/githubname
       - internal/cipher/oauthwire

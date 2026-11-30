@@ -927,6 +927,12 @@ model to.
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
 ```
 
+It holds the grant decision's copy to the same rule, whatever namespace a theorem is in:
+
+```bash
+packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/policy/lean
+```
+
 It runs `lake env lean Axioms.lean` in that directory and writes what that printed to
 its stdout, so a reader of either log sees the axioms. What is wrong goes to stderr
 and exits 1: an axiom outside `propext`, `Classical.choice` and `Quot.sound`, a
@@ -979,12 +985,17 @@ defect as a unified diff; for each, the script copies `packages/envoy` to a fres
 `$TMPDIR`, applies that one patch there, and requires the copy to fail — a `go-*.patch` under the
 comparison fuzz test over the committed seed corpus, a `lean-*.patch` under `lake build` or, when
 it still builds, that same comparison against the mutated model, and a `proxy-*.patch`,
-`policy-*.patch` or `requests-*.patch` under every test its own `# must fail: <Test>` lines name,
-in that package. A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
+`policy-*.patch`, `requests-*.patch` or `readme-*.patch` under every test its own
+`# must fail: <Test>` lines name, in that package (`internal/cipher/proxyrules` for a
+`readme-*.patch`, a row taken out of the airlock copy's README). The grant decision copy's faults
+(`internal/cipher/policy/testdata/mutants/evaluate-*.patch`) are not this script's: the model
+pipeline runs them from its manifest (`internal/cipher/policy/lean/README.md` says how to run one
+by hand).
+A `requests-*.patch` needs the Postgres `BROKER_TEST_DATABASE_URL` names. Without
 one it is not run: it prints `UNKNOWN:`, the summary names it, and the run exits 3, so a check that
 reads the exit never takes a mutant nobody ran for a caught one. `--skip-database-mutants` leaves
 those mutants out on purpose: each prints `SKIPPED:`, the summary lists them, and they alone do not
-make the run exit 3. Each `proxy-*`, `policy-*` and `requests-*` mutant's named tests run first on
+make the run exit 3. Each `proxy-*`, `policy-*`, `requests-*` and `readme-*` mutant's named tests run first on
 an unpatched copy and must pass there: one that fails there (a database that refuses connections,
 a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
 catch. A run in which no mutant ran exits 3. A mutant nothing catches fails the run.

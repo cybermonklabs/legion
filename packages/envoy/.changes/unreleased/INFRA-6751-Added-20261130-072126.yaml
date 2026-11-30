@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Cipher's airlock rules and its grant decision have exact Lean copies that the tests compare with the Go. The airlock's copy (`internal/cipher/proxyrules/lean`) now holds every function of `proxyrules`, the policy load's `CheckKind`, `Covers` and `Outside` and the approval page's `AllowHosts` among them, with their refusals' text; the grant decision's copy (`internal/cipher/policy/lean`) holds `Set.Evaluate`, `ProjectRule` and every function they call in `policy` and `record`. Proofs about the copies state that a profile whose rows `Covers` accepts allows no request its kind refuses, that a restricted member is denied every secret, that a private project's secret goes to no credential that does not name the project, and that a service's own secret goes only to that service, each on Lean's three standard axioms alone.
+  The `leanlink` build tag links each copy into its package's test binary through cgo; the default build and every production binary link no Lean and need no cgo, and there the same tests compare with the copy's program (`AIRLOCK_MODEL`, `POLICY_MODEL`) over a pipe, or skip. Planted faults in each package's `testdata/mutants` show each comparison and each proof catching a fault.
+time: 2026-11-30T07:21:26Z
+custom:
+  Issue: INFRA-6751
