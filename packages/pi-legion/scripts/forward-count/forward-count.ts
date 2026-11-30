@@ -638,7 +638,7 @@ const NEWS = /\b(spec|verification)\b[^.\n]{0,60}?\bv(?:ersion)?\s?(\d+)/i;
 /** Whether text holds name as a name of its own, with neither a letter, a digit nor a hyphen beside it. */
 function namesWord(text: string, name: string): boolean {
   if (name === "") return false;
-  const escaped = name.replace(/[.*+?^${}()|[\]-]/g, "\\$&");
+  const escaped = name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
   return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}([^A-Za-z0-9_-]|$)`, "i").test(text);
 }
 
