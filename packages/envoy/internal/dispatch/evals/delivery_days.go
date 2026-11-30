@@ -210,6 +210,12 @@ func RunMember(repo string, runID int64) string {
 	return "run:" + repo + "/" + strconv.FormatInt(runID, 10)
 }
 
+// runMemberSQL is RunMember in SQL, of the expressions repo and runID (a bigint, which Postgres
+// writes in decimal as strconv does).
+func runMemberSQL(repo, runID string) string {
+	return `'run:' || ` + repo + ` || '/' || ` + runID
+}
+
 // counted is one project or owner key (owners.go) a row counts for, and whether the row reached it
 // through its repository rather than through an issue (via_repository): every row of an owner key
 // did, whichever project reads it (viaAsRead says how each reads it), and of a project's own rows

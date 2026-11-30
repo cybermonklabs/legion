@@ -311,6 +311,40 @@ func ReadPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time
 // answers too how long the lists of the runs took, the jobs of their last runs being read after
 // them.
 func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int) (map[string]RunsWithJobs, time.Duration, error) {
+	return readRunsWithJobs(ctx, pool, deployRepos, names, readers, runsPerRead, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, ScanRun)
+}
+
+// ReadPushHistory is ReadDeployHistory of each repository's push runs on main alone
+// (PushRunsOnMainSQL), in its order, each run read of its repository, id, start and event alone
+// (pushRunColumns), with its jobs named names: what a reader that counts a day's push runs by
+// their jobs needs, and no more (evals' rewriteCards, measures.DeployJobsDay). Every other field of
+// each run is its zero value.
+func ReadPushHistory(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int) (map[string]RunsWithJobs, time.Duration, error) {
+	return readRunsWithJobs(ctx, pool, deployRepos, names, readers, runsPerRead,
+		`select `+pushRunColumns+` from delivery_runs run where `+PushRunsOnMainSQL("run", "$1")+` order by run.started_at, run.run_id`, scanPushRun)
+}
+
+// PushRunsOnMainSQL is, in SQL, the condition that the delivery_runs row run is a push run on main
+// of the deploy workflow of the repository repo names: a deploy run (deployRunsOnMain) whose event
+// is push, the runs the deploy cards count (measures.DeployJobsDay).
+func PushRunsOnMainSQL(run, repo string) string {
+	return run + `.repo = ` + repo + ` and ` + run + `.kind = 'deploy' and ` + run + `.head_branch = 'main' and ` + run + `.event = 'push'`
+}
+
+// pushRunColumns are the columns ReadPushHistory reads of a run, scanPushRun's.
+const pushRunColumns = `run.repo, run.run_id, run.started_at, run.event`
+
+// scanPushRun scans a row of pushRunColumns.
+func scanPushRun(row pgx.Row) (DeliveryRun, error) {
+	var run DeliveryRun
+	err := row.Scan(&run.Repo, &run.RunID, &run.StartedAt, &run.Event)
+	return run, err
+}
+
+// readRunsWithJobs is ReadDeployHistory's read of the runs list lists of each of deployRepos (its
+// one parameter the repository), each row scanned by scan, and of their jobs named names.
+func readRunsWithJobs(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int, list string,
+	scan func(pgx.Row) (DeliveryRun, error)) (map[string]RunsWithJobs, time.Duration, error) {
 	began := time.Now()
 	type read struct {
 		repo int
@@ -345,13 +379,13 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 				ready.Signal()
 				ids = nil
 			}
-			rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
+			rows, err := pool.Query(ctx, list, repo)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				run, err := ScanRun(rows)
+				run, err := scan(rows)
 				if err != nil {
 					return err
 				}

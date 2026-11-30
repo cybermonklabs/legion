@@ -1382,9 +1382,10 @@ func (r *refresh) publishRewrite(ctx context.Context, staging *ruleStaging, prev
 //     requests it ships decide, neither of which the change moves; each is reached through its
 //     repository where it is an owner key, and no other project is.
 //
-// So it reads, side by side, the push runs on main of the repository with their jobs of the moved
-// cards' names under both settings (delivery.ReadDeployHistory), the projects each run counts for
-// as the stored members of the CI family hold them (readRunProjects), the stored rows of the moved
+// So it reads, side by side, the push runs on main of the repository, each by its repository, id,
+// start and event alone, with their jobs of the moved cards' names under both settings
+// (delivery.ReadPushHistory), the projects each push run counts for as the stored members of the
+// CI family hold them (readRunProjects, the push runs' members alone), the stored rows of the moved
 // evals (readSettingsRows), each project's stored first days, the walks' records and the serving
 // record; and builds, of each day with a push run, each counting project's rows of the moved evals
 // as the whole walk's day builds them (DeliveryDay.Rows of the day's push runs alone), compares
@@ -1434,7 +1435,7 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 	reads := []func(context.Context) error{
 		func(ctx context.Context) (err error) {
 			began := time.Now()
-			deploys, times.deployRunsRead, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			deploys, times.deployRunsRead, err = delivery.ReadPushHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
 			times.deploysRead = time.Since(began)
 			return err
 		},
@@ -1483,14 +1484,12 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 		}
 	}
 	// Each day's push runs in the history's order, as historyOf keeps them, each with the projects
-	// it counts for, and each project's days with a push run that counts for it.
+	// it counts for, and each project's days with a push run that counts for it. The history holds
+	// the push runs alone (delivery.ReadPushHistory).
 	history := deploys[repo.name]
 	pushes := map[time.Time][]dayCIRun{}
 	counts := map[projectDay]bool{}
 	for _, run := range history.Runs {
-		if run.Event == nil || *run.Event != "push" {
-			continue
-		}
 		day, member := measures.Midnight(run.StartedAt), RunMember(run.Repo, run.RunID)
 		one := dayCIRun{run: run, member: member}
 		for _, project := range countedBy[member] {
@@ -1567,16 +1566,19 @@ func (r *refresh) rewriteCards(ctx context.Context, prev delivery.DeliverySettin
 	return true, r.publishRewrite(ctx, &staging, prev, next, moved, &times, builtDays, builtRows, len(changed))
 }
 
-// readRunProjects is the projects and owner keys each run is counted for under deployRepo, by
-// the run's member (RunMember), as the stored members of the CI family of projects hold them
-// (eval_day_members): a push run on main counts for those of the deploy it is
-// (attribution.pushRuns), and a PR-checks run, whose members are among them, for those of its pull
-// request. Each statement reads the members of a cut of projects (statementChunks) through the
-// primary key's first three columns.
+// readRunProjects is the projects and owner keys each push run on main of deployRepo is counted
+// for (delivery.PushRunsOnMainSQL), by the run's member (RunMember), as the stored members of the
+// CI family of projects hold them (eval_day_members): those of the deploy it is
+// (attribution.pushRuns). The members of the PR-checks runs, which no card counts, are not read.
+// Each statement reads the members of a cut of projects (statementChunks) through the primary
+// key's first three columns, each joined to its push run by its member.
 func (s *Store) readRunProjects(ctx context.Context, projects []string, deployRepo string) (map[string][]string, error) {
 	projectsOf := map[string][]string{}
 	for chunk := range statementChunks(projects, paramBytes(1, KindCI, deployRepo), textBytes) {
-		rows, err := s.database.Pool.Query(ctx, `select project_key, row_key from eval_day_members where project_key = any($1) and family = $2 and deploy_repo = $3`,
+		rows, err := s.database.Pool.Query(ctx, `
+			select member.project_key, member.row_key from eval_day_members member
+			join delivery_runs run on `+delivery.PushRunsOnMainSQL("run", "$3")+` and member.row_key = `+runMemberSQL("run.repo", "run.run_id")+`
+			where member.project_key = any($1) and member.family = $2 and member.deploy_repo = $3`,
 			chunk, KindCI, deployRepo)
 		if err != nil {
 			return nil, fmt.Errorf("read the projects the runs of %s count for: %w", deployRepo, err)
