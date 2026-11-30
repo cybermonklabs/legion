@@ -151,41 +151,34 @@ function keepNewest(
  *
  * A record is the location's that the follow then draws, kept by that location's key, so it is
  * read again on Back to the document and on no other location; a version picked in a document a
- * chip opened and a rewrite of its address take it with them (`carry`). The records are kept in a
- * map of the newest `KEPT_RECORDS` locations, so Back to a document a chip opened, after a link
- * followed out of it, reads the chip's record still. The map is state, set in a layout effect as
- * the router draws the location, so every slot that reads the record - the view row, which turns
- * Documents on for every document but a chip's, and the stage's Escape - draws again with it
- * before the browser paints. The page holds one (`FollowRecordProvider`).
+ * chip opened, a rewrite of its address and the filter by words beside it take it with them
+ * (`carry`). The records are kept in a map of the newest `KEPT_RECORDS` locations, so Back to a
+ * document a chip opened, after a link followed out of it, reads the chip's record still. The map
+ * is state, set in a layout effect as the router draws the location; until then the record
+ * waiting for that location is read from where the press or the carry left it, so the commit
+ * that draws the location draws it with its record already - the view row, which turns Documents
+ * on for every document but a chip's, never drops the words box from under a reader typing
+ * beside a chip's document - and the stage's Escape reads the same. The page holds one
+ * (`FollowRecordProvider`).
  */
 function useChipRecord(issueKey: string): FollowRecords {
   const location = useLocation();
   const here = useRef(location);
-  // The follow, recorded as it is pressed, with the path of the document it opens, until the
-  // router draws the next location.
-  const followed = useRef<{ readonly path: string; readonly record: FollowRecord } | undefined>(
-    undefined
-  );
-  // A record carried to the next location the router draws whose path is `path`: the key of the
-  // location whose record it is.
-  const carried = useRef<{ readonly from: string; readonly path: string } | undefined>(undefined);
+  // The record for the next location the router draws whose path is `path`, recorded as a link
+  // is pressed or as a navigation carries one (`carry`) at the location `from`, until the router
+  // draws the next location.
+  const pending = useRef<
+    { readonly from: string; readonly path: string; readonly record: FollowRecord } | undefined
+  >(undefined);
   const [records, setRecords] = useState<ReadonlyMap<string, FollowRecord>>(() => new Map());
   useLayoutEffect(() => {
     here.current = location;
-    const follow = followed.current;
-    followed.current = undefined;
-    if (follow !== undefined && follow.path === location.pathname) {
-      setRecords((held) => keepNewest(held, location.key, follow.record));
-    }
-    const carry = carried.current;
-    // A carry asked in the commit of the location it carries from waits for the next one.
-    if (carry === undefined || carry.from === location.key) return;
-    carried.current = undefined;
-    if (carry.path !== location.pathname) return;
-    setRecords((held) => {
-      const record = held.get(carry.from);
-      return record === undefined ? held : keepNewest(held, location.key, record);
-    });
+    const waiting = pending.current;
+    // A record asked for in the commit of the location it was asked at waits for the next one.
+    if (waiting === undefined || waiting.from === location.key) return;
+    pending.current = undefined;
+    if (waiting.path !== location.pathname) return;
+    setRecords((held) => keepNewest(held, location.key, waiting.record));
   }, [location]);
   useEffect(() => {
     const press = (event: MouseEvent) => {
@@ -197,30 +190,37 @@ function useChipRecord(issueKey: string): FollowRecords {
       const href = link.getAttribute("href");
       const path = documentPath(link, issueKey);
       if (href === null || path === undefined) return;
-      const { hash, pathname, search } = here.current;
+      const { hash, key: from, pathname, search } = here.current;
       const address = `${pathname}${search}${hash}`;
       const row = link.closest<HTMLElement>(ROW);
       if (row === null) {
-        followed.current = { path, record: { address } };
+        pending.current = { from, path, record: { address } };
         return;
       }
       const key = row.dataset.rowKey ?? row.dataset.nodeId;
       if (key === undefined) return;
       const mark = chipMarkOf(link);
       const index = markedLinks(row, href, mark).indexOf(link);
-      followed.current = { path, record: { address, href, index, mark, row: key } };
+      pending.current = { from, path, record: { address, href, index, mark, row: key } };
     };
     document.addEventListener("click", press, true);
     return () => document.removeEventListener("click", press, true);
   }, [issueKey]);
   const key = location.key;
+  const waiting = pending.current;
+  const record =
+    records.get(key) ??
+    (waiting !== undefined && waiting.from !== key && waiting.path === location.pathname
+      ? waiting.record
+      : undefined);
   const carry = useCallback(
     (to: string) => {
-      carried.current = { from: key, path: parsePath(to).pathname ?? "" };
+      if (record !== undefined) {
+        pending.current = { from: key, path: parsePath(to).pathname ?? "", record };
+      }
     },
-    [key]
+    [key, record]
   );
-  const record = records.get(key);
   return useMemo(() => ({ carry, record }), [carry, record]);
 }
 
