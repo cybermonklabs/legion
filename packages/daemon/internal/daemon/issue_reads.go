@@ -33,8 +33,8 @@ const issueRead = 30 * time.Second
 // instead (openPullRequestOn), and the opened its webhook would have carried is applied first, so
 // the reads that follow judge the pull request that leaves. It reads no list of the pull request's
 // reviews: a review GitHub lists decides nothing on a Legion head, whose review steps send their
-// verdicts to the daemon, and GitHub's list gives each review the pull request's current commit_id
-// (dispatch://INFRA-1557), so it says nothing of the code the review read.
+// verdicts to the daemon, and GitHub's list gives each review the pull request's current commit_id,
+// so it says nothing of the code the review read.
 //
 // It is the backstop for a webhook that never arrived: GitHub can fail to deliver one, and
 // Dispatch's redelivery sweep gives up after five attempts, which leaves the record holding a head

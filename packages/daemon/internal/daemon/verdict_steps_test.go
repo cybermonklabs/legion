@@ -264,8 +264,10 @@ func TestLegionVerdictPersonsLateRefusalTurnsSuccessToFailure(t *testing.T) {
 // re-admission of its tree here (workflow's ClearTreeGeneration), takes its review steps' verdicts
 // with the round's decision, so an approve the last run gave at H passes H in no later run.
 // CAPTURE-1 stands in retro with each check yes at H and both review steps' approves there, so H
-// holds success. Its tree is re-admitted, and the next check state at H, which asks for the write
-// there, turns that success to failure: no review step of the new run has approved H.
+// holds success. Its tree is re-admitted, and the clear itself asks for the write at H, the head
+// of its open pull request, which turns that success to failure at once: no review step of the
+// new run has approved H, and no later fact need come for a merge queue or an armed auto-merge to
+// stop reading the last run's success.
 func TestAReadmittedIssuesStepVerdictsPassNoHead(t *testing.T) {
 	t.Parallel()
 	reviewer, architect := captureToken(t, claim.RoleReviewer), captureToken(t, claim.RoleArchitect)
@@ -280,6 +282,7 @@ func TestAReadmittedIssuesStepVerdictsPassNoHead(t *testing.T) {
 	rig.apply(t, checkStateAt("code", "k2", verdict.StateYes, 2))
 	rig.written(t)
 	run := rig.soleRun(t, "code", "success")
+	from := len(rig.asked())
 	// The re-admission as admit's readmit writes it: the root's next generation at admitted, then
 	// the clear of its tree's last one.
 	inStore(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -295,10 +298,12 @@ func TestAReadmittedIssuesStepVerdictsPassNoHead(t *testing.T) {
 		}
 		return rig.w.engine.ClearTreeGeneration(ctx, tx, "CAPTURE-1", time.Now().UTC())
 	})
-	rig.apply(t, checkStateAt("code", "k1", verdict.StateYes, 3))
+	if asked := rig.asked()[from:]; !slices.Equal(asked, []string{"write code"}) {
+		t.Fatalf("the clear asked for %v, want the one write on code, its open pull request's head", asked)
+	}
 	rig.written(t)
 	if runs := rig.github.legionRuns("code"); len(runs) != 1 || runs[0].ID != run.ID || runs[0].Conclusion != "failure" {
-		t.Fatalf("legion-verdict runs on code after the re-admission = %+v, want run %d alone, turned to failure: the last run's approves pass no head of the new one", runs, run.ID)
+		t.Fatalf("legion-verdict runs on code after the re-admission = %+v, want run %d alone, turned to failure by the clear's own write: the last run's approves pass no head of the new one", runs, run.ID)
 	}
 }
 

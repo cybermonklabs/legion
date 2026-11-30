@@ -12,7 +12,9 @@ body: |-
     review are taken only from the claim the step's record names (`VERDICT_CALLER_FORBIDDEN`); the
     owner's two acts, as before, from the issue's own architect or one above that owns it. A review
     step's verdict holds only for the run that gave it: a new generation of the issue deletes its
-    step verdicts. A reviewer's completion asks for the write of `legion-verdict` only at the head
+    step verdicts and writes `legion-verdict` again at its open pull request's head, so a success
+    the last run's approves wrote turns to failure there at once. A reviewer's completion asks for
+    the write of `legion-verdict` only at the head
     the record holds. On a pull request Legion owns, no review of
     the review App and no person's approval decides a round any more; a person's request for
     changes still does, and only from an account of type User with write access. The task of a

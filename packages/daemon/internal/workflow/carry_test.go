@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -146,6 +148,54 @@ func TestReviewVerdictFactIsRouted(t *testing.T) {
 	}
 	if !slices.Equal(asked, []string{headTwo}) {
 		t.Fatalf("the engine asked for writes on %v, want one on %s", asked, headTwo)
+	}
+}
+
+// The clear of a generation deletes the step verdicts of each issue it covers, so the verdict of
+// the head an open pull request stands at may have changed, and the clear asks, on its commit, for
+// the write of legion-verdict there (askVerdictWrite), the clear of one issue and of a tree alike:
+// a success the last run's approves wrote turns to failure without waiting for the next fact. A
+// pull request that is not open merges nothing, and the clear asks for no write on it.
+func TestAClearOfAGenerationAsksForTheWriteAtItsOpenPullRequestsHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		clear func(ctx context.Context, tx pgx.Tx, engine *Engine) error
+	}{
+		{name: "the clear of one issue", clear: func(ctx context.Context, tx pgx.Tx, engine *Engine) error {
+			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+			if err != nil {
+				return err
+			}
+			return engine.ClearGeneration(ctx, tx, *issue, engine.now())
+		}},
+		{name: "the clear of a tree", clear: func(ctx context.Context, tx pgx.Tx, engine *Engine) error {
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-208", engine.now())
+		}},
+	} {
+		for _, open := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the pull request open %t", tc.name, open), func(t *testing.T) {
+				t.Parallel()
+				pool := seedPastReview(t, phase.Retro, "retro")
+				if !open {
+					seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+						Branch: "legion/LEGION-208", Base: "main", HeadSHA: headTwo, Failing: []string{}})
+				}
+				var asked []string
+				engine := writingEngine(&asked)
+				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return tc.clear(ctx, tx, engine) })
+				if given, found := stepVerdictOf(t, pool, headOne, acceptanceStep); found {
+					t.Fatalf("after the clear the store holds the owner's verdict %+v, want none", given)
+				}
+				want := []string{headTwo}
+				if !open {
+					want = nil
+				}
+				if !slices.Equal(asked, want) {
+					t.Fatalf("the clear asked for writes on %v, want %v", asked, want)
+				}
+			})
+		}
 	}
 }
 
