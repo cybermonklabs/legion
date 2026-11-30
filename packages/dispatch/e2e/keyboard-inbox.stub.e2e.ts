@@ -30,7 +30,7 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
-import { hasReadingPane } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
 /** The three asks the marks are made on. */
@@ -440,9 +440,9 @@ test.describe("inbox selection", () => {
 
 // ---------------------------------------------------------------------------
 // The reading pane's own keyboard (INFRA-963): `l` into the pane, the browser's scrolling keys
-// there, and Escape back to the row `l` was pressed on. The pane is drawn from 1280 px, which
-// only the `chromium` project is wide enough for, so none of the rows below takes the `@phone`
-// tag: on a phone there is no pane to step into. Every fixture here is made up.
+// there, and Escape back to the row `l` was pressed on. The pane is drawn from the split width,
+// which only the `chromium` project is wide enough for, so none of the rows below takes the
+// `@phone` tag: on a phone there is no pane to step into. Every fixture here is made up.
 // ---------------------------------------------------------------------------
 
 paneTest(
@@ -466,14 +466,14 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane @pr",
+  "l moves no focus below the split width, where the Inbox draws no reading pane @pr",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
-    // One pixel below the pane's width, with no row open, the Inbox draws no pane: no scroller,
+    // Two pixels below the split width, with no row open, the Inbox draws no pane: no scroller,
     // and nothing for `l` to step into.
-    await page.setViewportSize({ height: 900, width: 1279 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);

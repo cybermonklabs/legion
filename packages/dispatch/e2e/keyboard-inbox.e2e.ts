@@ -718,9 +718,9 @@ test("j, k and the arrows step through thread rows, o opens them, y copies only 
 
 // ---------------------------------------------------------------------------
 // The reading pane's own keyboard (INFRA-963): `l` into the pane, the browser's scrolling keys
-// there, and Escape back to the row `l` was pressed on. The pane is drawn from 1280 px, which
-// only the `chromium` project is wide enough for, so none of the rows below takes the `@phone`
-// tag: on a phone there is no pane to step into. Every fixture here is made up.
+// there, and Escape back to the row `l` was pressed on. The pane is drawn from the split width,
+// which only the `chromium` project is wide enough for, so none of the rows below takes the
+// `@phone` tag: on a phone there is no pane to step into. Every fixture here is made up.
 // ---------------------------------------------------------------------------
 
 test("l moves the focus into the reading pane, the keyboard scrolls the document there, and Escape returns to the row l was pressed on", async ({

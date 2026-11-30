@@ -86,8 +86,8 @@ import {
 } from "./features/shell/sign-in-channel";
 import {
   COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -297,20 +297,21 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  * The Inbox page, in two named groups in this order:
  *
  * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
- *   the link moves whole to a line of its own under the title; the title never shortens. A
- *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
+ *   the link moves whole to a line of its own under the title; the title never shortens. Below
+ *   the split width (`INBOX_PHONE_VIEWPORT_QUERY`), on the phone layout, the page draws no
+ *   heading: the Inbox's own bar names the page and holds the link (`Inbox`).
  * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
- *   width. From the reading column's width, and below it while the reader has a row open, it
- *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
- *   scrolls as one document.
+ *   width. From the split width, and below it while the reader has a row open, it fills the
+ *   height left under the heading (`useInboxFillsViewport`); otherwise the page scrolls as one
+ *   document.
  */
 function InboxPage(): ReactNode {
   useDocumentTitle("Inbox · Dispatch");
-  // From the reading pane's width, and below it while a row's reading view is open, the page
-  // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
-  // heading; otherwise the page scrolls as ever.
+  // From the split width, and below it while a row's reading view is open, the page fills the
+  // viewport (`fillsViewport` below) and the Inbox divides the height left under the heading;
+  // otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
@@ -568,12 +569,13 @@ function ShellProviders({
  * Below `xl` Navigation stands above Main; from `xl` the groups stand side by side, in that
  * order. The Margin's own narrow forms - its rail, the issue frame's Details drawer - are
  * `Margin`'s (`features/margin/Margin.tsx`). A page that
- * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
- * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. On a phone, once the Inbox page has drawn its own one bar, the
- * shell draws no top bar of its own and no inset above Main (`mainInset`): that bar names the
- * page and opens the navigation (`ShellNavigationButton`), and an item the reader opened takes
- * the screen under one strip (`PhoneReadingView`). Until then, and in a fallback in the page's
+ * scrolls inside itself - the Inbox from its split width, or below it with a row open
+ * (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the height
+ * left under Navigation. On the Inbox's phone layout, below its split width, once the Inbox page
+ * has drawn its own one bar, the shell draws no top bar of its own and no inset above Main
+ * (`mainInset`): that bar names the page and opens the navigation (`ShellNavigationButton`), and
+ * an item the reader opened takes the screen under one strip (`PhoneReadingView`). Until then,
+ * and in a fallback in the page's
  * place, the shell's bar and its Menu stay. The status corner, the search bar, the Inbox drawer
  * and the dialogs float over the frame and are in none of its groups.
  */
@@ -667,18 +669,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
   // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
   // flex column that hands it the height left below the compact header, capped above an iOS
-  // on-screen keyboard while its composer has focus. The Inbox is one of them wherever its
-  // reading pane shows, and below that width while a row's reading view is open
+  // on-screen keyboard while its composer has focus. The Inbox is one of them from its split
+  // width, where its reading pane shows, and below it while a row's reading view is open
   // (`useInboxFillsViewport`): each scrolls in itself, which it cannot do while the page
   // scrolls as one. Otherwise the Inbox scrolls the document as ever.
   const inboxFillsViewport = useInboxFillsViewport();
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
-  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On a
-  // phone the Inbox draws its one bar, and that control in it, only once its reads answer, so the
-  // shell keeps its own bar, with Menu, while the Inbox loads, fails or is a fallback.
+  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On its
+  // phone layout the Inbox draws its one bar, and that control in it, only once its reads
+  // answer, so the shell keeps its own bar, with Menu, while the Inbox loads, fails or is a
+  // fallback.
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
@@ -687,8 +690,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
   // document, the end room the foot needs; under one that fills the screen, the inset alone. The
-  // Inbox's bar on a phone takes no inset above it, and 20 px at its sides, the room a row's
-  // checkbox square reaches into (`MarkCheckbox`).
+  // Inbox's bar on its phone layout takes no inset above it, and 20 px at its sides, the room a
+  // row's checkbox square reaches into (`MarkCheckbox`).
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
@@ -761,8 +764,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     open: navigationOpen && (isCompactViewport || issueFrame),
   });
   // What the page's header draws its `☰` from below `md`, where the frame draws neither the
-  // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
-  // wherever the shell draws a control of its own.
+  // shell's bar nor the rail, and what the Inbox's bar draws it from on its phone layout;
+  // undefined wherever the shell draws a control of its own.
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone

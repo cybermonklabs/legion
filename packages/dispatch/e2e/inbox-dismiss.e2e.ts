@@ -23,6 +23,7 @@ import {
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
@@ -34,7 +35,6 @@ import {
 } from "./inbox-threads";
 import { openView } from "./inbox-view";
 import { commentWithBody } from "./margin-helpers";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
@@ -96,7 +96,8 @@ async function seedInbox(): Promise<Seeded> {
 }
 
 /**
- * A page at the width that draws the reading column, with every read mark held. The column is
+ * A page at the width that draws the reading column and the sidebar, whose Inbox count this file
+ * reads, with every read mark held. The column is
  * where this file works: the selected row always draws its **Dismiss**, the column's head draws
  * one too, and the selection a dismiss moves on is the column's. The marks are held so a thread
  * the column draws stays unread, which is what makes the Inbox count's drop this file's doing
@@ -104,7 +105,7 @@ async function seedInbox(): Promise<Seeded> {
  */
 async function inboxPage(context: BrowserContext, address = "/"): Promise<Page> {
   const page = await context.newPage();
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
   await holdReadMarks(page);
   await page.goto(address);
   return page;
@@ -198,7 +199,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
     // This row is the one place in the file where the read marks are the page's own: reading is
     // what it is about.
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
@@ -292,8 +293,8 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
   }
 });
 
-// Below 1280 px the page lists short rows and reads the row a reader opens in place of the list
-// (INFRA-5200): the mark stays the short row's own checkbox, and the thread's reply box and its
+// Below the split width the page draws its phone layout and reads the row a reader opens in place
+// of the list (#6159): the mark stays the row's own checkbox, and the thread's reply box and its
 // Dismiss are the reading view's.
 // SLOW(>=2s): three rows seeded, then a mark, a thread opened, a reply and a dismiss read back
 // from the server.

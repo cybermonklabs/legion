@@ -1758,8 +1758,9 @@ for (const refusal of [
       );
       await page.goto("/");
       // The two boxes that hold this question's Snooze, and so its refusal: the head of the pane
-      // its row opens on the Inbox page, beside the list from 1280 px and in place of it below,
-      // and the drawer card's Actions group, bounded to the card (`max-w-full`), at every width.
+      // its row opens on the Inbox page, beside the list from the split width and in place of it
+      // below, and the drawer card's Actions group, bounded to the card (`max-w-full`), at every
+      // width.
       const legs: { box: () => Promise<Locator>; name: string }[] = [
         { box: () => askControls(page, ask.id), name: "the Inbox page's view" },
         {
@@ -1852,9 +1853,10 @@ test("an ask card's time stays with its author, never opening a line of its own 
   }
 });
 
-// Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
-// list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and Reaches.
+// Below the split width the Inbox page draws its phone layout and reads the row a reader opens
+// in place of the list (#6159). The controls the card used to carry in its row are the reading
+// view's: its head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer
+// and Reaches.
 // These rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading

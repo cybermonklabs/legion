@@ -362,6 +362,32 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 	}
 }
 
+// closedByClientMessage is the one debug line ClosedByClient writes for a request its client
+// closed.
+const closedByClientMessage = "dispatch: request closed by its client"
+
+// ClosedByClient reports whether err failed the request w answers because the request's own
+// client closed it before the answer (a page that navigated away, a closed tab, a search the bar
+// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
+// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
+// or error line a failure writes. The caller still answers the request as it answers any other
+// failure, so a client that only half-closed its side and still reads gets the error rather than
+// an empty 200 that would read as success (net/http ends the request's context on that half-close
+// too). Any other failure that reaches a request its client also ended, as a dependency's answer
+// can land together with the close, is that failure and reports false; so does a cancel the client
+// did not cause - a handler's own context, the server's lifetime - which leaves the request's
+// context live, and a writer that hides the request's (api.keyedAnswer). The debug line carries no
+// part of err: its chain carries whatever the request wrapped it in, the caller's own identity
+// among it, and the request line already names the route and the caller (CodeQL
+// go/clear-text-logging).
+func ClosedByClient(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, context.Canceled) || !MarkClosedByClient(w) {
+		return false
+	}
+	slog.Debug(closedByClientMessage)
+	return true
+}
+
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential

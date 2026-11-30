@@ -91,7 +91,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 (`insufficient_privilege`) and 55006 (`object_in_use`) refusals until its context ends. A test
 that creates one database (`testdb.PlainDatabase` and `internal/store`'s `emptyStore`) takes
 `testwait.TeardownContext(t)` in its cleanup, bounded to stay before go test's alarm and finite
-under `-timeout 0`. A clone teardown after `testpg.Main` takes `testwait.TeardownDeadline`: the
+under `-timeout 0`. A clone teardown after `testdb.Template.Main` takes `testwait.TeardownDeadline`: the
 binary's parsed `-timeout` plus its post-test grace, because Go stops its own alarm when `m.Run`
 returns.
 
@@ -953,7 +953,9 @@ The harness's wrapper checks the configured `PassTimeout`; the fake preserves
 `context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
 pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
 decision from a completed pass that matches each durable record of the pull request's subject,
-then check NATS. Filing alone precedes verify-mode publication and is not an absence witness.
+which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
+leave out a key written again while it lists), then check NATS. Filing alone precedes
+verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
@@ -1132,9 +1134,9 @@ A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `
 ## A database a Go test creates
 
 A Go test that creates a Postgres database writes `create database … strategy file_copy`, as
-`packages/envoy/internal/dispatch/store/storetest`, the daemon's `internal/testpg` and Envoy's
-`internal/testpg/testdb` do. Without
-it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
+`packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
+Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every
+page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's
 migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log. A file
 copy writes a few hundred bytes. `storetest`'s own test fails when a clone writes more than a
@@ -1192,12 +1194,15 @@ applies the files that leaves them as they are reuses the template the earlier c
 `testdb.Database` is still there for a test that wants an empty database: `internal/record`'s own tests
 apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated
 clone would not let them do.
-`internal/store`'s own tests take that same `Database`, from the package
-`packages/daemon/internal/testpg/testdb` that holds it: `internal/testpg` imports `internal/store`
-to migrate the template its `Clone` copies, so a test binary of `internal/store` cannot import
-`internal/testpg` back, and the half of the fixture that needs no schema sits in `testdb`, which
-imports no package of the module except `internal/testwait`, which imports none, and so is open to
-every package of it.
+`internal/store` cannot import `internal/testpg`, which imports it. Both use
+`packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy
+clones and waits for every drop: `testpg.Main` supplies the daemon's migration for the packages
+that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's
+tests. The store's `migratedStore` takes a clone of that migrated schema. Its `emptyStore` makes an
+empty database and runs no migration, for the migration, upgrade and rollback tests.
+`testdb` imports no package of the module except `internal/testwait`.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
+After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless
 the command line names a `-parallel` (`storeTestParallelism`). A pool writes its refusals, and
 `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test

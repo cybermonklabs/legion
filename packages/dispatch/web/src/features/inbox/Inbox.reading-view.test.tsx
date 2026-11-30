@@ -1,11 +1,12 @@
 /**
- * The Inbox page below the reading column's width (INFRA-5200): short rows, and the one row the
- * reader opens read in place of the list (`ReadingView`), with its way back through the Inbox
- * control, the browser's Back and Escape, and what answering, snoozing, assigning, marking and
- * the server's own moves do to it. Each row stays at happy-dom's own 1024 px, or says where it
- * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
+ * The Inbox page below the split width, on its phone layout (#6159): short rows, and the one row
+ * the reader opens read in place of the list (`PhoneReadingView`), with its way back through the
+ * strip's Back, the browser's Back and Escape, and what answering, snoozing, assigning, marking
+ * and the server's own moves do to it. Each row draws the phone layout 2 px below the split
+ * width (`setWindowWidth`), or says where it moves the window
+ * (`movableWindowWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -23,11 +24,13 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
-  movableReadingPaneWidth,
+  movableWindowWidth,
   narrowIssueOf,
+  PHONE_LAYOUT_WIDTH,
   renderInbox,
   rowIds,
   selectedIds,
+  setWindowWidth,
   shortRow,
   soon,
 } from "./inbox-page-fixture";
@@ -40,7 +43,16 @@ beforeAll(async () => {
 
 installInboxApiMocks();
 
-test("below 1280 px the page lists short rows, and a row the reader opens is read in place of the list until Inbox takes them back to it", async () => {
+// Every row draws the phone layout, 2 px below the split width.
+let restoreWidth: () => void = () => {};
+beforeEach(() => {
+  restoreWidth = setWindowWidth(PHONE_LAYOUT_WIDTH);
+});
+afterEach(() => {
+  restoreWidth();
+});
+
+test("below the split width the page lists short rows, and a row the reader opens is read in place of the list until its Back takes them back to it", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -49,13 +61,13 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  // A page under the Inbox in the history, so an entry the Inbox control wrote of its own
+  // A page under the Inbox in the history, so an entry the strip's Back wrote of its own
   // would show: one Back from the list must leave the Inbox.
   const { unmount } = renderInbox(["/agents", "/"]);
 
   try {
     const list = await screen.findByTestId("inbox-list");
-    // The short rows the column's list draws, and nothing selected: no card, no pane.
+    // The phone layout's short rows, and nothing selected: no card, no pane.
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
@@ -66,11 +78,9 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
-    // In place of the list and the header above it, which stay mounted, hidden.
+    // In place of the list and the bar above it, which stay mounted, hidden.
     expect(list.closest("[hidden]")).not.toBeNull();
-    expect(
-      screen.getByRole("searchbox", { hidden: true, name: "Search asks" }).closest("[hidden]")
-    ).not.toBeNull();
+    expect(document.querySelector("[data-inbox-phone-bar]")?.closest("[hidden]")).not.toBeNull();
     // The row the reader picked went with the list, so the view takes the focus.
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
@@ -91,7 +101,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
   }
 });
 
-test("below 1280 px the browser's Back and Escape leave the reading view for the row it showed, and Enter opens the focused row", async () => {
+test("below the split width the browser's Back and Escape leave the reading view for the row it showed, and Enter opens the focused row", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -131,7 +141,7 @@ test("below 1280 px the browser's Back and Escape leave the reading view for the
   }
 });
 
-test("below 1280 px an answer given in the reading view reads the next row, and the last one goes back to the list", async () => {
+test("below the split width an answer given in the reading view reads the next row, and the last one goes back to the list", async () => {
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
     options: [{ label: "Ship" }, { label: "Hold" }],
@@ -190,7 +200,7 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
   }
 });
 
-test("below 1280 px a snooze from the reading view's head reads the next row, and the last one goes back to the list", async () => {
+test("below the split width a snooze from the reading view's head reads the next row, and the last one goes back to the list", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -236,7 +246,7 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
   }
 });
 
-test("below 1280 px a short row's checkbox marks the row without opening it, and x marks the row the reading view shows", async () => {
+test("below the split width a short row's checkbox marks the row without opening it, and x marks the row the reading view shows", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -270,7 +280,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
   }
 });
 
-test("below 1280 px Escape in the reading view's answer box is the box's, and leaves the view only from outside a text field", async () => {
+test("below the split width Escape in the reading view's answer box is the box's, and leaves the view only from outside a text field", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -316,7 +326,7 @@ test("below 1280 px Escape in the reading view's answer box is the box's, and le
   }
 });
 
-test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's login", async () => {
+test("below the split width Assign to me in the reading view's head PATCHes the viewer's login", async () => {
   const user = userEvent.setup();
   // A row the server resolved nobody for, which is what "Assign to me" is drawn on (the drawer's
   // card row above says why such a row is an older server's).
@@ -345,6 +355,8 @@ test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's
     ).toBeNull();
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
+    // The head's controls are under the strip's More.
+    await user.click(within(view).getByRole("button", { name: "More" }));
     await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -362,9 +374,9 @@ test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's
   }
 });
 
-test("below 1280 px a row the column chose by itself is no row the reader opened: narrowing shows the list", async () => {
+test("below the split width a row the column chose by itself is no row the reader opened: narrowing shows the list", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1440);
+  const width = movableWindowWidth(1440);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -380,7 +392,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
 
     // Narrowed, the reader is shown the list, and the address drops the row they never picked.
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -390,7 +402,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
     await user.click(shortRow("ask-b"));
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
   } finally {
@@ -402,9 +414,9 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
   }
 });
 
-test("below 1280 px the way back from an opened row stays on the Inbox after a Back and a width change", async () => {
+test("below the split width the way back from an opened row stays on the Inbox after a Back and a width change", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -424,7 +436,7 @@ test("below 1280 px the way back from an opened row stays on the Inbox after a B
     // Wider, the column picks a row by itself over the list's entry; narrower again, the list.
     act(() => width.setWidth(1440));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
 
@@ -444,7 +456,7 @@ test("below 1280 px the way back from an opened row stays on the Inbox after a B
   }
 });
 
-test("below 1280 px a reload onto an opened row keeps its way back: the Inbox control goes back through the entry the open pushed", async () => {
+test("below the split width a reload onto an opened row keeps its way back: the view's Back goes back through the entry the open pushed", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -474,7 +486,7 @@ test("below 1280 px a reload onto an opened row keeps its way back: the Inbox co
   }
 });
 
-test("below 1280 px Escape on an answer option steps out to the view and keeps the pick; the next Escape is the list", async () => {
+test("below the split width Escape on an answer option steps out to the view and keeps the pick; the next Escape is the list", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -512,7 +524,7 @@ test("below 1280 px Escape on an answer option steps out to the view and keeps t
   }
 });
 
-test("below 1280 px Enter that opens a row leaves the focus where the next Enter reaches the answer box", async () => {
+test("below the split width Enter that opens a row leaves the focus where the next Enter reaches the answer box", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -539,7 +551,7 @@ test("below 1280 px Enter that opens a row leaves the focus where the next Enter
   }
 });
 
-test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze, and with rows marked reaches the bar the view shows", async () => {
+test("below the split width `h` on a focused ask row opens its view at the head's Snooze, and with rows marked reaches the bar the view shows", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -574,8 +586,8 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
   }
 });
 
-test("below 1280 px a row the column handed its own pick on to is no row the reader opened either", async () => {
-  const width = movableReadingPaneWidth(1440);
+test("below the split width a row the column handed its own pick on to is no row the reader opened either", async () => {
+  const width = movableWindowWidth(1440);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -596,7 +608,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     });
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
 
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -609,7 +621,7 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
   }
 });
 
-test("below 1280 px when the open row leaves an empty list, the list is back and its keys work", async () => {
+test("below the split width when the open row leaves an empty list, the list is back and its keys work", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   let served: InboxRow[] = rows;
@@ -645,7 +657,7 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
   }
 });
 
-test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its view", async () => {
+test("below the split width `1`-`9` and `y` on a focused ask row open it and act in its view", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -686,7 +698,7 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
   }
 });
 
-test("below 1280 px the reader's own Assign to me under Unassigned moves the view to the next row, as the column does, and says nothing left", async () => {
+test("below the split width the reader's own Assign to me under Unassigned moves the view to the next row, as the column does, and says nothing left", async () => {
   const user = userEvent.setup();
   const orphan = (id: string, key: string, question: string) =>
     issueAsk(
@@ -708,6 +720,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
+    await user.click(within(view).getByRole("button", { name: "More" }));
     await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -739,7 +752,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
   }
 });
 
-test("below 1280 px an open row that only leaves the list's filter goes back to the list without saying it left the Inbox", async () => {
+test("below the split width an open row that only leaves the list's filter goes back to the list without saying it left the Inbox", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 }),
@@ -775,7 +788,7 @@ test("below 1280 px an open row that only leaves the list's filter goes back to 
 
 test("a search typed beside the column keeps the column's own pick, so narrowing shows the list and leaves the focus in the search box", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1440);
+  const width = movableWindowWidth(1440);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -794,11 +807,11 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
 
     // Narrowing drops the column's own pick, which no reading view was ever drawn for: the
     // reader is still typing, so the focus stays in the box rather than moving to a row.
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/?q=approach"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
-    expect(search).toHaveFocus();
+    expect(screen.getByRole("searchbox", { name: "Search asks" })).toHaveFocus();
   } finally {
     unmount();
     width.restore();
@@ -808,9 +821,9 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
   }
 });
 
-test("a search typed over a row opened below 1280 px keeps its way back: the Inbox control goes back through the open's entry", async () => {
+test("a search typed over a row opened below the split width keeps its way back: the view's Back goes back through the open's entry", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -828,7 +841,7 @@ test("a search typed over a row opened below 1280 px keeps its way back: the Inb
     await screen.findByTestId("inbox-pane");
     await user.type(screen.getByRole("searchbox", { name: "Search asks" }), "approach");
     await waitFor(() => expect(address()).toBe("/?item=ask-a&q=approach"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
 
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
@@ -844,7 +857,7 @@ test("a search typed over a row opened below 1280 px keeps its way back: the Inb
   }
 });
 
-test("below 1280 px Escape on the view head's Snooze goes back to the list, at the row", async () => {
+test("below the split width Escape on the view head's Snooze shuts More, and the next Escape goes back to the list, at the row", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -862,6 +875,13 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
     await screen.findByTestId("inbox-reading-view");
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
 
+    // The Snooze is under the strip's More, which `h` opened: Escape shuts it first.
+    const more = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
+      name: "More",
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
+    expect(screen.getByTestId("inbox-reading-view")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
@@ -874,7 +894,7 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
   }
 });
 
-test("below 1280 px an open row that leaves on its own brings the list back at its place and says so", async () => {
+test("below the split width an open row that leaves on its own brings the list back at its place and says so", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -911,7 +931,7 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
   }
 });
 
-test("below 1280 px an open row the reader's own Assign to me left in the list, withdrawn later, brings the list back and says it left", async () => {
+test("below the split width an open row the reader's own Assign to me left in the list, withdrawn later, brings the list back and says it left", async () => {
   const user = userEvent.setup();
   const orphan = (id: string, key: string, question: string) =>
     issueAsk(
@@ -936,6 +956,7 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
+    await user.click(within(view).getByRole("button", { name: "More" }));
     await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -976,9 +997,9 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
   }
 });
 
-test("below 1280 px the line saying the open row left is a live region that is always there, and the reader's next key or a wider window ends it", async () => {
+test("below the split width the line saying the open row left is a live region that is always there, and the reader's next key or a wider window ends it", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -1026,7 +1047,7 @@ test("below 1280 px the line saying the open row left is a live region that is a
   }
 });
 
-test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for a later row to take the focus to", async () => {
+test("below the split width `h` on a snoozed row opens nothing, and leaves no Snooze for a later row to take the focus to", async () => {
   const user = userEvent.setup();
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
@@ -1058,9 +1079,9 @@ test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for
   }
 });
 
-test("beside the column, Back over a row opened below 1280 px goes back past it", async () => {
+test("beside the column, Back over a row opened below the split width goes back past it", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -1080,7 +1101,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
 
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
-    act(() => width.setWidth(1024));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "History back" }));
@@ -1094,7 +1115,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
   }
 });
 
-test("below 1280 px a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below the split width a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1135,9 +1156,9 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   }
 });
 
-test("below 1280 px clearing the agent filter beside the column keeps a row's way back to one step", async () => {
+test("below the split width clearing the agent filter beside the column keeps a row's way back to one step", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1024);
+  const width = movableWindowWidth(PHONE_LAYOUT_WIDTH);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -1161,14 +1182,14 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
-    // Narrowed again, one press of the view's Inbox control is the list.
-    act(() => width.setWidth(1024));
+    // Narrowed again, one press of the strip's Back is the list.
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(params().get("item")).toBeNull();
     // The browser's Back then undoes the clear: the entry before it is the row the reader
-    // opened under the filter, and the view's Inbox control leaves that in one step too.
+    // opened under the filter, and the strip's Back leaves that in one step too.
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(params().get("agent")).toBe("session-1"));
     expect(params().get("item")).toBe("ask-a");

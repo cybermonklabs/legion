@@ -40,13 +40,9 @@ import (
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
 //
-// These tests name no internal/testpg helper, and the file imports that package nowhere: testpg
-// imports this one, to migrate the template its Clone copies, so an import of it here would be a
-// cycle in this package's test binary. internal/testpg's own skip message holds the pinned
-// Postgres image to start, and testdb.Drop, which waits out an autovacuum worker and a backend
-// that has not exited yet, is the one copy of that wait: internal/testpg/testdb imports no package
-// of this module except internal/testwait, which imports none, so this package's own tests can
-// take it where they cannot take internal/testpg.
+// These tests use testdb directly: internal/testpg imports this package to migrate its
+// fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
+// lifecycle while TestMain supplies this package's migration callback.
 func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -108,10 +104,11 @@ func emptyStore(t *testing.T) *Store {
 // migratedStore is an empty database with the schema applied.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
-	store := emptyStore(t)
-	if _, err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
+	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
+	if err != nil {
+		t.Fatalf("open the cloned database: %v", err)
 	}
+	t.Cleanup(store.Close)
 	return store
 }
 

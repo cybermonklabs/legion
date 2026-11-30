@@ -697,12 +697,13 @@ func meaningDocumentArmOf(t *testing.T, statement string) (opener, arm string) {
 }
 
 // meaningDocumentArmRows runs statement's meaning_document_candidates alone, bound to arguments,
-// and answers its rows ordered by document and window. The CTE runs behind the statement's own
-// opener, and beside it a CTE that names every parameter cast to the type Postgres gives it in
+// and returns its rows ordered by document and window. similarity is the score expression for
+// that statement's candidate row shape. The arm runs behind the statement's opener, beside a CTE
+// that names every parameter cast to the type Postgres gives it in
 // the whole statement (statementLiterals): the CTE reads only some of them, and a parameter no
 // part of a statement reads has no type Postgres can bind it with. Nothing reads that CTE, so
 // it is planned away.
-func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) []meaningDocumentArmRow {
+func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement, similarity string, arguments []any) []meaningDocumentArmRow {
 	t.Helper()
 	ctx := context.Background()
 	opener, arm := meaningDocumentArmOf(t, statement)
@@ -712,7 +713,7 @@ func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement st
 		typed[index] = fmt.Sprintf("$%d::%s", index+1, name)
 	}
 	rows, err := connection.Query(ctx, opener+arm+",\nevery_parameter as (select "+strings.Join(typed, ", ")+")\n"+
-		"select id::text, window_id, updated_at, r from meaning_document_candidates order by id, window_id", arguments...)
+		"select id::text, window_id, updated_at, "+similarity+" from meaning_document_candidates order by id, window_id", arguments...)
 	if err != nil {
 		t.Fatalf("run the meaning document arm alone: %v", err)
 	}
@@ -806,8 +807,8 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 					t.Fatalf("the arm cut from main's statement is not main's frozen arm:\n%s\nwant\n%s", arm, statement.mainArm)
 				}
 			}
-			want := meaningDocumentArmRows(t, connection, statement.main, statement.arguments)
-			got := meaningDocumentArmRows(t, connection, statement.live, statement.arguments)
+			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.arguments)
+			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
 			}

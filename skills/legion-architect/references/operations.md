@@ -24,7 +24,7 @@ EOF
 ## A clear defect another role writes to you
 
 A clear defect another role writes to you comes as a Dispatch comment that mentions your role, its first line `Clear defect from <role>`, or as the controller's reply under one, `Not filed: dispatch://<KEY>; role:<token> is mentioned here` (`skill://legion-architect/SKILL.md`, "Escalation judgment").
-Carry it in this tree: in an open pull request, or in a child.
+Carry it in this tree: in its own pull request from `main`, or in a child.
 Reply under its evidence comment with the issue that carries it.
 It changes the root spec only where it changes the Summary, a requirement, a check or the scope (`skill://legion-architect/references/design-gate.md`, "After approval").
 
@@ -38,7 +38,7 @@ The implement App token the secrets broker lends as `LEGION_IMPLEMENT_APP` (`ski
 
 ## A pull request no merger merges
 
-An issue's merger merges the pull request its issue records, and no other. Enqueue a pull request of your tree only when its head branch is your tree's (`<root key, lower case>/…`, or `legion/<KEY>` of an issue of your tree), no issue's `read_record` names it as `pullRequest`, and a review approves its head. The controller holds no enqueue: it writes its own request, or a person's in the person's words, to you by a mention.
+An issue's merger merges the pull request its issue records, and no other. Enqueue a pull request of your tree only when its head branch is your tree's (`<root key, lower case>/…`, or `legion/<KEY>` of an issue of your tree), no issue's `read_record` names it as `pullRequest`, a review approves its head, and the merge window does not hold that head (read `skill://legion-architect/references/merge-window.md` before you enqueue it or turn its auto-merge on). The controller holds no enqueue: it writes its own request, or a person's in the person's words, to you by a mention.
 
 1. `gh pr view <n> -R <owner>/<repo> --json id,title,state,headRefName,headRefOid,autoMergeRequest`. `headRefOid` is `<head sha>`. A `state` other than `OPEN` ends the procedure. A non-null `autoMergeRequest` was armed at a head you did not read: turn it off (step 6), then begin again.
 2. `gh api --paginate repos/<owner>/<repo>/pulls/<n>/reviews`: the head is approved when an `APPROVED` review's Legion footer names `<head sha>`, or, with no footer, its `commit_id` does (`skill://legion-worker/references/merge-gate.md`). Else enqueue nothing.

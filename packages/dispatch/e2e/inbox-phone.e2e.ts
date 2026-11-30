@@ -205,9 +205,9 @@ async function seedPhoneInbox(): Promise<{
 // The phone's list: its first row's content starts within 56 px of the screen's top, nothing
 // holds still, and one bar of 44 px holds the page's name, Inbox search and Inbox options. Search
 // opens its box in that bar and gives the focus back to its control as it closes, and the options
-// open Filter, Mark all read and View under it; neither shows until it is pressed. A question's
-// row names who asked and shows the question; a thread's row names who replied. The numbers are
-// read first, before any check of the design.
+// open Filter, Mark all read and View under it; neither shows until it is pressed. A row names
+// who wrote on its first line and shows what they wrote under it: a question's row the question,
+// a thread's row the reply. The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then the bar's two controls opened and closed.
 test("on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only", async ({
   browser,
@@ -239,8 +239,12 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     const askRow = inboxRow(page, seed.shortId);
     await expect(askRow).toContainText("e2e-session-title");
     await expect(askRow.locator("[data-inbox-row-text]")).toContainText(seed.shortQuestion);
-    await expect(inboxRow(page, seed.thread).locator("[data-inbox-row-text]")).toContainText(
+    const threadRow = inboxRow(page, seed.thread);
+    await expect(threadRow.locator("[data-inbox-row-head]")).toContainText(
       `${THREAD_SESSION.session_id.slice(0, 8)}`
+    );
+    await expect(threadRow.locator("[data-inbox-row-text]")).toContainText(
+      "Two hours from tonight, after the freeze lifts."
     );
     await assertPageFits(page);
 

@@ -52,12 +52,14 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
-  movableReadingPaneWidth,
+  movableWindowWidth,
   narrowIssueOf,
+  PHONE_LAYOUT_WIDTH,
   RouteProbe,
   renderInbox,
   rowIds,
   selectedIds,
+  setWindowWidth,
   shortRow,
   soon,
 } from "./inbox-page-fixture";
@@ -278,11 +280,11 @@ test("Inbox labels an artifact-owned ask with its project and document page link
   );
 
   try {
-    await screen.findByText("CORE · Design notes");
-    expect(screen.getByRole("link", { name: "CORE · Design notes" })).toHaveAttribute(
-      "href",
-      "/projects/CORE/documents/design-notes?ask=ask-1"
-    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    // The row's own owner link, which the open question's head in the column repeats.
+    expect(
+      within(shortRow("ask-1")).getByRole("link", { name: "CORE · Design notes" })
+    ).toHaveAttribute("href", "/projects/CORE/documents/design-notes?ask=ask-1");
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -785,15 +787,16 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
   );
 
   try {
-    await screen.findByText("Planner question");
-    expect(screen.getByText("Planner waits on alice")).toBeTruthy();
+    await waitFor(() => expect([...rowIds()].sort()).toEqual(["ask-planner", "ask-planner-waits"]));
+    expect(within(shortRow("ask-planner-waits")).getByText("Planner waits on alice")).toBeTruthy();
     expect(screen.queryByText("Reviewer question")).not.toBeInTheDocument();
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
     const chip = await screen.findByRole("link", { name: "Clear agent filter" });
     expect(chip.textContent).toBe("Asks from Planner · clear");
-    expect(chip).toHaveAttribute("href", "/");
+    // Clearing keeps the row the column shows.
+    expect(chip).toHaveAttribute("href", "/?item=ask-planner");
     // The agent's live link sits beside the clear-filter link, never inside it.
     const chipAgent = chip.closest<HTMLElement>("[data-agent-name]");
     if (chipAgent === null) throw new Error("the agent filter chip is not drawn by AgentName");
@@ -846,7 +849,7 @@ test("Inbox ?section=needs-you keeps only the agent's asks waiting on the viewer
   );
 
   try {
-    await screen.findByText("Planner question");
+    await waitFor(() => expect(rowIds()).toEqual(["ask-planner"]));
     expect(screen.queryByText("Planner waits on alice")).not.toBeInTheDocument();
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
@@ -1749,16 +1752,18 @@ test("picking another person lists their questions at ?assignee=<email>, under W
   const listUsers = mockPeople();
   const { unmount } = renderInbox("/?group=waiting-on");
   try {
-    await screen.findByText("Which approach?");
+    await waitFor(() => expect(rowIds()).toEqual(["ask-mine"]));
     // The reader's own list is the one band that can say "you".
     expect(headings()).toEqual(["Waiting on you (1)"]);
 
     await toggleAssignee(user, /bob/);
     await toggleAssignee(user, /alice/);
 
-    await screen.findByText("Bob's question?");
-    expect(screen.getByTestId("location").textContent).toBe("/?assignee=bob&group=waiting-on");
-    expect(rowIds()).toEqual(["ask-bob"]);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-bob"]));
+    // The column shows the one row left, so the address names it too.
+    expect(screen.getByTestId("location").textContent).toBe(
+      "/?item=ask-bob&assignee=bob&group=waiting-on"
+    );
     expect(headings()).toEqual(["Waiting on a person (1)"]);
   } finally {
     unmount();
@@ -1864,19 +1869,39 @@ test("a filter change replaces the history entry instead of piling one up per pi
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const { unmount } = renderInbox(["/agents", "/"]);
+  // The Inbox mounts on its own route alone, as the app routes it: the column writes the row it
+  // shows into the Inbox's own entry, and nothing of it is mounted on the page Back leaves to.
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={["/agents", "/"]} initialIndex={1}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <RouteProbe />
+          <Routes>
+            <Route element={<Inbox />} path="/" />
+            <Route element={null} path="/agents" />
+          </Routes>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
-    await screen.findByText("Which approach?");
+    await waitFor(() => expect(rowIds()).toContain("ask-mine"));
     await toggleAssignee(user, /bob/);
+    // The address keeps the row the column shows beside the filter.
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/?assignee=alice&assignee=bob")
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/?item=ask-mine&assignee=alice&assignee=bob"
+      )
     );
 
     await user.click(screen.getByRole("button", { name: "History back" }));
     // Back leaves the Inbox altogether: the pick replaced the entry it was made on.
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
   } finally {
-    unmount();
+    view.unmount();
     listUsers.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -1901,6 +1926,7 @@ test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter loca
           filter={{}}
           keymapScope={DIALOG_SCOPE}
           onFilterChange={(next) => changes.push(next)}
+          pane={false}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -2569,8 +2595,8 @@ test("a snooze out when the control is drawn for another ask holds the row of th
 
 // ----------------------------------------------------------------------------------------
 // The reading column (INFRA-575). Every test above this line runs at happy-dom's own 1024 px,
-// and those that drive a card in its row draw the list of cards, the one screen that draws cards,
-// since the page reads one row at a time at every width. Two ways:
+// the split width, so the page draws the reading column beside the list; those that drive a
+// card in its row draw the list of cards, the one screen that draws cards. Two ways:
 //
 // - `renderInbox`'s `pane: false` mounts the list as the Peek drawer does (its own filter,
 //   `onFilterChange` and the dialog's key scope): every row that writes a filter or presses a key
@@ -2579,23 +2605,16 @@ test("a snooze out when the control is drawn for another ask holds the row of th
 //   filter from the address: they write no filter and press no key, so the drawer's props would
 //   change nothing they check.
 //
-// The tests below widen the window to the column; the reading view below its width is
-// `Inbox.reading-view.test.tsx`'s.
+// The tests below draw the column at 1440 px; the phone layout's reading view below the split
+// width is `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
+/** A window well past the split width, where the Inbox shows its reading column. */
 function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
+  return setWindowWidth(1440);
 }
 
-test("from 1280 px the Inbox is two columns: short rows in the list, the question in the pane", async () => {
+test("from the split width the Inbox is two columns: short rows in the list, the question in the pane", async () => {
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "# Which approach?\n\nThe detail.");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -4400,7 +4419,7 @@ test("a question the server withdraws drops the record: Escape lands on the one 
 
 test("the column going when the Inbox narrows drops the record, where nothing else can, and the row it showed is read in place of the list", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(1440);
+  const width = movableWindowWidth(1440);
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -4423,13 +4442,13 @@ test("the column going when the Inbox narrows drops the record, where nothing el
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
-    // Below the column's width the row the column showed is read in place of the list. The
+    // On the phone layout the row the column showed is read in place of the list. The
     // selection stands - the address still names it - so no question changed and the layout
     // effect drops nothing; the scroller goes with the column, taking the focus to the body with
     // no blur and no `focusin` behind it, so neither focus drop reads anything either. The
     // column wrapper's own unmount is the only report there is, which makes this `holdPane`'s
     // row alone.
-    act(() => width.setWidth(1279));
+    act(() => width.setWidth(PHONE_LAYOUT_WIDTH));
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-b")).toBeTruthy();
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).not.toBeNull();

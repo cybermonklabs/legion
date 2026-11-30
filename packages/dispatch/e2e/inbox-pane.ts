@@ -1,23 +1,23 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
- * for the specs that drive the Inbox at whatever width their project gives them.
+ * The Inbox's reading column (INFRA-575) and, below the split width, its phone layout's reading
+ * view (#6159), for the specs that drive the Inbox at whatever width their project gives them.
  *
- * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
- * `data-inbox-*` attribute it had, its checkbox, its owner link, a kind badge, the question's
- * first line and its age. The row the reader picks shows its own surface - its document, or its
- * card - in `inbox-pane`, whose head carries that question's Snooze, its priority and its
- * "Assign to me". From `READING_PANE_WIDTH` (`e2e/reading-pane.ts`) that pane is a column beside
- * the list, a row is always selected, and the selected row carries `data-inbox-selected="true"`.
- * Below it a row the reader opens is read in `inbox-reading-view` in place of the list and its
- * header, which stay hidden until the view's own Inbox control (or the browser's Back) brings them
- * back at that
- * row. The drawer, at any width, is the list of cards it has always been: each row holds its own
- * card and its own controls.
+ * The Inbox page draws short rows in `inbox-list` at every width: beside the column a row keeps
+ * its checkbox, its owner link, a kind badge, the question's first line and its age, and on the
+ * phone layout its checkbox, who wrote, its key, its age and two lines of its text. The row the
+ * reader picks shows its own surface - its document, or its card - in `inbox-pane`, whose head
+ * carries that question's Snooze, its priority and its "Assign to me". From `SPLIT_WIDTH`
+ * (`e2e/reading-pane.ts`) that pane is a column beside the list, a row is always selected, and the
+ * selected row carries `data-inbox-selected="true"`. Below it a row the reader opens is read in
+ * `inbox-reading-view` in place of the list and its header, which stay hidden until the view's
+ * own Back (or the browser's Back) brings them back at that row, and the head's controls are
+ * under the view's More. The drawer, at any width, is the list of cards it has always been: each
+ * row holds its own card and its own controls.
  *
  * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
@@ -34,7 +34,7 @@ export function inboxPane(page: Page): Locator {
   return page.getByTestId("inbox-pane");
 }
 
-/** Below the column's width, the open row's reading view: its Inbox control over `inboxPane`. */
+/** On the phone layout, the open row's reading view: its strip, with Back, over `inboxPane`. */
 export function readingView(page: Page): Locator {
   return page.getByTestId("inbox-reading-view");
 }
@@ -82,7 +82,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   await expect(open).toBeVisible();
 }
 
-/** Below the column's width, presses the open reading view's own Inbox control, which brings the
+/** Below the split width, presses the Back of the open reading view's strip, which brings the
  *  list back at the row it showed; nothing to do where the column stands beside the list. The
  *  view must be open: a row that finds the list instead has not reached the state it claims. */
 export async function backToList(page: Page): Promise<void> {
@@ -103,11 +103,11 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 
 /** The open row's head: the box holding its controls - a question's priority, "Assign to me",
  *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
- *  the pane at either width; on a phone under the reading view's More, which this presses open
- *  when it is closed. The strip that holds More slides away while the item is scrolled down, so
- *  this scrolls the item up a little first, as a reader does to bring it back. */
+ *  the pane at either width; on the phone layout under the reading view's More, which this
+ *  presses open when it is closed. The strip that holds More slides away while the item is
+ *  scrolled down, so this scrolls the item up a little first, as a reader does to bring it back. */
 export async function headControls(page: Page): Promise<Locator> {
-  if (!isPhone(page)) return inboxPane(page).locator("header").first();
+  if (hasReadingPane(page)) return inboxPane(page).locator("header").first();
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
   if ((await expandedState("the reading view's More", more)) === "shut") {
     const strip = readingView(page).locator("[data-inbox-reading-bar]");

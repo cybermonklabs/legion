@@ -58,7 +58,7 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
-import { isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -392,8 +392,8 @@ test("Enter puts the focus in the selected decision block's answer field", async
   }
 });
 
-// The row of dispatch://INFRA-299 on the Inbox: below the reading pane's width the row a reader
-// opens is read in place of the list, its head carrying the question's priority picker, and while
+// The row of dispatch://INFRA-299 on the Inbox: at 1100 px, beside the list, the reading column's
+// head carries the question's priority picker, and while
 // a pick there is live - held by Playwright's route control at least `PICK_HOLD_MS`
 // (`holdIssuePatches`) - the head shows it over every answer of the Inbox's read, which a rename
 // of the issue starts (`api/event-refresh.ts`: an Inbox row shows its issue's title). The row
@@ -432,7 +432,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     // issue's rows again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    // The head of the open row shows the new title; the list under it is hidden.
+    // The head of the open row shows the new title.
     await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
     held.release();
     await savesEnded(page, held);
@@ -786,7 +786,7 @@ function watchAnswers(page: Page, askId: string): unknown[] {
 
 /** The head of the request's row: the column's at 1440 px, the reading view's More on a phone. */
 async function pairedHead(page: Page, askId: string): Promise<Locator> {
-  if (!isPhone(page)) {
+  if (hasReadingPane(page)) {
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
@@ -830,7 +830,7 @@ test("an approval whose Verification changed since its request is approved from 
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    if (isPhone(page)) {
+    if (!hasReadingPane(page)) {
       // A phone's strip says what awaits the reader, on one line beside its controls, and not
       // the spec's chip alone, which read "Approved v1" for this request.
       const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -1011,7 +1011,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
 
     // The Inbox read again holds the request at version 3, which the head offers anew.
     release.resolve();
-    const again = isPhone(page) ? await headControls(page) : head;
+    const again = hasReadingPane(page) ? head : await headControls(page);
     await expect(requestDocuments(again)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v3 · Awaiting approval",

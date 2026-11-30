@@ -622,15 +622,14 @@ html:has([data-issue-page]) {
   }
 }
 
-/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
-   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
-   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
-   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
-   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
-   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
-   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
-   `a:not(.prose a):not(.dispatch-inline-link)`. */
-@media (max-width: 767px) and (any-pointer: coarse) {
+/* On the Inbox page's phone layout, below its split width (`INBOX_PHONE_VIEWPORT_QUERY`), a
+   row opens on a press anywhere in it (`InboxRowShell`), and its key on its line one,
+   `[data-inbox-row-head]`, opens the same row in place on a plain click (`PhoneRowKey`). The row,
+   its whole width and height, is then that link's target (WCAG 2.2's 2.5.8, an equivalent
+   target), so where the 44 px floor above holds the link takes none of it and line one keeps its
+   words' 20 px: the first row's words start right under the page's one bar, whichever kind of row
+   it is. Its `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`. */
+@media (max-width: 1023px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;

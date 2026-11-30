@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
@@ -22,11 +22,12 @@ export function assigneeOptions(page: Page): Locator {
   return page.getByRole("listbox", { name: "Assignee options" });
 }
 
-/** On a phone the Inbox page's one bar holds Filter, Mark all read and View under Inbox options
- *  (`PhoneInboxBar`): opens them unless they are open. Nothing to do on a wider page. The
+/** On the phone layout the Inbox page's one bar holds Filter, Mark all read and View under Inbox
+ *  options (`PhoneInboxBar`): opens them unless they are open. Nothing to do beside the reading
+ *  column. The
  *  drawer's bar stands as it always has, so a row that drives the drawer never calls this. */
 export async function showPhoneOptions(page: Page): Promise<void> {
-  if (!isPhone(page)) return;
+  if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
   if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
 }
@@ -98,9 +99,9 @@ export function inboxSearchBox(page: Page): Locator {
 }
 
 /** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. On
- *  a phone the bar's Inbox search opens the box first, unless it is open. */
+ *  the phone layout the bar's Inbox search opens the box first, unless it is open. */
 export async function searchInbox(page: Page, text: string): Promise<void> {
-  if (isPhone(page)) {
+  if (!hasReadingPane(page)) {
     const search = page
       .locator("[data-inbox-phone-bar]")
       .getByRole("button", { exact: true, name: "Inbox search" });
