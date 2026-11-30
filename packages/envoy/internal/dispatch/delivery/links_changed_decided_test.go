@@ -52,7 +52,7 @@ func TestALinkChangeDecidesARowWhoseFirstNamingSourceHoldsNothing(t *testing.T) 
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, linkedIssue, url(61)); err != nil {
 		t.Fatalf("remove the link to #61: %v", err)
 	}
-	if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(61)}); err != nil {
+	if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(61)}, nil); err != nil {
 		t.Fatalf("judge again the pull request ACME-1 no longer links: %v", err)
 	}
 	row := readHead(t, ctx, pool, linkedIssueRepo, 61)

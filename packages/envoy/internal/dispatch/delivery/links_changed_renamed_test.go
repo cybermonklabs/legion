@@ -33,7 +33,7 @@ func TestALinkChangeFindsARowStoredUnderTheRepositorysOldName(t *testing.T) {
 		t.Fatalf("link %s to %s: %v", linked, issue, err)
 	}
 
-	changed, err := NewAttributor(renamesOf(t, ctx, pool)).LinksChanged(ctx, pool, issue, []string{linked})
+	changed, err := NewAttributor(renamesOf(t, ctx, pool)).LinksChanged(ctx, pool, issue, []string{linked}, []string{linked})
 	if err != nil {
 		t.Fatalf("judge again the pull requests whose links of %s changed: %v", issue, err)
 	}

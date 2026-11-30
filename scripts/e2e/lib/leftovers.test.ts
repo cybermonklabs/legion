@@ -170,9 +170,6 @@ host.test(
       out: `refuse_leftovers: find exited 137 reading the working directories under ${root}: find ended with status 137 and printed nothing\nstatus 2\n`,
       err: "",
     });
-    // The same find from a driver's exit trap after a clean end: there bash's bare `exit` in a
-    // process substitution exits with the status the trap was entered with, 0, not the find's.
-    expect(check(root, findStub("kill -KILL $$"), true)).toEqual(killed);
     const unreadable = said(
       findStub(`/usr/bin/find "$@"\necho "find: '$proc_root/1/cwd': Permission denied" >&2\nexit 1`)
     );

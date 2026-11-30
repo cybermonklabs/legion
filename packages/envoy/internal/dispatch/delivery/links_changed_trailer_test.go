@@ -96,7 +96,7 @@ func TestALinkChangeJudgesARowByItsTrailersAsItsWriterDid(t *testing.T) {
 				// The link comes after the write, so the writer read the commit messages: no source
 				// named an issue before them.
 				addTrailerLink(t, ctx, pool, url(tc.linked))
-				if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(tc.linked)}); err != nil {
+				if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(tc.linked)}, []string{url(tc.linked)}); err != nil {
 					t.Fatalf("judge again the pull request ACME-1 linked: %v", err)
 				}
 			}
@@ -106,7 +106,7 @@ func TestALinkChangeJudgesARowByItsTrailersAsItsWriterDid(t *testing.T) {
 			if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, linkedIssue, url(tc.linked)); err != nil {
 				t.Fatalf("remove the link to #%d: %v", tc.linked, err)
 			}
-			if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(tc.linked)}); err != nil {
+			if _, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, []string{url(tc.linked)}, nil); err != nil {
 				t.Fatalf("judge again the pull request ACME-1 no longer links: %v", err)
 			}
 			row := readHead(t, ctx, pool, linkedIssueRepo, tc.linked)

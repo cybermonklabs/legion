@@ -190,10 +190,6 @@ var linksChangeNamesRowsQuery = `select exists (select 1 ` + linksChangedRowsWhe
 // attribution compares a link with a citation.
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/issues/[0-9]+$`)
 
-// linksOfIssueQuery is every link of the issue $1, lowercased: the links after the change, which
-// LinksChanged tells a removed link from an added one by.
-const linksOfIssueQuery = `select lower(url) from issue_external_links where issue_key = $1`
-
 // linksChangedWrite is LinksChanged's write of one row's judgement.
 const linksChangedWrite = `
 	update pull_request_heads set issue_key = $3, attribution_source = $4, attribution_rule = $5
@@ -221,12 +217,12 @@ type changedLinkRow struct {
 }
 
 // LinksChanged is what a change of issueKey's external links does to the stored pull requests
-// those links decide the issue of, urls being the URLs of the links it added or removed, run in
-// the transaction that writes the links, after the write (api/issue_patch.go). It judges each such
-// pull request again from what Dispatch stored of it, with no read of GitHub, writes the issue the
-// judgement gives, and answers each row it judged, for the caller to append the moves
-// (HeadOfChangedLink.AttributionEvents). A link a person makes by hand is answered from what
-// Dispatch holds, as the results route answers it.
+// those links decide the issue of, urls being the URLs of the links it added or removed and links
+// the URLs of the issue's links after it, run in the transaction that writes the links, after the
+// write (api/issue_patch.go). It judges each such pull request again from what Dispatch stored of
+// it, with no read of GitHub, writes the issue the judgement gives, and answers each row it
+// judged, for the caller to append the moves (HeadOfChangedLink.AttributionEvents). A link a
+// person makes by hand is answered from what Dispatch holds, as the results route answers it.
 //
 // Two sources of the attribution are links of the issue (attributionCandidates): first, the link
 // of a pull request's own URL, held in any repository (attributionHeldFor, R19 of the spec of
@@ -267,19 +263,11 @@ type changedLinkRow struct {
 // writer locks the row and then the owners it appends to (UpsertPullRequestHead), so the two can
 // meet in a deadlock, which Postgres breaks by refusing one of them: the PATCH answers it as a
 // server error and writes nothing, and the head writer's caller writes the row again.
-func (a *Attributor) LinksChanged(ctx context.Context, q linkChangeQuerier, issueKey string, urls []string) ([]HeadOfChangedLink, error) {
+func (a *Attributor) LinksChanged(ctx context.Context, q linkChangeQuerier, issueKey string, urls, links []string) ([]HeadOfChangedLink, error) {
 	if len(urls) == 0 {
 		return nil, nil
 	}
-	links, err := q.Query(ctx, linksOfIssueQuery, issueKey)
-	if err != nil {
-		return nil, fmt.Errorf("read the links of %s: %w", issueKey, err)
-	}
-	linked, err := pgx.CollectRows(links, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the links of %s: %w", issueKey, err)
-	}
-	spellings, removedIssueLink := a.linksChangedTerms(urls, linked)
+	spellings, linked, removedIssueLink := a.linksChangedTerms(urls, links)
 	read, err := q.Query(ctx, linksChangedRowsQuery, issueKey, spellings, removedIssueLink, AttributionRuleVersion)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull requests whose links of %s changed: %w", issueKey, err)
@@ -315,18 +303,14 @@ func (a *Attributor) LinksChanged(ctx context.Context, q linkChangeQuerier, issu
 // links after it: whether LinksChanged would judge any row, read with no lock
 // (linksChangeNamesRowsQuery). The issue PATCH asks it in its read phase, which holds no
 // transaction id, and calls LinksChanged in its write phase only where it answers true, so a
-// patch whose links name no stored pull request reads nothing in its write phase
-// (api/issue_patch.go). A row a head writer stores after this read is judged without the change's
-// links, as one it stores after LinksChanged's own read is.
+// patch whose links name no stored pull request judges no pull request in its write phase
+// (api/issue_patch.go). Where it answers false, a row a head writer stores after this read is
+// judged without the change's links, as one it stores after LinksChanged's own read is.
 func (a *Attributor) LinksChangeNamesRows(ctx context.Context, q refs.Queryer, issueKey string, urls, links []string) (bool, error) {
 	if len(urls) == 0 {
 		return false, nil
 	}
-	linked := make([]string, len(links))
-	for index, link := range links {
-		linked[index] = strings.ToLower(link)
-	}
-	spellings, removedIssueLink := a.linksChangedTerms(urls, linked)
+	spellings, _, removedIssueLink := a.linksChangedTerms(urls, links)
 	var names bool
 	if err := q.QueryRow(ctx, linksChangeNamesRowsQuery, issueKey, spellings, removedIssueLink, AttributionRuleVersion).Scan(&names); err != nil {
 		return false, fmt.Errorf("read whether the links of %s name a stored pull request: %w", issueKey, err)
@@ -335,12 +319,16 @@ func (a *Attributor) LinksChangeNamesRows(ctx context.Context, q refs.Queryer, i
 }
 
 // linksChangedTerms is what linksChangedRowsQuery reads beside the issue's key, for a change of
-// its links whose added or removed links are urls and whose links after it are linked,
-// lowercased: each of urls lowercased under every name a rename pair gives its repository
-// (refs.Renames.URLSpellings), and whether the change removed a link to a GitHub issue.
-func (a *Attributor) linksChangedTerms(urls, linked []string) ([]string, bool) {
-	spellings := make([]string, 0, len(urls))
-	removedIssueLink := false
+// its links whose added or removed links are urls and whose links after it are links: each of
+// urls lowercased under every name a rename pair gives its repository
+// (refs.Renames.URLSpellings), and whether the change removed a link to a GitHub issue; and
+// links lowercased, which LinksChanged judges each row with.
+func (a *Attributor) linksChangedTerms(urls, links []string) (spellings, linked []string, removedIssueLink bool) {
+	linked = make([]string, len(links))
+	for index, link := range links {
+		linked[index] = strings.ToLower(link)
+	}
+	spellings = make([]string, 0, len(urls))
 	for _, url := range urls {
 		lowered := strings.ToLower(url)
 		if githubIssueLink.MatchString(lowered) && !slices.Contains(linked, lowered) {
@@ -350,7 +338,7 @@ func (a *Attributor) linksChangedTerms(urls, linked []string) ([]string, bool) {
 			spellings = append(spellings, strings.ToLower(spelling))
 		}
 	}
-	return spellings, removedIssueLink
+	return spellings, linked, removedIssueLink
 }
 
 // judgeChangedLinkRow is the issue, the source and the rule LinksChanged writes for one row

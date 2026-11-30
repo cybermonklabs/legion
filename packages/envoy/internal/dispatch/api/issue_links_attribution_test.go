@@ -67,6 +67,14 @@ func (g *changedLinkGitHub) set(key string, pull changedLinkPull) {
 // in through (readPull).
 func changedLinkServer(t *testing.T, github *changedLinkGitHub) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, changedLinkOptions(t, github, testServerOptions{}))
+	return handler, database, served
+}
+
+// changedLinkOptions is options with an App key, installed on every repository, whose GitHub
+// answers from github.
+func changedLinkOptions(t *testing.T, github *changedLinkGitHub, options testServerOptions) testServerOptions {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
@@ -110,7 +118,8 @@ func changedLinkServer(t *testing.T, github *changedLinkGitHub) (http.Handler, *
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{
+	options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{
 		Record: func(*http.Request) {
 			github.mu.Lock()
 			github.requests++
@@ -118,11 +127,7 @@ func changedLinkServer(t *testing.T, github *changedLinkGitHub) (http.Handler, *
 		},
 		Handle: mux.ServeHTTP,
 	})
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
-	return handler, database, served
+	return options
 }
 
 // readPull has Dispatch read repo#number from GitHub and store its row, as the reconcile's pass
@@ -365,6 +370,43 @@ func TestRemovingAnIssueLinkTakesThePullRequestsItGaveAtOnce(t *testing.T) {
 		if moves := attributionMovesOf(t, database, issue.Key, "acme/widgets", number, true); moves != want {
 			t.Fatalf("%s's timeline holds %d moves of acme/widgets#%d off it, want %d", issue.Key, moves, number, want)
 		}
+	}
+	if requests := github.requested() - requestsBefore; requests != 0 {
+		t.Fatalf("the PATCH that removed a GitHub-issue link sent GitHub %d requests, want none", requests)
+	}
+}
+
+// The third way a change of the links names a stored pull request: a link to a GitHub issue
+// removed, where the one pull request it touches is a row the issue holds by a citation whose
+// stored citations cannot say which citation that was, here one a writer of the release before
+// stored with none. No row's URL or stored citations name the removed link, so only that clause
+// finds #36. Whether the change removed a link to a GitHub issue is read against the issue's links
+// after it; read against its links before it, the removed link is still there, the patch finds
+// no row to judge and leaves #36 the issue's.
+func TestRemovingAnIssueLinkTakesARowOfNoCitationsWhenNoOtherRowNamesIt(t *testing.T) {
+	t.Parallel()
+	const (
+		removedLink = "https://github.com/acme/widgets/issues/71"
+		legacyHead  = "36f36f36f36f36f36f36f36f36f36f36f36f36f1"
+	)
+	github := &changedLinkGitHub{}
+	handler, database, _ := changedLinkServer(t, github)
+	issue := issueInRepository(t, handler, "RELN", "acme/widgets", "Work an old row cites")
+	linkPullRequests(t, handler, issue.Key, removedLink)
+	storeMerge(t, database, "acme/widgets", 36, legacyHead, &issue.Key, "github_issue_link")
+	if heads := headNumbersOf(t, database, issue.Key); !slices.Equal(heads, []int{36}) {
+		t.Fatalf("the heads of %s while it links the GitHub issue = %v, want [36]", issue.Key, heads)
+	}
+	requestsBefore := github.requested()
+
+	linkPullRequests(t, handler, issue.Key)
+
+	if heads := headNumbersOf(t, database, issue.Key); len(heads) != 0 {
+		t.Fatalf("the heads of %s once its link to acme/widgets/issues/71 is removed = %v, want none: #36 was the issue's by a citation nothing stored can name",
+			issue.Key, heads)
+	}
+	if moves := attributionMovesOf(t, database, issue.Key, "acme/widgets", 36, true); moves != 1 {
+		t.Fatalf("%s's timeline holds %d moves of acme/widgets#36 off it, want 1", issue.Key, moves)
 	}
 	if requests := github.requested() - requestsBefore; requests != 0 {
 		t.Fatalf("the PATCH that removed a GitHub-issue link sent GitHub %d requests, want none", requests)

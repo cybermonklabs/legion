@@ -74,7 +74,7 @@ func TestALinkChangeJudgesARowOfAnOlderRuleAsARowWithNoInputs(t *testing.T) {
 		t.Fatalf("remove the links of %s: %v", linkedIssue, err)
 	}
 
-	changed, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, removed)
+	changed, err := unrenamed().LinksChanged(ctx, pool, linkedIssue, removed, []string{issueEight})
 	if err != nil {
 		t.Fatalf("judge again the pull requests whose links changed: %v", err)
 	}
