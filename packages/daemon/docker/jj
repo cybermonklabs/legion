@@ -97,14 +97,14 @@ once_only() {
     plain='' rest=$line
     while :; do
       case "$rest" in
-        *"$esc["*) ;;
+        *"${esc}["*) ;;
         *) break ;;
       esac
-      plain=$plain${rest%%"$esc["*}
-      rest=${rest#*"$esc["}
+      plain=$plain${rest%%"${esc}["*}
+      rest=${rest#*"${esc}["}
       sgr=${rest%%m*}
       case "$sgr" in
-        "$rest" | *[!0-9\;]*) plain=$plain$esc[ ;;
+        "$rest" | *[!0-9\;]*) plain=$plain${esc}[ ;;
         *) rest=${rest#*m} ;;
       esac
     done

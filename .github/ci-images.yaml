@@ -8,8 +8,9 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row below names Docker Hub, which is why
-#             the rest of this file says Docker Hub where it means the upstream registry.
+#             row that carries one but the playwright row and the sqruff row below names Docker
+#             Hub, which is why the rest of this file says Docker Hub where it means the upstream
+#             registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
@@ -174,13 +175,25 @@ images:
 
   # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
   # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
-  # .github/workflows/workflow-files.yaml. rhysd publishes it, and it is the one image of this
-  # file a step runs as a command rather than a service, a base or a builder. It carries the
-  # shellcheck actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck
-  # version CI runs moves only when this row does.
+  # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
+  # shellcheck it carries: the lint job's step "Check every shell file the change adds or edits
+  # with ShellCheck at error severity", in .github/workflows/ci-job-lint.yaml, and the quality
+  # report's ShellCheck runs it too, through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
+  # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
+  # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
+  # when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+  # sqruff 0.44.0, the SQL linter of the quality report (tools/quality), which the lint job runs:
+  # `tools/quality/internal/tools/sqruff.go#SqruffImage` names this copy by digest. quarylabs
+  # publishes it on ghcr.io for linux/amd64 and linux/arm64, and its entrypoint is sqruff. With
+  # actionlint, one of the two images of this file a step runs as a command.
+  - upstream: ghcr.io/quarylabs/sqruff:v0.44.0
+    tag: sqruff-v0.44.0-15cd95b8
+    digest: sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639
 
   # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
   # version CI's `services:` Postgres and Cloud SQL run. The `test` job gives the script a DSN
@@ -208,9 +221,10 @@ images:
   # A baseline is a rendering, so the fonts, the freetype and the browser build that made it
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
-  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. It is the
-  # one row whose upstream is not Docker Hub: Microsoft publishes this image on its own registry
-  # alone, and the copy below is what every build and every CI job reads.
+  # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
+  # sqruff row, it is one of the two rows whose upstream is not Docker Hub: Microsoft publishes
+  # this image on its own registry alone, and the copy below is what every build and every CI job
+  # reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f

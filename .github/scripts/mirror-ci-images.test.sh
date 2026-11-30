@@ -268,7 +268,7 @@ check "copies nothing" "$(is "$(cat "$root/state/copied")" "")"
 check "asks crane for no docker.io reference" \
   "$(is "$(contains "$(cat "$root/state/references")" '^docker\.io/')" false)"
 check "and for no reference outside the package at all" \
-  "$(is "$(grep -v "^$REGISTRY[:@]" "$root/state/references" || true)" "")"
+  "$(is "$(grep -v "^${REGISTRY}[:@]" "$root/state/references" || true)" "")"
 
 echo "case: a held library/golang row whose image carries another Go than its tag names"
 # The row is labelled 1.27.1-alpine and its digest holds a Go 1.26.3 image. Every other gate

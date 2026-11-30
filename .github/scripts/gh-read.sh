@@ -461,7 +461,8 @@ _gh_read_reset() {
 
 # _gh_read_deadline: prints `<epoch> job` or `<epoch> step`, the earlier of the limits
 # JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES set and which of the two it is; or prints why there
-# is none and fails.
+# is none and fails. `tools/quality/internal/busy/busy.go#WorkerStart` reads the job's start from
+# the Runner.Worker process the same way.
 _gh_read_deadline() {
   local job=${JOB_TIMEOUT_MINUTES:-} step=${STEP_TIMEOUT_MINUTES:-} name value
   local pid=$$ child='' line comm worker='' boot ticks job_end step_end

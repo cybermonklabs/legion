@@ -516,6 +516,22 @@ check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "carrying that external_id" "$(is "$(field .external_id)" pr-title:41)"
 
+echo "case: post-check-run.sh posts a neutral conclusion"
+# As the lint job calls it for quality-report when a tool ran past changed files it could not read:
+# that report is neither clean nor failed.
+jobs
+: > "$work/summary.md"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 \
+  HEAD_SHA=abc123 CHECK_NAME=quality-report CONCLUSION=neutral TITLE='A tool did not read some changed files' \
+  SUMMARY_FILE="$work/summary.md" DETAILS_URL=https://github.com/o/r/actions/runs/41 \
+  EXTERNAL_ID=quality-report:41 "$script_dir/post-check-run.sh" 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "with the neutral conclusion" "$(is "$(field .conclusion)" neutral)"
+
 # The hold reads refs with `git ls-remote`, so a stand-in git answers it: each line of the
 # remote file is one read's answer, `<main's tip> <the group branch's sha>` (`-` for a ref the
 # answer leaves out), and its last line answers every read after it. With no remote file, the

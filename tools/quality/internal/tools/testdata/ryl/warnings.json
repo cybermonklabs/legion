@@ -1,0 +1,5 @@
+{
+  "Stdout": "warning.yaml:2:12: [warning] truthy value should be one of [false, true] (truthy)\n",
+  "Stderr": "",
+  "Exit": 0
+}

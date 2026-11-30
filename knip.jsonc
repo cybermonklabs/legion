@@ -1,0 +1,216 @@
+// Knip's configuration for the quality report (tools/quality). Each entry is a file that a runner
+// Knip's plugins do not read starts, and its comment names that runner's file. A file nothing
+// runs gets no entry and no ignore: Knip reports it unused.
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  // The areas whose census class (.gitattributes) no JavaScript tool reads.
+  "ignore": [
+    "packages/proof-editor/upstream/**",
+    "docs/research/**",
+    "**/testdata/**",
+    "**/fixtures/**",
+    "**/__fixtures__/**",
+    "**/__recordings__/**"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        // bun test runs each: scripts/*.test.ts, scripts/approval-eval and scripts/dispatch in
+        // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
+        // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
+        // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
+        // .github/workflows/ci-job-sessions-script.yaml.
+        "scripts/**/*.test.ts",
+        // scripts/approval-eval/s10-decision.ts preloads it into each child it runs.
+        "scripts/approval-eval/decision-preload.ts",
+        // scripts/approval-eval/s10_judge.py runs it.
+        "scripts/approval-eval/s10-judged-check.ts",
+        // scripts/conflicts/README.md gives its commands.
+        "scripts/conflicts/measure.ts",
+        // scripts/dispatch/README.md gives its command.
+        "scripts/dispatch/comment-delivery/report.ts",
+        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
+        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh and
+        // verification-results.sh.
+        "scripts/e2e/completion-head.ts",
+        "scripts/e2e/dispatch-broker-clients.ts",
+        "scripts/e2e/dispatch-claimant-delivery.ts",
+        "scripts/e2e/owner-steps-client.ts",
+        "scripts/e2e/plan-pointer-drive.ts",
+        "scripts/e2e/verification-results.ts",
+        // scripts/e2e/dispatch-session-settings.sh and scripts/e2e/dispatch-user-turns.sh.
+        "scripts/e2e/lib/dispatch-session-settings.ts",
+        "scripts/e2e/lib/dispatch-user-turns.ts",
+        // scripts/e2e/lib/operator-dispatch.sh.
+        "scripts/e2e/lib/dispatch-live-events.ts",
+        // scripts/e2e/stage4b-sandbox-tree.sh.
+        "scripts/e2e/lib/secret-leaks.ts",
+        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
+        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
+        "scripts/e2e/lib/dispatch-keyed-comment.ts",
+        "scripts/e2e/lib/dispatch-thread-pages.ts",
+        "scripts/e2e/lib/h2-settings.ts",
+        // docs/site/src/content/docs/legion/running-legion.md gives its command.
+        "scripts/github-apps/create.ts",
+        // scripts/semantic-line-breaks.test.ts runs it as a process.
+        "scripts/semantic-line-breaks.ts",
+        // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
+        "scripts/sessions/message-wait.ts",
+        // .github/scripts/ci_citations.py runs it.
+        ".github/scripts/ci_citations_code.ts",
+        // packages/daemon/docker/worker.Dockerfile runs both.
+        "packages/daemon/docker/resolve-playwright-core.mjs",
+        "packages/daemon/docker/webkit-launch.mjs",
+        // packages/daemon/internal/daemon/bootgate.go embeds and runs both.
+        "packages/daemon/internal/daemon/probe.mjs",
+        "packages/daemon/internal/daemon/agents-probe.mjs",
+        // packages/envoy/scripts/airlock-check.sh.
+        "packages/envoy/scripts/airlock/slack.ts",
+        // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
+        "packages/envoy/scripts/approve/*.test.ts",
+        // packages/envoy/scripts/approve-check.sh.
+        "packages/envoy/scripts/approve/scan.ts",
+        // .github/workflows/ci-job-envoy-client.yaml.
+        "packages/envoy/scripts/approve/session.ts"
+      ]
+    },
+    "docs/site": {
+      "entry": [
+        // scripts/generate.ts (package.json's generate) runs each direct entry of generators/.
+        "generators/*.ts",
+        // media/shots.ts loads Dispatch's shots.config.ts and each section's <section>/shots.config.ts.
+        "media/shots.config.ts",
+        "media/*/shots.config.ts",
+        // media/README.md gives its command; it loads walkthroughs/<name>.ts by name.
+        "media/walkthrough.ts",
+        "media/walkthroughs/*.ts",
+        // media/broker/screenshots.sh and media/broker/walkthrough.sh run Playwright with it, and
+        // walkthrough.sh runs walkthrough.record.ts.
+        "media/broker/playwright.config.ts",
+        "media/broker/walkthrough.record.ts",
+        // media/broker/rig.sh.
+        "media/broker/seed.ts",
+        // media/broker/walkthrough/build.py.
+        "media/broker/walkthrough/narrate.ts"
+      ]
+    },
+    "packages/dispatch": {
+      "entry": [
+        // e2e/acceptance/graph-store.sh.
+        "e2e/acceptance/broker-session.ts",
+        // e2e/acceptance/ci-check.sh.
+        "e2e/acceptance/socket-scope.ts",
+        "e2e/fake-github.ts",
+        // e2e/visual-run.sh.
+        "e2e/harness-up.ts",
+        "e2e/visual-seed.ts",
+        // packages/envoy/scripts/dev-broker.sh.
+        "e2e/job-token-live.ts",
+        "e2e/read-token-live.ts",
+        // e2e/served-addresses.e2e.ts runs it as a process.
+        "e2e/served-hosts-proxy.ts",
+        // .github/scripts/dispatch-browser-reading-rows.sh.
+        "e2e/tools/leg-rows.ts",
+        // e2e/__tests__/row-map.test.ts runs it as a process.
+        "e2e/tools/row-map.ts",
+        // web/src/__tests__/act-warnings.test.ts runs each under bun test.
+        "web/src/__tests__/act-rule*.fixture.tsx",
+        // package.json's test:web:cold and test:web:late-reads preload them.
+        "web/src/__tests__/hold-lazy-loads.ts",
+        "web/src/__tests__/hold-read-answers.ts"
+      ],
+      "playwright": {
+        // package.json's e2e scripts run `playwright test --config e2e/playwright.config.ts`, whose
+        // testMatch, a regular expression Knip does not read, is every e2e/**/*.e2e.ts.
+        "config": ["e2e/playwright.config.ts"],
+        "entry": ["e2e/**/*.e2e.ts"]
+      }
+    },
+    "packages/claude-envoy": {
+      "entry": [
+        // scripts/build.ts bundles each into dist/, which hooks/hooks.json and
+        // codex/hooks/hooks.json run.
+        "hooks/session-hook.ts",
+        "hooks/session-title-hook.ts",
+        "hooks/codex-hook.ts",
+        "hooks/codex-tool-hook.ts",
+        // tests/envoy-client.test.ts runs it as a process.
+        "bin/envoy-send.ts"
+      ]
+    },
+    "packages/pi-envoy": {
+      "entry": [
+        // scripts/role-takeover/clients.sh.
+        "scripts/role-takeover/claude-client.ts",
+        "scripts/role-takeover/host-stub.ts",
+        "scripts/role-takeover/listener-proxy.ts",
+        "scripts/role-takeover/omp-client.ts",
+        // scripts/e2e/lib/codex-host.sh, at the repository root.
+        "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
+        // scripts/smoke-registration-stall.sh.
+        "scripts/stall-fixture.ts",
+        // Run as processes by extensions/envoy-relay-socket.test.ts, extensions/envoy.test.ts and
+        // extensions/stopping-session.test.ts.
+        "test/relay-session-process.ts",
+        "test/session-pod-process.ts",
+        "test/stopping-session.ts"
+      ]
+    },
+    "packages/pi-legion": {
+      "entry": [
+        // scripts/e2e/refusal-fallback-omp.sh, at the repository root.
+        "scripts/refusal-fallback-pane.ts",
+        // scripts/skill-scenarios/rig.sh.
+        "scripts/skill-scenarios/worker-pane.ts",
+        "scripts/skill-scenarios/gh-standin.ts",
+        // scripts/skill-scenarios/daemon-pane.go.
+        "scripts/skill-scenarios/daemon-standin.ts",
+        // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
+        "scripts/skill-scenarios/dispatch-proxy.ts",
+        // src/host-stop.test.ts runs it as a process.
+        "test/host-stop-pane.ts",
+        // scripts/e2e/register-gate-basis.sh, at the repository root.
+        "test/register-gate-basis-driver.ts"
+      ]
+    },
+    "packages/envoy-client": {
+      "entry": [
+        // README.md gives its command.
+        "bin/stand-in-gateway.ts",
+        // .github/workflows/ci-job-envoy-session-stall.yaml runs `bun test ./test/session-stall.ts`.
+        "test/session-stall.ts"
+      ]
+    },
+    "packages/cipher-client": {
+      "entry": [
+        // src/__tests__/dpop.test.ts runs it as a process.
+        "scripts/connection-proof-fixture.ts",
+        // packages/envoy/scripts/project-secrets-check.sh.
+        "scripts/print-trade.ts"
+      ]
+    },
+    "packages/contracts": {
+      "entry": [
+        // package.json's typecheck compiles it: it has no runtime, only assertions tsc checks.
+        "src/dispatch-api-owned.ts"
+      ]
+    },
+    "packages/proof-editor": {
+      "entry": [
+        // package.json's typecheck compiles it (tsconfig.check.json): it has no runtime.
+        "tests/upstream-boundary.ts"
+      ]
+    },
+    "packages/envoy/internal/dispatch/pmdoc/gen": {
+      "entry": [
+        // ../update_test.go runs decode.ts and edit-blocks.ts, ../render_readback_test.go runs
+        // entity-names.ts, and differential.sh runs differential.ts.
+        "decode.ts",
+        "edit-blocks.ts",
+        "entity-names.ts",
+        "differential.ts"
+      ]
+    }
+  }
+}
