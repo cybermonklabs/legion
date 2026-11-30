@@ -1851,7 +1851,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return model.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
-		accesslog.NoteSearchFallback(ctx, "keyword")
+		accesslog.NoteSearchFallback(ctx, searchShapeKeyword)
 	}
 	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {

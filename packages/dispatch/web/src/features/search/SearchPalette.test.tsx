@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts";
@@ -1957,7 +1958,7 @@ test("the operator forms are offered, and the answer says which the query uses",
 
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
-  ["meaning_timeout", "timed out"],
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
 ])("shows hits with a notice after %s", async (degraded, message) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
@@ -1970,7 +1971,9 @@ test.each([
     await searchFor(user, "astrolabe");
     const line = await screen.findByTestId("search-degraded");
 
-    expect(line.textContent).toContain(`meaning search ${message}`);
+    expect(line.textContent).toBe(
+      `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
+    );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();

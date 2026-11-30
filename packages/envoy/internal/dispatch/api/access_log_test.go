@@ -318,7 +318,8 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // and the statement it chose as search_shape, in each shape a search takes: keywords alone,
 // keywords because no embedder answered, each of the three meaning statements, a broadened run
 // of a keyword and of a meaning search, and none for a query of stop words alone, which runs no
-// statement. The line holds no query text and no hash of it a reader could make without the key
+// statement. A keyword fallback is recorded separately from the original meaning shape.
+// The line holds no query text and no hash of it a reader could make without the key
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
@@ -380,7 +381,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if fallback, _ := horizontest.Field(line, "search_fallback"); fallback != "keyword" {
 			t.Errorf("the request line did not record the keyword fallback: %s", line)
 		}
-		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key)
+		requireSearchWarning(t, logged, "dispatch search: meaning statement ended", key, "meaning-every")
 		requireNoQueryOnTheLine(t, line, query)
 	})
 
@@ -399,22 +400,26 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
 		}
-		key, _ := horizontest.Field(lines[0], "search_key")
-		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key)
+		key, found := horizontest.Field(lines[0], "search_key")
+		if !found || key == "" {
+			t.Fatalf("fallback request line has no search key: %s", lines[0])
+		}
+		requireSearchWarning(t, logged, "dispatch search: keyword fallback failed", key, "meaning-every")
 	})
 }
 
-func requireSearchWarning(t *testing.T, logged *logBuffer, message, key string) {
+// requireSearchWarning checks the warning that belongs to the request identified by key.
+func requireSearchWarning(t *testing.T, logged *logBuffer, message, key, shape string) {
 	t.Helper()
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		if !strings.Contains(line, `msg="`+message+`"`) {
 			continue
 		}
 		got, _ := horizontest.Field(line, "search_key")
-		if got != key || key == "" {
+		if got != key {
 			continue
 		}
-		if shape, _ := horizontest.Field(line, "search_shape"); shape != "meaning-every" {
+		if gotShape, _ := horizontest.Field(line, "search_shape"); gotShape != shape {
 			t.Fatalf("%s lost the meaning statement shape: %s", message, line)
 		}
 		return

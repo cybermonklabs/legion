@@ -87,10 +87,11 @@ function answersAFetch(event: QueryCacheNotifyEvent): boolean {
 }
 
 /**
- * Holds a search after a statement timeout, whether it failed or returned marked keyword hits.
- * Cached hits alone are not the latest outcome: TanStack retains them through a fetch or failure. A timeout error gets no
- * retry (`queryRetry`). Its `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval`
- * answer `false` (`defaultQueryOptions`), so no focus, reconnect or interval fetches it.
+ * Holds an idle search after a statement timeout, whether it failed or returned marked keyword hits.
+ * TanStack retains cached hits during a fetch or after a failure. A local `setQueryData` sets
+ * success but preserves the last fetch's failure reason, so a mark is held only without that reason.
+ * A timeout error gets no retry (`queryRetry`). While held, the search also skips focus,
+ * reconnect and interval fetches (`defaultQueryOptions`).
  * `DispatchQueryClient.refetchQueries`, and through it every invalidation, passes it by whether
  * or not anything renders it, and so does every refresh of the live feed (`refreshQueries` in
  * `query-refresh.ts`), which only marks it stale. Its `staleTime` is left as it was given, and a
@@ -126,8 +127,8 @@ function isMeaningTimeoutResult(data: unknown): boolean {
 }
 
 /** `option`, a query's `refetchOnWindowFocus`, `refetchOnReconnect` or `refetchInterval`, as
- *  `defaultQueryOptions` hands it to every query, but `false` for a query whose last answer was
- *  a search that ran past the server's bound (`heldAfterSearchTimeout`). */
+ *  `defaultQueryOptions` hands it to every query, but `false` while the search is held
+ *  (`heldAfterSearchTimeout`). */
 function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearchTimeout>[0], V>(
   option: V | ((query: Q) => V)
 ): (query: Q) => V | false {
@@ -471,14 +472,14 @@ export function replaceQueryData<T>(
   void client.cancelQueries({ exact: true, queryKey });
   const written = client.setQueryData<T>(queryKey, updater);
   const query = client.getQueryCache().find({ exact: true, queryKey });
-  if (fetchStatus !== "idle") {
-    if (query?.isActive() && heldAfterSearchTimeout(query)) {
+  if (query !== undefined && heldAfterSearchTimeout(query)) {
+    if (fetchStatus !== "idle" && query.isActive()) {
       void query.fetch().catch(() => undefined);
-      return written;
+    } else {
+      query.invalidate();
     }
+  } else if (fetchStatus !== "idle") {
     void client.invalidateQueries({ exact: true, queryKey, refetchType: "active" });
-  } else if (query !== undefined && heldAfterSearchTimeout(query)) {
-    query.invalidate();
   }
   return written;
 }

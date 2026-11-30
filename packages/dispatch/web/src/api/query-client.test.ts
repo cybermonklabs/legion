@@ -960,10 +960,9 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
   }
 });
 
-// TanStack passes a static query by only while an observer renders it (`Query.isStatic`), so the
-// hold is the client's own test: a search answered `503 SEARCH_TIMEOUT` that nothing renders, as
-// once the palette is closed, is sent by neither `refetchQueries` nor an invalidation of every
-// query, while a search refused for another reason is sent by each.
+// Neither refetch nor invalidation repeats a timed-out search, including when no observer
+// renders it. Both a 503 SEARCH_TIMEOUT and a marked keyword answer hold the search.
+// A busy error does not hold it.
 test("refetch and invalidation skip searches that timed out even if keyword fallback found hits", async () => {
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const asked = { busy: 0, fallback: 0, timedOut: 0 };
@@ -1090,6 +1089,8 @@ test("a search the reader asks again after 503 SEARCH_TIMEOUT is asked once more
   }
 });
 
+// A local correction cancels a read that started after marked hits. Restart the reader's
+// request once so the answer includes changes that arrived before the correction.
 test("a post correction restarts a manual search that followed marked keyword hits", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["search", "astrolabe"];
