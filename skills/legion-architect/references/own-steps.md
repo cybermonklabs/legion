@@ -1,7 +1,7 @@
 # Your own steps and the retro
 
 Part of `skill://legion-architect`, sections 5 and 6.
-Read it when a step of your issue's plan has the key `owner`, and when its task has no step of the type implementation.
+Read it when a step of your issue's plan has the key `owner`, the one step `implementer:owner` of an issue of the group `owner-alone` among them, and when its task has no step of the type implementation.
 Read it also when a retro reports to you.
 
 Which steps are yours, how Legion tells you each, which App your slot holds for it and for a merge forward asked of you, and how you report it with `complete_step`: your role prompt's **Your own steps** paragraph, and its acceptance paragraphs before it.
