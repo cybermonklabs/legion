@@ -352,3 +352,23 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("past ReadLag the warm Read = %q, %v; want onepassword.ErrDenied, since the kept copy has expired", got, err)
 	}
 }
+
+// TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive: 1Password records no time of an archive,
+// and archiving does not move an item's UpdatedAt (measured against the test vault), so a deleted
+// secret's Deleted and LastChanged are the item's last change before the archive, however long
+// after it the archive came: here an hour.
+func TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive(t *testing.T) {
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
+	fake := &onepasswordtest.Fake{Now: at.Now}
+	ctx := context.Background()
+	held := fake.Hold(onepassword.Item{Title: testPrefix + "gone-key", Credential: "v", Cipher: owned()})
+	at.Advance(time.Hour)
+	if err := fake.Archive(ctx, held.ID); err != nil {
+		t.Fatal(err)
+	}
+	ls := list(t, onepassword.New(fake, testVault, onepassword.Unlimited, at.Now), secretstore.ReadOptions{IncludeDeleted: true})[held.Title]
+	if !ls.Deleted.Equal(held.UpdatedAt) || !ls.LastChanged.Equal(held.UpdatedAt) {
+		t.Errorf("the deleted %s: Deleted %s, LastChanged %s; want both its last change before the archive, %s",
+			held.Title, ls.Deleted, ls.LastChanged, held.UpdatedAt)
+	}
+}

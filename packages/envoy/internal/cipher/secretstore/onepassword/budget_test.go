@@ -90,15 +90,13 @@ func (r *budgetRig) setCount(t *testing.T, n int) {
 }
 
 // archive moves the item of id to the vault's Archive, as a person revoking it in the 1Password app
-// does: the item stays, archived, and spends no request.
+// does, through the fake's own Archive: the item stays, archived, its Version and UpdatedAt as they
+// were, and the store's budget spends nothing for it.
 func (r *budgetRig) archive(t *testing.T, id string) {
 	t.Helper()
-	item, ok := r.fake.Item(id)
-	if !ok {
-		t.Fatalf("archive: the vault holds no item %s", id)
+	if err := r.fake.Archive(context.Background(), id); err != nil {
+		t.Fatalf("archive %s: %v", id, err)
 	}
-	item.State = onepassword.StateArchived
-	r.fake.Hold(item)
 }
 
 // dayStep is one call of runDay: what it was, and how it went.

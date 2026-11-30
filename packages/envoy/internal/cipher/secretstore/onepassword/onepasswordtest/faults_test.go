@@ -154,7 +154,8 @@ func TestTheFakeRefusesAPutOfAnItemNoGetAnswered(t *testing.T) {
 // TestTheFakeRefusesAReadOfAnArchivedItem: the fake refuses a Get naming an archived item as the
 // SDK client does (onepassword.Client.Get), answering secretstore.ErrNotFound for the whole call,
 // and counts the call; a Get of the active item alone is answered. It is what makes the registry's
-// contract run over the fake fail as the live run failed, for a store that reads an archived item.
+// contract run over the fake fail, for a store that reads an archived item, as a read of an archived
+// item fails against the live vault.
 func TestTheFakeRefusesAReadOfAnArchivedItem(t *testing.T) {
 	ctx := context.Background()
 	fake := &onepasswordtest.Fake{}

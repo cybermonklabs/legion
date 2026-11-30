@@ -63,6 +63,9 @@ func ConnectionBuild() string {
 type Build struct {
 	// Tag is the stamped release tag, "" for any other build.
 	Tag string
+	// Commit is the stamped commit, as an image build stamps it from a copy of the tree that holds
+	// no .git, "" for any other build.
+	Commit string
 	// Revision is the commit Go recorded when it built from a checkout (vcs.revision), "" where it
 	// recorded none, as for a release, which builds with -buildvcs=false, and a test binary.
 	Revision string
@@ -72,7 +75,7 @@ type Build struct {
 
 // Current is this binary's Build.
 func Current() Build {
-	b := Build{Tag: tag}
+	b := Build{Tag: tag, Commit: commit}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return b

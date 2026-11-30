@@ -462,7 +462,7 @@ func (s *Store) titled(ctx context.Context, title string) (active []Item, archiv
 			archived = true
 		default:
 			if item, kept := s.kept[id]; kept {
-				item.State, item.Cipher = o.State, maps.Clone(item.Cipher)
+				item.Cipher = maps.Clone(item.Cipher)
 				active = append(active, item)
 			}
 		}

@@ -196,7 +196,7 @@ func (s onePasswordTypeStore) title(t *testing.T, name string) string {
 	return testOnePasswordPrefix + slug
 }
 
-// item is the vault's item of name: its active one, else the one of its title archived last, and
+// item is the vault's item of name: its active one, else the one of its title changed last, and
 // false where the vault holds none.
 func (s onePasswordTypeStore) item(t *testing.T, name string) (onepassword.Item, bool) {
 	t.Helper()

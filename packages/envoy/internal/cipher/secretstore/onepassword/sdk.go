@@ -31,8 +31,10 @@ const integrationName = "Cipher"
 const maxIntegrationVersion = 20
 
 // sdkIntegrationVersion is the integration version the SDK client gives 1Password for build b: a
-// release tag without its "legion-envoy-" prefix, or "devel", with a checkout build's commit's
-// first seven characters and "-m" for a changed checkout, in the form the SDK takes (sdkVersionForm).
+// release tag without its "legion-envoy-" prefix, or "devel" with the first seven characters of
+// the commit Go recorded and "-m" for a changed checkout, or, where it recorded none, of the commit
+// an image build stamped, so 1Password's records tell broker builds apart; in the form the SDK
+// takes (sdkVersionForm).
 func sdkIntegrationVersion(b buildversion.Build) string {
 	v := "devel"
 	switch {
@@ -43,6 +45,8 @@ func sdkIntegrationVersion(b buildversion.Build) string {
 		if b.Modified {
 			v += "-m"
 		}
+	case b.Commit != "":
+		v += "-" + b.Commit[:min(7, len(b.Commit))]
 	}
 	return sdkVersionForm(v)
 }

@@ -25,14 +25,15 @@ import (
 // Three tests against a real 1Password vault, beside the registry's runs over the fake: the store
 // contract over the SDK signed in with a service account token that may read and write the vault,
 // the writer contract over the same, and the read-only control
-// (TestTheLiveReadOnlyTokensCreateIsADenial), which signs in with a second service account's token
+// (TestOnePasswordLiveReadOnlyTokensCreateIsADenial), which signs in with a second service account's token
 // that may only read it. Every item they make is titled under a random prefix of their own and
 // archived at the end, so the vault's other items are untouched. They run only under the tag, with
-// both tokens; a test whose token is unset skips, which a live run counts as failed:
+// both tokens, and each name holds OnePassword, which c-op-live's run selects; a test whose token
+// is unset skips, which a live run counts as failed:
 //
 //	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
 //	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
-//	  go test -tags onepasswordlive ./internal/cipher/secretstore/onepassword/ -run Live -count=1 -v
+//	  go test -v -tags onepasswordlive ./internal/cipher/secretstore/onepassword/ -run OnePassword -count=1
 //
 // Never point them at the vault named Agent: it holds the website logins the agents use, and these
 // tests create, change and archive items.
@@ -41,8 +42,9 @@ import (
 // the account shares, so a run reports what it spent (Fake counts nothing here; the live client
 // does not count, so the spend is read with `op service-account ratelimit` before and after).
 
-// liveVault is the vault the live tests write, or the test is skipped. The token is the SDK's own
-// OP_SERVICE_ACCOUNT_TOKEN, which NewSDKClient reads. Before any item operation it resolves the
+// liveVault is the vault the live tests write, or the test is skipped. The token is
+// OP_SERVICE_ACCOUNT_TOKEN, which the tests read and hand to NewSDKClient, and which the writer's
+// own sign-in reads as 1Password's tools do. Before any item operation it resolves the
 // vault's ID to its title through the SDK's read-only vault list and refuses the protected vault,
 // by name or by ID, and a vault it cannot identify (guardLiveVault).
 func liveVault(t *testing.T) string {
@@ -148,12 +150,12 @@ func TestOnePasswordLiveRunsTheWriterContract(t *testing.T) {
 	})
 }
 
-// TestTheLiveReadOnlyTokensCreateIsADenial is c-op-live's read-only control, shown through the
+// TestOnePasswordLiveReadOnlyTokensCreateIsADenial is c-op-live's read-only control, shown through the
 // writer itself: signed in with a token the vault lets only read (OP_SERVICE_ACCOUNT_TOKEN_READONLY),
 // a create's write is refused by 1Password, and the refusal is ErrDenied, a definite refusal after
 // which nothing was written: not secretstore.ErrNotFound and not the request limit. The vault then
 // holds no item of that title, as the read-write token lists it.
-func TestTheLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
+func TestOnePasswordLiveReadOnlyTokensCreateIsADenial(t *testing.T) {
 	vault := liveVault(t)
 	readOnly := os.Getenv("OP_SERVICE_ACCOUNT_TOKEN_READONLY")
 	if readOnly == "" {

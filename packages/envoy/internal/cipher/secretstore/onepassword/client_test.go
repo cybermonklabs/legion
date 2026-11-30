@@ -222,6 +222,8 @@ func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 		{buildversion.Build{}, "devel"},
 		{buildversion.Build{Revision: commit}, "devel-0123456"},
 		{buildversion.Build{Revision: commit, Modified: true}, "devel-0123456-m"},
+		// An image build, stamped from a copy of the tree with no .git, records no revision.
+		{buildversion.Build{Commit: commit}, "devel-0123456"},
 		{buildversion.Build{Tag: "legion-envoy-v1.2.3"}, "v1.2.3"},
 		{buildversion.Build{Tag: "legion-envoy-v1.10.12"}, "v1.10.12"},
 		{buildversion.Build{Tag: "legion-envoy-v1.2.3-rc.1+meta"}, "v1.2.3-rc.1-meta"},
