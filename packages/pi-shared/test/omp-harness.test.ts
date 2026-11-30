@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
 import {
+  describeDifference,
+  firstRequestDifference,
   isSelfCheck,
   newestMessage,
   ownMessages,
@@ -9,6 +14,7 @@ import {
   STANDIN_STREAM_ID,
   sendRelayFrame,
   transcriptRecordsIn,
+  writeStandinProfile,
 } from "./omp-harness";
 
 // The host's date/cwd reminder as the pinned Oh My Pi sent it in the stall watch's live proof, with
@@ -98,6 +104,124 @@ test("a transcript's entries of one custom type carry the moment the host wrote 
   expect(() =>
     transcriptRecordsIn([{ type: "custom", customType: "probe", data: 3 }], "probe")
   ).toThrow("a probe entry carries no timestamp");
+});
+
+// The parts of the Messages requests below, each with its serialization's length in UTF-8 bytes.
+// 77: {"name":"read","description":"Read a file.","input_schema":{"type":"object"}}
+const TOOL = { name: "read", description: "Read a file.", input_schema: { type: "object" } };
+// 63: {"type":"text","text":"You are a stand-in — answer briefly."}, whose dash is 3 bytes and one
+// UTF-16 unit.
+const PERSONA = { type: "text", text: "You are a stand-in — answer briefly." };
+// 45: {"type":"text","text":"Today is 2026-11-29."}
+const DATE = { type: "text", text: "Today is 2026-11-29." };
+
+/** A prompt-cache breakpoint, which a block carries beside its other keys and which no length above
+ * counts. */
+const MARK = { cache_control: { type: "ephemeral" } };
+
+function userMessage(text: string, marked = false): Record<string, unknown> {
+  return { role: "user", content: [{ type: "text", text, ...(marked ? MARK : {}) }] };
+}
+
+function assistantMessage(text: string): Record<string, unknown> {
+  return { role: "assistant", content: [{ type: "text", text }] };
+}
+
+/** A Messages request with `TOOL` as its one tool and `system` and `messages` as given. */
+function request(system: unknown[], messages: unknown[]): Record<string, unknown> {
+  return { model: "standin-model", max_tokens: 8000, tools: [TOOL], system, messages };
+}
+
+/** `firstRequestDifference(previous, next)` as a failing row prints it, or undefined. */
+function difference(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>
+): string | undefined {
+  const found = firstRequestDifference(previous, next);
+  return found === undefined ? undefined : describeDifference(found);
+}
+
+test("a request that repeats the one before and appends messages to it repeats it", () => {
+  const system = [{ ...PERSONA, ...MARK }, DATE];
+  const previous = request(system, [userMessage("First question.", true)]);
+  const next = request(system, [
+    userMessage("First question.", true),
+    assistantMessage("An answer."),
+    userMessage("Next."),
+  ]);
+  expect(difference(previous, next)).toBeUndefined();
+  // A string `system` is one block, and a request can repeat itself whole.
+  const plain = { system: "You are a stand-in.", messages: [userMessage("First question.")] };
+  expect(difference(plain, plain)).toBeUndefined();
+});
+
+test("a changed first message differs at its first changed byte, counted in UTF-8 bytes", () => {
+  const system = [{ ...PERSONA, ...MARK }, DATE];
+  const previous = request(system, [userMessage("First question.")]);
+  const next = request(system, [userMessage("Fresh question."), userMessage("Next.")]);
+  // 77 + 63 + 45 bytes of the tool and the system blocks, then the 50 bytes the two messages
+  // share: {"role":"user","content":[{"type":"text","text":"F
+  expect(firstRequestDifference(previous, next)).toEqual({
+    offset: 235,
+    part: "messages",
+    block: 0,
+  });
+  expect(difference(previous, next)).toBe("first difference at byte 235 in messages block 0");
+});
+
+test("a changed system block differs, though every message after it is the same", () => {
+  const messages = [userMessage("First question.")];
+  const previous = request([{ ...PERSONA, ...MARK }, DATE], messages);
+  const next = request(
+    [
+      { ...PERSONA, ...MARK },
+      { ...DATE, text: "Today is 2026-11-30." },
+    ],
+    messages
+  );
+  // 77 + 63 bytes of the tool and the first system block, then the 40 bytes the two dates share:
+  // {"type":"text","text":"Today is 2026-11-
+  expect(firstRequestDifference(previous, next)).toEqual({ offset: 180, part: "system", block: 1 });
+});
+
+test("a cache_control marker that moved to another block is no difference", () => {
+  const previous = request(
+    [{ ...PERSONA, ...MARK }, DATE],
+    [userMessage("First question.", true), assistantMessage("An answer."), userMessage("Next.")]
+  );
+  const next = request(
+    [PERSONA, { ...DATE, ...MARK }],
+    [userMessage("First question."), assistantMessage("An answer."), userMessage("Next.", true)]
+  );
+  expect(difference(previous, next)).toBeUndefined();
+});
+
+const profiles = temporaryDirectories("omp-harness-profile-");
+
+test("a reasoning stand-in's models.yml row reasons with explicit adaptive thinking", async () => {
+  const home = profiles();
+  mkdirSync(join(home, ".omp", "agent"), { recursive: true });
+  await writeStandinProfile(home, "http://127.0.0.1:1", [], {
+    providers: [
+      { provider: "standin", models: ["claude-opus-5-5"], reasoning: true },
+      { provider: "plain", models: ["plain-model"] },
+    ],
+  });
+  const models = Bun.YAML.parse(
+    readFileSync(join(home, ".omp", "agent", "models.yml"), "utf8")
+  ) as {
+    providers: Record<string, { models: Record<string, unknown>[] }>;
+  };
+  const [bound] = models.providers.standin?.models ?? [];
+  expect(bound).toMatchObject({ id: "claude-opus-5-5", reasoning: true });
+  expect(bound?.thinking).toEqual({
+    mode: "anthropic-adaptive",
+    efforts: ["low", "medium", "high"],
+  });
+  // A provider that does not ask keeps the row every other case runs on.
+  const [plain] = models.providers.plain?.models ?? [];
+  expect(plain).toMatchObject({ id: "plain-model", reasoning: false });
+  expect(plain).not.toHaveProperty("thinking");
 });
 
 /**

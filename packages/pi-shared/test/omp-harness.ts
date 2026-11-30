@@ -112,6 +112,110 @@ export function serveStandin(
   return { requests, base: server.url.origin };
 }
 
+/** The parts of a Messages request in the order the provider's prompt cache reads them. */
+const CACHE_ORDER = ["tools", "system", "messages"] as const;
+
+/** A part of a Messages request: its tools, its system blocks or its messages. */
+export type CachePart = (typeof CACHE_ORDER)[number];
+
+/** Where a Messages request first stops repeating the one before it (`firstRequestDifference`). */
+export interface RequestDifference {
+  /** The UTF-8 byte offset of the first differing byte in the cache-order serialization. */
+  readonly offset: number;
+  /** The part of the item that differs. */
+  readonly part: CachePart;
+  /** The index of that item, a tool, a system block or a message, within its part. */
+  readonly block: number;
+}
+
+/** One item of a Messages request, serialized for `firstRequestDifference`. */
+interface CacheItem {
+  readonly part: CachePart;
+  readonly block: number;
+  readonly text: string;
+}
+
+/** The items of a Messages request body in cache order, each serialized as sent without its
+ *  `cache_control` keys. A string `system` is one block; a part the body leaves out has none, and
+ *  a part of any other shape throws, naming it. */
+function cacheItems(body: Record<string, unknown>): CacheItem[] {
+  return CACHE_ORDER.flatMap((part) => {
+    const value = body[part];
+    const items = part === "system" && typeof value === "string" ? [value] : (value ?? []);
+    if (!Array.isArray(items)) {
+      throw new Error(`a Messages request's ${part} is of type ${typeof value}, not a list`);
+    }
+    return items.map(
+      (item: unknown, block): CacheItem => ({
+        part,
+        block,
+        // The replacer leaves out every `cache_control` key, at any depth.
+        text: JSON.stringify(item, (key, kept: unknown) =>
+          key === "cache_control" ? undefined : kept
+        ),
+      })
+    );
+  });
+}
+
+const utf8 = new TextEncoder();
+
+/** How many leading UTF-8 bytes `a` and `b` share. */
+function sharedBytes(a: string, b: string): number {
+  const left = utf8.encode(a);
+  const right = utf8.encode(b);
+  const end = Math.min(left.length, right.length);
+  let shared = 0;
+  while (shared < end && left[shared] === right[shared]) shared++;
+  return shared;
+}
+
+/**
+ * Where the Messages request `next` first stops repeating `previous`, or undefined when it repeats
+ * all of it. The provider's prompt cache is a prefix match over the request in this order: the
+ * tools, then the system blocks, then the messages; a request reads from the cache no further than
+ * the first byte at which it differs from what an earlier request wrote, and writes it again from
+ * there. So both bodies are written in that order, each tool, system block and message serialized
+ * as sent (`JSON.stringify` of the item) but without its `cache_control` keys, at any depth: a
+ * breakpoint that moved marks where the cache is written, not what the prompt holds. `next`
+ * repeats `previous` when its serialization begins with the whole of `previous`'s, up to the end
+ * of its last message: messages after that are new content. Every other change is a difference: a
+ * changed or dropped message, a changed system block, a tool added, changed or removed. The offset
+ * is that of the first byte the two items at the place of the difference do not share, counted
+ * from the start of the serialization. Where the other request has an item of another part at that
+ * place, such as a tool added before the system blocks, the item named is the one of the part that
+ * comes first in cache order: the tool or system block added or removed. The messages are compared
+ * as the host sent them, the date/cwd reminder included (`ownMessages` is the read that leaves it
+ * out). Neither the model nor any other field of the bodies is compared.
+ */
+export function firstRequestDifference(
+  previous: Record<string, unknown>,
+  next: Record<string, unknown>
+): RequestDifference | undefined {
+  const after = cacheItems(next);
+  let offset = 0;
+  for (const [index, was] of cacheItems(previous).entries()) {
+    const now = after[index];
+    // `next` ends here, so its first missing byte is the difference.
+    if (now === undefined) return { offset, part: was.part, block: was.block };
+    if (now.part !== was.part || now.text !== was.text) {
+      const named = CACHE_ORDER.indexOf(now.part) < CACHE_ORDER.indexOf(was.part) ? now : was;
+      return {
+        offset: offset + sharedBytes(was.text, now.text),
+        part: named.part,
+        block: named.block,
+      };
+    }
+    offset += Buffer.byteLength(was.text);
+  }
+  return undefined;
+}
+
+/** A `firstRequestDifference` as a row prints it when it fails. */
+export function describeDifference(difference: RequestDifference): string {
+  return `first difference at byte ${difference.offset} in ${difference.part} block ${difference.block}`;
+}
+
 /** The stream the stand-in listener's answers and relay frames name, one for every case here. */
 export const STANDIN_STREAM_ID = "standin-stream";
 
@@ -512,6 +616,19 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /**
+   * The models reason: each row sets `reasoning: true` and an explicit `thinking` block, Anthropic
+   * adaptive thinking at the efforts low, medium and high, which Oh My Pi keeps as written; no
+   * reasoning by default. The block carries no `prefixBinding`, because a models.yml row cannot set
+   * it at the pin: the file's `thinking` schema rebuilds the block from its own keys alone
+   * (`ModelThinkingSchema`, packages/coding-agent/src/config/models-config-schema-bundle.ts) and
+   * drops it. Oh My Pi binds thinking to the prompt prefix from its catalog rule for the model's id
+   * (`fillExplicitThinking`, packages/catalog/src/compat/resolve.ts), so a case that needs a
+   * prefix-bound model, as the deployment's Claude models are, gives its provider such an id,
+   * `claude-opus-5-5` say, with this set: a reasoning row of that id under a stand-in provider
+   * reads back with `prefixBinding` true, a row of `standin-model` without it.
+   */
+  readonly reasoning?: boolean;
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -552,7 +669,7 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images }) => [
+      ...providers.flatMap(({ provider, models, images, reasoning }) => [
         `  ${provider}:`,
         `    baseUrl: ${base}/anthropic`,
         "    auth: apiKey",
@@ -562,7 +679,12 @@ export async function writeStandinProfile(
         ...models.flatMap((id) => [
           `      - id: ${id}`,
           `        name: Stand-in ${id}`,
-          "        reasoning: false",
+          ...(reasoning === true
+            ? [
+                "        reasoning: true",
+                "        thinking: {mode: anthropic-adaptive, efforts: [low, medium, high]}",
+              ]
+            : ["        reasoning: false"]),
           `        input: ${images === true ? "[text, image]" : "[text]"}`,
           "        contextWindow: 200000",
           "        maxTokens: 8000",
