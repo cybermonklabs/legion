@@ -31,6 +31,13 @@ class ReadOnlyDispatch:
 
     def get(self, path, tries=5):
         """GET path and decode its JSON, retrying a transport error or a 5xx."""
+        return self._get(path, tries, json.load)
+
+    def get_bytes(self, path, tries=5):
+        """GET path and return its response bytes without decoding them."""
+        return self._get(path, tries, lambda answer: answer.read())
+
+    def _get(self, path, tries, decode):
         url = self.base + path
         last = None
         headers = {"Authorization": "Bearer " + self.token}
@@ -40,7 +47,7 @@ class ReadOnlyDispatch:
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as answer:
-                    return json.load(answer)
+                    return decode(answer)
             except urllib.error.HTTPError as error:
                 body = error.read()[:400].decode("utf-8", "replace")
                 last = f"{error.code} {body}"

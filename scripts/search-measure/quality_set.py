@@ -1,0 +1,301 @@
+"""Read and validate the frozen search-quality query sets."""
+
+import gzip
+import hashlib
+import io
+import json
+import re
+import zlib
+from dataclasses import dataclass, field
+
+
+REFERENCE_SET_ISSUE = "INFRA-4896"
+CLASSES = ("key", "exact", "question", "long", "short")
+
+_KEY_RULE = (
+    r"python re.search(r'\b(' + '|'.join(projects) + r')-\d{1,9}\b', text, re.I), "
+    "projects = the project keys that `dispatch projects` lists when the set is frozen"
+)
+_EXACT_RULE = r"""'"' in text or re.search(r'PATTERN', text)"""
+_QUESTION_RULE = '''text.endswith('?') or re.match(r"PATTERN", text, re.I)'''
+_ISSUE = r"[A-Z][A-Z0-9]*-[0-9]+"
+_UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+_ITEM_KEY = re.compile(rf"issue:{_ISSUE}|(?:doc|comment|message|ask):{_UUID}", re.I)
+# A document slug can be scoped to a project instead of an issue.
+_DOC_SLUG = re.compile(rf"docslug:(?:{_ISSUE}|[A-Z][A-Z0-9]*)/[^/\s]+", re.I)
+_HEADER_FIELDS = ("version", "judge_model", "judge_prompt", "grades", "held_out_rule", "pool", "class_rule")
+_QUERY_FIELDS = {
+    "id": str, "part": str, "text": str, "cut": bool, "class": str, "filters": dict,
+    "caller": str, "held_out": bool, "unreadable": list, "pool": dict,
+}
+_PART_FIELDS = {"a": {"host": str, "opened": list}, "b": {"named": list}, "c": {"opened": list}}
+_GZIP_ERRORS = (OSError, EOFError, zlib.error)
+
+
+class SetRefused(ValueError):
+    """One line per fault in a set."""
+
+
+@dataclass(frozen=True)
+class ClassRule:
+    key: re.Pattern
+    exact: re.Pattern
+    question: re.Pattern
+    long_words: int
+
+    @classmethod
+    def parse(cls, class_rule):
+        """Parse the written rule without executing its expressions."""
+        if not isinstance(class_rule, dict):
+            raise SetRefused("header class_rule: expected an object")
+        faults = []
+        if class_rule.get("order") != list(CLASSES):
+            faults.append("header class_rule.order: expected key, exact, question, long, short")
+        desc, colon, projects = _string(class_rule.get("key")).rpartition(":")
+        keys = projects.split()
+        if not colon or desc != _KEY_RULE or not keys or not all(
+            re.fullmatch(r"[A-Z][A-Z0-9]*", key) for key in keys
+        ):
+            faults.append("header class_rule.key: expected the key rule and a list of project keys")
+        exact = _pattern(class_rule, "exact", _EXACT_RULE, "'", 0, faults)
+        question = _pattern(class_rule, "question", _QUESTION_RULE, '"', re.I, faults)
+        long = re.fullmatch(r"len\(text\.split\(\)\) >= ([0-9]+)", _string(class_rule.get("long")))
+        try:
+            long_words = int(long[1]) if long else 0
+        except ValueError:
+            long_words = 0
+        if long_words < 1:
+            faults.append("header class_rule.long: expected a positive word count")
+        if class_rule.get("short") != "otherwise":
+            faults.append("header class_rule.short: expected otherwise")
+        if faults:
+            raise SetRefused("\n".join(faults))
+        key = re.compile(r"\b(" + "|".join(keys) + r")-\d{1,9}\b", re.I)
+        return cls(key, exact, question, long_words)
+
+
+def _string(value):
+    return value if isinstance(value, str) else ""
+
+
+def _pattern(rule, name, template, quote, flags, faults):
+    prefix, suffix = template.split("PATTERN")
+    pattern = _string(rule.get(name))
+    if pattern.startswith(prefix) and pattern.endswith(suffix):
+        literal = pattern[len(prefix):-len(suffix)]
+        if literal and re.fullmatch(rf"(?:\\[^\r\n]|[^{quote}\\\r\n])+", literal):
+            try:
+                return re.compile(literal, flags)
+            except (re.error, OverflowError, RecursionError):
+                pass
+    faults.append(f"header class_rule.{name}: expected the {name} rule with a valid regex literal")
+    return None
+
+
+def classify(text, rule):
+    """Return the first class that matches the stripped query."""
+    text = text.strip()
+    if rule.key.search(text):
+        return "key"
+    if '"' in text or rule.exact.search(text):
+        return "exact"
+    if text.endswith("?") or rule.question.match(text):
+        return "question"
+    return "long" if len(text.split()) >= rule.long_words else "short"
+
+
+def item_key(kind, item_id):
+    """Return the pool key for a search result's kind and id."""
+    prefix = "doc" if kind == "document" else kind
+    return f"{prefix}:{item_id}"
+
+
+@dataclass
+class Query:
+    id: str
+    part: str
+    text: str
+    cut: bool
+    query_class: str
+    filters: dict
+    caller: str
+    held_out: bool
+    unreadable: list[str]
+    pool: dict[str, int]
+    host: str | None = None
+    opened: list[str] = field(default_factory=list)
+    named: list[str] = field(default_factory=list)
+    context: dict | None = None
+
+    def context_text(self):
+        return self.context["text"] if self.context and self.context["found"] else ""
+
+
+@dataclass
+class QuerySet:
+    meta: dict
+    queries: list[Query]
+
+    @property
+    def version(self):
+        return self.meta["version"]
+
+    def attach_context(self, other):
+        """Copy the later set's context to matching version-1 queries."""
+        if self.version != 1 or other.version < 2:
+            return
+        contexts = {query.id: query.context for query in other.queries}
+        for query in self.queries:
+            if query.id in contexts:
+                query.context = contexts[query.id]
+
+
+def _object(line, label, faults):
+    try:
+        obj = json.loads(line)
+    except (ValueError, RecursionError):
+        faults.append(f"{label}: invalid JSON")
+        return None
+    if not isinstance(obj, dict):
+        faults.append(f"{label}: expected an object")
+        return None
+    return obj
+
+
+def _meta(line, faults):
+    obj = _object(line, "header", faults)
+    if obj is None:
+        return {}
+    if not isinstance(obj.get("meta"), dict):
+        faults.append("header: expected a meta object")
+        return {}
+    return obj["meta"]
+
+
+def read_set_header(data: bytes) -> dict:
+    """Read the header alone to select a frozen artifact before validating its rows."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            line = stream.readline()
+    except _GZIP_ERRORS as error:
+        raise SetRefused("set: invalid gzip") from error
+    faults = []
+    meta = _meta(line, faults)
+    if faults:
+        raise SetRefused("\n".join(faults))
+    return meta
+
+
+def read_set(data: bytes, issue: str) -> QuerySet:
+    """Read gzipped JSON Lines or report every fault that can be checked."""
+    try:
+        lines = iter(gzip.decompress(data).splitlines())
+    except _GZIP_ERRORS as error:
+        raise SetRefused("set: invalid gzip") from error
+    faults = []
+    meta = _meta(next(lines, b""), faults)
+    for name in _HEADER_FIELDS:
+        if name not in meta:
+            faults.append(f"header: missing {name}")
+    version = meta.get("version")
+    if "version" in meta and (type(version) is not int or version < 1):
+        faults.append("header version: expected a positive integer")
+    has_context = type(version) is int and version >= 2
+    if has_context:
+        based_on = meta.get("based_on")
+        if not isinstance(based_on, dict) or type(based_on.get("version")) is not int:
+            faults.append("header based_on.version: expected an integer")
+        if not isinstance(meta.get("note"), str):
+            faults.append("header note: expected a string")
+    rule = None
+    if "class_rule" in meta:
+        try:
+            rule = ClassRule.parse(meta["class_rule"])
+        except SetRefused as error:
+            faults.extend(str(error).splitlines())
+    held_out = re.fullmatch(r"sha256\('([^'\r\n]*)'\+id\) even", _string(meta.get("held_out_rule")))
+    if held_out is None and "held_out_rule" in meta:
+        faults.append("header held_out_rule: expected sha256('<salt>'+id) even")
+    salt = held_out[1] if held_out else None
+
+    rows = []
+    seen = set()
+    part_a = 0
+    for line_number, line in enumerate(lines, 2):
+        row = _object(line, f"line {line_number}", faults)
+        if row is None:
+            continue
+        qid = row.get("id")
+        label = repr(qid) if isinstance(qid, str) else f"line {line_number}"
+        if isinstance(qid, str):
+            if qid in seen:
+                faults.append(f"{label}: duplicate id")
+            seen.add(qid)
+        part = row.get("part")
+        if part == "a":
+            part_a += 1
+        _check_row(row, label, rule, salt, has_context, faults)
+        rows.append(row)
+    if issue == REFERENCE_SET_ISSUE and "frozen_at" in meta and part_a < 300:
+        faults.append(f"part (a): {part_a} queries, fewer than the required 300 for a frozen reference set")
+    if faults:
+        raise SetRefused("\n".join(faults))
+    queries = [Query(
+        id=row["id"], part=row["part"], text=row["text"], cut=row["cut"], query_class=row["class"],
+        filters=row["filters"], caller=row["caller"], held_out=row["held_out"], unreadable=row["unreadable"],
+        pool=row["pool"], host=row.get("host") if row["part"] == "a" else None,
+        opened=row["opened"] if row["part"] in ("a", "c") else [],
+        named=row["named"] if row["part"] == "b" else [],
+        context=row.get("context") if has_context else None,
+    ) for row in rows]
+    return QuerySet(meta, queries)
+
+
+def _check_row(row, label, rule, salt, has_context, faults):
+    part = _string(row.get("part"))
+    _check_fields(row, label, _QUERY_FIELDS | _PART_FIELDS.get(part, {}), faults)
+    if isinstance(row.get("part"), str) and part not in _PART_FIELDS:
+        faults.append(f"{label}: part must be a, b or c")
+    pool = row.get("pool")
+    if isinstance(pool, dict):
+        for key, grade in pool.items():
+            if not _ITEM_KEY.fullmatch(key):
+                faults.append(f"{label}: pool item {key!r} is not an item key")
+            if type(grade) is not int or not 0 <= grade <= 3:
+                faults.append(f"{label}: pool item {key!r} must have an integer grade from 0 to 3")
+    for name in ("unreadable", *[key for key in _PART_FIELDS.get(part, {}) if key != "host"]):
+        items = row.get(name)
+        if isinstance(items, list):
+            for index, key in enumerate(items):
+                if not isinstance(key, str) or not (_ITEM_KEY.fullmatch(key) or _DOC_SLUG.fullmatch(key)):
+                    faults.append(f"{label}: {name}[{index}] is not an item key")
+    if rule is not None and isinstance(row.get("text"), str) and isinstance(row.get("class"), str):
+        expected = classify(row["text"], rule)
+        if row["class"] != expected:
+            faults.append(f"{label}: stored class differs from the rule (expected {expected})")
+    if salt is not None and isinstance(row.get("id"), str) and type(row.get("held_out")) is bool:
+        try:
+            digest = hashlib.sha256((salt + row["id"]).encode()).digest()
+        except UnicodeEncodeError:
+            faults.append(f"{label}: cannot encode this id and held-out salt as UTF-8")
+        else:
+            if row["held_out"] != (digest[-1] % 2 == 0):
+                faults.append(f"{label}: stored held_out differs from the hash")
+    if has_context:
+        context = row.get("context")
+        if not isinstance(context, dict):
+            faults.append(f"{label}: expected a context object")
+        else:
+            _check_fields(context, label, {"text": str, "found": bool}, faults, prefix="context.")
+            if part == "a":
+                for name in ("session_id", "call_id", "called_at", "matches"):
+                    if name not in context:
+                        faults.append(f"{label}: missing context.{name}")
+
+
+def _check_fields(obj, label, fields, faults, prefix=""):
+    for name, expected_type in fields.items():
+        if name not in obj:
+            faults.append(f"{label}: missing {prefix}{name}")
+        elif not isinstance(obj[name], expected_type):
+            faults.append(f"{label}: {prefix}{name} must be {expected_type.__name__}")
