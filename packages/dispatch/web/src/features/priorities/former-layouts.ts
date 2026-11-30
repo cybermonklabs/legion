@@ -1,4 +1,5 @@
-import { moveTableStore, renameStoredColumns } from "../project/issues-table-storage";
+import { moveTableStore, renameStoredColumns } from "../../components/table-storage";
+import { tableStorageKey } from "../project/issues-table-model";
 import { BACKLOG_LAYOUT_KEY, PRIORITY_FORMER_IDS, PRIORITY_LAYOUT_KEY } from "./priorities-model";
 
 /** The key the list of priority work in backlog or icebox kept its layout under in the release
@@ -9,8 +10,9 @@ const FORMER_BACKLOG_LAYOUT_KEY = "priorities-parked";
  * Moves the layouts the priorities page's two tables kept under the names of the release before
  * to the names they have now, so a reader's widths, places and visibility outlive the renames:
  * the list of priority work in backlog or icebox from the key it had to `BACKLOG_LAYOUT_KEY`
- * (`moveTableStore`), and the priorities table's backlog column, under `PRIORITY_LAYOUT_KEY`,
- * from the id it had to its id now (`PRIORITY_FORMER_IDS`, `renameStoredColumns`).
+ * (`moveTableStore`, each under the whole key `tableStorageKey` gives it), and the priorities
+ * table's backlog column, under `PRIORITY_LAYOUT_KEY`, from the id it had to its id now
+ * (`PRIORITY_FORMER_IDS`, `renameStoredColumns`).
  *
  * Once, and before anything renders: a table reads its layout under the names it has now alone,
  * and its first write writes that layout whole, so a column stored under its old id would be
@@ -20,6 +22,6 @@ const FORMER_BACKLOG_LAYOUT_KEY = "priorities-parked";
  * render.
  */
 export function moveFormerPriorityLayouts(): void {
-  moveTableStore(FORMER_BACKLOG_LAYOUT_KEY, BACKLOG_LAYOUT_KEY);
+  moveTableStore(tableStorageKey(FORMER_BACKLOG_LAYOUT_KEY), tableStorageKey(BACKLOG_LAYOUT_KEY));
   renameStoredColumns(PRIORITY_LAYOUT_KEY, PRIORITY_FORMER_IDS);
 }
