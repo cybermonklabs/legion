@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { watchLoadEnd } from "./load-end";
@@ -22,6 +22,13 @@ function pendingLoad(longTasks: boolean) {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
+  // How many times the wait has read whether a query fetches (`QueryClient.isFetching`).
+  let reads = 0;
+  const isFetching = client.isFetching.bind(client);
+  client.isFetching = (...args: Parameters<QueryClient["isFetching"]>) => {
+    reads += 1;
+    return isFetching(...args);
+  };
   let drawn = false;
   let fontStatus: FontFaceSetLoadStatus = "loading";
   const listeners = new Set<() => void>();
@@ -77,6 +84,17 @@ function pendingLoad(longTasks: boolean) {
       return async () => {
         deferred.resolve(1);
         await fetch;
+      };
+    },
+    reads: () => reads,
+    /** `count` observers of one query, each subscribed, as a view's rows hold them; answers how
+     *  to drop them all, in one task, as the rows going off the page drop them. */
+    rowObservers(count: number) {
+      const drops = Array.from({ length: count }, () =>
+        new QueryObserver(client, { enabled: false, queryKey: ["row"] }).subscribe(() => {})
+      );
+      return () => {
+        for (const drop of drops) drop();
       };
     },
   };
@@ -216,5 +234,45 @@ test("a timer that runs before the page's clock reads the end waits on and still
     f.clockBehind(1);
     await tick(1_500);
     await tick(10);
+    startedOnce(f);
+  }));
+
+// A view's rows going off the page drop thousands of the queries' observers in one task, and the
+// cache tells its listeners of each one (`observerRemoved`): the wait reads whether a query
+// fetches once for that task, not once for each observer.
+test("rows dropping their observers in one task have the queries read once, not once each", () =>
+  onLoad(async (f) => {
+    f.rowsDrawn();
+    f.fontsLoaded();
+    const answer = f.fetch();
+    const dropAll = f.rowObservers(200);
+    await settle();
+    const before = f.reads();
+    dropAll();
+    await settle();
+    expect(f.reads() - before).toBe(1);
+    await answer();
+    await tick(1_497);
+    neverStarted(f);
+    await tick(10);
+    startedOnce(f);
+  }));
+
+// The quiet second starts at the last answer, read in the task that brings it, however many
+// changes the cache tells of in that task: the work starts 1.5 s after that answer to the
+// millisecond, as it did while each change was read as it came.
+test("the quiet second starts at the last answer to the millisecond, with rows' changes in its task", () =>
+  onLoad(async (f) => {
+    f.rowsDrawn();
+    f.fontsLoaded();
+    const answer = f.fetch();
+    const dropAll = f.rowObservers(200);
+    await settle();
+    await tick(900);
+    await answer();
+    dropAll();
+    await tick(1_498);
+    neverStarted(f);
+    await tick(0);
     startedOnce(f);
   }));

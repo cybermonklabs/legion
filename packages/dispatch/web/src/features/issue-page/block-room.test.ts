@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
-import { settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import type { ConnectionCallbacks } from "../doc/connection";
-import { createBlockRoom } from "./block-room";
+import { createBlockRoom, watchRoomLoadEnd } from "./block-room";
 import { KEY_REPORTS } from "./page-structure";
 
 const spec = { id: "spec-id", fragment: "spec" };
@@ -118,6 +118,7 @@ function setup(converted = true) {
   };
   return {
     room,
+    queries,
     opened,
     effects,
     measured,
@@ -175,6 +176,100 @@ caseOf("each step of the work runs in a task of its own and records its measure"
   expect(f.measured.map(({ name }) => name)).toEqual(f.effects.map(() => "block-editor-task"));
   expect(f.measured.map(({ task }) => task)).toEqual(f.effects.map(({ task }) => task));
 });
+
+/** How many times the page's wait has read whether a query fetches (`QueryClient.isFetching`),
+ *  which its check does each time it runs (`load-end.ts`). */
+function countReads(queries: QueryClient): () => number {
+  let reads = 0;
+  const isFetching = queries.isFetching.bind(queries);
+  queries.isFetching = (...args: Parameters<QueryClient["isFetching"]>) => {
+    reads += 1;
+    return isFetching(...args);
+  };
+  return () => reads;
+}
+
+/** Twenty observers of one query come and go, as a view's rows do when it is drawn and left. */
+function rowsComeAndGo(queries: QueryClient): void {
+  const drops = Array.from({ length: 20 }, () =>
+    new QueryObserver(queries, { enabled: false, queryKey: ["row"] }).subscribe(() => {})
+  );
+  for (const drop of drops) drop();
+}
+
+// The room's work started in the spec's room before the load has ended - by a reader's bind the
+// spec's room serves, as every bind of a converted issue is, or by the room's own start - ends the
+// page's wait for that end (`watchRoomLoadEnd`): no change of the queries after the start, such as
+// the observers a view's rows drop as it goes, runs the wait's check.
+for (const [path, startBy] of [
+  ["a reader's bind", (f: ReturnType<typeof setup>) => f.bind("first")],
+  ["the room's own start", (f: ReturnType<typeof setup>) => f.room.start()],
+] as const) {
+  caseOf(
+    `${path} before the end of the load ends the wait: no change after it runs its check`,
+    async (f) => {
+      const reads = countReads(f.queries);
+      const load = watchRoomLoadEnd(f.room, {
+        queryClient: f.queries,
+        ready: () => false,
+        subscribeReady: () => () => {},
+        now: () => 0,
+        observe: () => undefined,
+        mark: () => {},
+      });
+      try {
+        rowsComeAndGo(f.queries);
+        await settle();
+        const beforeTheStart = reads();
+        expect(beforeTheStart).toBeGreaterThan(1);
+        startBy(f);
+        rowsComeAndGo(f.queries);
+        await settle();
+        expect(reads()).toBe(beforeTheStart);
+      } finally {
+        load.destroy();
+        await f.drain();
+      }
+    }
+  );
+}
+
+// On an issue not yet converted each document has a room of its own, and the wait's end opens the
+// spec's (`start`). A reader's bind to another document before that end opens that document's
+// room alone: the wait goes on, and its end still opens the spec's room, so the spec room's first
+// sync stays at the load's end rather than in the reader's next act on a spec row.
+caseOf(
+  "on an unconverted issue an early bind to another document leaves the wait on, and its end opens the spec's room",
+  async (f) => {
+    const reads = countReads(f.queries);
+    await onFakeClock(async () => {
+      const origin = Date.now();
+      const load = watchRoomLoadEnd(f.room, {
+        queryClient: f.queries,
+        ready: () => true,
+        subscribeReady: () => () => {},
+        now: () => Date.now() - origin,
+        observe: () => undefined,
+        mark: () => {},
+      });
+      try {
+        f.bind("first", check);
+        await f.drain();
+        expect(f.opened.map(({ id }) => id)).toEqual([check.id]);
+        const afterTheBind = reads();
+        rowsComeAndGo(f.queries);
+        await settle();
+        expect(reads()).toBeGreaterThan(afterTheBind);
+        await tick(1_500);
+        await f.drain();
+        expect(f.opened.map(({ id }) => id)).toEqual([check.id, spec.id]);
+      } finally {
+        load.destroy();
+      }
+    });
+  },
+  false
+);
 
 caseOf("an import refusal releases the waiting act and another Enter retries", async (f) => {
   f.fail("editor");
