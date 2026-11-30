@@ -120,6 +120,11 @@ var (
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
+// The components terms the listing reads sort and group their issue keys in byte order, where every
+// other statement's sort them under the database's collation: the two forms answer the same, and
+// the byte order is cheaper over a list's many keys and dearer for one issue
+// (issueComponentsTermsWith).
+//
 // readAdvances false is the one listing text that answers no `advances` relation: it leaves out
 // the relation read (the reading of the log for every issue of the rows' chains) and the columns'
 // join, and keeps `subjects_chain`, which the components, repository and priority terms read too.
@@ -180,7 +185,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	terms := componentsOn(chain, true) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	if readAdvances {
 		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
 	}

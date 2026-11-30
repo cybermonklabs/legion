@@ -16,7 +16,7 @@ with recursive advances_relations as (
 		from advances_relations
 		group by key
 	), advances_spread as (
-		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean
+		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean and (s.named or $12::boolean or $13::boolean)
 		union all
 		select c.key, a.named, a.depth + 1
 		from advances_spread a join issues c on c.parent_key = a.key
@@ -67,7 +67,6 @@ with recursive advances_relations as (
 	), matched as (
 		select i.ctid as address
 		from issues i
-		join user_issue_state s on s.issue_key = i.key and s.login = $18 and s.pinned
 		where ($1 = '' or i.project_key = $1)
 		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
 		  and ($3 = '' or i.parent_key = $3)
@@ -85,37 +84,29 @@ with recursive advances_relations as (
 		           or ($12::boolean and i.key not in (select key from advancing))))
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))
 	), filtered as (
-		select i.key, i.status, i.rank, i.created_at
+		select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+		       i.repo, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at
 		from (select array_agg(address) as addresses from matched) m
 		cross join generate_subscripts(m.addresses, 1) as place(n)
 		join issues i on i.ctid = m.addresses[place.n]
-	), page as (
-		select i.key from filtered i
-		order by case i.status
-		when 'triage' then 1
-		when 'icebox' then 2
-		when 'backlog' then 3
-		when 'todo' then 4
-		when 'in_progress' then 5
-		when 'testing' then 6
-		when 'needs_review' then 7
-		when 'retro' then 8
-		when 'done' then 9
-		end, i.rank asc, i.created_at asc, i.key asc
-		limit $19 offset $20
-	), listed as (
-		select p.key, true as in_page from page p
-		union all
-		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	), subjects as (
-		select key from listed
-	), advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
+		select key from filtered
+	), subjects_chain as (
+		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
+		       true as in_project, true as repo_open, true as priority_open, 0 as depth
+		from filtered i
 		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < 32
+		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
+		       c.in_project and p.project_key = c.project_key,
+		       c.repo_open and c.repo is null and p.project_key = c.project_key,
+		       c.priority_open and c.priority is null,
+		       c.depth + 1
+		from subjects_chain c join issues p on p.key = c.parent_key
+		where c.depth < 32
+	), advances_chain as not materialized (
+		select c.start collate "C" as start, c.key as issue_key, c.depth
+		from subjects_chain c
 	), advances_current as (
 		select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.seq, t.asserted
 		from priority_tuples t
@@ -136,12 +127,9 @@ with recursive advances_relations as (
 			and live.state = 'live'
 		group by c.start
 	), comp_chain as (
-		select s.key as start, i.project_key, i.key, i.parent_key, 0 as depth
-		from subjects s join issues i on i.key = s.key
-		union all
-		select c.start, c.project_key, p.key, p.parent_key, c.depth + 1
-		from comp_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < 32
+		select c.start, c.project_key, c.key, c.parent_key, c.depth
+		from subjects_chain c
+		where c.in_project
 	), comp_owner as (
 		select distinct on (c.start) c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c join issue_components ic on ic.issue_key = c.key
@@ -155,12 +143,9 @@ with recursive advances_relations as (
 		left join components x on x.project_key = m.project_key and x.id = m.component_id
 		group by o.key, o.owner_key, o.mode, o.reason
 	), repo_chain as (
-		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
-		from subjects s join issues i on i.key = s.key
-		union all
-		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
-		from repo_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-		where c.repo is null and c.depth < 32
+		select c.start, c.project_key, c.parent_key, c.repo, c.depth
+		from subjects_chain c
+		where c.repo_open
 	), repo as (
 		select c.start as key,
 		       max(c.repo) as owned,
@@ -168,12 +153,9 @@ with recursive advances_relations as (
 		from repo_chain c
 		group by c.start
 	), priority_resolved_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from subjects s join issues i on i.key = s.key
-		union all
-		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
-		from priority_resolved_chain c join issues p on p.key = c.parent_key
-		where c.priority is null and c.depth < 32
+		select c.start, c.key, c.parent_key, c.priority, c.depth
+		from subjects_chain c
+		where c.priority_open
 	), priority_resolved as (
 		select c.start as key, max(c.priority) as priority,
 		       max(c.key) filter (where c.depth > 0) as source
@@ -181,8 +163,7 @@ with recursive advances_relations as (
 		where c.priority is not null
 		group by c.start
 	)
-	select (select count(*) from filtered) as total, listed.in_page,
-	       i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+	select i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce(blockers.keys, '{}'),
 	       coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}'),
 	       moved.created_at, moved.actor,
@@ -195,7 +176,7 @@ with recursive advances_relations as (
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, coalesce(repo.owned, repo_default.default_repo), coalesce(repo.too_deep, false),
 	       i.closed_at
-	from listed join issues i on i.key = listed.key
+	from filtered i
 	left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -219,7 +200,7 @@ with recursive advances_relations as (
 		where c.parent_key in (select key from subjects)
 		group by c.parent_key
 	) progress on progress.parent_key = i.key
-	left join advances on advances.issue_key = i.key
+	left join advances on advances.issue_key = i.key collate "C"
 	left join comp on comp.key = i.key
 	left join repo on repo.key = i.key
 	left join projects repo_default on repo_default.key = i.project_key
