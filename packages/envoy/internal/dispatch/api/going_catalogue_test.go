@@ -589,6 +589,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
+	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
@@ -690,6 +692,7 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 // arguments fill, are answered the status the route answers, and send no body member their route
 // does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	ask := tour.ask(t, issue)

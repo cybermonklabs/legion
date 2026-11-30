@@ -814,6 +814,7 @@ func (r *specResultsRig) checkRunNamed(id int64, name string) string {
 // is asked for the file at that commit alone, and nothing is stored. The control is the same
 // check run where the copy the job ran holds the plain job `ci / results`: the check is written.
 func TestTheBranchsOwnCopyOfTheJobsWorkflowSaysNoJob(t *testing.T) {
+	t.Parallel()
 	const (
 		check    = "caller-probe-passes"
 		checkRun = "ci / results"
@@ -866,6 +867,7 @@ func (r *specResultsRig) workflowsAsked() []string {
 // with no leg. GitHub is asked for the job's workflow file once, which says that one job is named
 // `foo (bar)` and that no matrix job can make that name for a leg.
 func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
+	t.Parallel()
 	rig := newSpecResultsRig(t)
 	result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(31, "foo (bar)"), passOf(parenthesizedCheck)))
 	if p := result.Attestation.Predicate; p.Job != "foo (bar)" || p.Leg != "" {
@@ -884,6 +886,7 @@ func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
 // with the matrix job renamed tests, whose legs make no check run of that name: the plain job's
 // check run writes the check, with no leg.
 func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
+	t.Parallel()
 	const check = "unit-probe-passes"
 	files := maps.Clone(specResultsFiles)
 	files["probe.yaml"] += "---\ntype: check\nid: " + check + "\nserves: the-probe-holds\nsubject: code\nprocedure: program\n" +
@@ -924,6 +927,7 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 // the workflow file once, at the commit the job ran and the path the run's workflow_ref names,
 // and a matrix written as an expression is a matrix too.
 func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
+	t.Parallel()
 	t.Run("a matrix of values", func(t *testing.T) {
 		rig := newSpecResultsRig(t)
 		for i, leg := range []string{"linux", "linux (arm)"} {
@@ -965,6 +969,7 @@ const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 // expression, where a job named `build (linux)` with no matrix makes a check run of that very
 // name, and where the file is over notes.MaxFileSize or does not read as a workflow file.
 func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
+	t.Parallel()
 	const at = " in " + specResultsWorkflowPath + " at " + resultsWorkflowCommit + " "
 	for _, row := range []struct {
 		name, workflow, says string
@@ -1004,6 +1009,7 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 // other matrix job can make the name. The control is the same name with build the one matrix job
 // that can make it: the leg writes build's check.
 func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
+	t.Parallel()
 	const at = " in " + specResultsWorkflowPath + " at " + resultsWorkflowCommit
 	build := job("build", linuxMatrix)
 	for _, row := range []struct {

@@ -37,6 +37,7 @@ import type {
   IssueSummary,
   MyRepliesResponse,
   MyReplyRow,
+  ReferenceQuestions,
 } from "./types";
 
 /**
@@ -865,23 +866,143 @@ function priorityWriteTargets(
   return targets;
 }
 
-/** Every question map a reader holds (`["references", "questions", <kind>, <id>]`, the read
- *  behind a `#id` in any text). The read is keyed by the source whose text was read, and
- *  neither a version nor an ask names those sources, so the prefix is refreshed rather than one
- *  key. */
-const EVERY_QUESTION_MAP: RefreshTarget = { queryKey: ["references", "questions"] };
+/**
+ * Which question maps each event type can change, each rule one that `questionMapTargets`
+ * applies. A record over every type the feed carries (`EventType`), so a type added to the union
+ * fails the typecheck until it is given its rule here.
+ * - `version`: a new version of a document decides which `:::ask{#id}` blocks its latest version
+ *   declares, and so can change that document's map.
+ * - `ask`: an ask settling into a block, leaving one or moving - every ask event but a
+ *   follower's arrival or departure and a hand-on to another person (`ask.asked_of`), which move
+ *   no block - can change the map of its document and of each document whose copied block
+ *   carries it.
+ * - `access`: a change of who may see a project can change every map the reader holds, and which
+ *   document a source's text belongs to for that reader.
+ * - `none`: every other event moves no question block.
+ */
+export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
+  "architecture.sync_failed": "none",
+  "architecture.synced": "none",
+  "artifact.approved": "none",
+  "artifact.changes_requested": "none",
+  "artifact.created": "none",
+  "artifact.human_edited": "none",
+  "artifact.removed": "none",
+  "artifact.renamed": "none",
+  "artifact.version": "version",
+  "ask.anchor_refreshed": "ask",
+  "ask.answered": "ask",
+  "ask.asked_of": "none",
+  "ask.edited": "ask",
+  "ask.follower_added": "none",
+  "ask.follower_removed": "none",
+  "ask.handed_back": "ask",
+  "ask.opened": "ask",
+  "ask.resolved": "ask",
+  "block.invalid": "none",
+  "block.repaired": "none",
+  "child.added": "none",
+  "child.removed": "none",
+  "child.status": "none",
+  "comment.anchor_refreshed": "none",
+  "comment.answered": "none",
+  "comment.created": "none",
+  "comment.deleted": "none",
+  "comment.delivery": "none",
+  "comment.edited": "none",
+  "comment.reopened": "none",
+  "comment.resolved": "none",
+  "decision.kept": "none",
+  "deploy.recorded": "none",
+  "handoff.recorded": "none",
+  "issue.claimed": "none",
+  "issue.closed": "none",
+  "issue.created": "none",
+  "issue.deployed": "none",
+  "issue.pull_request_attribution_changed": "none",
+  "issue.released": "none",
+  "issue.role_holders_changed": "none",
+  "issue.updated": "none",
+  "message.accepted": "none",
+  "message.answered": "none",
+  "message.created": "none",
+  "message.deleted": "none",
+  "message.delivery": "none",
+  "message.edited": "none",
+  "priority.updated": "none",
+  "project.access_changed": "access",
+  "project.created": "none",
+  "project.updated": "none",
+  "result.recorded": "none",
+  "result.retracted": "none",
+  "role.undelivered": "none",
+  "settings.architecture_source.updated": "none",
+  "settings.project_default_assignee.updated": "none",
+  "settings.repo_project.updated": "none",
+  "subscription.remove_requested": "none",
+  "subscription.removed": "none",
+  "suggestion.accepted": "none",
+  "suggestion.rejected": "none",
+  "thread.follower_added": "none",
+  "thread.follower_removed": "none",
+  "user_agent_state.updated": "none",
+  "user_state.updated": "none",
+  "user_thread_state.updated": "none",
+};
 
-/** Whether the event can change what a `#id` names: a new version of a document, which decides
- *  which `:::ask{#id}` blocks the latest version declares, or an ask settling into a block,
- *  leaving one or moving - every ask event but a follower's arrival or departure, which moves
- *  no block. */
-function changesQuestionMaps(event: DispatchEvent): boolean {
-  return (
-    event.type === "artifact.version" ||
-    (isAskEvent(event) &&
-      event.type !== "ask.follower_added" &&
-      event.type !== "ask.follower_removed")
-  );
+/** The read of every document's question map (`questionsQuery` of the document as a source,
+ *  keyed `["references", "questions", "artifact", <id>]`), the one read each text bound to that
+ *  document draws its `#id`s from (`useQuestionMap`). */
+const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
+
+/**
+ * The question-map reads the event can change, by its type's rule (`QUESTION_MAP_RULES`). A
+ * version reads its document's map; with no document named, every document's. An ask event of a
+ * block ask reads the map of its document (`eventDocument`: its block's, or, from a server that
+ * writes no `block_artifact`, its anchor's); one that names a block and no document can change any
+ * map, as far as the page can tell, and reads every document's. An ask on no block is in no map,
+ * so its events read no document's map. Every ask event reads each document map that holds the
+ * ask: a copied block carries its source's ask, so the map of each document that copied it is
+ * among them. A change of access reads every question-map read, the read of each source among
+ * them. The read of a source (`questionsQuery`) says only which document its text belongs to, so
+ * nothing else reads it again but the whole-cache refresh after a gap (`refreshQueries` with no
+ * targets).
+ */
+export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
+  switch (QUESTION_MAP_RULES[event.type]) {
+    case "version": {
+      const document = payloadString(event, "artifact_id") ?? event.artifact_id ?? undefined;
+      return document === undefined
+        ? [{ queryKey: DOCUMENT_MAPS }]
+        : [{ exact: true, queryKey: [...DOCUMENT_MAPS, document] }];
+    }
+    case "ask": {
+      const targets: RefreshTarget[] = [];
+      const block = payloadString(event, "block_id");
+      const document = block === undefined ? undefined : eventDocument(event);
+      if (document !== undefined) {
+        targets.push({ exact: true, queryKey: [...DOCUMENT_MAPS, document] });
+      }
+      const ask = payloadString(event, "id");
+      if (ask !== undefined) {
+        targets.push({
+          queryKey: DOCUMENT_MAPS,
+          when: (data) =>
+            ((data as ReferenceQuestions | undefined)?.questions ?? []).some(
+              (question) => question.ask === ask
+            ),
+        });
+      }
+      if (block !== undefined && document === undefined) {
+        targets.push({ queryKey: DOCUMENT_MAPS });
+      }
+      return targets;
+    }
+    case "access":
+      return [{ queryKey: ["references", "questions"] }];
+    case "none":
+      return [];
+  }
 }
 
 /**
@@ -958,9 +1079,6 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
       when: (data) => data === undefined || (data as Artifact).id === id,
     },
   ];
-  if (changesQuestionMaps(event)) {
-    targets.push(EVERY_QUESTION_MAP);
-  }
   // A reference to the document shows its name, kind and latest version. A correction moves the
   // name it shows. A new document can be the one a reference that found nothing named (no data
   // to test), so it refreshes those too.
@@ -1115,7 +1233,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed.
+    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
+    // What the reader may see of each question map is read again by `questionMapTargets`.
     return [];
   }
   if (event.type === "subscription.remove_requested") {
@@ -1174,9 +1293,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesReferenceGraph(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });
-  }
-  if (changesQuestionMaps(event)) {
-    targets.push(EVERY_QUESTION_MAP);
   }
   if (changesCollaborators(event)) {
     // The Collaborators tab's read and the composer's "Not running" options, named here because
@@ -1619,14 +1735,14 @@ function addressUnder(address: string, owner: string, next: string): boolean {
  *  renamed or removed document's own, an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
- *  through the ask's own route the one that holds its typed block (`block_artifact`), or for an
- *  approval request's rewording the one it asks approval of (`approval_artifact`, which the
- *  server's read of the event log attaches to every ask event carrying `approval`), each the
- *  document the ask is on. Four events carry none, and name the document by its id alone, which
- *  no address is written with: a new version, a comment's edit written before `artifact_slug`
- *  existed, the edit of a question asked of the document as a whole, with no anchor, no block
- *  and no approval, and a document version's rewording of a block ask, whose event the
- *  document's settlement writes without `block_artifact`. */
+ *  through the ask's own route or a document version's rewording of a block ask, whose event the
+ *  document's settlement writes with it (`documentAskEvent` in the server's `docs/ask_blocks.go`),
+ *  the one that holds its typed block (`block_artifact`), or for an approval request's rewording
+ *  the one it asks approval of (`approval_artifact`, which the server's read of the event log
+ *  attaches to every ask event carrying `approval`), each the document the ask is on. Three events
+ *  carry none, and name the document by its id alone, which no address is written with: a new
+ *  version, a comment's edit written before `artifact_slug` existed, and the edit of a question
+ *  asked of the document as a whole, with no anchor, no block and no approval. */
 function projectDocumentSlug(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "artifact.created":
@@ -1854,7 +1970,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
-  targets.push(...referenceNameTargets(event));
+  targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

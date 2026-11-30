@@ -86,6 +86,7 @@ func postTokenAt(t *testing.T, addr, publicURL string, form url.Values) (int, ma
 // result entry's run for a placeholder through its API port: the trade never calls the broker's
 // own public URL.
 func TestAPlaceholderExchangeNeedsNoRouteToTheBrokersOwnPublicURL(t *testing.T) {
+	t.Parallel()
 	const publicURL = "https://secrets.unreachable.test"
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -109,6 +110,7 @@ func TestAPlaceholderExchangeNeedsNoRouteToTheBrokersOwnPublicURL(t *testing.T) 
 // branch calls the workflow at resultsWorkflowRef, and is answered a placeholder. A broker given
 // the old five-field entry refuses to start, naming the setting and the new form.
 func TestTheBinaryTakesTheResultWorkflowAtTheDefaultBranchAlone(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	githubKey := github.PublishKey(t, "github-key")
