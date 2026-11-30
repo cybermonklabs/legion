@@ -502,10 +502,11 @@ type DispatchArgs struct {
 	// RbacSecurityGroup is the security group of Google Groups for RBAC,
 	// gke-security-groups@<domain>, that the cluster the component makes names as its
 	// authenticatorGroupsConfig.securityGroup, so that a RoleBinding whose Group subject names a
-	// Google group nested in that security group resolves to the group's members. Unset, the
-	// cluster names no security group and registers as it does without the input. It is refused
-	// beside existingCluster, a cluster the component neither makes nor changes, and for any value
-	// other than gke-security-groups@ followed by a lowercase domain name, since GKE takes no other
+	// Google group nested in that security group resolves to the group's members. Unsetting it on
+	// a cluster that names a security group keeps that group: the provider's field is computed, so
+	// a later apply leaves it, and no value of this input clears it. It is refused beside
+	// existingCluster, a cluster the component neither makes nor changes, and for any value other
+	// than gke-security-groups@ followed by a lowercase domain name, since GKE takes no other
 	// group name. Set on a stack whose cluster exists, it updates that cluster in place. It is
 	// plain because the consumer's configuration knows it before the program runs, and clusterOnly
 	// keeps it live: it configures the cluster, which both modes make.
@@ -977,8 +978,8 @@ type Dispatch struct {
 // connection name itself is a Pulumi Input, judged once it resolves, and so no field here.
 // regionalNetwork is true unless the input of that name is false, which both resolvers allow only
 // beside existingCluster, where the network half registers no Subnetwork, Router or RouterNat.
-// rbacSecurityGroup is the input of that name, "" when it is unset, where the component's own
-// cluster names no security group (resolveDispatchRbacSecurityGroup).
+// rbacSecurityGroup is the input of that name, "" when it is unset
+// (resolveDispatchRbacSecurityGroup).
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
@@ -2008,14 +2009,13 @@ func resolveDispatchExistingCluster(args *DispatchArgs) (*DispatchClusterArgs, e
 // named: gke-security-groups@, then the domain whose groups it holds.
 const rbacSecurityGroupPrefix = "gke-security-groups@"
 
-// resolveDispatchRbacSecurityGroup resolves rbacSecurityGroup: "" when it is unset, where the
-// component's own cluster names no security group, and otherwise the input itself, once it is
-// rbacSecurityGroupPrefix followed by a domain that dispatchDomainShaped takes. The value is
-// judged as it is written, untrimmed, since it reaches the cluster as written. The input
-// configures the cluster the component makes, so it is refused beside existingCluster, which
-// replaces that cluster with one the component neither makes nor changes, rather than dropped.
-// Each refusal is a core.InputError naming rbacSecurityGroup; dispatchSeededInput has refused a
-// seed in it already, so the refusal may quote its value.
+// resolveDispatchRbacSecurityGroup resolves rbacSecurityGroup: "" when it is unset, and otherwise
+// the input itself, once it is rbacSecurityGroupPrefix followed by a domain that
+// dispatchDomainShaped takes. The value is judged as it is written, untrimmed, since it reaches
+// the cluster as written. The input configures the cluster the component makes, so it is refused
+// beside existingCluster, which replaces that cluster with one the component neither makes nor
+// changes, rather than dropped. Each refusal is a core.InputError naming rbacSecurityGroup;
+// dispatchSeededInput has refused a seed in it already, so the refusal may quote its value.
 func resolveDispatchRbacSecurityGroup(args *DispatchArgs) (string, error) {
 	if args.RbacSecurityGroup == nil {
 		return "", nil

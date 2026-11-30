@@ -215,8 +215,6 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 // Autopilot cluster, Cluster <hostname> in region, on the network half's network and subnetwork,
 // and computes what the rest of the component reads off it: the service-account token issuer, the
 // kubeconfig and the Workload Identity pool. With the network half it is all clusterOnly builds.
-// With rbacSecurityGroup set the cluster names it as its authenticatorGroupsConfig.securityGroup;
-// unset, the cluster carries no authenticatorGroupsConfig at all, and registers as it did before.
 func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s dispatchSettings, vpc *dispatchNetwork) (*dispatchCluster, error) {
 	dispatch := dispatchType + " " + name
 	child := pulumi.Parent(comp)

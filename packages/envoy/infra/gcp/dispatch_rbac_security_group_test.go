@@ -71,9 +71,12 @@ func TestDispatchSetsTheRbacSecurityGroup(t *testing.T) {
 // core.InputError naming it: beside existingCluster, which replaces the cluster the input
 // configures with one the component neither makes nor changes; and for any value but
 // gke-security-groups@ followed by a lowercase domain name of two labels or more, since GKE takes
-// no other name: another group's address, the prefix with no domain, and a domain of one label. The
-// last row holds clusterOnly to the same rule. Each engine run declares the providers its mode's
-// program does, and those alone register.
+// no other name: another group's address, the prefix with no domain, a domain of one label, a
+// domain with an uppercase letter, and a value with surrounding whitespace, which the rule refuses
+// because it judges the value as written. The rule rides on dispatchDomainShape, which the sign-in
+// domain rule owns, so the uppercase and whitespace rows hold rbacSecurityGroup's own boundary
+// should that pattern or dispatchDomainShaped change. The last row holds clusterOnly to the same
+// rule. Each engine run declares the providers its mode's program does, and those alone register.
 func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -90,6 +93,10 @@ func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 			`rbacSecurityGroup "gke-security-groups@" must be gke-security-groups@ followed by a lowercase domain name`},
 		{"a domain of one label", dispatchRbacDefaultMode, dispatchArgs, "gke-security-groups@example",
 			`rbacSecurityGroup "gke-security-groups@example" must be gke-security-groups@ followed by a lowercase domain name`},
+		{"an uppercase domain", dispatchRbacDefaultMode, dispatchArgs, "gke-security-groups@Example.com",
+			`rbacSecurityGroup "gke-security-groups@Example.com" must be gke-security-groups@ followed by a lowercase domain name`},
+		{"a trailing space", dispatchRbacDefaultMode, dispatchArgs, "gke-security-groups@example.com ",
+			`rbacSecurityGroup "gke-security-groups@example.com " must be gke-security-groups@ followed by a lowercase domain name`},
 		{"another group's address under clusterOnly", dispatchRbacClusterOnlyMode, dispatchClusterOnlyArgs, "private-acme-members@example.com",
 			`rbacSecurityGroup "private-acme-members@example.com" must be gke-security-groups@ followed by a lowercase domain name`},
 	} {
@@ -106,8 +113,8 @@ func TestDispatchRefusesTheRbacSecurityGroup(t *testing.T) {
 	}
 }
 
-// Unset, rbacSecurityGroup leaves the cluster with no authenticatorGroupsConfig at all, in either
-// mode, rather than an empty one, so the cluster registers as it did before the input existed.
+// Unset, rbacSecurityGroup puts no authenticatorGroupsConfig in the Cluster's inputs at all, in
+// either mode, rather than an empty one.
 func TestDispatchRendersNoRbacSecurityGroupWhenUnset(t *testing.T) {
 	for _, mode := range dispatchRbacModes {
 		t.Run(mode.name, func(t *testing.T) {
