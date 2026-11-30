@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.
@@ -129,7 +131,7 @@ func TestTokenRefusesWhatItCannotRead(t *testing.T) {
 // machine's own link, and the refusal names the variable an operator sets to point the reader
 // somewhere else.
 func TestTokenNamesTheHostItCouldNotReach(t *testing.T) {
-	t.Setenv(MetadataHostVar, "127.0.0.1:1")
+	t.Setenv(MetadataHostVar, testport.Refused(t))
 
 	_, err := Token(context.Background(), "example-audience")
 	if err == nil || !strings.Contains(err.Error(), MetadataHostVar) {
@@ -157,14 +159,15 @@ func TestProbeAnswersTheEmailOfAGoogleMetadataServer(t *testing.T) {
 
 // TestProbeSaysNoMetadataServerWithinItsTimeout: where nothing answers, the probe answers
 // ErrNoMetadataServer, the absence a caller skips, and its error says why. A port no one listens
-// on refuses the connection, and the error names the refusal. A listener that takes the connection
+// on refuses the connection, and the error names the refusal. A peer that takes the connection
 // and never answers, as a laptop's network may, holds the probe until the probe's own deadline
 // ends it, and the error names that deadline. That deadline is ProbeTimeout from the probe's start:
-// the row reads it off the request the probe sends (deadlineRecorder), and requires it no earlier
-// than ProbeTimeout after the call began and no later than ProbeTimeout after the request left.
-// Neither bound reads how long anything took, so a loaded machine does not move them, and a probe
-// whose timeout grew fails them. Only the test binary's deadline bounds the time taken, which ends
-// a probe that never returns.
+// the row runs in a testing/synctest bubble (testwait.Bubble), whose clock moves only to the next
+// timer once every goroutine of it is blocked, so the probe returns exactly ProbeTimeout after it
+// began, and the row reads that deadline off the request the probe sends (deadlineRecorder):
+// ProbeTimeout after the call began, and no later than ProbeTimeout after the request left. No
+// reading of the wall clock decides it, so a loaded machine does not move it, and a probe whose
+// timeout grew or shrank fails it.
 func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 	t.Run("a closed port", func(t *testing.T) {
 		// A port the test holds and nothing listens on, so no other process can take it and
@@ -176,40 +179,36 @@ func TestProbeSaysNoMetadataServerWithinItsTimeout(t *testing.T) {
 		}
 	})
 	t.Run("a listener that never answers", func(t *testing.T) {
-		silent, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { silent.Close() })
-		var held []net.Conn
-		go func() {
-			for {
-				conn, err := silent.Accept()
-				if err != nil {
-					return
-				}
-				held = append(held, conn) // never answered, closed with the listener's test
-			}
-		}()
-		t.Setenv(MetadataHostVar, silent.Addr().String())
+		// The host the probe names; the transport below dials a pipe whatever it names.
+		t.Setenv(MetadataHostVar, "metadata.test")
 		original := client.Transport
-		recorder := &deadlineRecorder{next: original}
-		client.Transport = recorder
 		t.Cleanup(func() { client.Transport = original })
-		before := time.Now()
-		email, err := Probe(context.Background())
-		took := time.Since(before)
-		// The error prints the failure's class, "timed out", and not the library's text, which
-		// quotes the request URL; the deadline it names is still the one errors.Is finds.
-		if !errors.Is(err, ErrNoMetadataServer) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") || took < ProbeTimeout {
-			t.Fatalf("Probe = %q, %v after %s; want ErrNoMetadataServer ended by the probe's own deadline, %s or later", email, err, took, ProbeTimeout)
-		}
-		if recorder.calls != 1 || !recorder.hasDeadline {
-			t.Fatalf("the probe sent %d requests, under a deadline: %v; want one, under the probe's own deadline", recorder.calls, recorder.hasDeadline)
-		}
-		if fromCall, fromRequest := recorder.deadline.Sub(before), recorder.deadline.Sub(recorder.entered); fromCall < ProbeTimeout || fromRequest > ProbeTimeout {
-			t.Fatalf("the probe asked under a deadline %s after the call began and %s after the request left; want at least and at most %s", fromCall, fromRequest, ProbeTimeout)
-		}
+		// In a bubble the probe's deadline is a timer on the bubble's clock, which jumps to it once
+		// every goroutine of the bubble is blocked on the pipe nobody answers, so the row reads
+		// that deadline to the nanosecond and waits out no second of the wall clock.
+		testwait.Bubble(t, func(t testing.TB) {
+			answers, conn := net.Pipe()
+			transport := original.(*http.Transport).Clone()
+			transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+			recorder := &deadlineRecorder{next: transport}
+			client.Transport = recorder
+			before := time.Now()
+			email, err := Probe(context.Background())
+			took := time.Since(before)
+			transport.CloseIdleConnections()
+			_ = answers.Close()
+			// The error prints the failure's class, "timed out", and not the library's text, which
+			// quotes the request URL; the deadline it names is still the one errors.Is finds.
+			if !errors.Is(err, ErrNoMetadataServer) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out") || took != ProbeTimeout {
+				t.Fatalf("Probe = %q, %v after %s; want ErrNoMetadataServer ended by the probe's own deadline, %s", email, err, took, ProbeTimeout)
+			}
+			if recorder.calls != 1 || !recorder.hasDeadline {
+				t.Fatalf("the probe sent %d requests, under a deadline: %v; want one, under the probe's own deadline", recorder.calls, recorder.hasDeadline)
+			}
+			if fromCall, fromRequest := recorder.deadline.Sub(before), recorder.deadline.Sub(recorder.entered); fromCall != ProbeTimeout || fromRequest > ProbeTimeout {
+				t.Fatalf("the probe asked under a deadline %s after the call began and %s after the request left; want %s and at most %s", fromCall, fromRequest, ProbeTimeout, ProbeTimeout)
+			}
+		})
 	})
 }
 
@@ -247,15 +246,19 @@ func TestProbeRefusesAServerWithoutTheGoogleFlavor(t *testing.T) {
 
 // TestAccessTokenSourceReadsTheMetadataToken: the token source asks the default service
 // account's token path with the header Google requires, and answers the token the metadata
-// server handed out, expiring when that answer's expires_in says.
+// server handed out, expiring when that answer's expires_in says, from the moment it asked on the
+// package's clock (clk), which the row holds at a fixed moment.
 func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Metadata-Flavor", "Google")
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"access_token":"metadata-not-a-secret","expires_in":600,"token_type":"Bearer"}`))
 	})
+	started := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	original := clk
+	clk = clocktest.New(started)
+	t.Cleanup(func() { clk = original })
 
-	started := time.Now()
 	token, err := AccessTokenSource().Token()
 	if err != nil {
 		t.Fatalf("Token: %v", err)
@@ -263,8 +266,8 @@ func TestAccessTokenSourceReadsTheMetadataToken(t *testing.T) {
 	if token.AccessToken != "metadata-not-a-secret" || token.TokenType != "Bearer" {
 		t.Fatalf("token %q of type %q, want the metadata server's metadata-not-a-secret, Bearer", token.AccessToken, token.TokenType)
 	}
-	if expiry := token.Expiry.Sub(started); expiry < 590*time.Second || expiry > 610*time.Second {
-		t.Fatalf("the token expires %s from the request, want the 600s its answer gave", expiry)
+	if want := started.Add(600 * time.Second); !token.Expiry.Equal(want) {
+		t.Fatalf("the token expires at %s, want %s: the 600s its answer gave, from the moment it was asked", token.Expiry, want)
 	}
 	if len(*asked) != 1 || (*asked)[0].URL.Path != tokenPath || (*asked)[0].Header.Get("Metadata-Flavor") != "Google" {
 		t.Fatalf("the metadata server was asked %d times; want once, at %s, with Metadata-Flavor: Google", len(*asked), tokenPath)
@@ -304,15 +307,30 @@ func TestAccessTokenSourceNamesAGoogleFaultAsAFault(t *testing.T) {
 }
 
 // TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout: a host no
-// connection reaches - here 192.0.2.1, an address no network routes (RFC 5737), as a laptop's
-// resolver or captive network can leave the metadata server's name - is no metadata server within
-// ProbeTimeout plus a margin, not after the token read's whole 10 s.
+// connection reaches, as a laptop's resolver or captive network can leave the metadata server's
+// name, is no metadata server once ProbeTimeout has bounded the dial, not after the token read's
+// whole 10 s. The dial waits for its context's end, as a dial to an address no network routes
+// does, and the row runs in a testing/synctest bubble (testwait.Bubble), whose clock jumps to the
+// bound once the dial blocks: the token read ends exactly ProbeTimeout after it began, whatever the
+// machine's network does with 192.0.2.1.
 func TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout(t *testing.T) {
 	t.Setenv(MetadataHostVar, "192.0.2.1")
-	started := time.Now()
-	token, err := AccessTokenSource().Token()
-	took := time.Since(started)
-	if !errors.Is(err, ErrNoMetadataServer) || took > ProbeTimeout+2*time.Second {
-		t.Fatalf("Token = %v, %v after %s; want ErrNoMetadataServer within %s", token, err, took, ProbeTimeout+2*time.Second)
-	}
+	originalDial, originalTransport := dial, client.Transport
+	t.Cleanup(func() { dial, client.Transport = originalDial, originalTransport })
+	testwait.Bubble(t, func(t testing.TB) {
+		// The package's own transport, its dial under ProbeTimeout included, made in the bubble.
+		transport := originalTransport.(*http.Transport).Clone()
+		client.Transport = transport
+		dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		started := time.Now()
+		token, err := AccessTokenSource().Token()
+		took := time.Since(started)
+		transport.CloseIdleConnections()
+		if !errors.Is(err, ErrNoMetadataServer) || took != ProbeTimeout {
+			t.Fatalf("Token = %v, %v after %s; want ErrNoMetadataServer at the dial's bound, %s", token, err, took, ProbeTimeout)
+		}
+	})
 }

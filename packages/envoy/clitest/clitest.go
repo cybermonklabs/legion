@@ -5,7 +5,9 @@
 // any module: a conversion runs it against the build before the conversion, where it must fail,
 // and against its own, where it must pass.
 //
-// It imports the standard library alone, so a module that imports it gains no module through it.
+// It imports the standard library and two packages of this module, internal/clock and
+// internal/testwait, which import the standard library alone, so a module that imports it gains
+// no module through it.
 // It is public, rather than under internal/, so another module of this repository (the daemon's,
 // through its replace of this one) can import it.
 //
@@ -22,6 +24,10 @@
 //   - is, on a Unix system, a process group of its own, which ends when every process of the
 //     group has exited, the processes the binary leaves behind included. Elsewhere it ends when
 //     the binary's own process exits, and a process it leaves behind is not waited for;
+//   - writes its standard output and standard error to files in a third directory of the test's
+//     own, which are read once the run has ended, so a process of its group that holds them past
+//     the binary's exit delays the read and fails nothing. Elsewhere than on a Unix system, what a
+//     process the binary leaves behind writes after the binary's exit is not read;
 //   - is killed and reported when it has not ended within a minute, with every process of its
 //     group;
 //   - counts its output as standard output and standard error together, except where a check
@@ -82,9 +88,12 @@
 // completion: one subtest for each of bash, zsh, fish and powershell, named for the shell.
 // `bin completion <shell>` exits 0 and prints more than nothing on standard output, and the shell
 // reads that output without running it: `bash -n`, `zsh -n` and `fish --no-execute` on a file
-// holding it. bash must be on PATH, and its absence fails the check. zsh and fish are read only
-// where they are on PATH, and their absence is logged; no reader is run for powershell. Each check
-// is needed: `bash -n` reads an empty script as a valid one.
+// holding it. The reader gets the environment and the directory a run gets and, on a Unix system,
+// a process group of its own, as a run does: what it printed is read once that group has ended,
+// and a process of the group still running at the bound fails the check. bash must be on PATH,
+// and its absence fails the check. zsh and fish are read only where they are on PATH, and their
+// absence is logged; no reader is run for powershell. Each check is needed: `bash -n` reads an
+// empty script as a valid one.
 //
 // complete: `bin __complete` with one empty argument lists on standard output, one name a line
 // before its tab, every top-level command of Case.Commands and none of Case.Hidden, and `bin
@@ -127,7 +136,6 @@
 package clitest
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -144,6 +152,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Case is a command line's commands and how its binary reaches a server, as Conformance checks
@@ -165,7 +176,16 @@ type Case struct {
 
 // runTimeout bounds one run of the binary or of a shell: a run still going after it is killed and
 // reported, so a binary that waits on a server or on its input fails rather than holding the test.
-var runTimeout = time.Minute
+const runTimeout = time.Minute
+
+// runClock is the clock each run's bound is armed on: the wall clock, which a test of this package
+// replaces with a clocktest.Fake that it moves to the bound of a run that hangs.
+var runClock clock.Timeouts = clock.Real()
+
+// groupWaitBegins, when set, runs just before the harness waits for a run's process group
+// (waitGroup), with that run's command: a test's mark of the moment from which the harness waits
+// for the processes the run left behind. Only a test of this package sets it.
+var groupWaitBegins func(cmd *exec.Cmd)
 
 const (
 	// positional is the argument flag-after-positional puts before --help.
@@ -188,6 +208,20 @@ func Conformance(t *testing.T, bin string, c Case) {
 	if err := c.validate(); err != nil {
 		t.Fatalf("clitest: %v", err)
 	}
+	h := newHarness(t, bin, c)
+	t.Run("help", h.help)
+	t.Run("flag-after-positional", h.flagAfterPositional)
+	t.Run("unknown-flag", h.unknownFlag)
+	t.Run("usage-error", h.builtinUsageErrors)
+	t.Run("typo", h.typo)
+	t.Run("completion", h.completion)
+	t.Run("complete", h.complete)
+}
+
+// newHarness is the harness of the Conformance call t makes on bin and c. Each directory a run
+// gets, and the one its output files go to, is t's own, so t's end removes what a run left there.
+func newHarness(t *testing.T, bin string, c Case) *harness {
+	t.Helper()
 	// Each run starts in HOME, and os/exec reads a relative path against the run's directory.
 	path, err := exec.LookPath(bin)
 	if err == nil {
@@ -197,22 +231,17 @@ func Conformance(t *testing.T, bin string, c Case) {
 		t.Fatalf("clitest: %v", err)
 	}
 	home := t.TempDir()
-	h := &harness{
+	return &harness{
+		waits:    testwait.Context(t),
 		bin:      path,
 		name:     filepath.Base(bin),
 		dir:      home,
 		env:      append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
+		outputs:  t.TempDir(),
 		server:   c.Server,
 		commands: c.Commands,
 		hidden:   c.Hidden,
 	}
-	t.Run("help", h.help)
-	t.Run("flag-after-positional", h.flagAfterPositional)
-	t.Run("unknown-flag", h.unknownFlag)
-	t.Run("usage-error", h.builtinUsageErrors)
-	t.Run("typo", h.typo)
-	t.Run("completion", h.completion)
-	t.Run("complete", h.complete)
 }
 
 // validate refuses a Case Conformance cannot check whole.
@@ -263,13 +292,17 @@ func (c Case) validate() error {
 	return nil
 }
 
-// harness is one Conformance call's binary, the environment and directory it runs in, and the
-// Case's commands.
+// harness is one Conformance call's binary, the environment and directory it runs in, the
+// directory its output files go to, the Case's commands, and the bound of its waits.
 type harness struct {
+	// waits ends where the waits of Conformance's test give up (testwait.Context): the bound of the
+	// wait for the recorder's count after each run.
+	waits    context.Context
 	bin      string
 	name     string
 	dir      string
 	env      []string
+	outputs  string
 	server   *Recorder
 	commands [][]string
 	hidden   [][]string
@@ -360,7 +393,9 @@ func (h *harness) completion(t *testing.T) {
 }
 
 // readScript has shell read the script r printed without running it, where the package
-// documentation says it must or may.
+// documentation says it must or may. The shell runs as a run of the binary does (run): on a Unix
+// system it is a process group of its own, whose end readScript waits for before it reads what
+// the shell printed.
 func (h *harness) readScript(t *testing.T, shell string, r result) {
 	t.Helper()
 	flag, ok := syntaxCheck[shell]
@@ -380,11 +415,28 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	if err := os.WriteFile(script, []byte(r.stdout), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	out, err := h.newStreamFile()
+	defer out.drop()
+	if err != nil {
+		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, err)
+	}
+	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("%s %s refuses the output of %s: %v\n%s", shell, flag, r.argv, err, out)
+	inOwnGroup(cmd)
+	cmd.Stdout, cmd.Stderr = out.file, out.file
+	err = cmd.Run()
+	exited := ctx.Err() == nil
+	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
+	said, readErr := out.read()
+	if readErr != nil {
+		t.Fatalf("the output of %s %s could not be read: %v", shell, flag, readErr)
+	}
+	if exited && !groupEnded {
+		t.Errorf("%s %s exited on the output of %s, but a process it started was still running %s after it began\n%s", shell, flag, r.argv, runTimeout, said)
+	}
+	if err != nil {
+		t.Errorf("%s %s refuses the output of %s: %v\n%s", shell, flag, r.argv, err, said)
 	}
 }
 
@@ -496,32 +548,47 @@ var crashLine = regexp.MustCompile(`(?m)^(panic|fatal error): `)
 func (r result) crashed() bool { return crashLine.MatchString(r.stdout + "\n" + r.stderr) }
 
 func (h *harness) run(args ...string) result {
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	r := result{argv: h.display(args)}
+	stdout, errStdout := h.newStreamFile()
+	defer stdout.drop()
+	stderr, errStderr := h.newStreamFile()
+	defer stderr.drop()
+	if err := errors.Join(errStdout, errStderr); err != nil {
+		r.failed = fmt.Sprintf("no file for its output could be made: %v: UNKNOWN", err)
+		return r
+	}
+	ctx, cancel := runClock.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	requests, connections := h.server.marks()
 	cmd := h.command(ctx, h.bin, args...)
 	inOwnGroup(cmd)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Stdout, cmd.Stderr = stdout.file, stderr.file
 	err := cmd.Run()
 	exited := ctx.Err() == nil
+	if cmd.Process != nil && groupWaitBegins != nil {
+		groupWaitBegins(cmd)
+	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
-	r := result{argv: h.display(args), stdout: stdout.String(), stderr: stderr.String()}
+	// On a Unix system, every process that could write the output has ended, or was killed, by
+	// now; elsewhere, what a process left behind writes after the binary's exit is not read.
+	r.stdout, errStdout = stdout.read()
+	r.stderr, errStderr = stderr.read()
+	readErr := errors.Join(errStdout, errStderr)
 	var exit *exec.ExitError
 	switch {
 	case !exited:
 		r.failed = fmt.Sprintf("did not exit within %s", runTimeout)
 	case !groupEnded:
 		r.failed = fmt.Sprintf("exited, but a process it started was still running %s after the run began", runTimeout)
+	case readErr != nil:
+		r.failed = fmt.Sprintf("its output could not be read: %v: UNKNOWN", readErr)
 	case err == nil:
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		r.code = exit.ExitCode()
 	default:
 		r.failed = err.Error()
 	}
-	settle, cancelSettle := context.WithTimeout(context.Background(), runTimeout)
-	defer cancelSettle()
-	r.requests, r.connections, err = h.server.contactsSince(settle, requests, connections)
+	r.requests, r.connections, err = h.server.contactsSince(h.waits, requests, connections)
 	if err != nil && r.failed == "" {
 		r.failed = fmt.Sprintf("the recorder's count after the run could not be read: %v: UNKNOWN", err)
 	}
@@ -529,11 +596,42 @@ func (h *harness) run(args ...string) result {
 }
 
 // command is a run of path with args in the environment and the directory every run gets, killed
-// when ctx ends.
+// when ctx ends. Its output goes to files (streamFile), never to a pipe: os/exec copies a pipe in a
+// goroutine of this process, and a copy a loaded machine leaves unscheduled past WaitDelay ends
+// the run as cut short (exec.ErrWaitDelay), though every process of it ended in time. With no pipe
+// to copy, WaitDelay bounds only the wait for an exit after ctx ends and Cancel killed the run.
 func (h *harness) command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = h.env, h.dir, time.Second
 	return cmd
+}
+
+// streamFile is a file of its own, in the directory of the test's own that the harness keeps for
+// output (harness.outputs), that a run writes one of its streams to (command). The test's end
+// removes that directory, so a file a run never dropped goes with it.
+type streamFile struct {
+	file *os.File
+}
+
+// newStreamFile is a new, empty streamFile.
+func (h *harness) newStreamFile() (streamFile, error) {
+	file, err := os.CreateTemp(h.outputs, "clitest-output-")
+	return streamFile{file: file}, err
+}
+
+// read is what the run wrote to the file. Read it once every process of the run has ended, so
+// nothing it writes is still to come.
+func (s streamFile) read() (string, error) {
+	out, err := os.ReadFile(s.file.Name())
+	return string(out), err
+}
+
+// drop closes and removes the file, where there is one.
+func (s streamFile) drop() {
+	if s.file != nil {
+		_ = s.file.Close()
+		_ = os.Remove(s.file.Name())
+	}
 }
 
 // display is how a report names a run of args.
@@ -660,6 +758,13 @@ type Recorder struct {
 	// beforeTake, when set, runs each time the server takes a connection, before it is counted: a
 	// test's hold on the count.
 	beforeTake func()
+	// beforeRecord and afterRecord, when set, run with each request the server reads, as its
+	// method and path ("GET /v1/late"), just before the recorder records it and just after: a
+	// test's hold on the record, and its act on one.
+	beforeRecord, afterRecord func(request string)
+	// waiting, when set, runs each time contactsSince begins to wait for the server to take a
+	// connection: a test's mark of the moment the count waits.
+	waiting func()
 }
 
 // NewRecorder starts a Recorder on a loopback port, closed when the test ends.
@@ -674,9 +779,19 @@ func NewRecorder(t testing.TB) *Recorder {
 }
 
 func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
+	request := req.Method + " " + req.URL.RequestURI()
 	r.mu.Lock()
-	r.requests = append(r.requests, req.Method+" "+req.URL.RequestURI())
+	if before := r.beforeRecord; before != nil {
+		r.mu.Unlock()
+		before(request)
+		r.mu.Lock()
+	}
+	r.requests = append(r.requests, request)
+	after := r.afterRecord
 	r.mu.Unlock()
+	if after != nil {
+		after(request)
+	}
 	http.Error(w, "clitest: the recorder serves nothing", http.StatusNotFound)
 }
 
@@ -727,8 +842,11 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 			r.connections = slices.Delete(r.connections, connections+i, connections+i+1)
 			return slices.Clone(r.requests[requests:]), len(r.connections) - connections, nil
 		}
-		taken := r.taken
+		taken, waiting := r.taken, r.waiting
 		r.mu.Unlock()
+		if waiting != nil {
+			waiting()
+		}
 		select {
 		case <-taken:
 			r.mu.Lock()

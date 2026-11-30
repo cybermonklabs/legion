@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Kind is the wire protocol an endpoint speaks. It picks the provider a call is made through
@@ -312,6 +315,12 @@ type Request struct {
 	// Log takes the run's warnings, such as a call whose Final schema could not be put back in
 	// Final's order (doc.go, "The structured reply"). A nil Log logs to slog.Default().
 	Log *slog.Logger
+
+	// clock is the clock the run's time bound and its retry's wait run on (doc.go, "The
+	// retry"), and base the transport its model calls go out through: clock.Real() and
+	// http.DefaultTransport where nil, as every caller outside this package leaves them.
+	clock clock.Clock
+	base  http.RoundTripper
 }
 
 // Usage is what one model call, or a whole run, consumed and what it cost.
