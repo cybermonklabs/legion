@@ -110,6 +110,24 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
 		},
 		{
+			// The records of the last hour, alice's search of the toured issues among them, its first
+			// hit at rank 1 and its address, owner and title: she may see it.
+			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				return tourRequest{Query: url.Values{"before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+			},
+		},
+		{
 			// One person's nodes: alice's comment on a toured issue is one of them.
 			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {

@@ -354,6 +354,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/repositories":                                 declaredRead("GET /api/v1/settings/repo-projects"),
 		"GET /api/v2/repositories/{owner}/{repo}/app-installation": declaredRead("GET /api/v1/github/app-installation/{owner}/{repo}"),
 		"GET /api/v2/search-coverage":                              declaredRead("GET /api/v1/search/coverage"),
+		"GET /api/v2/search-records":                               read, // Reads the records, their opened hits, the nodes they name and the projects the caller sees.
 		"GET /api/v2/search-results":                               declaredRead("GET /api/v1/search/results"),
 		"GET /api/v2/settings/credential-broker":                   declaredRead("GET /api/v1/credentials/capabilities"),
 		"GET /api/v2/settings/delivery":                            read,

@@ -66,6 +66,9 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "a status that is no issue status", Change: refusalQuery("status", "nope"), Code: apicode.InvalidStatus},
 		{Name: "an author that is no actor id", Change: refusalQuery("author", "has space"), Code: apicode.InvalidAuthor},
 	},
+	"GET /api/v2/search-records": {
+		{Name: "an after that is no time and id", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+	},
 	"POST /api/v2/search-records/{id}/opened-hits": {
 		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},

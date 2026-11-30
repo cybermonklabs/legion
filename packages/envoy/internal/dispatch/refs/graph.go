@@ -618,6 +618,51 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	return names, nil
 }
 
+// TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
+// empty for a node that has none), the issue it belongs to (nil for a project document and the
+// items written on one), the project it belongs to, the words it is named by, cut as TargetNames
+// cuts them (resolvedNode.name), and, for a comment or a message its author deleted, the mark's
+// time (nil on every other node).
+type TargetNode struct {
+	Ref       string
+	IssueKey  *string
+	Project   string
+	Name      string
+	DeletedAt *time.Time
+}
+
+// TargetNodes is each of targets' resolved node, for who: the same node a read of the graph
+// resolves it to (resolveNodes), with the facts a reader of a list of targets is shown beside each
+// in place of the node itself (TargetNode). One entry per target that resolves for who, exactly as
+// TargetNames answers one: a target with no entry is one nothing addresses now - its node was
+// deleted, or its kind is one this build cannot address - or one who may not see, which each kind's
+// loader leaves out as it leaves out a node that does not exist (visibility.go). A deleted post's
+// node stands, with the empty body its delete left, so it has an entry, named "" beside its
+// delete's time. byRefKey says how targets name an artifact: by its ref_key, as the to side of an
+// edge does (TargetNames), or by its uuid, as a search's hit of a document does (api's search
+// record). Each kind is read in one statement whatever the number of targets, so a batch costs a
+// statement per kind, not per target.
+//
+// It applies the node rule alone: whether who may see the project a node belongs to is the
+// project rule's (access), which a caller that reads across projects asks beside it.
+func TargetNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+	rows := make([]edgeRow, len(targets))
+	for index, target := range targets {
+		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
+	}
+	nodes, err := resolveNodes(ctx, q, who, byRefKey, rows)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make(map[Target]TargetNode, len(nodes))
+	for key, node := range nodes {
+		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
+			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: node.name(origins), DeletedAt: node.DeletedAt,
+		}
+	}
+	return resolved, nil
+}
+
 // deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
 // edit's), each of targets that is a block of a comment or a message (ParseItemBlockNode) with no
 // entry in names, whose post its author deleted. A post targets names too has its marks in names
