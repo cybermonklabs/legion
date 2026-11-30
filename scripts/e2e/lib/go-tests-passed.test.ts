@@ -136,6 +136,16 @@ describe("go_tests_passed", () => {
       err: "go_tests_passed: name at least one test\n",
     });
   });
+
+  // An empty NAME's line, `--- PASS:  (`, is one no run prints, so it is missing from every log;
+  // a proof whose TEST came through empty runs -test.run '^$', which matches no test and exits 0.
+  test("refuses an empty name on a run whose -run matched no test", () => {
+    expect(passed(noTestsRan, "").code).not.toBe(0);
+  });
+
+  test("refuses an empty name beside a name whose PASS line the run printed", () => {
+    expect(passed([`--- PASS: ${name} (0.01s)`, "PASS"], name, "").code).not.toBe(0);
+  });
 });
 
 describe("controller-sweep-kind.sh's drive", () => {
