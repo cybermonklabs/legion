@@ -16,11 +16,12 @@ import { flexRender } from "./DataTable";
  * as the NEXT page follows them, and a page that writes a box, a `<table>` or a
  * `useSearchParams` of its own compiles, passes its own tests and looks right on the screen.
  * This is the test that refuses it. In every file under `features/` it refuses a search box of
- * the page's own (`type="search"`), a `<table>`, a panel opened through `AnchoredPanel` rather
- * than through `PanelTrigger`, `DisplayMenu` or `MultiSelect`, a `data-control` written by hand,
- * and a value import of the table library (`SHARED_MARKS`, `tableImportRefusals`). In the seven
- * features whose address that module owns (`ADDRESS_FEATURES`) it refuses every read and write
- * of the address that goes round it - the router's hooks, a hand-built query, a `navigate` or a
+ * the page's own (`type="search"`, `role="searchbox"`, or a raw input marked as a list filter),
+ * a `<table>`, a panel opened through `AnchoredPanel` rather than through `PanelTrigger`,
+ * `DisplayMenu` or `MultiSelect`, a `data-control` written by hand, and a value import of the table
+ * library (`SHARED_MARKS`, `tableImportRefusals`). In the seven features whose address that
+ * module owns (`ADDRESS_FEATURES`) it refuses every read and write of the address that goes
+ * round it - the router's hooks, a hand-built query, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location and history - and the
  * router's own `<Navigate>` redirect (`ADDRESS_MARKS`).
  *
@@ -45,11 +46,24 @@ interface Mark {
   readonly pattern: RegExp;
 }
 
-/** The four marks no page under `features/` may carry, whatever it is. */
+// Stop at the end of the input's opening tag, but not at an arrow in a callback or a `>` in
+// a quoted prop. The mark must not read an ARIA attribute on the next element as the input's.
+const INPUT_ATTRIBUTES = String.raw`(?:[^<>"'\x60]|=>|"[^"]*"|'[^']*'|\x60[^\x60]*\x60)*?`;
+const NON_TEXT_TYPE = String.raw`\s+type\s*=\s*(?:\{\s*)?["'\x60](?:button|checkbox|color|file|hidden|image|radio|range|reset|submit)["'\x60]`;
+
+/** The marks no page under `features/` may carry, whatever it is. */
 const SHARED_MARKS: readonly Mark[] = [
   {
     what: 'writes a search box of its own (`type="search"`) — draw `components/SearchBox.tsx`',
     pattern: /type\s*[:=]\s*(?:\{\s*)?["'`]search["'`]|role=(?:\{\s*)?["'`]searchbox["'`]/,
+  },
+  {
+    what: "writes a list filter of its own — draw `components/SearchBox.tsx` or `components/MultiSelect.tsx`",
+    // Treat aria-controls on a text-taking input as a filter mark even if another component
+    // renders the list. A checkbox or another non-text input can control something else.
+    pattern: new RegExp(
+      String.raw`<input(?=\s|/?>)(?:${INPUT_ATTRIBUTES}\s+(?:role\s*=\s*(?:\{\s*)?["'\x60]combobox["'\x60]|aria-autocomplete\s*=)|(?!${INPUT_ATTRIBUTES}${NON_TEXT_TYPE})${INPUT_ATTRIBUTES}\s+aria-controls\s*=)`
+    ),
   },
   {
     what: "writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`",
@@ -309,6 +323,41 @@ describe("no page builds a control or an address of its own", () => {
   // Each form below is one the formatter or an ordinary page writes, and the guard has to read
   // through it: a construct broken across lines, a second spelling of a mark, the browser's
   // bare `location`, a re-export after an `import type`, and a `/*` inside a string.
+
+  test.each(["", '\n    type="text"', "\n    type={'url'}"])(
+    "a list filter using aria-controls is refused, with type prop %p",
+    (type) => {
+      const source = `export const Probe = () => <>
+  <input
+    onChange={(event) => filter(event.currentTarget.value)}
+    aria-controls={listId}${type}
+  />
+  <div id={listId} role="listbox" />
+</>;`;
+      expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([
+        "features/issue-page/Probe.tsx:2 writes a list filter of its own — draw `components/SearchBox.tsx` or `components/MultiSelect.tsx`",
+      ]);
+    }
+  );
+
+  test.each(['role={"combobox"}', 'aria-autocomplete="list"'])(
+    "a raw input with %s is refused even without aria-controls",
+    (attribute) => {
+      expect(refusals("features/issue-page/Probe.tsx", `<input ${attribute} />`)).toEqual([
+        "features/issue-page/Probe.tsx:1 writes a list filter of its own — draw `components/SearchBox.tsx` or `components/MultiSelect.tsx`",
+      ]);
+    }
+  );
+
+  test("plain text fields, non-text inputs, and shared controls are left alone", () => {
+    const source = `export const Probe = () => <>
+  <input aria-label="Title" />
+  <input aria-controls="more" type="checkbox" />
+  <SearchBox combobox={{ controls: listId, expanded: true }} />
+  <div id={listId} role="listbox" />
+</>;`;
+    expect(refusals("features/issue-page/Probe.tsx", source)).toEqual([]);
+  });
 
   test("a `<table` the formatter leaves alone at the end of its line is refused", () => {
     const source = [
