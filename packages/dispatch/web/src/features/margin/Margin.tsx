@@ -365,7 +365,12 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false);
+        // Close after the click, never during its capture: a close committed now takes the
+        // panel and its link out of the page before React's own listener hears the click, so
+        // a router `<Link>` never runs and the browser loads the whole page at its `href`. A
+        // microtask queued here would still run before React's listener, since a browser runs
+        // the microtasks between two listeners of one press; a task runs after the whole click.
+        window.setTimeout(() => setOpenNow.current(false), 0);
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);
