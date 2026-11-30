@@ -549,9 +549,13 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 			checks = append(checks, one.ci[d].Checks.Runs...)
 		}
 	}
+	attributed := time.Now()
 	attribute, err := readAttribution(ctx, s, pulls, checks)
 	if err != nil {
 		return nil, err
+	}
+	if times := dayReadTimesIn(ctx); times != nil {
+		times.attribution += time.Since(attributed)
 	}
 
 	built := make([]deliveryRead, len(days))
@@ -1283,6 +1287,9 @@ func readAttributionIn(ctx context.Context, q delivery.Querier, attributor *deli
 	if err := readAll(ctx, reads...); err != nil {
 		return attribution{}, err
 	}
+	if times := dayReadTimesIn(ctx); times != nil {
+		times.pullRequests += len(named)
+	}
 	attribute := attribution{lists: make(map[string]attributionList, len(named))}
 	for key, project := range issueProjects {
 		for _, member := range keyed[key] {
@@ -1296,6 +1303,29 @@ func readAttributionIn(ctx context.Context, q delivery.Querier, attributor *deli
 		attribute.lists[PullRequestMember(pull.Repo, pull.Number)] = attributionListOf(candidates)
 	}
 	return attribute, nil
+}
+
+// dayReadTimes is what a page's reads of the delivery days spent attributing their items, summed
+// over its reads: the time of each read's attribution (readAttribution, the walk of each pull
+// request's candidates among it) and how many pull requests and referenced pull requests each
+// attributed (readAttributionIn's named). A page whose debug line is on keeps one in its trace
+// (pageTimes), handed to its reads in their context (withDayReadTimes); no other read keeps one.
+type dayReadTimes struct {
+	attribution  time.Duration
+	pullRequests int
+}
+
+type dayReadTimesKey struct{}
+
+// withDayReadTimes is ctx with times, which the delivery day reads in it add to.
+func withDayReadTimes(ctx context.Context, times *dayReadTimes) context.Context {
+	return context.WithValue(ctx, dayReadTimesKey{}, times)
+}
+
+// dayReadTimesIn is the times ctx's reads add to, nil for none.
+func dayReadTimesIn(ctx context.Context) *dayReadTimes {
+	times, _ := ctx.Value(dayReadTimesKey{}).(*dayReadTimes)
+	return times
 }
 
 // countedFor is every project the day counts the item member for (a pull request, a deploy run or

@@ -232,8 +232,13 @@ type refresh struct {
 // (logPage): the change log's positions it read after and through, how many changes it read and
 // when the read answered; when its first write of the delivery and CI rows and its first of the
 // Legion rows, each a transaction of its own (writeNamed), began, folded and committed
-// (dayWriteTimes), zero for none; and how many span writes its commit held, which commit their
-// day rows with its cursors, and when that commit ended.
+// (dayWriteTimes), zero for none; how many span writes its commit held, which commit their day
+// rows with its cursors, and when that commit ended; and, of its reads of the delivery days
+// (readDays), the time it spent attributing their items (readAttribution, the walk of each pull
+// request's candidates among them), the time it spent in the rest of those reads, and how many
+// pull requests it attributed, summed over the page's reads (dayReadTimes), which split the time
+// from the read of the changes to the first write of the delivery rows (dispatch://INFRA-2918,
+// the recompute at ten times the rate).
 type pageTimes struct {
 	after, through   int64
 	changes          int
@@ -241,6 +246,8 @@ type pageTimes struct {
 	delivery, legion dayWriteTimes
 	spans            int
 	committed        time.Time
+	reads            dayReadTimes
+	dayReads         time.Duration
 }
 
 // dayWrite is where a write of walk's day rows records its times (writeDaysAs): on the page's trace,
@@ -261,7 +268,8 @@ func (r *refresh) dayWrite(walk string) *dayWriteTimes {
 // logPage writes the page's debug line: the positions of the change log it read, how many changes
 // it read, and when the pass began, its read answered, its first write of each family's day rows
 // began, folded and committed, its commit, which holds its span writes if any, ended, and the page
-// ended, each moment in Unix microseconds, 0 for none.
+// ended, each moment in Unix microseconds, 0 for none; and its delivery day reads' time attributing
+// items and the rest of their time, in milliseconds, and the pull requests they attributed.
 func (r *refresh) logPage() {
 	trace := r.trace
 	r.trace = nil
@@ -275,7 +283,14 @@ func (r *refresh) logPage() {
 		"delivery_committed_unix_us", UnixMicros(trace.delivery.committed),
 		"legion_began_unix_us", UnixMicros(trace.legion.began), "legion_folded_unix_us", UnixMicros(trace.legion.folded),
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
-		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro())
+		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", time.Now().UnixMicro(),
+		"attribution_ms", milliseconds(trace.reads.attribution), "day_reads_ms", milliseconds(trace.dayReads-trace.reads.attribution),
+		"attributed_prs", trace.reads.pullRequests)
+}
+
+// milliseconds is d as a debug line states a duration: milliseconds, to the microsecond.
+func milliseconds(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000
 }
 
 // UnixMicros is a moment as a debug line states it: Unix microseconds, 0 for the zero time. The
@@ -1444,7 +1459,14 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if err != nil {
 		return err
 	}
+	var began time.Time
+	if r.trace != nil {
+		ctx, began = withDayReadTimes(ctx, &r.trace.reads), time.Now()
+	}
 	reads, err := r.store.readDeliveryDays(ctx, kept, unread, applies, posted, !r.skipCheckJobs)
+	if r.trace != nil {
+		r.trace.dayReads += time.Since(began)
+	}
 	if err != nil {
 		return err
 	}
