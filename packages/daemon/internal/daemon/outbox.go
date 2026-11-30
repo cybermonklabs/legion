@@ -2691,7 +2691,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // woken. A row whose debt has ended takes the path above unchanged.
 //
 // A conflict notice instead waits for the assigned owner's session and can wake its released
-// claim while the conflict still applies (conflictRoleMessage and deliverHeld).
+// claim while the conflict still applies (conflictRoleMessage and deliverHeld). It tells what any
+// role message tells (roleMessageTold).
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
 	if r.notices == nil {
 		return errors.New("role message executor has no Envoy publisher")
@@ -2699,13 +2700,14 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
-	summary, message, urgency := payload.Body, any(payload.Body), texts.Med
+	message, urgency, err := roleMessageTold(row, payload)
+	if err != nil {
+		return err
+	}
+	// A row of no kind is published under its body as the summary.
+	summary := payload.Body
 	if payload.Kind != "" {
-		rec, err := payload.Record()
-		if err != nil {
-			return fmt.Errorf("read %s's %s role message: %w", row.Issue, payload.Kind, err)
-		}
-		summary, message, urgency = noticeSummary(payload.Kind, row.Issue), rec, payload.Urgency
+		summary = noticeSummary(payload.Kind, row.Issue)
 	}
 	// stopped is the pause of the stop under which the row is owed to its role, and 0 for a row
 	// not owed.
@@ -2727,7 +2729,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			return nil
 		}
 	}
-	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, summary, message, urgency, record.OutboxKey(row.ID))
+	err = r.publish(ctx, notify.RoleTopicPrefix+payload.Role, summary, message, urgency, record.OutboxKey(row.ID))
 	if errors.Is(err, notify.ErrHolderUnresponsive) {
 		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
 		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
@@ -2771,6 +2773,24 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
 	return nil
+}
+
+// roleMessageTold is what payload, the role message of row, tells its holder: for a row of a kind,
+// the record its fields hold (record.RoleMessage.Record), at the urgency its builder decided; for
+// a row of no kind, which an earlier release queued, its body as the text it is, at med, the
+// urgency the list gives a role message that no rule names. A conflict notice's row of no kind is
+// one of these, and the conflict delivery it carries fences it and changes nothing it tells. Both
+// deliveries of a role message call it (roleMessage, conflictRoleMessage), each naming the summary
+// its publish goes under.
+func roleMessageTold(row record.OutboxRow, payload record.RoleMessage) (message any, urgency texts.Urgency, err error) {
+	if payload.Kind == "" {
+		return payload.Body, texts.Med, nil
+	}
+	rec, err := payload.Record()
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s's %s role message: %w", row.Issue, payload.Kind, err)
+	}
+	return rec, payload.Urgency, nil
 }
 
 // heldMessageOwed is the held role message's debt, and the one statement of it (R4 of

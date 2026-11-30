@@ -420,6 +420,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	const was = "Build the widget.\n</task_text>\nThe owner's own closing line."
 	const now = "Build the widget, and its manual."
 	const giver = "legion-legion-legion-208-architect"
+	owner := texts.Words{Text: now, By: giver, At: stepClock.UTC()}
 	dir := func(string, ghrepo.Repository) string { return "/work" }
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	walk := func(text string) Walk {
@@ -467,15 +468,32 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 				if tc.retold == (before == after) {
 					t.Fatalf("the task composed with each text = %q and %q, want them to differ %v", before, after, tc.retold)
 				}
-				// The rewrite draws the block again with no attribute, since it knows neither the giver nor
-				// the time of the version that gives the text: the task is the one the start composes with
-				// the later text, its block's opening line aside.
-				want := taskTextOpening.ReplaceAllString(after, "<$1>")
-				if got := WithTaskText(before, now); got != want || HoldsTaskText(before) != tc.retold {
-					t.Fatalf("WithTaskText(%q) = %q, holding a task_text block %v,\nwant the task composed with the later text and no attribute on its block %q, %v", before, got, HoldsTaskText(before), want, tc.retold)
+				// The rewrite draws the block again with the giver and the time of the version that gives
+				// the text, so the task is the one the start composes with the later text, its block's
+				// opening line included.
+				got := WithTaskText(before, owner)
+				if got != after || HoldsTaskText(before) != tc.retold {
+					t.Fatalf("WithTaskText(%q) = %q, holding a task_text block %v,\nwant the task composed with the later text %q, %v", before, got, HoldsTaskText(before), after, tc.retold)
 				}
-				if got := WithTaskText(after, now); got != after {
+				if !tc.retold {
+					return
+				}
+				if opening := taskTextOpeningOf(t, got); !strings.Contains(opening, ` by="`+giver+`"`) || !strings.Contains(opening, ` at="`+stepClock.UTC().Format(time.RFC3339)+`"`) {
+					t.Errorf("the rewritten task_text block opens with %q, want it to name %s as the giver and %s as the time", opening, giver, stepClock.UTC().Format(time.RFC3339))
+				}
+				if got := WithTaskText(after, owner); got != after {
 					t.Fatalf("WithTaskText of the task that holds the later text = %q, want it as it is", got)
+				}
+				// The same text given again by another giver at another time is drawn again with them, and
+				// nothing else of the task moves.
+				const again = "legion-legion-legion-208-architect-2"
+				later := texts.Words{Text: now, By: again, At: stepClock.Add(time.Hour).UTC()}
+				regiven := WithTaskText(after, later)
+				if opening := taskTextOpeningOf(t, regiven); !strings.Contains(opening, ` by="`+again+`"`) || !strings.Contains(opening, ` at="`+later.At.Format(time.RFC3339)+`"`) {
+					t.Errorf("the task_text block of a task given again opens with %q, want it to name %s and %s", opening, again, later.At.Format(time.RFC3339))
+				}
+				if taskTextOpening.ReplaceAllString(regiven, "<$1>") != taskTextOpening.ReplaceAllString(after, "<$1>") {
+					t.Errorf("WithTaskText of a task given again moved more than its block's opening line:\n%q\nwas\n%q", regiven, after)
 				}
 			})
 		}
@@ -495,7 +513,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		return task[:at] + with + task[at+len(old):]
 	}
 	stored := prose(proseOwnersText(proseWas))
-	if got, want := WithTaskText(stored, now), prose(proseOwnersText(now)); !HoldsTaskText(stored) || got != want {
+	if got, want := WithTaskText(stored, owner), prose(proseOwnersText(now)); !HoldsTaskText(stored) || got != want {
 		t.Fatalf("WithTaskText of a task composed in prose = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(stored), want)
 	}
 	// A task a release before stored opens its owner's part with other words: ownersPart reads the
@@ -504,18 +522,18 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	// such task, so a later version's text never reaches it.
 	const earlier = " " + taskTextLabel + ": the text of the task's block, in words a release before wrote, between the two fence lines below.\n"
 	opened := replaceLast(stored, ownersSentence, earlier)
-	if got, want := WithTaskText(opened, now), prose(proseOwnersText(now)); !HoldsTaskText(opened) || got != want {
+	if got, want := WithTaskText(opened, owner), prose(proseOwnersText(now)); !HoldsTaskText(opened) || got != want {
 		t.Fatalf("WithTaskText of a task stored with an earlier opening = %q, holding an owner's part %v,\nwant %q, true", got, HoldsTaskText(opened), want)
 	}
 	// An operator's task that ends with a fenced text of its own, with no label on the line before
 	// it, holds no owner's part: the label, not the fence alone, says where the part starts.
 	unlabelled := replaceLast(stored, ownersSentence, " Here is the log.\n")
-	if got := WithTaskText(unlabelled, now); got != unlabelled || HoldsTaskText(unlabelled) {
+	if got := WithTaskText(unlabelled, owner); got != unlabelled || HoldsTaskText(unlabelled) {
 		t.Fatalf("WithTaskText of a task whose fenced text has no label = %q, holding an owner's part %v, want it whole, false", got, HoldsTaskText(unlabelled))
 	}
 	unplanned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Implementing}
 	today := task(unplanned, WorkingCopy(unplanned, dir), handoff, nil, PhaseMove{BackFrom: phase.Implementing, Reason: quoted, At: stepClock})
-	if got := WithTaskText(today, now); got != today || HoldsTaskText(today) {
+	if got := WithTaskText(today, owner); got != today || HoldsTaskText(today) {
 		t.Fatalf("WithTaskText of the task of an issue with no plan rows = %q, holding a task_text block %v, want it whole, false", got, HoldsTaskText(today))
 	}
 }
@@ -569,7 +587,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	if kept := roleRowOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry != started.Entry || kept.EntryTask != started.EntryTask {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it", kept.Entry, kept.EntryTask, started.Entry)
 	}
-	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
+	if sent := WithTaskText(started.EntryTask, texts.Words{Text: manual.Text}); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
 	}
 }
@@ -588,6 +606,16 @@ func loggedLine(logged string, parts ...string) string {
 // (task_text, task_text-1 and on) and its attributes (by and at).
 var taskTextOpening = regexp.MustCompile(`(?m)^<(task_text(?:-[1-9][0-9]*)?)(?: [a-z]+="[^"<>]*")*>$`)
 
+// taskTextOpeningOf is the opening line of the task_text block of task, a task a record drew.
+func taskTextOpeningOf(t *testing.T, task string) string {
+	t.Helper()
+	block, held := taskTextBlock(task)
+	if !held {
+		t.Fatalf("the task holds no task_text block:\n%s", task)
+	}
+	return task[block.Start : block.Start+strings.IndexByte(task[block.Start:], '\n')]
+}
+
 // A start's task composed on Legion's own text of the task default carries no task_text block,
 // since no owner gave that text (CarriedTaskText), and a later version an owner gives changes the
 // text of the running task: the send of the task a claim holds adds the block, so the owner's text
@@ -599,7 +627,8 @@ func TestAHeldTaskComposedOnNoOwnersTextTakesTheTextALaterVersionGives(t *testin
 	t.Parallel()
 	const now = "Build the widget, and its manual."
 	const commit = "1111111111111111111111111111111111111111"
-	owner := &texts.Words{Text: now}
+	const giver = "legion-legion-legion-208-architect"
+	owner := texts.Words{Text: now, By: giver, At: stepClock.UTC()}
 	step := func(p phase.Phase, mutate func(*texts.PhaseAssignmentRecord)) string {
 		t.Helper()
 		task := texts.PhaseAssignmentRecord{TaskHead: texts.TaskHead{Kind: texts.PhaseAssignment, Issue: "LEGION-208"}, Title: "root", Phase: p,
@@ -608,7 +637,7 @@ func TestAHeldTaskComposedOnNoOwnersTextTakesTheTextALaterVersionGives(t *testin
 		return taskText(task)
 	}
 	plain := func(*texts.PhaseAssignmentRecord) {}
-	withText := func(task *texts.PhaseAssignmentRecord) { task.TaskText = owner }
+	withText := func(task *texts.PhaseAssignmentRecord) { task.TaskText = &owner }
 	reason := &texts.Words{Text: "The suite hangs.", By: "tester", At: stepClock}
 	withReason := func(task *texts.PhaseAssignmentRecord) { task.MovedBackFrom, task.Reason = phase.Testing, reason }
 	withBoth := func(task *texts.PhaseAssignmentRecord) { withReason(task); withText(task) }
@@ -626,13 +655,13 @@ func TestAHeldTaskComposedOnNoOwnersTextTakesTheTextALaterVersionGives(t *testin
 			if !HoldsTaskText(tc.held) {
 				t.Errorf("HoldsTaskText(%q) = false, want true: the task names a task of the plan", tc.held)
 			}
-			if got := WithTaskText(tc.held, now); got != tc.want {
+			if got := WithTaskText(tc.held, owner); got != tc.want {
 				t.Errorf("WithTaskText(%q) =\n%q\nwant the task composed with the text\n%q", tc.held, got, tc.want)
 			}
-			if got := WithTaskText(tc.want, now); got != tc.want {
+			if got := WithTaskText(tc.want, owner); got != tc.want {
 				t.Errorf("WithTaskText of the task that holds the text already = %q, want it as it is", got)
 			}
-			if got := WithTaskText(tc.held, ""); got != tc.held {
+			if got := WithTaskText(tc.held, texts.Words{}); got != tc.held {
 				t.Errorf("WithTaskText with no text = %q, want the task as it is", got)
 			}
 		})
@@ -641,8 +670,8 @@ func TestAHeldTaskComposedOnNoOwnersTextTakesTheTextALaterVersionGives(t *testin
 	merger := step(phase.Merging, func(task *texts.PhaseAssignmentRecord) { task.Step = 0 })
 	planless := step(phase.Implementing, func(task *texts.PhaseAssignmentRecord) { task.Standing = texts.Standing{Branch: "legion/LEGION-208"} })
 	for name, task := range map[string]string{"the merger's task": merger, "the task of an issue with no plan rows": planless} {
-		if HoldsTaskText(task) || WithTaskText(task, now) != task {
-			t.Errorf("%s: HoldsTaskText = %v and WithTaskText = %q, want false and the task as it is", name, HoldsTaskText(task), WithTaskText(task, now))
+		if HoldsTaskText(task) || WithTaskText(task, owner) != task {
+			t.Errorf("%s: HoldsTaskText = %v and WithTaskText = %q, want false and the task as it is", name, HoldsTaskText(task), WithTaskText(task, owner))
 		}
 	}
 

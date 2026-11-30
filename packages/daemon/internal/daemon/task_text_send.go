@@ -48,7 +48,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !workflow.HoldsTaskText(own) {
 		return d.Task, d.News, nil
 	}
-	var text string
+	var words texts.Words
 	var found bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
@@ -63,11 +63,12 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		text, found = task.BlockText, true
+		words, found = texts.Words{Text: task.BlockText}, true
 		if texts.Drawn(own) {
 			// A task a record drew carries the text an owner gave and none of Legion's own text of
-			// the task default (workflow.CarriedTaskText).
-			text = workflow.CarriedTaskText(stored.Version, text)
+			// the task default, named by the giver and the time of the version that gave it
+			// (workflow.CarriedTaskWords).
+			words = workflow.CarriedTaskWords(stored.Version, task.BlockText)
 		}
 		return nil
 	}); err != nil {
@@ -76,7 +77,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 	if !found {
 		return d.Task, d.News, nil
 	}
-	rewritten := workflow.WithTaskText(own, text)
+	rewritten := workflow.WithTaskText(own, words)
 	if len(d.News) == 0 {
 		return rewritten, d.News, nil
 	}

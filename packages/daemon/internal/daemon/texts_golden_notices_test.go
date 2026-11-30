@@ -666,10 +666,10 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		want := goldenWant("issue", stall.issue, "holds", stall.holds, "update.round", stall.round, "update.pod", stall.pod,
 			"update.images", texts.ShortDigest(drift[0].Image), "update.settings#", 30)
 		b.notice(r, "drift", ctl, updateStalledNotice(stall, stall.refusal()), want)
-		refused := stall
-		refused.holds, refused.refused = texts.HoldsRuntimeRefused, errors.New(r.words("stalled/refusal", 90))
-		want = goldenWant("issue", stall.issue, "holds", texts.HoldsRuntimeRefused, "refusal", refused.refusal(), "update.round", stall.round)
-		b.notice(r, "refused", ctl, updateStalledNotice(refused, refused.refusal()), want)
+		failed := stall
+		failed.holds, failed.refused = texts.HoldsReplacementFailed, errors.New(r.words("stalled/refusal", 90))
+		want = goldenWant("issue", stall.issue, "holds", texts.HoldsReplacementFailed, "refusal", failed.refusal(), "update.round", stall.round)
+		b.notice(r, "replacement-failed", ctl, updateStalledNotice(failed, failed.refusal()), want)
 
 		member := func(role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) supervise.Claim {
 			return supervise.Claim{Token: r.token(b.t, stall.issue, role), Issue: stall.issue, Role: role, Session: "ses-" + r.id("update/session/"+string(role)),

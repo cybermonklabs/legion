@@ -133,24 +133,24 @@ type KeptDecisionRecord struct {
 // The words of what holds an update round past its bound (UpdateStalledRecord.Holds). No process
 // in the round's pod (HoldsNoProcess) holds a round past its bound only where the runtime replaces
 // no pod by issue (runtime.IssuePodReplacer): where it does, the daemon replaces the pod once the
-// bound has come, and only a refusal of that replacement is told (HoldsRuntimeRefused). A pod the
+// bound has come, and only a failure of that replacement is told (HoldsReplacementFailed). A pod the
 // runtime cannot read (HoldsPodUnread) decides nothing, so the round waits for a read of it that
 // succeeds. An operator's suspension of an agent of the round (HoldsOperator) holds it until the
 // operator resumes; a round only the controller's own suspension holds (HoldsController) is one
 // the controller lifts itself.
 const (
-	HoldsNoProcess      = "no-process"
-	HoldsTwoPods        = "two-pods"
-	HoldsOperator       = "operator"
-	HoldsController     = "controller"
-	HoldsRuntimeRefused = "runtime-refused"
-	HoldsNoPod          = "no-pod"
-	HoldsPodUnread      = "pod-unread"
+	HoldsNoProcess         = "no-process"
+	HoldsTwoPods           = "two-pods"
+	HoldsOperator          = "operator"
+	HoldsController        = "controller"
+	HoldsReplacementFailed = "replacement-failed"
+	HoldsNoPod             = "no-pod"
+	HoldsPodUnread         = "pod-unread"
 )
 
 // UpdateStalledRecord is the notice that an update round is held past its bound (the daemon's
-// tellUpdateStalled): what holds it (a Holds word), the runtime's refusal of the replacement, and
-// the round.
+// tellUpdateStalled): what holds it (a Holds word), the runtime's error from the replacement that
+// failed (Refusal; the call may have failed after its suspension landed), and the round.
 type UpdateStalledRecord struct {
 	NoticeHead
 	Holds   string       `json:"holds"`

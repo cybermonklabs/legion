@@ -177,7 +177,7 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 // after a turn of a role of the issue before it releases the idle pod (pods.IdleDecline), and
 // what the role does are its prompt's.
 func podKeptRecord(issue, pod, reasons string, work runtime.WorkspaceWork) texts.PodKeptRecord {
-	return texts.PodKeptRecord{RoleHead: texts.RoleHead{Kind: texts.PodKept, Issue: issue}, Keep: texts.KeepRound, Pod: pod, Drift: reasons,
+	return texts.PodKeptRecord{RoleHead: texts.RoleHead{Kind: texts.PodKept, Issue: issue}, Pod: pod, Drift: reasons,
 		WorkFound: workFoundOf(work, nil)}
 }
 

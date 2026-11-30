@@ -700,8 +700,8 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("at the bound %s the controller was told %d times, want once", rig.clock.Now(), len(notices))
 		}
-		if notices[0].Holds != texts.HoldsRuntimeRefused || !strings.Contains(notices[0].Refusal, refused.Error()) {
-			t.Errorf("the notice is %+v, want the runtime's refusal and the error the runtime gave, %q", notices[0], refused)
+		if notices[0].Holds != texts.HoldsReplacementFailed || !strings.Contains(notices[0].Refusal, refused.Error()) {
+			t.Errorf("the notice is %+v, want the failed replacement and the error the runtime gave, %q", notices[0], refused)
 		}
 		if notices[0].Update == nil || notices[0].Update.Pod != podUpdatePod {
 			t.Errorf("the notice carries %+v, want the round's pod %s", notices[0].Update, podUpdatePod)

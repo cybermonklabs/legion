@@ -169,6 +169,13 @@ func Block(name string, w Words) string {
 	return drawBlock(blockTags(nil, []block{{name: name, words: w}})[0], w)
 }
 
+// BlockUnder draws w in a block of its own under tag, as Block draws it under the tag it chooses:
+// for a caller that draws one block again in a text it holds and chose the tag against the rest of
+// that text itself (workflow's WithTaskText).
+func BlockUnder(tag string, w Words) string {
+	return drawBlock(tag, w)
+}
+
 // block is one block of a text: the name of the field that holds the words, and the words.
 type block struct {
 	name  string

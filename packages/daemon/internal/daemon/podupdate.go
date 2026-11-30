@@ -1403,7 +1403,7 @@ type podReplacement struct {
 // the round afresh where it did not (finishReplacements): until then nothing is ended, so the round
 // still holds every answered worker's next task. A ReplacePod that keeps failing holds the round
 // past its bound, which only a person can end, so it is told to the controller once the
-// bound has come (tellLateRound, texts.HoldsRuntimeRefused) and names what holds the round. One
+// bound has come (tellLateRound, texts.HoldsReplacementFailed) and names what holds the round. One
 // round is told once.
 //
 // A replacement made is logged on one line that holds for a round that ended either way, by its
@@ -1584,7 +1584,7 @@ type roundCall struct {
 // the last word (asked). The call is bounded to one sweep interval. A last word that refuses is the
 // daemon's own and is logged only, and the round stays open. A call that fails otherwise is logged
 // and its record left for the next sweep (finishReplacements), and past the bound it holds the
-// round, so it is told to the controller once (tellLateRound, texts.HoldsRuntimeRefused).
+// round, so it is told to the controller once (tellLateRound, texts.HoldsReplacementFailed).
 //
 // A call that answers nil made the replacement, or found the round's pod already taken and asked
 // no last word. Such a call took nothing, and the round ends as the act that did take the pod: as
@@ -1636,7 +1636,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 			// call stands, and the next sweep finishes the replacement from it where the runtime
 			// shows the pod taken, or forgets it (finishReplacements).
 			s.log.Error(rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
-			s.tellLateRound(ctx, issue, live, round, pod, reasons, texts.HoldsRuntimeRefused, err, clock)
+			s.tellLateRound(ctx, issue, live, round, pod, reasons, texts.HoldsReplacementFailed, err, clock)
 		}
 		return
 	}
@@ -2311,7 +2311,7 @@ func (s *supervision) issuePodKept(group []supervise.Claim, round string, clock 
 // launch turn (issueReplacementDue), and a refusal there is the daemon's own and is logged only. A
 // replacement the runtime refused for any other reason is retried at the next sweep. Past the
 // bound it holds the round, so it is told to the controller once, as a failed ReplacePod is
-// (tellLateRound, texts.HoldsRuntimeRefused).
+// (tellLateRound, texts.HoldsReplacementFailed).
 //
 // A replacement made ends the round as a replacement the round made (endPodUpdates). The runtime's
 // nil for a pod it found no longer there took nothing, and ends the round as the act that took the

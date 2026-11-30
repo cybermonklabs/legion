@@ -52,7 +52,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	_, delivered := publisher.snapshot()
 	want := record.ConflictNotice(key, &record.PullRequest{Repo: "acme/widgets", Number: 86, HeadSHA: "sha-1", Base: "main"})
 	told := func(sent outboxPublish) bool {
-		return sent.message == noticeSummary(texts.ConflictNotice, key) && reflect.DeepEqual(sent.payload, want)
+		return sent.message == noticeSummary(texts.ConflictNotice, key) && reflect.DeepEqual(sent.payload, &want)
 	}
 	if len(delivered) != 1 || delivered[0].topic != topic || !told(delivered[0]) {
 		t.Fatalf("delivered %+v, want one conflict notice to the tester once its session holds the role", delivered)
@@ -116,7 +116,7 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	want := record.ConflictNotice(key, &record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
 	var topics []string
 	for _, message := range delivered {
-		if message.message == noticeSummary(texts.ConflictNotice, key) && reflect.DeepEqual(message.payload, want) {
+		if message.message == noticeSummary(texts.ConflictNotice, key) && reflect.DeepEqual(message.payload, &want) {
 			topics = append(topics, message.topic)
 		}
 	}

@@ -84,20 +84,21 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 		state != nil && state.Phase == notice.Phase && state.Owner == token
 }
 
-// ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt.
-func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
+// ConflictNoticeAt fences a queued notice against the issue and pull request on each attempt, and
+// answers the issue it is still owed on, or nil where the workflow no longer owes it.
+func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, error) {
 	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
-		return nil, nil, err
+		return nil, err
 	}
 	pr, err := records.PullRequestRow(ctx, tx, key)
 	if err != nil || !conflictNoticeOwed(*issue, pr) || !matchesConflictNotice(pr, notice, token) {
-		return nil, nil, err
+		return nil, err
 	}
 	if lingers, err := record.TreeLingers(ctx, records, tx, issue.Tree); err != nil || lingers {
-		return nil, nil, err
+		return nil, err
 	}
-	return issue, pr, nil
+	return issue, nil
 }
 
 // tellConflictAgain queues a notice for a launch that neither a pending row nor a prior

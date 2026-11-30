@@ -11,7 +11,9 @@ package daemon
 // taken.
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -37,8 +39,20 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 		t.Fatalf("at the bound the controller was told %d times of a replacement that failed, want once", len(notices))
 	}
 	notice := notices[0]
-	if notice.Holds != texts.HoldsRuntimeRefused || notice.Refusal != refused.Error() {
+	if notice.Holds != texts.HoldsReplacementFailed || notice.Refusal != refused.Error() {
 		t.Fatalf("the update-stalled notice says it is held by %q with the refusal %q, want %q and the runtime's error whole: %q",
-			notice.Holds, notice.Refusal, texts.HoldsRuntimeRefused, refused.Error())
+			notice.Holds, notice.Refusal, texts.HoldsReplacementFailed, refused.Error())
+	}
+	// The text the controller reads, bar the runtime's own error in `refusal`, claims no refusal by
+	// the runtime: the suspension may have landed before the call failed, so the notice states the
+	// failure only, and the prompts say what to do if the pod was taken.
+	bare := notice
+	bare.Refusal = ""
+	text, err := json.Marshal(bare)
+	if err != nil {
+		t.Fatalf("encode the update-stalled notice: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(text)), "refus") {
+		t.Errorf("the update-stalled notice says %s, want no word that the runtime refused the replacement: the suspension may have landed before the call failed", text)
 	}
 }

@@ -55,6 +55,10 @@ body: |-
   The notices that Envoy's inbound path is unavailable or restored state their fields alone
   (`outage`, and `error` while it is unavailable), and `envoy_inbox`'s description gives the step
   for each kind of outage.
+  The two notices a session gets for an edge listener's 503 `repositories_unknown` refusal are
+  `Envoy inbound unavailable (envoy_inbox)` with `outage: github_withheld`, and, after the accepted
+  registration, `Envoy inbound restored (envoy_inbox)` with the same `outage`; no session receives
+  a notice named "Envoy GitHub topics withheld".
   A daemon card leaves out a `role` only where it names the reader itself, on its own issue's role
   topic, and keeps a `role` that names another session of the reader's role, such as the
   `role: architect` of a notice about a child's own architect, which reaches the architect above it.

@@ -16,6 +16,10 @@ body: |-
   (`notice: session id changed (envoy_whoami)`, `notice: unread messages (envoy_inbox)`), since Oh
   My Pi shows the model only the first line of a tool's description until the model opens its
   `xd://` device.
+  The two notices a session gets for an edge listener's 503 `repositories_unknown` refusal are
+  `Envoy inbound unavailable (envoy_inbox)` with `outage: github_withheld`, and, after the accepted
+  registration, `Envoy inbound restored (envoy_inbox)` with the same `outage`; no session receives
+  a notice named "Envoy GitHub topics withheld".
   AskGate's reviewers read each transcript message's later lines opened by `> `, which escaped text
   never holds, so a tool result that quotes `**user**: ...` on a line of its own reads as part of
   that result and not as the person's message. The `Pictures:` lines after a delivered card keep

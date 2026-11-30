@@ -1409,7 +1409,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // the daemon's periodic wake, whose issue is the project key. An update-stalled notice names an
 // issue whose update round has passed its bound (`pod_update_grace_minutes` after it opened)
 // while something still holds it: a holding suspension of a role the round asks, a pod
-// replacement the runtime refused (ReplacePod, or ReplaceIssuePod for a pod with no role process
+// replacement that failed (ReplacePod, or ReplaceIssuePod for a pod with no role process
 // in it), no claim recording a process in the round's pod (or in any pod), claims recording two
 // pods, or a pod the runtime cannot read. No process in the round's pod holds the round past its
 // bound only where a suspension that holds (an operator's or the controller's) holds a role of
@@ -2235,9 +2235,8 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // runner publishes, Record), and Urgency the urgency its builder decided for its reader from the
 // list (texts.UrgencyOf), since the builder knows the reader and the issue's phase. NewRoleMessage
 // builds one. A row an older daemon queued has no kind: its Body is the whole of what the holder
-// is told, and it is published as that text for one release, at med, but for a conflict notice's
-// (Conflict set), which is published at the urgency the list gives that kind for the holder's
-// role.
+// is told, and it is published as that text for one release, at med, a conflict notice's (Conflict
+// set) too.
 //
 // A low message to a role whose claim is released is told nothing either, and is not woken for:
 // the row finishes without a publish. The message's three senders in the workflow - tellChecks
@@ -4010,7 +4009,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Round == "" {
 			return fmt.Errorf("an update ask names the round it asks for")
 		}
-		facts := !value.EndsAt.IsZero() || len(value.Images) > 0 || len(value.Settings) > 0 || value.Reasons != "" || value.BreaksPod
+		facts := !value.EndsAt.IsZero() || len(value.Images) > 0 || len(value.Settings) > 0 || value.Reasons != "" || value.BreaksPod ||
+			value.BuiltFrom != "" || value.Repository != ""
 		if value.Text == "" && value.EndsAt.IsZero() {
 			return fmt.Errorf("an update ask names the moment its round ends, as a row an older daemon queued carries the text the sweep built for its round")
 		}

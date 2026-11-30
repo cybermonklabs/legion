@@ -21,8 +21,9 @@ import (
 // (Machine.writesWaitUntil); a read that lands after one that failed adds the events the wait
 // dropped (Machine.rereadDropped). It is pinned as a constant for the reason RefusedWriteLine
 // is: an operator and a production check read the pair of lines whole. It is exported for the
-// reason RefusedWriteLine is: prompts/roles/controller-root.md names both lines as literal text
-// and daemon/claim_write_refused_test.go reads them, so a change to either changes the prompt too.
+// reason RefusedWriteLine is: the test of the daemon package reads both lines
+// (daemon/claim_write_refused_test.go), and the controller's prompt
+// (prompts/roles/controller-root.md) names them by hand, as literal text.
 const RereadLine = "supervise: the claim was read again from the store after a refused write"
 
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no

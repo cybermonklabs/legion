@@ -121,7 +121,7 @@ func keptOwed(ctx context.Context, tx pgx.Tx, store record.Store, steps []record
 	if err != nil {
 		return nil, nil, err
 	}
-	kept := keptStanding(gates, steps, tree, owed)
+	kept, _ := keptStanding(gates, steps, tree, owed)
 	if len(kept.Decisions) == 0 && kept.Approved == 0 {
 		return nil, gates, nil
 	}
@@ -208,7 +208,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // retired rather than sent. A catch-up names the same part of owed as fields when it is delivered
 // (CatchUpKept).
 func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (string, record.KeptDecisions) {
-	kept := keptStanding(gates, steps, tree, owed)
+	kept, _ := keptStanding(gates, steps, tree, owed)
 	if len(kept.Decisions) == 0 && kept.Approved == 0 {
 		return "", kept
 	}
@@ -232,22 +232,18 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 // claimed, not to what this names.
 func CatchUpKept(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions,
 	words map[string]texts.WordsMeta) (*record.KeptDecisions, map[string]texts.WordsMeta) {
-	kept := record.KeptDecisions{KeptApproval: standingApproval(gates, steps, tree, owed.KeptApproval)}
+	kept, places := keptStanding(gates, steps, tree, owed)
+	if len(kept.Decisions) == 0 && kept.Approved == 0 {
+		return nil, nil
+	}
 	var told map[string]texts.WordsMeta
-	for was, d := range owed.Decisions {
-		if keptSuperseded(gates[d.Issue], steps, d) != nil {
-			continue
-		}
+	for at, was := range places {
 		if meta, worded := words[keptAnswerPath(was)]; worded {
 			if told == nil {
 				told = map[string]texts.WordsMeta{}
 			}
-			told[keptAnswerPath(len(kept.Decisions))] = meta
+			told[keptAnswerPath(at)] = meta
 		}
-		kept.Decisions = append(kept.Decisions, d)
-	}
-	if len(kept.Decisions) == 0 && kept.Approved == 0 {
-		return nil, nil
 	}
 	if kept.Approved > 0 {
 		kept.Latest, kept.Document = keptLatest(gates, tree, kept), stepRef(tree, kept.Step.OrSpec())
@@ -350,15 +346,21 @@ func keptLatest(gates KeptGates, tree string, kept record.KeptDecisions) int {
 // record.DesignGate.ApprovedByPerson), and it is asked as a person's (StepApprovalStands with no
 // basis), so the task names no approval of the root's document that a basis gave
 // (dispatch://INFRA-3320, R2 and R3).
-func keptStanding(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) record.KeptDecisions {
+//
+// places is, for each decision of the kept part, the place that decision has in owed, in kept's
+// order, so a reader that holds a key by a decision's place in owed (keptAnswerPath) finds the
+// decision's key again by its place in the part that stays.
+func keptStanding(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptDecisions) (record.KeptDecisions, []int) {
 	kept := record.KeptDecisions{KeptApproval: standingApproval(gates, steps, tree, owed.KeptApproval)}
-	for _, d := range owed.Decisions {
+	var places []int
+	for was, d := range owed.Decisions {
 		if keptSuperseded(gates[d.Issue], steps, d) != nil {
 			continue
 		}
 		kept.Decisions = append(kept.Decisions, d)
+		places = append(places, was)
 	}
-	return kept
+	return kept, places
 }
 
 // standingApproval is owed, the approval a re-admission kept for tree, where it is still the

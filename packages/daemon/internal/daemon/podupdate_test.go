@@ -2438,8 +2438,8 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
 	}
-	if notices[0].Holds != texts.HoldsRuntimeRefused || !strings.Contains(notices[0].Refusal, "the api server refused the suspension") {
-		t.Errorf("the notice is %+v, want the runtime's refusal and the error the runtime gave", notices[0])
+	if notices[0].Holds != texts.HoldsReplacementFailed || !strings.Contains(notices[0].Refusal, "the api server refused the suspension") {
+		t.Errorf("the notice is %+v, want the failed replacement and the error the runtime gave", notices[0])
 	}
 	wantAnswered(t, notices[0], claim.RoleImplementer)
 	wantNoRefusedNotice(t, rig)

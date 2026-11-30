@@ -439,12 +439,11 @@ type IdleReleaseDeclinedRecord struct {
 // PodKeptRecord is the message to the worker of an issue's open phase that the daemon kept the
 // issue's pod for its disk (the daemon's podKeptRecord): an update round's read of the workspace
 // before its replacement found work that no branch or tag on origin holds, and the round ended
-// with no replacement (Keep: KeepRound). It names the pod, the drift the round was opened for
+// with no replacement. It names the pod, the drift the round was opened for
 // (Drift, absent where the daemon recorded none), and what the read found (WorkFound). What the
 // worker does with it is its prompt's.
 type PodKeptRecord struct {
 	RoleHead
-	Keep  string `json:"keep"`
 	Pod   string `json:"pod"`
 	Drift string `json:"drift,omitempty"`
 	WorkFound

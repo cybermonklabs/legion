@@ -204,7 +204,7 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 	drift := r.words("podkept/drift", 10)
 	pod := "pod-" + r.id("podkept/pod")
 	b.roleMessage(r, "round", claim.RoleImplementer, issue, podKeptRecord(issue, pod, drift, work), texts.UrgencyOf(texts.PodKept, claim.RoleImplementer, texts.Variant{}),
-		goldenWant("issue", issue, "keep", texts.KeepRound, "pod", pod, "drift", drift, "changed", true, "head", work.Head, "commits", 1, "commit_ids", work.Commits))
+		goldenWant("issue", issue, "pod", pod, "drift", drift, "changed", true, "head", work.Head, "commits", 1, "commit_ids", work.Commits))
 
 	// phase-ended: the plain form, and under a merge forward the move dropped.
 	held := r.words("ended/held", 25)

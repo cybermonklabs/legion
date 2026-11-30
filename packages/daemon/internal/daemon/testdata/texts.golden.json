@@ -12384,7 +12384,7 @@
     },
     {
       "kind": "update-stalled",
-      "variant": "refused",
+      "variant": "replacement-failed",
       "sample": 1,
       "reader": "controller",
       "form": "controller-notice",
@@ -12441,12 +12441,12 @@
           ]
         },
         "refusal": "nuujwk sduzhufnp did edsdkp gbbmokzja vfuc jcsh yvcmqe dmyoufq jnzihgpy hhzpodget htfrmlxw",
-        "holds": "runtime-refused"
+        "holds": "replacement-failed"
       }
     },
     {
       "kind": "update-stalled",
-      "variant": "refused",
+      "variant": "replacement-failed",
       "sample": 2,
       "reader": "controller",
       "form": "controller-notice",
@@ -12503,7 +12503,7 @@
           ]
         },
         "refusal": "fpdepkesi tqmzjmckd evovkx ucbaeh hvk difaxfnk boonadj iuja wys mkygyjxy xyxtx ybqt zjfm v",
-        "holds": "runtime-refused"
+        "holds": "replacement-failed"
       }
     },
     {
@@ -15231,7 +15231,6 @@
       "payload": {
         "kind": "pod-kept",
         "issue": "ALPHA-1330",
-        "keep": "round",
         "pod": "pod-936a57f1-fd56-a81a-e0ee-ffcced31f2cf",
         "drift": "jkh njnctp",
         "changed": true,
@@ -15254,7 +15253,6 @@
       "payload": {
         "kind": "pod-kept",
         "issue": "BRAVO-2330",
-        "keep": "round",
         "pod": "pod-ded5bce8-e228-4e5f-ad13-7750c2f2ecb6",
         "drift": "rbpwpnq kb",
         "changed": true,
