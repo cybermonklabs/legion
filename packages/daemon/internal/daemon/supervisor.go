@@ -53,9 +53,8 @@ type supervisor struct {
 	mu      sync.RWMutex
 	stopped bool
 	feeding sync.WaitGroup
-	// members is each claim's member by its token (claim.Token to *member), the one map of them.
-	// add stores each member once, under mu, and nothing deletes one. The readers that hold mu read
-	// it through supervisedMember and everyMember, so it does not change while they read it, and
+	// members is each claim's member by its token (claim.Token to *member). add stores each member
+	// once, under mu, and nothing deletes one, so a reader that holds mu sees no add while it reads;
 	// supervisedMachine reads it without mu. A key written once and read many times is the use
 	// sync.Map is made for.
 	members sync.Map
@@ -103,11 +102,7 @@ func (s *supervisor) everyMember(yield func(claim.Token, *member) bool) {
 func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	m, ok := s.supervisedMember(token)
-	if !ok {
-		return nil, false
-	}
-	return m.machine, true
+	return s.supervisedMachine(token)
 }
 
 // claimInTurn names a claim of issue other than except whose agent is in a turn now, or is about
@@ -584,13 +579,7 @@ func (s *supervisor) stop() {
 
 // wait blocks until every send any machine started has had its outcome handled.
 func (s *supervisor) wait() {
-	s.mu.RLock()
-	machines := make([]*supervise.Machine, 0, s.count())
-	for _, m := range s.everyMember {
-		machines = append(machines, m.machine)
-	}
-	s.mu.RUnlock()
-	for _, m := range machines {
+	for _, m := range s.supervised() {
 		m.Wait()
 	}
 }

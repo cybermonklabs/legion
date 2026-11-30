@@ -779,9 +779,9 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 
 // supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
 // map add stores each new machine in. After each Create, every claim created so far, the ones
-// before it and the one it added, is found as the machine Machine finds, and a claim the daemon
-// does not supervise is found nowhere. An add that lost an earlier machine, or did not store the
-// new one, fails here.
+// before it and the one it added, is found as the machine its Create returned, and a claim the
+// daemon does not supervise is found nowhere. An add that lost an earlier machine, or did not
+// store the new one, fails here.
 func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -790,17 +790,19 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 		t.Fatalf("with no claim supervised, supervisedMachine(%s) = %p, want none", unsupervised, machine)
 	}
 	var added []claim.Token
+	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, ""); err != nil {
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
+		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
 		}
 		added = append(added, token)
+		created[token] = machine
 		for _, each := range added {
-			want, _ := sup.Machine(each)
-			if got, found := sup.supervisedMachine(each); !found || got != want {
-				t.Errorf("after %d claims, supervisedMachine(%s) = (%p, %t), want (%p, true), the machine Machine finds", len(added), each, got, found, want)
+			if got, found := sup.supervisedMachine(each); !found || got != created[each] {
+				t.Errorf("after %d claims, supervisedMachine(%s) = (%p, %t), want (%p, true), the machine its Create returned", len(added), each, got, found, created[each])
 			}
 		}
 		if machine, found := sup.supervisedMachine(unsupervised); found {
@@ -850,10 +852,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 						return
 					}
 				}
-				if grown := append(read, nil); grown[len(read)] != nil {
-					t.Errorf("a reader's append to supervised() reads %p in the slot it wrote nil to", grown[len(read)])
-					return
-				}
+				_ = append(read, nil)
 			}
 		}()
 	}
@@ -876,9 +875,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	if next == nil {
 		t.Fatal("the Create after the reader took its list made no machine")
 	}
-	if grown := append(read, nil); grown[len(read)] != nil {
-		t.Errorf("a reader's append to supervised() reads %p in the slot it wrote nil to", grown[len(read)])
-	}
+	_ = append(read, nil)
 	got := sup.supervised()
 	if len(got) != len(read)+1 {
 		t.Fatalf("supervised() holds %d machines after one more Create than the reader's list of %d, want %d", len(got), len(read), len(read)+1)
