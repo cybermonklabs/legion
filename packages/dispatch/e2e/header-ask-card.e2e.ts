@@ -18,7 +18,7 @@ import {
   seedR1Shapes,
   seedRootIssue,
 } from "./header-ask-card-seed";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { signIn } from "./users";
 
@@ -56,12 +56,26 @@ async function at(page: Page, width: number): Promise<void> {
   await page.setViewportSize({ height: 900, width });
 }
 
-/** Opens the Inbox on `askId`: selected beside the list from 1280 px, opened in place below. */
-async function openInboxItem(page: Page, askId: string, width: number): Promise<void> {
-  await page.goto(width >= 1280 ? `/?item=${askId}&assignee=everyone` : "/?assignee=everyone");
-  await expect(page.locator(`[data-inbox-row="${askId}"]`).first()).toBeVisible();
-  if (width < 1280) await page.locator(`[data-inbox-row="${askId}"] time`).first().click();
-  await expect(page.locator(`[data-ask-card="${askId}"] [data-ask-body]`).first()).toBeVisible();
+/** Opens the Inbox on `askId` as the page draws it, at any width: the address names the item,
+ *  and where the page draws no reading column beside its list, so `opened` does not stand once
+ *  the page has read, the row is pressed to open it in place of the list. `opened` is what
+ *  stands once the item is open. */
+async function openInboxAt(page: Page, askId: string, opened: Locator): Promise<void> {
+  await page.goto(`/?item=${askId}&assignee=everyone`);
+  const row = page.locator(`[data-inbox-row="${askId}"]`).first();
+  await expect(row).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  if (!(await opened.isVisible())) await row.locator("time").first().click();
+  await expect(opened).toBeVisible();
+}
+
+/** Opens the Inbox on the question `askId`, its card drawn. */
+async function openInboxItem(page: Page, askId: string): Promise<void> {
+  await openInboxAt(
+    page,
+    askId,
+    page.locator(`[data-ask-card="${askId}"] [data-ask-body]`).first()
+  );
 }
 
 /** The space above the ask body: from the item's surface (the reading view below 1280 px, the
@@ -92,9 +106,7 @@ test("row 1: the card head and the Inbox controls are lower than on main @phone"
   const seed = await seedOpenAsk({ replies: 2 });
   for (const width of widths()) {
     await at(page, width);
-    await page.goto(
-      width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
-    );
+    await page.goto("/?assignee=everyone");
     await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
     const controls =
       width < 768
@@ -109,7 +121,7 @@ test("row 1: the card head and the Inbox controls are lower than on main @phone"
       expect(height ?? 0, `${selector} at ${width}`).toBeLessThan(MAIN.controls[width]);
       expect(height ?? 0, `${selector} at ${width}`).toBeGreaterThanOrEqual(controlHeight(width));
     }
-    await openInboxItem(page, seed.askId, width);
+    await openInboxItem(page, seed.askId);
     const head = await headSpace(page, seed.askId);
     if (width === 390) expect(head, "the head at 390 px").toBeLessThanOrEqual(MAIN.head[390]);
     else expect(head, `the head at ${width} px`).toBeLessThan(MAIN.head[width]);
@@ -152,7 +164,7 @@ test("row 3: priority and urgency stand side by side in the card", async ({ page
   const seed = await seedOpenAsk({ priority: 1, urgency: "high" });
   for (const width of [1440, 1024]) {
     await at(page, width);
-    await openInboxItem(page, seed.askId, width);
+    await openInboxItem(page, seed.askId);
     const card = page.locator(`[data-ask-card="${seed.askId}"]`);
     const urgency = await card.locator("[data-ask-urgency]").boundingBox();
     const priority = await card.locator("[data-ask-priority]").boundingBox();
@@ -214,12 +226,7 @@ test("row 5: an approval in the Inbox shows its thread under the request @phone"
     await at(page, width);
     // An approval request draws no ask card: the pane draws its request and its document, so the
     // row is opened and the pane waited for.
-    await page.goto(
-      width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
-    );
-    await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
-    if (width < 1280) await page.locator(`[data-inbox-row="${seed.askId}"] time`).first().click();
-    await expect(page.getByTestId("pane-approval-question")).toBeVisible();
+    await openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question"));
     const pane = page.getByTestId("inbox-pane");
     const thread = pane.getByTestId(`thread-${seed.askId}`);
     await expect(thread, `the thread at ${width}`).toBeVisible();
@@ -337,7 +344,7 @@ test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
         await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
         await assertFits(page);
       }
-      await openInboxItem(page, seeds.question.askId, 1024);
+      await openInboxItem(page, seeds.question.askId);
       await assertFits(page);
       for (const control of await designControls(page)) {
         expect(control.height, `${control.name} with touch ${touch}`).toBe(28);
@@ -357,7 +364,7 @@ test("on a phone the card holds its own actions and More repeats no title @phone
   const title = "The mirror waits a week behind the ledger";
   const seed = await seedOpenAsk({ replies: 2, title });
   await at(page, 390);
-  await openInboxItem(page, seed.askId, 390);
+  await openInboxItem(page, seed.askId);
   const card = page.locator(`[data-ask-card="${seed.askId}"]`);
   const actions = card.locator("[data-ask-card-actions]");
   await expect(actions, "the card's own actions stand in the card").toBeVisible();
@@ -431,13 +438,13 @@ test("no badge of the head overlaps the title @phone", async ({ page }) => {
     await at(page, width);
     for (const seed of [question, approval]) {
       const isApproval = seed === approval;
-      await page.goto(
-        width >= 1280 ? `/?item=${seed.askId}&assignee=everyone` : "/?assignee=everyone"
+      await openInboxAt(
+        page,
+        seed.askId,
+        isApproval
+          ? page.getByTestId("pane-approval-question")
+          : page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
       );
-      await expect(page.locator(`[data-inbox-row="${seed.askId}"]`).first()).toBeVisible();
-      if (width < 1280) {
-        await page.locator(`[data-inbox-row="${seed.askId}"] time`).first().click();
-      }
       // A phone's strip holds the title and the marks; on a wider screen the card's head holds
       // a question's, and the column's head an approval's.
       const [head, title] =
@@ -462,7 +469,7 @@ const SIZES = new Set(["12px", "14px", "20px"]);
 /** The surfaces of R1 each audit reads, as the seed made them. */
 async function surfaces(page: Page, seeds: R1Seeds, width: number) {
   return [
-    async () => openInboxItem(page, seeds.question.askId, width),
+    async () => openInboxItem(page, seeds.question.askId),
     async () => page.goto(`/issues/${seeds.root}`),
     async () => page.goto(`/issues/${seeds.root}?issue_page=new`),
     async () =>

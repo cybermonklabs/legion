@@ -43,7 +43,6 @@ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { usePhoneLayout } from "./features/prototype/prototype-choices";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -88,6 +87,7 @@ import {
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -310,7 +310,7 @@ function InboxPage(): ReactNode {
   // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
   // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
-  const phone = usePhoneLayout();
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
@@ -675,7 +675,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = usePhoneLayout() && routeIsInbox(location.pathname);
+  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
   // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On a
   // phone the Inbox draws its one bar, and that control in it, only once its reads answer, so the
   // shell keeps its own bar, with Menu, while the Inbox loads, fails or is a fallback.

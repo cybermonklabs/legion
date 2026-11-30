@@ -35,7 +35,6 @@ import {
 import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
-import { useDesktopLayout, usePhoneLayout } from "../prototype/prototype-choices";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -51,6 +50,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { type KeymapScope, takesTypedText, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
+import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
@@ -718,16 +718,14 @@ export function Inbox({
   const { search, state: entryState } = useLocation();
   const navigate = useNavigate();
   const filter = filterOverride ?? parseInboxSearch(search);
-  // The reading column stands beside the list from 1280 px, on the page alone (`columns`), and
-  // from 768 px where the reader chose the desktop layout there (`useDesktopLayout`). Below that
-  // the page draws the same short rows, and a row the reader opens is read in place of the
-  // list; the drawer is the list of cards at every width.
-  const wideEnoughForPane = useDesktopLayout();
+  // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
+  // Below that width the page draws the same short rows, and a row the reader opens is read in
+  // place of the list; the drawer is the list of cards at every width.
+  const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
   const columns = pane && wideEnoughForPane;
-  // The Inbox page on a phone, and up to 1279 px where the reader chose the phone layout there
-  // (`usePhoneLayout`): its header is the one bar of `PhoneInboxBar`, a short row shows who
-  // wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
-  const phonePage = usePhoneLayout() && pane;
+  // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
+  // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
+  const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
