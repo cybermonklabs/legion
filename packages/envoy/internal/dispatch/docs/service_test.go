@@ -148,11 +148,11 @@ func newTestServiceOnClock(t *testing.T, logger *slog.Logger, serviceClock clock
 // (socketWriteTimeout of the moment testwait's waits give up): what a test sets as a service's
 // srv.PeerWriteTimeout, srv.HandshakeTimeout or srv.CloseFrameTimeout once New has run and before
 // a socket connects, so no wall-clock span of ygo's or of a refused close ends a write the test
-// reads, or a socket whose first frame ygo has not read yet (ygo's handshake deadline)
-// (dispatch://INFRA-3149/comment/8c59929f-c414-4be9-a328-245631bd91c9). Each field is read only
-// on a goroutine that serves a socket's request (ygo's at each write, at the socket's first read
-// and at its close, ServeHTTP's at a refusal, closeRefusedSocket), and that goroutine starts after
-// the test's dial, so a value set before the test's first connection is the one every read sees.
+// reads, or a socket whose first frame ygo has not read yet (ygo's handshake deadline). Each field
+// is read only on a goroutine that serves a socket's request (ygo's at each write, at the socket's
+// first read and at its close, ServeHTTP's at a refusal, closeRefusedSocket), and that goroutine
+// starts after the test's dial, so a value set before the test's first connection is the one every
+// read sees.
 func socketGiveUp(t *testing.T) time.Duration {
 	t.Helper()
 	return socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))

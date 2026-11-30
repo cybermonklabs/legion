@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	pair.taskA.srv.PeerWriteTimeout, pair.taskB.srv.PeerWriteTimeout = socketGiveUp(t), socketGiveUp(t)
 	pair.taskA.srv.HandshakeTimeout, pair.taskB.srv.HandshakeTimeout = socketGiveUp(t), socketGiveUp(t)
 	// Each listener hub runs on a clock that nothing moves, so its idle wait and ping never end the
-	// connection the marker crosses (INFRA-3149's ruling on pglisten's bounds).
+	// connection the marker crosses.
 	runAwarenessOnClock(t, pair.taskA, clocktest.Held())
 	runAwarenessOnClock(t, pair.taskB, clocktest.Held())
 	carol := pair.openReader(t, pair.serverA, "carol")
@@ -45,10 +46,16 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	}
 	// A marker after the ten: the first client, which the bound lets through, once more in a state
 	// the room has not held. The socket's frames reach its room in the order mallory sent them (the
-	// filter rewrites each in turn, awareness_limit.go), and the room's changes reach carol, and
-	// through the relay bob, in the order the room made them (awareness_relay.go). So a reader that
-	// holds the marker holds whatever the ten frames before it left there, and the counts below
-	// read the room's last word on them, with no span to wait out.
+	// filter rewrites each in turn, awareness_limit.go), and the room's changes reach carol in the
+	// order the room made them, so once carol holds the marker she holds whatever the ten frames
+	// before it left there, and her count reads the room's last word on them, with no span to wait
+	// out. The room's changes do not reach bob in that order: the relay sends a client's state as
+	// the room holds it at its flush, not in the order the room made the changes
+	// (awareness_relay.go), so a batch the relay took while it held the first client alone can
+	// bring bob the marker ahead of the clients the room took after it. So bob waits for each of
+	// the socket's clients carol holds before his are counted: they are the ones task A's room
+	// holds, and bob's states come only from that room, through the relay, so once he holds each of
+	// them his count is final too.
 	marker := cursorOf("mallory", 1)
 	setAwareness(t, mallory, first, marker)
 	if err := carol.AwaitAwareness(t, holdsAwareness(first, marker)); err != nil {
@@ -57,12 +64,24 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	if err := bob.AwaitAwareness(t, holdsAwareness(first, marker)); err != nil {
 		t.Fatalf("bob on task B never held the socket's marker: %v", err)
 	}
-	onA, onB := 0, 0
-	for client := range carol.AwarenessStates() {
-		if client >= first && client < first+announced {
-			onA++
+	var carolHolds []uint64
+	carolStates := carol.AwarenessStates()
+	for client := first; client < first+announced; client++ {
+		if _, held := carolStates[client]; held {
+			carolHolds = append(carolHolds, client)
 		}
 	}
+	if err := bob.AwaitAwareness(t, func(states map[uint64]json.RawMessage) bool {
+		for _, client := range carolHolds {
+			if _, held := states[client]; !held {
+				return false
+			}
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("bob on task B never held each of the socket's clients carol on task A holds, %v: %v", carolHolds, err)
+	}
+	onA, onB := len(carolHolds), 0
 	for client := range bob.AwarenessStates() {
 		if client >= first && client < first+announced {
 			onB++
