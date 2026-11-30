@@ -643,6 +643,7 @@ var githubEventKinds = map[string]string{
 	"issue_comment":               "comment",
 	"pull_request_review":         "review",
 	"pull_request_review_comment": "comment",
+	"merge_group":                 "merge_group",
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1092,7 +1093,12 @@ func githubPayload(event string, body map[string]any) string {
 			// a state in the action: a label, an edit, a lock and every other action can come after
 			// a close, so Dispatch stores the state from this field (delivery's
 			// recordPullRequestHead).
-			"state":            nestedString(body, "pull_request", "state"),
+			"state": nestedString(body, "pull_request", "state"),
+			// draft is GitHub's draft flag, and stack_read says this listener read the pull request's
+			// stack (below): Dispatch's merge window takes a payload without them for an older
+			// listener's, which leaves the draft unknown and the stack as it was.
+			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
+			"stack_read":       "true",
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
@@ -1103,6 +1109,29 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at": nestedString(body, "pull_request", "updated_at"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
+		// request is in no stack, which stack_read above lets a reader tell from an older listener.
+		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
+			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
+			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
+			data["stack_position"] = nestedNumberString(body, "pull_request", "stack", "position")
+			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
+		}
+	case "merge_group":
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
+		// actions are published nowhere.
+		if action != "checks_requested" && action != "destroyed" {
+			return ""
+		}
+		data = map[string]string{
+			"kind":     "merge_group",
+			"action":   action,
+			"repo":     repo,
+			"head_sha": nestedString(body, "merge_group", "head_sha"),
+			"head_ref": nestedString(body, "merge_group", "head_ref"),
+			"base_sha": nestedString(body, "merge_group", "base_sha"),
+			"base_ref": nestedString(body, "merge_group", "base_ref"),
+		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")
 		data = map[string]string{
