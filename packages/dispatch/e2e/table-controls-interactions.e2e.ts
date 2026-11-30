@@ -2563,8 +2563,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${person}$`),
     },
     {
-      // Its value is the badge: the trigger's words of its own, which say whether the issue
-      // inherits it, are what its name goes on to after its label and are never shown.
+      // The trigger's visible text is the badge; its description is outside the trigger.
       name: "the issue header's Repository",
       // The list is the value of the Repository row of the header's Details, which the reader
       // opens, on the issue the Assignee's list was read on.
@@ -2572,9 +2571,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await openIssueDetails(page);
       },
       trigger: repository,
-      // The badge, the one hidden element of the trigger that is not its chevron's `svg`.
-      value: async () =>
-        (await repository.locator('[aria-hidden="true"]:not(svg)').innerText()).trim(),
+      value: async () => (await repository.innerText()).trim(),
       word: repositoryWord,
       left: repositoryLeft,
       picked: repositoryPicked,

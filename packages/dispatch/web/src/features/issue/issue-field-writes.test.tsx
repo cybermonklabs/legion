@@ -2533,12 +2533,8 @@ function renderRepo(repo: string | null, resolved: string | null) {
   const trigger = () => screen.getByRole("button", { name: pickNamed("Repository of CORE-1") });
   /** The repositories the open list suggests, its options after Inherit. */
   const suggestions = () => repoSuggestions(panelOf(trigger()));
-  /** What the trigger's name reads after its label, which names a repository that is not the
-   *  issue's own. */
-  const described = () => shownBy(trigger());
   return {
     client,
-    described,
     detailRead,
     suggestions,
     trigger,
@@ -2556,10 +2552,7 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
       error: "acme/gadgets cannot be the repository of CORE-1",
     })
   );
-  const { client, described, detailRead, suggestions, trigger, unmount } = renderRepo(
-    null,
-    "acme/widgets"
-  );
+  const { client, detailRead, suggestions, trigger, unmount } = renderRepo(null, "acme/widgets");
   const user = userEvent.setup();
   try {
     await user.hover(trigger());
@@ -2575,7 +2568,9 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
       "aria-selected",
       "true"
     );
-    expect(described()).toBe("acme/widgets, inherited or the project's default");
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
+    );
     const [row] = client.getQueryData<IssueSummary[]>(listKey) ?? [];
     expect([row?.repo, row?.resolved_repo]).toEqual([null, "acme/widgets"]);
     // The issue is read again, as Dispatch holds it.
@@ -2589,23 +2584,27 @@ test("a refused repository pick puts back the repository Dispatch last confirmed
 test("an Inherit pick of the repository shows the repository the issue showed before, not as its own, until the answer names the inherited one", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-  const { described, suggestions, trigger, unmount } = renderRepo("acme/gadgets", "acme/gadgets");
+  const { suggestions, trigger, unmount } = renderRepo("acme/gadgets", "acme/gadgets");
   const user = userEvent.setup();
   try {
-    expect(described()).toBe("acme/gadgets");
+    expect(trigger()).toHaveAccessibleDescription("acme/gadgets");
     await user.hover(trigger());
     await user.click(trigger());
     await waitFor(() => expect(suggestions()).toEqual(["acme/widgets", "acme/gadgets"]));
     await pickRepo(user, trigger, "");
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ repo: null }]));
-    expect(described()).toBe("acme/gadgets, inherited or the project's default");
+    expect(trigger()).toHaveAccessibleDescription(
+      "acme/gadgets, inherited or the project's default"
+    );
 
     await act(async () => {
       save.resolve({ ...issue, repo: null, resolved_repo: "acme/widgets" });
       await save.promise;
     });
     await waitFor(() =>
-      expect(described()).toBe("acme/widgets, inherited or the project's default")
+      expect(trigger()).toHaveAccessibleDescription(
+        "acme/widgets, inherited or the project's default"
+      )
     );
   } finally {
     unmount();

@@ -1172,19 +1172,17 @@ test("issue header suggests its project's default repository, and a child resolv
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${parent.key}`);
-    const header = page.getByTestId("issue-header");
     // The repository is a row of Details; once opened, Details stays open for alice across the
     // reload and the other issue below.
     await openIssueDetails(page);
-    // The visible badge; the trigger's name repeats its text from a span of its own.
-    const badge = (text: RegExp) => header.locator('span[aria-hidden="true"]', { hasText: text });
     const control = page.getByLabel(`Repository of ${parent.key}`);
+    const badge = (text: RegExp) => control.getByText(text);
     const repositories = page.getByRole("listbox", { name: `Repository of ${parent.key} options` });
-    // The badge names the project's default, which the issue inherits, and so does the trigger's
-    // name after its label, which is what a screen reader hears beside Inherit.
+    // The trigger shows the project's default and describes it as inherited.
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(
-      `Repository of ${parent.key} acme/widgets, inherited or the project's default`
+    await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
+    await expect(control).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
     // The list suggests the project's default repository after Inherit, the one picked; another
     // project's default is not offered.
@@ -1233,8 +1231,9 @@ test("issue header suggests its project's default repository, and a child resolv
       .poll(() => getIssue(parent.key))
       .toMatchObject({ repo: null, resolved_repo: "acme/widgets" });
     await page.reload();
-    await expect(page.getByLabel(`Repository of ${parent.key}`)).toHaveAccessibleName(
-      `Repository of ${parent.key} acme/widgets, inherited or the project's default`
+    await expect(control).toHaveAccessibleName(`Repository of ${parent.key} acme/widgets`);
+    await expect(control).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
 
@@ -1258,6 +1257,10 @@ test("issue header suggests its project's default repository, and a child resolv
     const bareControl = page.getByLabel(`Repository of ${bare.key}`);
     await expect(bareControl).toHaveAccessibleName(`Repository of ${bare.key} No repository`);
     await bareControl.click();
+    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
+      "placeholder",
+      "owner/name"
+    );
     await expect(
       page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option")
     ).toHaveText(["✓Inherit"]);
@@ -1283,15 +1286,20 @@ test("an open issue's header follows its project's default repository as it is s
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
     await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const badge = (text: RegExp) => header.locator('span[aria-hidden="true"]', { hasText: text });
     const control = page.getByLabel(`Repository of ${issue.key}`);
+    const badge = (text: RegExp) => control.getByText(text);
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     /** The rows of the issue's Repository list, read with the list opened and closed again by
      *  Escape, which picks nothing. */
-    const listed = async (rows: string[]): Promise<void> => {
+    const listed = async (rows: string[], placeholder?: string): Promise<void> => {
       await control.click();
       await expect(repositories.getByRole("option")).toHaveText(rows);
+      if (placeholder !== undefined) {
+        await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
+          "placeholder",
+          placeholder
+        );
+      }
       await page.keyboard.press("Escape");
       await expect(repositories).toHaveCount(0);
     };
@@ -1304,8 +1312,9 @@ test("an open issue's header follows its project's default repository as it is s
     await putProjectDefaultRepository("CORE", "acme/gadgets");
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^acme\/gadgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(
-      `Repository of ${issue.key} acme/gadgets, inherited or the project's default`
+    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/gadgets`);
+    await expect(control).toHaveAccessibleDescription(
+      "acme/gadgets, inherited or the project's default"
     );
     await listed(["✓Inherit", "acme/gadgets"]);
 
@@ -1314,14 +1323,15 @@ test("an open issue's header follows its project's default repository as it is s
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^No repository$/)).toBeVisible();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} No repository`);
-    await listed(["✓Inherit"]);
+    await listed(["✓Inherit"], "owner/name");
 
     // The default set again: the page shows it again.
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(badge(/^acme\/widgets$/)).toBeVisible();
-    await expect(control).toHaveAccessibleName(
-      `Repository of ${issue.key} acme/widgets, inherited or the project's default`
+    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
+    await expect(control).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
   } finally {
     await context.close();
@@ -1347,8 +1357,9 @@ test("an issue takes a repository other than its project's default, and keeps it
     await openIssueDetails(page);
     const control = page.getByLabel(`Repository of ${issue.key}`);
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
-    await expect(control).toHaveAccessibleName(
-      `Repository of ${issue.key} acme/widgets, inherited or the project's default`
+    await expect(control).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
+    await expect(control).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
     // The project's default is acme/widgets; the list suggests it and takes anything else typed.
     await control.click();

@@ -192,7 +192,11 @@ interface SharedProps {
    *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
    *  both answer `undefined` for draws no detail and is named by its label alone. */
   readonly optionDetailLabel?: (value: string) => string | undefined;
+  /** The text box's current value was refused, rather than the list or one of its picks. */
+  readonly searchInvalid?: boolean;
   readonly searchLabel: string;
+  /** Visible hint when the search label does not describe the format of a typed value. */
+  readonly searchPlaceholder?: string;
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
    *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
@@ -297,7 +301,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
+    searchInvalid,
     searchLabel,
+    searchPlaceholder = searchLabel,
     size,
     triggerAriaLabel,
     triggerClassName,
@@ -868,6 +874,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-controls={listboxId}
               aria-describedby={error === null ? undefined : errorId}
               aria-expanded="true"
+              aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
               className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
@@ -883,7 +890,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 onQueryChange?.(event.target.value);
               }}
               onKeyDown={handleKeyDown}
-              placeholder={searchLabel}
+              placeholder={searchPlaceholder}
               ref={inputRef}
               role="combobox"
               type="search"

@@ -1036,6 +1036,35 @@ test("a multi-select's error is announced as it appears, and its text box names 
   }
 });
 
+test("the search box marks refused text, not other errors, as invalid", () => {
+  const list = (error: string | null, searchInvalid = false) => (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={error}
+      label="Repositories"
+      mode="single"
+      onOpenChange={() => undefined}
+      onPick={() => undefined}
+      open
+      options={["acme/widgets"]}
+      searchInvalid={searchInvalid}
+      searchLabel="Search repositories"
+    />
+  );
+  const view = render(list("Could not load repositories."));
+  try {
+    const search = screen.getByRole("combobox", { name: "Search repositories" });
+    expect(search).not.toHaveAttribute("aria-invalid");
+    view.rerender(list("Write the repository as owner/name.", true));
+    expect(search).toHaveAttribute("aria-invalid", "true");
+    expect(search).toHaveAccessibleDescription("Write the repository as owner/name.");
+    view.rerender(list(null));
+    expect(search).not.toHaveAttribute("aria-invalid");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("with onCreate, a search that matches no option offers a Create row that Enter takes", async () => {
   const user = userEvent.setup();
   const created: string[] = [];

@@ -130,19 +130,21 @@ test("a person sets a project's default repository in Settings, a new issue of t
       resolved_repo: "acme/gadgets",
     });
     await page.goto(`/issues/${inheriting.key}`);
-    // The list trigger shows the inherited value as a muted badge and says what it means in
-    // its accessible name, not a separate description.
+    // The trigger shows the inherited value as a muted badge and describes it as inherited.
     await openIssueDetails(page);
     const repositoryLabel = `Repository of ${inheriting.key}`;
     const repository = listTrigger(page, repositoryLabel);
     const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
     await expect(inheritedBadge).toBeVisible();
     await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
-    await expect(repository).toHaveAccessibleName(
-      `${repositoryLabel} acme/widgets, inherited or the project's default`
+    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
+    await expect(repository).toHaveAccessibleDescription(
+      "acme/widgets, inherited or the project's default"
     );
-    // Inherit represents an empty issue repository. No repository option is picked.
+    // Inherit represents an empty issue repository. No repository option is picked, and the
+    // list's text box starts empty.
     await repository.click();
+    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveValue("");
     await expect(
       listOf(page, repositoryLabel).getByRole("option", { selected: true })
     ).toHaveAccessibleName("Inherit");
