@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -36,6 +37,16 @@ import (
 // answer they gave before this wait.
 func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
 	t.Helper()
+	drifted := driftReasonsOf(t, g, r, loc)
+	if drifted == nil {
+		return nil
+	}
+	return drifted.Texts()
+}
+
+// driftReasonsOf is driftOf's reading with each reason's kind.
+func driftReasonsOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.DriftReasons {
+	t.Helper()
 	name := loc.Sandbox.Name
 	// differs names what the stores held unlike the trackers at the last read: the Sandbox, the
 	// pod, or both.
@@ -67,7 +78,7 @@ func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
 }
 
 // operatorVolume is an operator's own volume (runtime.kubernetes.pod.volumes), and operatorMount a
-// mount of it: what an operator adds to every pod Legion runs, and two of the five keys a pod's
+// mount of it: what an operator adds to every pod Legion runs, and two of the keys a pod's
 // recorded shape holds.
 var (
 	operatorVolume = corev1.Volume{Name: "operator-extra", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -188,13 +199,15 @@ func sandboxBlock(kind SandboxType, canaries ...string) func(*Options) {
 // value as the operator wrote it: the image, the kind's own reservation, the operator's volumes and
 // mounts, the disk, and, for a microVM pod alone, where it runs — the microVM RuntimeClass and the
 // microvm block's ComputeClass, StorageClass, keep_volume where it is on, and metadata endpoint,
-// which a block naming none leaves out. The controller's microVM pod records no StorageClass and no
-// keep_volume: its disk stays on runtime.kubernetes.storage_class (diskSpec), and it keeps the
-// volume its Sandbox owns whatever keep_volume says (keptVolume), so neither key is in its shape. A
-// gVisor pod records no sandbox at all, beside a microvm block or without one, keep_volume on or
-// off, so its shape is the one every release before the sandbox setting recorded. It is pinned
-// whole because it is what every later daemon compares a running pod against: a change of
-// spelling here reads as drift on every pod of the fleet at once.
+// which a block naming none leaves out. The recorded shape of an issue pod of a deployment that
+// defines roles also holds those roles by name (podShapeRecord.Roles). The controller's microVM
+// pod records no StorageClass and no keep_volume: its disk stays on
+// runtime.kubernetes.storage_class (diskSpec), and it keeps the volume its Sandbox owns whatever
+// keep_volume says (keptVolume), so neither key is in its shape. A gVisor pod records no sandbox
+// at all, beside a microvm block or without one, keep_volume on or off, so its shape is the one
+// every release before the sandbox setting recorded. It is pinned whole because it is what every
+// later daemon compares a running pod against: a change of spelling here reads as drift on every
+// pod of the fleet at once.
 func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 	t.Parallel()
 	withoutMetadata := testMicroVM()
@@ -299,6 +312,23 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil)); len(drifted) > 0 {
 		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
 	}
+
+	// A runtime whose deployment defines no role of its own records no roles at all: its
+	// annotation is byte for byte the one the release before the roles of a deployment wrote, so
+	// no pod of the fleet drifts at that release.
+	before, err := json.Marshal(struct {
+		Image     string                      `json:"image"`
+		Resources corev1.ResourceRequirements `json:"resources"`
+		Volumes   []corev1.Volume             `json:"volumes,omitempty"`
+		Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
+		Disk      string                      `json:"disk"`
+	}{first.image, first.resources.Issue, first.pod.Volumes, first.pod.VolumeMounts, first.volumeSize.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := podShape(first, issuePod{}, nil); got != string(before) || strings.Contains(got, `"roles"`) {
+		t.Errorf("the shape of a runtime with no deployment role = %s, want the release before's %s, with no roles key", got, before)
+	}
 }
 
 // The cache trimmer's settings are no part of a pod's recorded shape: no running pod is built from
@@ -399,9 +429,10 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 }
 
 // A Sandbox whose stored template records no shape was written before this release, so there is
-// nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is.
-// A moved reservation, operator volume or mount, or disk size on it is no drift — a guess there
-// would replace pods no operator changed — and a moved image is.
+// nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is,
+// and by the roles its launcher names against the roles it is read for, here the tester's
+// (rolesDrift). A moved reservation, operator volume or mount, or disk size on it is no drift — a
+// guess there would replace pods no operator changed — and a moved image is.
 func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -715,21 +746,21 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 // its reason. The account is the only thing each case changes, so it is the only reason PodDrift
 // has to give: a pod drifted in the account alone is named for the account and for nothing else.
 //
-// The reason opens on runtime.BreakingDrift, the runtime's mark of a drift that breaks the pod
-// (R7 of #5285, spec v23: the spec's architect ruled at 04:00Z on 2026-11-24 that
-// a pod's account is such a drift). The mark is set here, where the account's drift is decided, so
-// the daemon's update round over it replaces the pod after the read of its workspace, whatever the
-// read finds, and tells the issue's architect what it took (runtime.Breaks).
+// The reason's kind is runtime.DriftAccount, which breaks the pod (R7 of #5285, spec v23: the
+// spec's architect ruled at 04:00Z on 2026-11-24 that a pod's account is such a drift), so the
+// round records it opening on runtime.BreakingDrift, and the daemon's update round over it replaces
+// the pod after the read of its workspace, whatever the read finds, and tells the issue's architect
+// what it took (runtime.Breaks).
 func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 	t.Parallel()
-	// The phrase drift.go's PodDrift builds, runtime.BreakingDrift+"account "+<the account the
-	// pod runs as>+", now "+<the configured account>, pinned whole and spelled out: it is what an
+	// The phrase drift.go's PodDrift builds, "account "+<the account the pod runs as>+", now "+<the
+	// configured account>, of the kind runtime.DriftAccount, pinned whole and spelled out: it is what an
 	// operator reads of the round, so a change of it there is read beside this test of what it
 	// means. Its two halves here are defaultServiceAccount, which the rig's pods run as, and
 	// otherAccount; the row that configures no account pins those two halves the other way round,
 	// and reads `default` in the configured one, which is what serviceAccountOr makes of an unset
 	// account.
-	const says = runtime.BreakingDrift + "account default, now legion-worker"
+	const says = "account default, now legion-worker"
 	for name, tc := range map[string]struct {
 		account string            // what the restarted daemon is configured with
 		stored  func(*corev1.Pod) // what the pod is edited to run as before the reading
@@ -738,7 +769,7 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 		"a pod on default under a configuration naming another account": {otherAccount, nil, says},
 		"a pod already on the configured account":                       {otherAccount, onAccount(otherAccount), ""},
 		"no configured account and a pod on default":                    {"", onAccount(defaultServiceAccount), ""},
-		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), runtime.BreakingDrift + "account legion-worker, now default"},
+		"no configured account and a pod on a named one":                {"", onAccount(otherAccount), "account legion-worker, now default"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -747,12 +778,12 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 				g.update(g.pod(loc.Sandbox.Name), tc.stored)
 			}
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.Pod.ServiceAccount = tc.account })
-			drifted := driftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			switch {
 			case tc.says == "" && len(drifted) > 0:
-				t.Errorf("PodDrift = %q of a pod on the configured account, want nothing", drifted)
-			case tc.says != "" && !slices.Equal(drifted, []string{tc.says}):
-				t.Errorf("PodDrift = %q, want %q and nothing beside it", drifted, tc.says)
+				t.Errorf("PodDrift = %+v of a pod on the configured account, want nothing", drifted)
+			case tc.says != "" && !slices.Equal(drifted, runtime.DriftReasons{{Kind: runtime.DriftAccount, Text: tc.says}}):
+				t.Errorf("PodDrift = %+v, want %q of the account's kind and nothing beside it", drifted, tc.says)
 			}
 		})
 	}

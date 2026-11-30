@@ -57,7 +57,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -413,7 +413,7 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	}
 	rig.drain(t)
 
-	if read, suspended := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) || suspended != 1 {
+	if read, suspended := rig.rt.reads(); !slices.Equal(read, []claim.Token{rig.token}) || suspended != 1 {
 		t.Fatalf("the workspace was read through %v and %d Sandbox teardowns were authorized, want one read through the planner and the park's teardown alone",
 			read, suspended)
 	}
@@ -670,7 +670,7 @@ func leftPodCloseChecked(t *testing.T, reading func(rig *idleRig, readAt time.Ti
 		}
 	}}
 	rig.drain(t)
-	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
+	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Token{rig.token}) {
 		t.Fatalf("the workspace was read through %v, want one read through the planner", read)
 	}
 	return rig, turnAt

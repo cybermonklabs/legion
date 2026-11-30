@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -51,8 +50,8 @@ func TestABusyRecordedTurnEndReleasesTheIssuesHeldTask(t *testing.T) {
 			// The issue is in the implementing phase until the implementer's own turn finishes it.
 			var implementing atomic.Bool
 			implementing.Store(true)
-			rig.sup.deps.PhaseHolds = func(_ context.Context, _ string, p phase.Phase, _ uint64) (bool, error) {
-				return p != phase.Implementing || implementing.Load(), nil
+			rig.sup.deps.PhaseHolds = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {
+				return d.Phase != phase.Implementing || implementing.Load(), nil
 			}
 			implementerConn := fake.NewConn()
 			implementer, writing := rig.ready(claim.RoleImplementer, implementerConn)
@@ -182,7 +181,7 @@ func TestABusyRecordedClaimIsNotReleasedAsIdle(t *testing.T) {
 		t.Helper()
 		var decision workflow.IdleDecision
 		if _, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-			decision = workflow.IdleRelease(view, time.Now().UTC(), rig.w.idlePeriod, true, false, api.DaemonAPIVersion())
+			decision = workflow.IdleRelease(view, time.Now().UTC(), rig.w.idlePeriod, runtime.PodImageConfigured, false)
 			return store.IdleReleaseMark{}, nil
 		}); err != nil {
 			t.Fatalf("read the pod's idle decision: %v", err)

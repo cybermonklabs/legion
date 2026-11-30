@@ -175,6 +175,9 @@ func (r *admissionIssuesLive) seedTrees() {
 	ctx := context.Background()
 	r.board.show(r.root, "in_progress")
 	r.board.show(r.accepting, "needs_review")
+	// Dispatch shows the root's spec approved at its latest version, as its gate row records it, for
+	// the read before the root's first phase starts (the outbox's designGateStandsInDispatch).
+	r.board.approve("spec-"+r.root, 1, 1)
 	for _, child := range []string{r.childOne, r.childTwo} {
 		r.board.place(child, "backlog", r.root, false)
 	}
@@ -266,7 +269,8 @@ func (r *admissionIssuesLive) write(what string, body func(tx pgx.Tx) error) {
 	}
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
+// token is the claim token of the agent named for role on issue, the role's own claim
+// (claim.NewToken), as the daemon spells it.
 func (r *admissionIssuesLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)

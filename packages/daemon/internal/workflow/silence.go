@@ -42,11 +42,11 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // again. Such a worker's architect is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
+	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
-	issue, now := read.issue, e.now()
+	issue, now := read.scope.issue, e.now()
 	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, read.run) {
 		if ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
 			return intake.Result{Unspent: true}, nil
@@ -66,7 +66,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	if fact.Waiting {
 		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
 	}
-	return intake.Result{}, e.repairSilence(ctx, tx, issue, read.root, read.run, read.row, fact, now)
+	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
 }
 
 // workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
@@ -99,10 +99,12 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 
 // phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
 // tree's design gate, the role's run and its phase row. It answers nil where there is nothing to
-// do: no such issue, another run of it, a role that does not work its phase, a worker owed no
-// turn (PhaseWorkerOwedTurn), or a key that yields no claim token. The two cheap refusals come
-// before the other reads because the sweep cannot make them: a supervise.Claim carries no phase.
-func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
+// do: no such issue, another run of it, a role that works none of its steps that take work
+// (OpenStepsOf), a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token.
+// The two cheap refusals come before the other reads because the sweep cannot make them: a
+// supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
+// as (IssueAtStep), which for an issue of one task is the issue's own.
+func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return nil, err
@@ -110,14 +112,22 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if issue.Generation != generation {
 		return nil, nil
 	}
-	if working := OpenPhaseRole(issue.Phase); working == "" || working != role {
+	step, ok := readyStep(*issue, role)
+	if !ok {
 		return nil, nil
 	}
+	// The root is the issue as recorded where the issue is its own root; the worker's step is read
+	// on the scope of its step's task, at the phase it runs as (scopeOfStep).
+	root := issue
+	scope, err := e.scopeOfStep(ctx, tx, *issue, step)
+	if err != nil {
+		return nil, err
+	}
+	issue = &scope.issue
 	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
 	if err != nil || !owed {
 		return nil, err
 	}
-	root := issue
 	if issue.Tree != issue.Key {
 		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
 			return nil, err
@@ -131,22 +141,27 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// A key that yields no claim token has no run, and is passed over as admission's
-	// resumeSlottedWorkers passes over one.
-	token, err := claim.NewToken(project, issue.Key, role)
-	if err != nil {
+	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
+	// row PhaseWorkerOwedTurn read), a keyed agent on a step of another role included. A key that
+	// yields no claim token has no run, and is passed over as admission's resumeSlottedWorkers
+	// passes over one. A fact the sweep read off another claim of the role (swept) — two claims of
+	// one issue can hold one role — says nothing of the worker's quiet, and is passed over too; a
+	// fact that names no claim is the worker's.
+	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
+	if err != nil || swept != "" && swept != token {
 		return nil, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, role, issue.Generation)
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{issue: *issue, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
+	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: rows}, run: run, row: row}, nil
 }
 
-// phaseWorkerReading is what phaseWorkerRecord answers.
+// phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
+// task, whose copy of the issue is the issue every reader of the worker reads.
 type phaseWorkerReading struct {
-	issue record.Issue
+	scope TaskScope
 	root  record.Issue
 	gate  record.TreeGate
 	run   record.RoleRun
@@ -186,27 +201,28 @@ type phaseWorkerReading struct {
 // (record.QuietTrees), which is where a recovery is read.
 //
 // The log line goes through warnOnCommit, so a fact that rolls back logs no repair.
-func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root record.Issue, run record.RoleRun, row record.PhaseRow,
+func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
+	issue := s.issue
 	given := run.Claim.GivenEntry
 	behind := OwedEntry(run, root, row.Entry)
 	if behind {
-		if err := e.sendOwedEntry(ctx, tx, issue, fact.Role, row, startMarks{}); err != nil {
+		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, row, startMarks{}); err != nil {
 			return err
 		}
 	} else {
-		resume, err := e.ResumeTask(ctx, tx, issue)
+		resume, err := e.ResumeTask(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, issue, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		if err := e.started(ctx, tx, s, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
 			return err
 		}
 	}
 	// A held worker that stopped as its hold says is up between turns with no task, so the work
 	// goes with the hold, by the rule of every start (holdSentWorker).
-	if err := e.holdSentWorker(ctx, tx, issue, fact.Role); err != nil {
+	if err := e.holdSentWorker(ctx, tx, issue, s.plan, fact.Role); err != nil {
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
@@ -261,11 +277,11 @@ const workerBackgroundNotice record.NoticeKind = "worker-background-stalled"
 // It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
 // so the architect decides.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
-	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role)
+	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
-	issue, now := read.issue, e.now()
+	issue, now := read.scope.issue, e.now()
 	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}

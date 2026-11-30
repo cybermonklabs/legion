@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -99,15 +100,19 @@ func (c NewsChange) to() int {
 }
 
 // NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// what its news is (State), and, for a member owed news, the items its holder is owed. Architect
-// is the key of the issue whose architect holds the member in accepting, where that is an
-// architect other than the tree root's: the member's own, or one between it and the root (the
-// owner walk, record.OwningIssue). The summary names that architect as the one told. Every other
-// member has none. Back is the phases a move back of the member reaches where the root architect
-// answers it in accepting (NewsYouAnswer), as News.Back is the holder's.
+// the role that works it there (Role: the role of its running step at its phase,
+// record.Issue.RunningAt, at step the role the plan names, and the role of the phase where no step
+// runs there), what its news is (State), and, for a member
+// owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
+// the member in accepting, where that is an architect other than the tree root's: the member's own,
+// or one between it and the root (the owner walk, record.OwningIssue). The summary names that
+// architect as the one told. Every other member has none. Back is the phases a move back of the
+// member reaches where the root architect answers it in accepting (NewsYouAnswer), as News.Back is
+// the holder's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
+	Role      claim.Role
 	State     NewsState
 	Items     []NewsChange
 	Architect string
@@ -239,8 +244,11 @@ func RenderNews(news News) string {
 // reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
 // opened it: the row whose approval Dispatch recorded last (record.EventMark.After), the later
 // step in the tree's order where the marks cannot tell, with each step that stands open on an
-// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage). It is "" when
-// no row holds an approval, which says nothing.
+// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage), naming an
+// approval of a version below the latest as one Dispatch reports current for the latest
+// (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
+// standing told, so a task sent while a version owes its digest says the gate is closed, as the
+// merger's hold holds it then. It is "" when no row holds an approval, which says nothing.
 func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
 		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion)
@@ -259,7 +267,7 @@ func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignS
 	if openedStep == "" {
 		return ""
 	}
-	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, basisStepsOf(steps, gates))
+	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, basisStepsOf(steps, gates))
 }
 
 // holderNews is the holder's form after its gate sentence: what changed for its issue, then the
@@ -448,13 +456,13 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 		owes = "owed " + strings.Join(owed, ", and ")
 	}
 	holder := "the holder of its phase"
-	switch role := phase.RoleFor(member.Phase); {
+	switch {
 	case member.Architect == member.Issue:
 		holder = "its own architect"
 	case member.Architect != "":
 		holder = "the architect of " + member.Architect
-	case role != "":
-		holder = "its " + string(role)
+	case member.Role != "":
+		holder = "its " + string(member.Role)
 	}
 	switch member.State {
 	case NewsSentNow:

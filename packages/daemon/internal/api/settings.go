@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/url"
 	"slices"
@@ -54,7 +55,10 @@ type Settings struct {
 	OmpInvocation   string   `json:"omp_invocation,omitempty"`
 	OmpLaunchPrefix []string `json:"omp_launch_prefix"`
 	// ProviderKeys are the variable names of `provider_keys`, in file order, and never the store
-	// key each names: the one key whose shape differs from the file's mapping.
+	// key each names: the one key whose shape differs from the file's mapping. A variable that
+	// holds a token's run in any case (redact.TokenShaped) is `provider_keys entry <n>` instead,
+	// counted from 1 as boot's refusals count it: providerVarName takes capitals, so an upper-case
+	// token pasted where the variable goes, such as an access key's id, passes the loader.
 	ProviderKeys []string `json:"provider_keys"`
 	// Instructions is the deployment instructions' path, absent while the file sets none.
 	Instructions string `json:"instructions,omitempty"`
@@ -162,6 +166,10 @@ type Settings struct {
 	// one default hook for a file that names no key. It carries no hook's words: see
 	// HookSettings.
 	Hooks []HookSettings `json:"hooks"`
+	// Roles is `roles`, the roles the deployment defines of its own, in the file's order, each
+	// with its name; absent while the file defines none, as RoleTypes is.
+	Roles     []RoleSettings `json:"roles,omitempty"`
+	RoleTypes []string       `json:"role_types,omitempty"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -334,7 +342,8 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs all six workflow roles, and the controller's pod's.
+// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
+// and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
 	Controller ReservationSettings `json:"controller"`
@@ -554,6 +563,17 @@ type HookSettings struct {
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
+// RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
+// (absent where the file names none), the GitHub App it works as and the path of its prompt file.
+// The words of the prompt are never shown, as a hook's are not (HookSettings).
+type RoleSettings struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Model      string `json:"model,omitempty"`
+	GitHubApp  string `json:"github_app"`
+	PromptFile string `json:"prompt_file"`
+}
+
 // SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
 // unauthenticated route may read, and no credential, credential source or credential file path
 // (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
@@ -617,6 +637,9 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for i, key := range cfg.ProviderKeys {
 		settings.ProviderKeys[i] = key.Env
+		if redact.TokenShaped(key.Env) {
+			settings.ProviderKeys[i] = fmt.Sprintf("provider_keys entry %d", i+1)
+		}
 	}
 	for i, raw := range cfg.NatsURLs {
 		settings.NatsURLs[i] = endpointOf(raw)
@@ -653,6 +676,14 @@ func SettingsOf(cfg config.Config) Settings {
 			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
 		}
 		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
+	}
+	for _, role := range cfg.Roles {
+		settings.Roles = append(settings.Roles, RoleSettings{
+			Name: string(role.Name), Type: string(role.Type), Model: role.Model, GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
+		})
+	}
+	for _, roleType := range cfg.RoleTypes {
+		settings.RoleTypes = append(settings.RoleTypes, string(roleType))
 	}
 	return settings
 }

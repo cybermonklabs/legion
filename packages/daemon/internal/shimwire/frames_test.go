@@ -583,6 +583,39 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	}
 }
 
+// An adoption names its working copy only as a branch of an issue or of a task of one, the issue's
+// own working copy being "": a branch of any other shape is refused, since the shim decides from it
+// which working copy the adoption is of.
+func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
+	frame := AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "l@example.com", TimeoutMs: 1}
+	for _, branch := range []string{"", "legion/INFRA-1", "legion/INFRA-1.d", "legion/INFRA-1.b.2"} {
+		frame.Branch = branch
+		if err := frame.Validate(); err != nil {
+			t.Errorf("an adoption of branch %q: Validate = %v, want none", branch, err)
+		}
+	}
+	for _, branch := range []string{"main", "legion/INFRA-1.d/../x", "legion/infra-1", "legion/INFRA-1.D"} {
+		frame.Branch = branch
+		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("an adoption of branch %q: Validate = %v, want ErrMalformedFrame", branch, err)
+		}
+	}
+}
+
+// An adoption of the issue's own working copy, branch "", is byte for byte the frame the release
+// before the branch wrote, with no branch key, so a shim built before the key reads it as it always
+// has. releaseBefore is that release's line: its four members, in their order.
+func TestAFrameWithNoBranchIsTheFrameOfTheReleaseBefore(t *testing.T) {
+	const releaseBefore = `{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000}`
+	line, err := json.Marshal(AdoptWorkingCopy{ID: "r4", JJUser: "legion", JJEmail: "legion@example.com", TimeoutMs: 30_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(line) != releaseBefore {
+		t.Fatalf("the adoption with no branch encodes as %s, want the frame of the release before, %s", line, releaseBefore)
+	}
+}
+
 // A volume report may hold each of its four lists up to the list's cap and not one entry past
 // it. The caps are the ones the launcher's trimmer cuts its reports at (internal/launcher's
 // bound), and this is the daemon's side of them: a report over a cap is refused rather than
@@ -656,6 +689,31 @@ func TestALauncherStartNamingASessionMustNameOneResumeOfIt(t *testing.T) {
 				t.Fatalf("a start naming session %s with %s validated as %v, want ErrMalformedFrame naming resumeSession", session, name, err)
 			}
 		})
+	}
+}
+
+// A start that names the credential its slot's gh files must hold names how long the launcher may
+// wait for them (waitMs): the daemon gives up on the start at a deadline of its own, and a wait
+// with no bound would hold the slot's launcher past it for good. A credential with no bound, or a
+// bound of no time, is refused; the same credential with a bound validates, as a start naming no
+// credential does.
+func TestALauncherStartNamingACredentialMustBoundItsWait(t *testing.T) {
+	start := LauncherStart{ID: "start-1", Generation: 7, Argv: []string{"omp", "--mode", "rpc"}}
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming no credential was refused: %v", err)
+	}
+	bounded := LauncherGitHubCredential{HostsFile: "acme/hosts.yml", TokenDigest: strings.Repeat("ab", 32), WaitMs: 110_000}
+	start.GitHubCredential = &bounded
+	if err := start.Validate(); err != nil {
+		t.Fatalf("a start naming a credential with a bound of %d ms was refused: %v", bounded.WaitMs, err)
+	}
+	for _, wait := range []int{0, -1} {
+		unbounded := bounded
+		unbounded.WaitMs = wait
+		start.GitHubCredential = &unbounded
+		if err := start.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "waitMs") {
+			t.Errorf("a start naming a credential with waitMs %d validated as %v, want ErrMalformedFrame naming waitMs", wait, err)
+		}
 	}
 }
 

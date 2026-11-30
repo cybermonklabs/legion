@@ -57,7 +57,7 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := fake.AdoptWorkingCopy(ctx, locator, identity); err != nil {
+	if err := fake.AdoptWorkingCopy(ctx, locator, identity, "legion/LEGION-208.d"); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 
@@ -94,8 +94,8 @@ func TestRuntimeRecordsEveryCallInOrderWithItsArguments(t *testing.T) {
 		calls[6].Known[1].Claim != suspended || calls[6].Known[1].Locator != nil {
 		t.Errorf("reconcile recorded known %+v", calls[6].Known)
 	}
-	if calls[7].Identity != identity {
-		t.Errorf("adopt recorded identity %+v, want %+v", calls[7].Identity, identity)
+	if calls[7].Identity != identity || calls[7].Branch != "legion/LEGION-208.d" {
+		t.Errorf("adopt recorded identity %+v and branch %q, want %+v and legion/LEGION-208.d", calls[7].Identity, calls[7].Branch, identity)
 	}
 	if of := fake.CallsOf("Release"); len(of) != 2 || of[1].Released.Claim != suspended {
 		t.Errorf("CallsOf(Release): %+v", of)
@@ -319,7 +319,7 @@ func TestPodDriftAnswersTheScriptAndReplacePodEndsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	reasons := []string{"image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	reasons := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}}
 	fake.ScriptPodDrift(drifted.Claim, reasons...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, reasons) {
@@ -411,7 +411,7 @@ func TestARoundsReplacementLeavesEveryClaimOfThePodDriftedFromNothing(t *testing
 			through := inPod("legion-omp-LEGION-208-implementer", "pod-uid")
 			beside := inPod("legion-omp-LEGION-208-tester", "pod-uid")
 			elsewhere := inPod("legion-omp-LEGION-209-tester", "other-pod-uid")
-			reasons := []string{"[breaks the pod] image legion-worker:v1, now legion-worker:v2"}
+			reasons := []runtime.DriftReason{{Kind: runtime.DriftAccount, Text: "account default, now legion-worker"}}
 			for _, l := range []runtime.Locator{through, beside, elsewhere} {
 				fake.ScriptPodDrift(l.Claim, reasons...)
 			}
@@ -441,7 +441,8 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	fake.ScriptPodDrift(drifted.Claim, "image")
+	image := runtime.DriftReasons{{Kind: runtime.DriftImage, Text: "image"}}
+	fake.ScriptPodDrift(drifted.Claim, image...)
 	known := runtime.Known{Claim: drifted.Claim, Locator: &drifted}
 	asked := 0
 	due := func(context.Context) error { asked++; return nil }
@@ -459,7 +460,7 @@ func TestReplacePodOfAPodThatIsNotThereAsksNothingAndReplacesNothing(t *testing.
 	if calls := fake.CallsOf("ReplacePodNoPod"); len(calls) != 1 || calls[0].Pod.Claim != drifted.Claim {
 		t.Fatalf("ReplacePodNoPod recorded %+v, want the one call of the claim", calls)
 	}
-	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, []string{"image"}) {
+	if got, err := fake.PodDrift(ctx, known); err != nil || !slices.Equal(got, image) {
 		t.Fatalf("the claim's drift after no replacement = %q, %v; want it as scripted", got, err)
 	}
 
@@ -503,7 +504,7 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	identity := runtime.GitIdentity{Name: "Legion", Email: "legion@example.com"}
-	if err := conn.AdoptWorkingCopy(ctx, identity, 30*time.Second); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, identity, "", 30*time.Second); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
 	adoptions := conn.Adoptions()

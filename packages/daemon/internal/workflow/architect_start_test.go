@@ -47,9 +47,13 @@ var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carried
 // specGated is a deployment that gates the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
 
-// rootAt is the root every case of this file stands on, standing in p.
+// rootAt is the root every case of this file stands on, standing in p, as the store reads it where
+// its run has no plan rows: with the one running step of the task default at p (record.RunningOf),
+// the step of p's own role, and none at admitted or held, where no step runs.
 func rootAt(p phase.Phase) record.Issue {
-	return record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: p}
+	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: p}
+	root.Running = record.RunningOf(root, false, nil)
+	return root
 }
 
 // admittedRoot is that root at the phase every tree the workflow opens stands in.
@@ -268,7 +272,7 @@ func TestTheArchitectTaskSaysEachStepTheTreeIsGatedOnByWhatOpenedIt(t *testing.T
 					LatestVersion: 2}, basis)}}},
 			want: "LEGION-208 is yours and its design gate is open: " +
 				"its primary document is registered at version 2, which no person has approved, and its spec step stands open on an " +
-				"ancestor's approval, since a person approved version 5 of the primary document of LEGION-90 (dispatch://LEGION-90/spec). " +
+				"ancestor's approval, since a person's approval of the primary document of LEGION-90 (dispatch://LEGION-90/spec) stands for its version 5. " +
 				gateOpenInstructions + gateOpenClosing,
 		},
 		{
@@ -666,10 +670,13 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			})
 			seedPR(t, pool, record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}})
+			// The root as every caller reads it from the store, with its running step: the merger's,
+			// at the merge of its run's one task.
+			stored := storedIssue(t, pool, root.Key)
 			var start ArchitectStart
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				var err error
-				start, err = ArchitectStartOf(ctx, tx, record.NewStore(), specGated, root)
+				start, err = ArchitectStartOf(ctx, tx, record.NewStore(), specGated, stored)
 				return err
 			}); err != nil {
 				t.Fatalf("read what the architect's first task is derived from: %v", err)

@@ -358,6 +358,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 		})
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = r.pods.launchers.podGone
+	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	// Registered before any boot, so it runs after every daemon's stop: the logs it prints carry
 	// the shutdown's own lines.
@@ -414,7 +415,11 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		opts.Conns, opts.StreamURL, opts.Store = listener, address, st
 		opts.Tokens = idleRigTokens{}
 		opts.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			rendered := ghconfig.Render("ghs_controller_sandbox", string(appauth.AppRoleFor(role)), time.Now().Add(time.Hour))
+			app, err := appauth.AppRoleFor(role, nil)
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
+			rendered := ghconfig.Render("ghs_controller_sandbox", string(app), time.Now().Add(time.Hour))
 			owner := strings.ToLower(repo.Owner())
 			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
 		}

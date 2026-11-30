@@ -182,11 +182,14 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	})
 }
 
-// told raises issue's audience row to version of the spec, writing the row where there is none.
+// told raises issue's audience row to version of the spec, writing the row where there is none. A
+// holder row it writes is the issue's own record (record.DesignTold.Agent ""), which each agent's
+// entry starts its own record from where its task ran no step of another agent before it
+// (record.Store.BaselineTold).
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.RaiseTold(r.ctx, tx, issue, audience, raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, issue, audience, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
 	})
 }
 
@@ -200,20 +203,31 @@ func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
 	return items
 }
 
-// toldOf is issue's audience row as the record holds it, the zero row where there is none.
+// holderAgent is the agent of issue's running step (record.Issue.Running, RunningStep.Agent), held
+// or not, the first in task id order, and "" where it runs none: the agent whose record says what
+// issue's holder took.
+func (r *newsPathRig) holderAgent(issue string) claim.Agent {
+	r.t.Helper()
+	stands := readIssue(r.t, r.pool, issue)
+	if stands == nil || len(stands.Running) == 0 {
+		return ""
+	}
+	return stands.Running[0].Agent
+}
+
+// toldOf is issue's audience row as the record holds it, the zero row where there is none: for the
+// holder audience the record of the agent of issue's running step (holderAgent), which is the
+// issue's own record where that agent has none of its own (record.ToldRow).
 func (r *newsPathRig) toldOf(issue string, audience record.DesignAudience) record.DesignTold {
 	r.t.Helper()
-	var found record.DesignTold
+	agent := r.holderAgent(issue)
+	var rows []record.DesignTold
 	r.inTx(func(tx pgx.Tx) error {
-		rows, err := r.records.TreeTold(r.ctx, tx, r.root)
-		for _, row := range rows {
-			if row.Issue == issue && row.Audience == audience {
-				found = row
-			}
-		}
+		var err error
+		rows, err = r.records.TreeTold(r.ctx, tx, r.root)
 		return err
 	})
-	return found
+	return record.ToldRow(rows, issue, audience, agent)
 }
 
 // wantTold fails the test unless issue's audience took version of the spec and is owed the opening
@@ -599,8 +613,14 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 		t.Fatalf("the reconcile after the move queued %d news-only starts of the reviewer, want none: its phase start carries the news", len(got))
 	}
 	starts := r.run(startOf(pathRoot, claim.RoleReviewer, false))
-	if len(starts) != 1 || starts[0].payload.(record.SuperviseRequest).Entry != 1 {
-		t.Fatalf("the reviewer's start rows = %+v, want its one phase start of entry 1", starts)
+	// The reviewer's start carries its row's entry, above every earlier row of the issue.
+	var others int64
+	if err := r.pool.QueryRow(r.ctx, `select coalesce(max(entry), 0) from phases where issue = $1 and role <> 'reviewer'`, pathRoot).Scan(&others); err != nil {
+		t.Fatalf("read the entries of %s's other rows: %v", pathRoot, err)
+	}
+	entry := rolePhaseRow(t, r.pool, pathRoot, claim.RoleReviewer).Entry
+	if len(starts) != 1 || entry <= others || starts[0].payload.(record.SuperviseRequest).Entry != entry {
+		t.Fatalf("the reviewer's start rows = %+v under a row at entry %d, want its one phase start above every other row's entry %d", starts, entry, others)
 	}
 	reviewer, reviewerConn := r.connect(pathRoot, claim.RoleReviewer)
 	sent := r.delivered(reviewer)

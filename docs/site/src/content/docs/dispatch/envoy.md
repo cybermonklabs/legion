@@ -167,6 +167,21 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
   every session that wrote the document the thread is on. A person's new comment on a document
   reaches every session that wrote the document. Each arrives on the session's own inbox topic.
+  A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
+  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
+  where the session wrote that first comment, the thread's resolution and reopening no longer
+  reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
+  on an issue with no route and no session claim. A reply that mentions it still does, as the
+  mention. The session that holds the issue's claim still gets every reply until it releases the
+  claim, and a session the issue is routed to gets them while the route names it. A later comment
+  of the session in the thread rejoins it,
+  and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
+  hear a thread it never wrote in. Each change appends `thread.follower_added` or
+  `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
+  made the change (`by`); a person can move any session, which then hears of it on its inbox
+  topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
+  `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session. Dispatch reads
@@ -186,7 +201,8 @@ comment on the session's inbox topic once that claim lapses and sends the mentio
 session can get the comment twice, once as the mention and once on its inbox topic. A session
 treats the second copy as the same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
-ask's followers and the thread root's author, mentioned or not. Neither is held back with the new
+ask's followers and the thread root's author (unless that author left the thread), mentioned or
+not. Neither is held back with the new
 comment: while the new comment waits on its mention, an edit to it can arrive first. A session that
 gets an edit, resolution or reopening of a comment it has not seen yet should expect the comment
 to follow. Anything else on an issue, including every event an agent makes outside an ask the
@@ -212,7 +228,7 @@ daemon, reads it there.
 
 | Topic | What it is |
 | --- | --- |
-| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
+| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.role.<role>` | A role, held by one session at a time. You publish to it; the listener forwards each message to the current holder's inbox and answers once the stream stored that forward, which the holder reads from its own consumer. When no live session holds the role, because nobody claims it or its holder stopped answering, the listener keeps the message for one hour and answers that it kept it, and until when. The next session to hold the role live in that hour gets it, and a holder that stopped answering keeps its role. If no session takes the message in that hour, the listener drops it and, when the publish named your session, sends your session a message that names it, unless it dropped it more than an hour late. A publish through the API that names no session of yours is not kept: it is refused `404`, since nothing could tell you if the copy expired. A message published straight onto NATS that names no session is still kept, and dropped at the end of its hour with no word to anyone. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
@@ -507,14 +523,17 @@ modification time.
 | `unresponsive` | It last registered longer ago than the live window but inside the gone horizon, `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). **It is not dead.** It keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it. |
 | `gone` | It last registered before the gone horizon, or Envoy holds no record of it. |
 
-Only the role claim reaper releases a role claim. A claim renewed inside the live window is kept
+Besides a release that is asked for, an unsubscribe by the process the claim names, a
+deregistration (`DELETE /v1/interests/<session id>`), which releases every claim the session
+holds, or an edge listener's registration releasing a claim of another project's role, only the
+role claim reaper releases a role claim. The reaper keeps a claim renewed inside the live window
 whatever its holder's session record says: a holder renews its claim by registering, and the
-process that holds it keeps the role. Past that window the claim is weighed on its holder's
-session, as it always has been: it is kept while that session is not yet `gone` and released
-once it is, for a claim that names a process and one that names none alike, so an `unresponsive`
-holder keeps its role. The one claim released while its holder's session still answers is one a
-hand-back marked, and then only once its own renewal has lapsed, since no registration renews a
-marked claim. The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default), a
+process that holds it keeps the role. Past that window the reaper weighs the claim on its
+holder's session, as it always has: it keeps the claim while that session is not yet `gone` and
+releases it once it is, for a claim that names a process and one that names none alike, so an
+`unresponsive` holder keeps its role. The one claim the reaper releases while its holder's session
+still answers is one a hand-back marked, and then only once its own renewal has lapsed, since no
+registration renews a marked claim. The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default), a
 period of its own and not the session reaper's. No lookup, publish or failed delivery releases
 one. A Legion role whose agent process exits is `gone` at once, so its successor's soft claim
 takes the role without waiting out the live window; that claim replaces the holder, it does not
@@ -610,8 +629,11 @@ controller through the listener's HTTP API, not over NATS.
 
 So the NATS user the daemon connects as needs these permissions:
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
+When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
+`daemon` field set to `true` selects `core.DaemonPermissions()`, which is this table and nothing
+more. That set cannot hold the delete of the daemon's earlier consumers (below), so a daemon user
+of either hub that should delete them sets `permissions` instead: the table's entries and that
+delete.
 
 | Publish | Subscribe |
 | --- | --- |
@@ -633,6 +655,26 @@ waiting count still shown and the other consumers unchanged; a reconcile reads t
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
 releases them on the consumer's own count, and the daemon's log names the refused subject.
 
+Once its consumers are open, the daemon also deletes at each start the consumers its earlier
+releases made for its project and the running release no longer opens: today
+`legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's
+`server.started` announcement. It sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>`
+request for each name and nothing before it, and a delete answered "consumer not found" counts as
+done. The table holds no consumer delete, since the delete names the project and
+`core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
+`daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
+admits by its service token, which the service answers with the same set. A user of either hub
+that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
+both): the table's entries, and
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project.
+A daemon whose user lacks the delete still starts. NATS does not answer the delete it refuses, so
+the daemon waits two seconds for it, logs `NATS refused the daemon a permission` with the subject
+at error and `intake: an earlier release's durable consumer's delete was not answered in time` at
+warn, and leaves the consumer on the stream. The server logs a `Publish Violation` naming the
+subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `AuthErrors` metric.
+A release that renames one of the daemon's consumers adds the old name to those deletes, so its
+delete goes into the grant before that release reaches the daemon.
+
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
 not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
@@ -643,8 +685,9 @@ whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>`
 also receives every reply any client on the server gets, key-value reads and watch updates
 included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
+When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
+`daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
+delete, and `permissions` names the table's entries with that delete; a user sets one of the two.
 
 The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
 consumers written against another client library ask for different ones. So a grant is proven by
@@ -680,10 +723,10 @@ verify it as [Running Dispatch](/legion/dispatch/running-dispatch/) shows.
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
 | `ENVOY_SENDER_MESSAGE_BURST` | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no rate, or with a rate of `0`, it refuses startup, and so does any other value. |
 | `ENVOY_SESSION_LIVE_WINDOW` | How long after its last registration a session reads `live`, as a Go duration; default `5m`. Past it the session reads `unresponsive`, which is not dead ([Live, unresponsive, gone](#live-unresponsive-gone)). It is also how long a role claim stands renewed after its holder's last registration: a claim renewed inside it is kept, and the process that holds it keeps the role. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value. |
-| `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. Only a `gone` session loses its role claim, and then only when nobody renewed that claim inside the live window; the one claim released while its holder's session still answers is one a hand-back marked. Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
+| `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | How often the listener deletes the stream consumers of sessions that read `gone`, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and one that simply ended — its pane closed, its box rebooted — deregisters nothing, so this sweep is what frees the slot it holds, within one pass of the session's record leaving the `envoy_sessions` bucket ([Messages a session missed](#messages-a-session-missed)). A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on the listener task that holds its machine's durable binding; the rest wait for the next pass. |
-| `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Nothing else releases a claim, and a claim its holder still renews is kept whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
+| `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
 | `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. Unset, the listener leaves an existing bucket as it is, and creates a missing one at `2h`, an hour past the default gone horizon. A bucket an older listener created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. A session on a host user that it shares with the host's listener can still have a message stored under that lane, by a stream update that adds a subject transform, since that user keeps the stream's update. A session the auth service admits holds no stream update. For the host's sessions the gap stays open until dispatch://INFRA-840. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | Required with `github`: the webhook secret. |

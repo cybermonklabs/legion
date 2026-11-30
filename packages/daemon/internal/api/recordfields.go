@@ -56,8 +56,8 @@ type RecordFieldDecision struct {
 
 // ClaimRecordFields is every field of `supervise.Claim`, in the order the record declares them.
 var ClaimRecordFields = []RecordFieldDecision{
-	{Field: "Token", Column: ColumnOperator, Keys: []string{"token"},
-		Reason: "the operator's routes address a claim by it; both agent surfaces carry a claim under the issue and the role that hold it"},
+	{Field: "Token", Column: ColumnAgents, Keys: []string{"token"},
+		Reason: "two claims of one issue can hold one role, so the issue and the role do not name a claim; both agent surfaces name each claim by its token (the stranded token's contract entry)"},
 	{Field: "Project", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Tree", Column: ColumnOperator, Keys: []string{"tree"},
 		Reason: "the operator's listing names each claim's tree; an agent reads it as its issue's own `tree`"},
@@ -80,6 +80,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Handshake", Column: ColumnWithheld,
 		Reason: "no claim view carries it: the issue's own view serves its two times as `entryQueuedAt` and `entryConfirmedAt` (api.Issue.EntryQueuedAt), which for a tree's own root are its architect's whatever phase it stands in, and its entry and generation are only what the projection reads to decide which issue shows them"},
 	{Field: "ServingCheckLook", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ServingRetroRun", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},
@@ -124,10 +125,14 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "DeathCharged", Column: ColumnWithheld,
 		Reason: "the supervisor's own accounting of one dead process: the record that keeps a second report of that process from being charged a second death"},
+	{Field: "UnrecordedRefusal", Column: ColumnOperator, Keys: []string{"unrecordedRefusal"},
+		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "MessageMarkAt", Column: ColumnWithheld,
 		Reason: "the wake pacing's own reading of a role with an Envoy message waiting, which sorts its paced wake into the first queue; the message itself is Envoy's, and a reader decides nothing on when the daemon saw it"},
 	{Field: "AwaitsPod", Column: ColumnWithheld,
 		Reason: "the update round's own reading of a claim that records no process, which the store never writes and a restart forgets; the claim's lastStartFailure names the same pod in the runtime's words"},
+	{Field: "AwaitsPodSince", Column: ColumnWithheld,
+		Reason: "when the wait AwaitsPod names began, the update round's own reading of a claim that records no process, which the store never writes and a restart forgets"},
 	{Field: "RegisteredPods", Column: ColumnWithheld,
 		Reason: "the update round's own record of the pods an agent of the claim registered a session in, which only the claim's machine holds, in memory: the store never writes it, and a restart reads no pod of it back, only whether the stored claim shows a session it held, which leaves the set unknown"},
 	{Field: "PluginContract", Column: ColumnAgents, Keys: []string{"pluginContract"},
@@ -181,6 +186,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the run of the claim's session since it last finished a turn, which decides the controller's replacement of a failing session and reaches the daemon's log and the fresh session's first task, and no surface"},
 	{Field: "EndedWork", Column: ColumnWithheld,
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
+	{Field: "RoleChange", Column: ColumnWithheld,
+		Reason: "the other role this claim took, which reaches its agent in the first prompt of the new role and no surface"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }
@@ -247,6 +254,10 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "when the parent last waited on its children, which the late-completion guard compares a phase entry against after the return: the daemon's own mark, reaching no surface"},
 	{Field: "MembersOwed", Column: ColumnWithheld,
 		Reason: "the mark that a re-admission still owes its tree's members their return, which the root's promotion or the pass that finds its tree running clears in the same transaction that brings them back: it is the daemon's own record of a return still to make, and a reader acts on what it causes, the members' starts and their places in `admission.waiting`"},
+	{Field: "Running", Column: ColumnWithheld,
+		Reason: "the running steps of each task of the issue, which no surface serves whole yet: a reader is served the role of the first running step at step (`stepRole`), which the phase alone does not name"},
+	{Field: "ViewTask", Column: ColumnWithheld,
+		Reason: "the task of the plan a copy of the issue is read for inside the workflow, which stands that copy in its task's phase and hold: it has no column, the store refuses to write a copy that names one, and every issue a surface reads is the issue itself, which names none"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 }

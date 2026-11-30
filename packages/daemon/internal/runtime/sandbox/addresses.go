@@ -25,25 +25,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A role process's addresses are fixed when it is launched, and a daemon restarted with its key
+// A slot's process's addresses are fixed when it is launched, and a daemon restarted with its key
 // changed hands other ones (handedAddresses): the worker stream is fixed for the issue pod's life,
 // in the pod's one container's launcher command, and the other five for one generation's life, in the
 // start command the launcher keeps to itself. So the stream is read from the pod spec, and each
-// role's five are recorded on the issue Sandbox when the daemon starts a generation, one annotation
-// per role, which a later daemon reads from its informer cache (evaluate).
+// slot's five are recorded on the issue Sandbox when the daemon starts a generation, one annotation
+// per slot, the slot being the name of the claim's agent whatever role its step is on
+// (claim.Token.Slot), so a re-roled claim's record never overwrites the record of that role's own
+// claim. A later daemon reads the records from its informer cache (evaluate).
 //
 // A record names each address without its credentials — its scheme, host and port, or its scheme
 // and `[a URL with credentials]` when it carries userinfo, never its path, query or fragment — and
 // holds the sha256 of its whole value, which is what is compared. The raw values travel only in the
 // start command, so a URL's credentials never land in a cluster object.
 
-// addressesAnnotation is the Sandbox annotation that records the addresses role's running
-// generation was started with.
+// addressesAnnotation is the Sandbox annotation that records the addresses the running generation
+// of slot role (the launcher of the agent's slot, launcherOf) was started with.
 func addressesAnnotation(role claim.Role) string {
 	return "legion.dev/addresses-" + string(role)
 }
 
-// addressRecord is one role generation's recorded addresses, and whether its start carried a
+// addressRecord is one slot generation's recorded addresses, and whether its start carried a
 // Dispatch token.
 //
 // DispatchToken is whether the generation's start command carried DISPATCH_TOKEN in its Files
@@ -158,10 +160,10 @@ func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispat
 	return string(encoded), nil
 }
 
-// recordAddresses records on s, the issue Sandbox as read, the addresses a generation of role
-// started now with the enrollment decision enrolled is handed, and whether its start carries
-// DISPATCH_TOKEN (dispatchToken): a merge patch of role's one annotation, so the other roles'
-// records stand.
+// recordAddresses records on s, the issue Sandbox as read, the addresses a generation in slot role
+// (the launcher of the claim's slot, launcherOf) started now with the enrollment decision enrolled
+// is handed, and whether its start carries DISPATCH_TOKEN (dispatchToken): a merge patch of that
+// slot's one annotation, so the other slots' records stand.
 // The patch carries s's uid, which the API server refuses to change on a live object, so a Sandbox
 // deleted and recreated in between is never written. It runs before the generation's start command
 // is sent, so a generation that runs has its record.
@@ -215,12 +217,13 @@ func describeMoved(moved []movedAddress) string {
 	return strings.Join(named, "; ")
 }
 
-// movedEnvironment compares role's recorded generation with the addresses a generation launched
-// now in pod, the live pod that generation runs in, is handed, one movedAddress for each that
-// moved, its held name the record's. The pod is what decides the broker: a generation in a pod
+// movedEnvironment compares the recorded generation of slot role (launcherOf) with the addresses a
+// generation launched now in pod, the live pod that generation runs in, is handed, one
+// movedAddress for each that moved, its held name the record's. The pod is what decides the
+// broker: a generation in a pod
 // that carries no enrollment is handed no broker URL now, as it was handed none when it started
 // (Runtime.enrollsIn), so moving the broker's URL leaves such a generation alive and its pod to
-// its update round. A Sandbox with no record of role, or a record of another generation, has
+// its update round. A Sandbox with no record of the slot, or a record of another generation, has
 // nothing to compare: a generation started before records existed is never read as stale for want
 // of one. A record that cannot be read is an error, which proves nothing about the generation's
 // addresses: evaluate reads it as stale, and the relaunch that follows writes a fresh one. A
@@ -289,10 +292,13 @@ func earlierLayout(names []string) bool {
 // legionContainers are the names among names Legion gives a container: a launcher role's (the
 // earlier layout's) or the one container of either pod this runtime builds. The rest were added to
 // the running pod by another controller (a mesh's injected sidecar, say), which never writes the
-// Sandbox's template, so only a pod's own containers are read through it.
+// Sandbox's template, so only a pod's own containers are read through it. The launcher roles here
+// are the earlier layout's fixed set, Legion's six and the controller (earlierLayout), never a
+// role of the deployment: no role of the deployment ever had a container of that layout.
 func legionContainers(names []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		return name != runtime.IssuePodContainer && !slices.Contains(launcherRoles, claim.Role(name))
+		role := claim.Role(name)
+		return name != runtime.IssuePodContainer && role != claim.RoleController && !slices.Contains(claim.Roles, role)
 	})
 }
 
@@ -445,18 +451,19 @@ func carriesExchangeIdentity(pod corev1.PodSpec, broker *AgentSecrets) bool {
 // ending every process in it.
 //
 // Where a round covers the pod (roundCovers), everything else a running pod cannot be changed to
-// carry is drift, not a moved address (driftedInPod, podShapeDrift): its worker can be asked to
-// do the steps of an update message first (supervise.UpdateTask), and an update round asks it
-// before the pod is replaced.
+// carry is drift, not a moved address (driftedInPod, podShapeDrift): a kind of it the pod's roles
+// keep working under drains, and the pod keeps working until a release of it; a kind that breaks
+// opens an update round, which asks its workers to do the steps of an update message first
+// (supervise.UpdateTask) before the pod is replaced.
 //
 // A pod no round covers holds every facet here, driftedInPod's five included. No round is ever
 // opened over such a pod — PodDrift answers nothing for it — so a facet that was neither a moved
-// address nor a round's would leave its role in the pod it was created in for ever, with nothing
+// address nor drift would leave its role in the pod it was created in for ever, with nothing
 // saying so: today that is the project controller's pod, which has nobody in it to task and no
 // issue disk to protect, and so keeps the replacement it has always had, at the next launch into
 // it. The rest of such a pod's drift, the shape its template was built from, is its launch's too
-// (relaunch, shapeDrift), so a round covers every drift of a pod or a launch covers every drift of
-// it, and no drifted pod is left to neither.
+// (relaunch, shapeDrift), so the drift of an issue pod is read by the round decision and every
+// drift of the controller's pod by its launch, and no drifted pod is left to neither.
 func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 	var moved []movedAddress
 	if layout, ok := movedLayout(pod); ok {
@@ -471,40 +478,70 @@ func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 	return moved
 }
 
-// driftedInPod is what pod holds, for role, that a pod created now is not handed and whose
-// replacement is an update round's business rather than a launch's: the operator's volume and
-// mount holding every named role's overlays and the overlays of every arm the project declares
-// in role's container
-// (movedRoleOverlays), the secrets broker's enrollment its next generation is started against
-// (movedEnrollment), the exchange identity it is told of (movedExchangeIdentity), the whole session
-// store it was created under (movedSessionStore), and the gh directories its gh volume projects
-// (movedGhDirs). Each is fixed for the
-// pod's life, so the pod must be replaced for the role to run as one launched now — but each
-// leaves the workers already in the pod running and able to reach this daemon, so each is a
-// reason to open a round (PodDrift) and ask them to do the steps of its update message
-// (supervise.UpdateTask), where replacing the pod under them would end every turn in it and take
-// the issue's disk with it. The two facets whose worker cannot be reached at all are movedInPod's
-// and are never a round's — and for a pod no round covers (roundCovers), the project controller's
-// today, so are these five: no round is opened over such a pod, so movedInPod holds every facet
-// there and its launch replaces it, as it always did.
+// driftedInPod is what pod holds, for role, that a pod created now is not handed and that is no
+// moved address: the operator's volume and mount holding every named role's overlays and the
+// overlays of every arm the project declares in role's container (movedRoleOverlays), the secrets
+// broker's enrollment its next generation is started against (movedEnrollment), the exchange
+// identity it is told of (movedExchangeIdentity), the whole session store it was created under
+// (movedSessionStore), and the gh directories its gh volume projects (movedGhDirs). Each is fixed
+// for the pod's life, and each leaves the workers already in the pod running and able to reach
+// this daemon. In a pod a round covers each is drift of its own kind (driftedFacets, PodDrift):
+// the daemon opens a round for the kinds that break and keeps the pod for the kinds that drain.
+// The two facets whose worker cannot be reached at all are movedInPod's and are never a round's —
+// and for a pod no round covers (roundCovers), the project controller's today, so are these five:
+// no round is opened over such a pod, so movedInPod holds every facet there and its launch
+// replaces it, as it always did.
 func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
-	var moved []movedAddress
-	if overlays, ok := r.movedRoleOverlays(pod.Spec, role); ok {
-		moved = append(moved, overlays)
+	facets := r.driftedFacets(pod, role)
+	if len(facets) == 0 {
+		return nil
 	}
-	if enrollment, ok := r.movedEnrollment(pod, role); ok {
-		moved = append(moved, enrollment)
-	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
-		moved = append(moved, exchange)
-	}
-	if store, ok := r.movedSessionStore(pod); ok {
-		moved = append(moved, store)
-	}
-	if dirs, ok := r.movedGhDirs(pod, role); ok {
-		moved = append(moved, dirs)
+	moved := make([]movedAddress, len(facets))
+	for i, facet := range facets {
+		moved[i] = facet.moved
 	}
 	return moved
+}
+
+// driftedFacet is one facet driftedInPod reads, with the kind of drift it is (runtime.DriftKind).
+type driftedFacet struct {
+	kind  runtime.DriftKind
+	moved movedAddress
+}
+
+// driftedFacets is driftedInPod's reading with each facet's kind, in driftedInPod's order. The
+// exchange identity's kind is decided here, for role: it breaks (runtime.DriftExchangeIdentity)
+// only where a launch of role into the pod is refused until a round replaces it — the deployment
+// sets dispatch_token_broker, names no dispatch_token_transition_file, and the pod carries no
+// identity the exchange trades for role (awaitsPodRound over tradesIn, the condition
+// dispatchCredential refuses on) — since a round that kept such a pod would leave a claim that
+// waits on it, where it is the issue's only claim, with no way to run again
+// (runtime.ErrAwaitingPodRound). Any other drift of it drains
+// (runtime.DriftExchangeIdentityServed): a token of another lifetime still trades
+// (carriesExchangeIdentity), and where the identity is missing and no launch is refused, a role
+// keeps the credential it had or carries the transition token.
+func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role) []driftedFacet {
+	var facets []driftedFacet
+	if overlays, ok := r.movedRoleOverlays(pod.Spec, role); ok {
+		facets = append(facets, driftedFacet{runtime.DriftRoleOverlays, overlays})
+	}
+	if enrollment, ok := r.movedEnrollment(pod, role); ok {
+		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
+	}
+	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+		kind := runtime.DriftExchangeIdentityServed
+		if r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
+			kind = runtime.DriftExchangeIdentity
+		}
+		facets = append(facets, driftedFacet{kind, exchange})
+	}
+	if store, ok := r.movedSessionStore(pod); ok {
+		facets = append(facets, driftedFacet{runtime.DriftSessionStore, store})
+	}
+	if dirs, kind, ok := r.movedGhDirsOfKind(pod, role); ok {
+		facets = append(facets, driftedFacet{kind, dirs})
+	}
+	return facets
 }
 
 // movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
@@ -568,10 +605,22 @@ func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress 
 // deleting its disk for. The daemon's set comes sorted (Options.GitHubDirs), and the pod's is
 // sorted here, so each is searched and named in one order.
 func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	moved, _, ok := r.movedGhDirsOfKind(pod, role)
+	return moved, ok
+}
+
+// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its four reasons is: the two
+// layouts from before contract 152 break (runtime.DriftGhRepositoryDir, runtime.DriftGhNoPairs),
+// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail; a
+// role of the pod that acts as no GitHub App breaks (runtime.DriftGhApps), since nobody can say
+// which owner directories its gh volume should hold; and an owner the daemon newly serves and the
+// pod lacks drains (runtime.DriftGhOwner), since every repository the pod already works keeps its
+// token.
+func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(ghVolume, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
 	held := projected.dirs
 	slices.Sort(held)
@@ -582,25 +631,32 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 	// installation. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
-			handed: "the owner directories alone"}, true
+			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
 	}
 	// A pod launched with no directory at all projects no Secret and so no pairs file either,
 	// and a launch now would hand it the same empty directory: it is compared for its owner
 	// directories alone, below.
 	if projected.secret && !projected.pairs {
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
-			handed: "the same directories beside the configured renames the wrappers route by"}, true
+			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	served := ghOwnerDirs(r.gitHubDirs(repo, podAppRoles(podKindFor(role))))
+	apps, err := podAppRoles(r, podKindFor(role))
+	if err != nil {
+		// A pod holding a role that acts as no App cannot be told what it lacks: it is read as
+		// moved, naming why, rather than kept on a set of directories nobody can compute, and of a
+		// kind that breaks (runtime.DriftGhApps).
+		return movedAddress{where: name, held: ghDirsName(held), handed: err.Error()}, runtime.DriftGhApps, true
+	}
+	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {
 		_, found := slices.BinarySearch(owned, dir)
 		return !found
 	})
 	if !lacking {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
-	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, true
+	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
@@ -640,27 +696,36 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	return projected, true
 }
 
-// podAppRoles are the GitHub Apps a pod of kind holds a bundle of, each named once
-// (appauth.AppRoleFor): both of them for an issue pod, whose six roles run as one or the other,
-// and the review App alone for the project controller's. It is what the record of the
-// directories a mint found GitHub refuses is read for (movedGhDirs, appauth.LeftOut).
-func podAppRoles(kind podKind) []appauth.AppRole {
+// podAppRoles are the GitHub Apps a pod of kind holds a bundle of under r, each named once
+// (appauth.AppRoleFor over the runtime's deploymentApps, its kind's roles under r): both of them
+// for an issue pod, whose roles run as one or the other, and the review App alone for the project
+// controller's. It is what the record of the directories a mint found GitHub refuses is read for
+// (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's error.
+func podAppRoles(r *Runtime, kind podKind) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
-	for _, role := range kind.roles() {
-		if app := appauth.AppRoleFor(role); !slices.Contains(apps, app) {
+	for _, role := range kind.roles(r) {
+		app, err := appauth.AppRoleFor(role, r.deploymentApps)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(apps, app) {
 			apps = append(apps, app)
 		}
 	}
-	return apps
+	return apps, nil
 }
 
-// PodAppRoles is podAppRoles of the pod role runs in (podKindFor): both Apps for a workflow role,
-// whose issue pod projects the directories every role's bundle holds and no more (gitHubBundles,
-// volumes), and the review App alone for the project controller. A role's container holds only
-// the directories of that projection, so a caller that says which owners a role's token reaches
-// in a pod of this runtime reads them for these Apps together (internal/daemon's plan.appOwners),
-// as the drift check does (movedGhDirs).
-func PodAppRoles(role claim.Role) []appauth.AppRole { return podAppRoles(podKindFor(role)) }
+// PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
+// deployed: both Apps for a workflow role, whose issue pod projects the directories every role's
+// bundle holds and no more (gitHubBundles, volumes), and the review App alone for the project
+// controller; an issue pod's roles are Legion's and each role of deployed (issueRolesOf), each
+// acting as its App. A role's container holds only the directories of that projection, so a
+// caller that says which owners a role's token reaches in a pod of this runtime reads them for
+// these Apps together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs).
+// A role of the pod that acts as no App is AppRoleFor's error.
+func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
+	return podAppRoles(&Runtime{issueRoles: issueRolesOf(deployed), deploymentApps: deployed}, podKindFor(role))
+}
 
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
 // holding no slash, where a repository's directory a pod launched before INFRA-2543 projects is
@@ -712,7 +777,7 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 	if !ok {
 		return movedAddress{}, false
 	}
-	for _, named := range roleConfigRoles {
+	for _, named := range r.roleConfigRoles() {
 		if podContainer(named) != podContainer(role) {
 			continue
 		}

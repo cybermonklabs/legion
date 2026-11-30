@@ -3,12 +3,14 @@
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// and judges a later version's change of a running task (RunningChange); it holds no store and
+// judges a later version's change of a running task (RunningChange), and judges whether the one
+// that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //
-// It imports internal/phase alone, so both the configuration loader, which reads a project's
-// default steps with this grammar and these checks, and the workflow, which walks the line they
-// make (Line), can import it.
+// Of the daemon's packages it imports internal/phase, internal/claim and internal/redact alone,
+// which import no other package of the daemon but claim, so both the configuration loader, which
+// reads a project's default steps with this grammar and these checks, and the workflow, which
+// walks the line they make (Line), can import it.
 package plan
 
 import (
@@ -26,7 +28,7 @@ import (
 // nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
+// The types Legion's list starts with; a deployment adds its own in its `role_types`.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -47,6 +49,27 @@ func (s Step) String() string {
 	return s.Role + ":" + s.Key
 }
 
+// Agent is who does one step: the owner of the task (Key "owner"), the agent of a key (Key set,
+// Task "" and Place 0), or, for a step with no key, an agent of that step alone (Key "", Task and
+// Place set). Two steps have one agent exactly when their Agent values are equal, so the steps of
+// one key are one agent in any task, and a return to a step with no key finds the agent it had.
+type Agent struct {
+	Key   string
+	Task  string
+	Place int
+}
+
+// AgentOf is the agent of step place (from 1) of task, whose step is s.
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+// Owner says whether a is the owner of its task.
+func (a Agent) Owner() bool { return a.Key == "owner" }
+
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
 const DefaultTask = "default"
@@ -58,16 +81,22 @@ type Task struct {
 	ID string
 	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
 	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
-	// it names, moves a word that names an element to ElementNeeds, and keeps a word that names
-	// no task in Unresolved.
+	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
+	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.
 	ElementNeeds []string
-	// Unresolved are the `needs` words that name no task of the plan and no element of it, in the
-	// block's order, as FromBlocks leaves them; Validate refuses each one.
+	// Unresolved are the `needs` words that name no task of the plan and no element of it, and are
+	// no reference into another issue, in the block's order, as FromBlocks leaves them; Validate
+	// refuses each one.
 	Unresolved []string
+	// OutsideIssue are the `needs` words that are `dispatch://` references into an issue other
+	// than the plan's, in the block's order, as FromBlocks leaves them: a task needs only tasks of
+	// its own plan, and an issue waits for another issue by a link between the two issues.
+	// Validate refuses each one.
+	OutsideIssue []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
@@ -98,7 +127,20 @@ func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 // Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
 // ends the plan, where it merges. A need is a task id (FromBlocks).
 func Sinks(tasks []Task) []string {
-	return sinksOf(tasks, firstNeeders(tasks))
+	needed := map[string]bool{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			needed[id] = true
+		}
+	}
+	var sinks []string
+	for _, task := range tasks {
+		if !needed[task.ID] {
+			sinks = append(sinks, task.ID)
+		}
+	}
+	slices.Sort(sinks)
+	return sinks
 }
 
 // firstNeeders maps each needed task's id to the first task in plan order that needs it.
@@ -114,23 +156,11 @@ func firstNeeders(tasks []Task) map[string]string {
 	return needed
 }
 
-func sinksOf(tasks []Task, needed map[string]string) []string {
-	var sinks []string
-	for _, task := range tasks {
-		if _, needs := needed[task.ID]; !needs {
-			sinks = append(sinks, task.ID)
-		}
-	}
-	slices.Sort(sinks)
-	return sinks
-}
-
-// RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
-// in this release, where each step is a phase.
+// RoleDef is a role a step can name: its name and the type of the work it does. How a step of the
+// role runs is decided by its name alone (RunsAs).
 type RoleDef struct {
-	Name  string
-	Type  Type
-	Phase phase.Phase
+	Name string
+	Type Type
 }
 
 // Plan is one version of an owner's plan document as Legion reads it.
@@ -149,13 +179,26 @@ type Plan struct {
 	RoleBlocks []string
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
-// release that is BuiltinRoles alone.
+// Deployment is what the deployment gives a plan: the roles a step can name, by name, which are
+// Legion's own (BuiltinRoles) and each role the deployment's settings define.
 type Deployment struct{ Roles map[string]RoleDef }
+
+// Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
+// role its settings define. A role it does not define is one a daemon restarted without, whose
+// step no role may start (the workflow's Walk.lostAt) and whose claim no message reaches.
+func (d Deployment) Defines(role string) bool {
+	_, defined := d.Roles[role]
+	return defined
+}
 
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
+
+// Giver is who gives a version of a plan: "" for the owner of the issue, the architect of its
+// tree, else the id of the task whose sub-owner gives it. Each may change only the tasks it writes
+// (OwnershipRefusals, WriterOf).
+type Giver string
 
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
@@ -169,10 +212,10 @@ type Element struct {
 	Names []string
 }
 
-// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
-// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
-// finished work. The architect, the merger and the controller are no roles of a step. The answer
-// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
+// BuiltinRoles is Legion's own roles of a step, each with its type: the planner, the implementer,
+// the tester, the reviewer and acceptance, the owner's reading of the finished work. The
+// architect, the merger and the controller are no roles of a step. The answer is a fresh map, so a
+// caller that changes it leaves the next caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -184,11 +227,31 @@ func BuiltinRoles() map[string]RoleDef {
 // builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
 // task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
-	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
-	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
-	{Name: "tester", Type: TypeTesting, Phase: phase.Testing},
-	{Name: "reviewer", Type: TypeReview, Phase: phase.Reviewing},
-	{Name: "acceptance", Type: TypeReview, Phase: phase.Accepting},
+	{Name: "planner", Type: TypePlanning},
+	{Name: "implementer", Type: TypeImplementation},
+	{Name: "tester", Type: TypeTesting},
+	{Name: "reviewer", Type: TypeReview},
+	{Name: "acceptance", Type: TypeReview},
+}
+
+// RunsAs is the phase a step of role runs as: each of Legion's five roles of a step its own phase,
+// and every other role, one the deployment defines, the phase step, where the role that works the
+// step is the one the plan names for it. It reads the role's name and nothing else, never its
+// type: a role of the deployment whose type is review still runs as step.
+func RunsAs(role string) phase.Phase {
+	switch role {
+	case "planner":
+		return phase.Planning
+	case "implementer":
+		return phase.Implementing
+	case "tester":
+		return phase.Testing
+	case "reviewer":
+		return phase.Reviewing
+	case "acceptance":
+		return phase.Accepting
+	}
+	return phase.Step
 }
 
 // nameWord is the grammar of a role and of a key.
@@ -224,26 +287,42 @@ func StepsOf(t Task, defaults []Step) []Step {
 	return nil
 }
 
-// Line is the phases a task walks in this release, where each step runs as the phase of its
-// role: the steps' phases in their order, then Legion's own retro and merge, which no plan names
-// and no plan leaves out. A role d does not define has no phase and stands in the line as
-// "", which no row of the workflow moves into, so the caller walks only a plan Validate took.
-func Line(steps []Step, d Deployment) []phase.Phase {
+// WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
+// which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
+// task p does not hold answers "".
+func (p Plan) WriterOf(task string) Giver {
+	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
+		return Giver(p.Tasks[at].PartOf)
+	}
+	return ""
+}
+
+// Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, then
+// Legion's own retro and merge where the task merges, which no plan names. The work of an issue
+// merges once, at the end of the one task no task needs (Sinks), so that task alone has a retro
+// and a merge, and a task another task needs is done at its last step.
+func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
-		line = append(line, d.Roles[step.Role].Phase)
+		line = append(line, RunsAs(step.Role))
+	}
+	if !merges {
+		return line
 	}
 	return append(line, phase.Retro, phase.Merging)
 }
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 42 pairs of two different workflow phases (phase.MovePairs).
-// The other 14 are a move back of no line: each step phase to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
+// before from on the Line of some task that Supported and Validate take (Refusals), since a task
+// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
+// read off those two checks, over every order of every choice of Legion's five roles and two roles
+// of a deployment, so a later release whose checks take another line moves the set with them. A
+// step of a role the deployment defines runs as step wherever it stands, whatever its name, so two
+// such roles of the type testing, which may stand before the implementer or after it, stand for
+// every role a deployment defines, and make the pairs of step, step-step among them. In this
+// release it holds 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line:
+// each step phase, step among them, to retro or to merging, and retro to merging, since the retro
+// and the merge end every line that holds them; and implementing to testing, reviewing or
 // accepting, since every tester, reviewer and acceptance step comes after the implementer's
 // (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
 // readHookMoves), so no hook names a move that never fires.
@@ -254,20 +333,29 @@ func CanMoveBack(from, to phase.Phase) bool {
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
-	d := Deployment{Roles: BuiltinRoles()}
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"deployment-a", "deployment-b"} {
+		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	}
+	d := Deployment{Roles: map[string]RoleDef{}}
+	for _, role := range roles {
+		d.Roles[role.Name] = role
+	}
 	found := map[string]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps, d)
+			// The plan's one task is the one no task needs, so it merges, and its line ends with
+			// the retro and the merge; a task another task needs walks the same line without them.
+			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
 					found[phase.Pair(from, to)] = true
 				}
 			}
 		}
-		for _, role := range builtinRoles {
+		for _, role := range roles {
 			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
 				continue
 			}

@@ -47,8 +47,9 @@ const (
 	stepRecordsHead = "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90"
 	// stepRecordsPerson is the account with write access whose reviews decide each round.
 	stepRecordsPerson = "a-person"
-	// stepRecordsModel is the model an agent of the walk answers with until its test gives the
-	// agent another (stepClaimant.model), as Oh My Pi's message_end names it: provider and model.
+	// stepRecordsModel is the model an agent of the walk answers with when its launch's spec names
+	// none, as every launch of Legion's own roles does, until its test gives the agent another
+	// (stepClaimant.model), as Oh My Pi's message_end names it: provider and model.
 	stepRecordsModel = "stand-in/model"
 	// stepRecordsWait bounds each wait of the walk on the daemon, which a loaded machine slows.
 	stepRecordsWait = 2 * time.Minute
@@ -104,14 +105,17 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	})
 }
 
-// Dispatch does not answer while step records are due, and no phase waits for it.
+// Dispatch does not answer while step records are due, and no phase waits for it but the merge.
 // The handoff records of planning, implementing and testing are Dispatch's own, which the daemon
 // reads at each of those completions, so Dispatch stops once the issue is in reviewing, with the
-// record of every step from there on still to be written; the review, the acceptance, the retro
-// and the merge then walk the issue to done, and once Dispatch is back on the same database the
-// issue's seven records reach it, each ended. The control holds the outage real: while Dispatch is
-// stopped, the outbox holds the issue's step records unfinished and the read finds no server.
-func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
+// record of every step from there on still to be written; the review, the acceptance and the retro
+// then walk the issue to merging. The merger's start reads Dispatch's approval of the tree's spec
+// before it acts (R4 of dispatch://INFRA-6065, the outbox's designGateStandsInDispatch), so it
+// waits for Dispatch, and once Dispatch is back on the same database the merge walks the issue to
+// done and its seven records reach it, each ended. The control holds the outage real: while
+// Dispatch is stopped, the outbox holds the issue's step records unfinished and the read finds no
+// server.
+func TestNoPhaseButTheMergeWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
@@ -121,7 +125,6 @@ func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
-	r.merge()
 
 	t.Run("control", func(t *testing.T) {
 		if unfinished := r.unfinishedRows(record.OutboxKindStepRecord); unfinished == 0 {
@@ -133,6 +136,7 @@ func TestAPhaseNeverWaitsForDispatch(t *testing.T) {
 	})
 
 	r.dispatch.start()
+	r.merge()
 	want := stepRecordsSeven
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
@@ -198,17 +202,17 @@ var stepRecordsSeven = []stepWant{
 // count of starts of each step that ran. With the daemon stopped, the operator's way back runs as
 // the roll forward's header carries it (internal/textcheck holds it to docs/kubernetes.md), and
 // every outbox row and every count stands after it as it stood before. The earlier release came
-// before the owner's plan too, so the rollback also takes the way back of the plan's migration
-// (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its task would stand
-// at implementing while the earlier release moves the issue to testing. The earlier release's move
-// is then written as the rows this release reads of it: the issue in testing, and the tester's
-// entry raised again with its last handoff cleared; none of that release's deliveries stands in
-// the store. The newer image boots, its Migrate applying the roll forward and the plan's migration
-// again, which leaves the issue with no plan rows, so it walks today's line. The walk ends at done,
-// and the read holds the implementer's run that the earlier release ended stopped at the moment
-// the way back kept, under the id its start wrote, the tester's run that release started as a
-// record of its own at the next count, started when its entry was raised, and the tester's run
-// this release counted under its own id.
+// before the owner's plan too, so the rollback also takes the way back of the plan's migration and
+// of the later migrations of its tables, the task copies' first (rollBackOwnersPlans), which drops
+// the issue's plan rows: kept, the place of its task would stand at implementing while the earlier
+// release moves the issue to testing. The earlier release's move is then written as the rows this
+// release reads of it: the issue in testing, and the tester's entry raised again with its last
+// handoff cleared; none of that release's deliveries stands in the store. The newer image boots,
+// its Migrate applying the roll forward and those migrations again, which leaves the issue with no
+// plan rows, so it walks today's line. The walk ends at done, and the read holds the implementer's
+// run that the earlier release ended stopped at the moment the way back kept, under the id its
+// start wrote, the tester's run that release started as a record of its own at the next count,
+// started when its entry was raised, and the tester's run this release counted under its own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -387,17 +391,34 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
-// the plan's tables and columns, so the roll forward creates them again empty. The way back of the
-// givers of a plan version, in the header of the migration whose name ends
-// _plan_earlier_givers.up.sql, runs too, here before it (the guide allows either order), so the
-// roll forward adds its column again to the table it creates.
+// the plan's tables and columns, so the roll forward creates them again empty. The ways back of
+// the later migrations of those tables run too, newest first as that section gives them, before
+// it: the held task's, in the header of the migration whose name ends _task_held.up.sql, which
+// drops the columns of a task's held start (plan_tasks.children_wait_start, children_wait_task and
+// children_wait_reason), writes each held task running again, drops plan_tasks.hold_reason, writes
+// the state check again without held and deletes its version row; then the task copies', in the
+// header of the migration whose name ends _task_copies.up.sql, which drops plan_tasks.branch,
+// plan_tasks.join_conflicts and plan_branches and deletes its version row; then the name of each
+// step's agent's
+// (planStepAgentMigration), which drops the column it adds to plan_steps and deletes its version
+// row, and whose header gives that way back as a psql heredoc, which headerTransaction reads; and
+// then the givers of a plan version's, in the header of the one whose name ends
+// _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the tables
+// it creates, which this release reads: left standing, the held task's or the task copies' version
+// row would keep its migration from running again, and every read of the plan tasks would fail,
+// and the step agents' would keep the roll forward from adding the column to the plan_steps it
+// creates again, and every later write of a plan would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_task_held.up.sql", "_task_copies.up.sql", planStepAgentMigration, "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+		if suffix == planStepAgentMigration {
+			r.exec(strings.ReplaceAll(r.headerTransaction(suffix), "<PROJECT>", r.cfg.Project))
+			continue
+		}
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			r.t.Fatalf("no embedded migration ends %s", suffix)
@@ -409,6 +430,38 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 		r.exec(strings.ReplaceAll(block, "<PROJECT>", r.cfg.Project))
 	}
 }
+
+// headerTransaction is the way back the header of the embedded migration whose name ends with
+// suffix gives, from its `begin;` to its `commit;`, each line with the comment marker and its
+// indent taken off. It fails the test where the header holds no such block.
+func (r *stepRecordsRig) headerTransaction(suffix string) string {
+	r.t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		r.t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var block []string
+	for _, migration := range all {
+		if !strings.HasSuffix(migration.Name, suffix) {
+			continue
+		}
+		for _, line := range strings.Split(migration.SQL, "\n") {
+			statement, comment := strings.CutPrefix(line, "--")
+			if statement = strings.TrimSpace(statement); !comment || (len(block) == 0 && statement != "begin;") {
+				continue
+			}
+			if block = append(block, statement); statement == "commit;" {
+				return strings.Join(block, "\n")
+			}
+		}
+	}
+	r.t.Fatalf("no embedded migration ending %s carries a way back from begin; to commit;, read %d lines of it", suffix, len(block))
+	return ""
+}
+
+// planStepAgentMigration is the migration that adds plan_steps.agent, the name of each step's
+// agent.
+const planStepAgentMigration = "_plan_step_agent.up.sql"
 
 // The record of a member of a tree: a child's acceptance is the work of the architect that owns
 // the child when its step starts, so the record of its step 5 names that architect, with the

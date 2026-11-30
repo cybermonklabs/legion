@@ -11,6 +11,7 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     ("packages/envoy-client/test/subscribe-answer.ts", "`packages/pi-shared/test/omp-harness.ts#consumerDelivery` imports it, and the typecheck compiles that harness for the omp tests it includes"),
     ("packages/envoy-client/test/keyed-layer.ts", "`packages/pi-shared/test/omp-harness.ts#keyedLayer` imports it, and the typecheck compiles that harness for the omp tests it includes"),
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-legion/src/tools.test.ts#fakeDispatchFetch` imports it from @legion/envoy-client/test/fake-dispatch, and the typecheck compiles the package's src tests"),
+    ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` and `packages/pi-legion/scripts/analyze-patterns.ts#rewritePatternRecord` import it from @legion/envoy-client/test/pattern-analysis, and the typecheck compiles the package's src tests and scripts"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion-build', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "the typecheck compiles packages/pi-legion's extensions and src tests, which import @legion/test-fixtures"),
@@ -27,8 +28,8 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     # "Check the skills against their guard": the daemon's prompts, whose skill:// links it
     # resolves, and the Legion guides it reads.
     (f"{DAEMON}/internal/prompts/**/*.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#promptsRoot` is a root of the skill:// links `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads"),
-    ("docs/site/src/content/docs/legion/concepts.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
-    ("docs/site/src/content/docs/legion/troubleshooting.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
+    ("docs/site/src/content/docs/legion/concepts.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say a review's request for changes or a review step's fail counts a round` reads it"),
+    ("docs/site/src/content/docs/legion/troubleshooting.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say a review's request for changes or a review step's fail counts a round` reads it"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
   + dispatch_api_types(at("pi-legion-build", "Typecheck pi-legion")) + bun_job("pi-legion-build")

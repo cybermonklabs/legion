@@ -99,6 +99,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
+		ServingRetroRun:  3,
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 5),
@@ -125,6 +126,8 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		UncertainStreak: 1,
 		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
+		UnrecordedRefusal: &supervise.UnrecordedRefusal{Since: at.Add(-2 * time.Hour), Attempts: 4,
+			Error: "apply fact supervise/pod-refused:legion-legion-legion-500-implementer:1: the database did not answer"},
 		MessageMarkAt: at.Add(-90 * time.Second),
 		AwaitsPod: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 6),
@@ -133,6 +136,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 				Container: runtime.IssuePodContainer, Generation: 6,
 			},
 		},
+		AwaitsPodSince: at.Add(-3 * time.Minute),
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
 		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3,
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
@@ -157,6 +161,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: at.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
+		RoleChange:  supervise.RoleChange{From: claim.RoleTester},
 		SessionLost: supervise.SessionLossGone,
 		Step: supervise.StepRecord{
 			At: at.Add(-time.Minute), TurnStartedAt: at.Add(-2 * time.Minute),

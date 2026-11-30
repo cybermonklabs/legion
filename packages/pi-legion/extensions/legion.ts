@@ -79,7 +79,7 @@ import { classifySession, type LegionSessionKind, requiredEnvironment } from "..
 import { createControllerSession } from "../src/controller-session";
 import { createCyberPolicyLadder, cyberPolicyLadderSettings } from "../src/cyber-policy-ladder";
 import { ompHostStop } from "../src/host-stop";
-import { createModelFallback } from "../src/model-fallback";
+import { createModelFallback, fallbackCheckRecord, fallbackClock } from "../src/model-fallback";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
@@ -95,6 +95,10 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+
+/** What Dispatch requests this plugin makes name it as: the program and the release it
+ *  ships in. */
+const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
 // The daemon API contract this build speaks, read once as the module loads (`daemonContract`):
 // the manifest of the module this process loaded names it once a pack has written it, and a
@@ -312,24 +316,37 @@ export default function legionExtension(pi: PiApi): void {
   // transcript so a relaunched worker comes back with its due time and its doubling levels.
   // When the return is made is `ModelFallback.maybeRestore`'s to say; its timer runs on the pane's
   // own host timer, as the phase reminder's does, and the runner itself checks that the pane is
-  // still on the session whose state it holds when the timer fires.
+  // still on the session whose state it holds when the timer fires. A test that holds the
+  // fallback's clock (LEGION_FALLBACK_CLOCK_FILE, `fallbackClock`) sets both: the return reads
+  // its reading, and a timer runs on the pane's host timer once a reading of the test's reaches
+  // it. Unset, as every deployment runs, the return reads Date.now() and arms the host timer for
+  // the delay itself; so does a pane whose clock file's directory cannot be watched, and a clock
+  // whose file cannot be read reads the wall clock from then on, each with one warning on Oh My
+  // Pi's log.
+  const heldClock = fallbackClock(process.env, logger);
   const modelFallback = createModelFallback({
     setModel: async (model) => (await pi.setModel?.(model)) === true,
+    setThinkingLevel: (level) => pi.setThinkingLevel?.(level),
     saveState: (state) => pi.appendEntry(LEGION_FALLBACK_ENTRY, recordedFallbackCooldown(state)),
-    now: () => Date.now(),
+    now: heldClock?.now ?? (() => Date.now()),
     limits: fallbackCooldownLimits(process.env, logger),
     nextModel: nextFallbackModel,
     fallbackModels,
     log: logger,
     armTimer: (callback, delayMs) => {
-      if (paneContext === undefined) return false;
-      paneContext.setTimeout(callback, delayMs);
+      const context = paneContext;
+      if (context === undefined) return false;
+      if (heldClock === undefined) context.setTimeout(callback, delayMs);
+      else heldClock.arm(() => context.setTimeout(callback, 0), delayMs);
       return true;
     },
     paneContext: async () =>
       paneContext !== undefined && (await modelFallbackSession(paneContext))
         ? paneContext
         : undefined,
+    // The tests' record of each check of a refusal's arming, written only where
+    // LEGION_FALLBACK_CHECK_RECORD_FILE names a file.
+    recordRestoreCheck: fallbackCheckRecord(process.env),
   });
 
   // The host's own classifier of a `cyber_policy` refusal, read as a string-literal import when
@@ -446,12 +463,7 @@ export default function legionExtension(pi: PiApi): void {
     ) {
       return;
     }
-    const request = sessionActivityRequest({
-      project: process.env.LEGION_PROJECT,
-      claim,
-      report,
-    });
-    if (request === undefined) return;
+    const request = sessionActivityRequest({ claim, report });
     lastActivity = report;
     const bounded = options.turnEnd ? reportActivityWithin : reportActivityBetweenTurns;
     if (!options.turnEnd) betweenTurnsOpen = true;
@@ -571,7 +583,7 @@ export default function legionExtension(pi: PiApi): void {
       }),
       exits: createStallExits({
         stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
+        claim: paneClaim,
         now: Date.now,
         log: logger,
       }),
@@ -783,10 +795,11 @@ export default function legionExtension(pi: PiApi): void {
        * INFRA-927: the session measures its six capability rows on this interval, while it is
        * idle, up to three times, until every row is present — a check that lost the boot-time
        * race stayed reported open for the session's whole life, since the boot measured once and
-       * never again. The architect measures first at the sixth tick as every other role does
-       * (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its extra readies make
-       * its waiting notices due at once, which is the same release a relaunched architect's ready
-       * already makes.
+       * never again. The architect measures first at the sixth tick as every other role of
+       * `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in `LEGION_ROLES`); its
+       * extra readies make its waiting notices due at once, which is the same release a
+       * relaunched architect's ready already makes. A role of the deployment, outside
+       * `LEGION_ROLES`, measures first at the twelfth tick.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
        * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
@@ -1065,8 +1078,9 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   // The session the tool answers for: a claim's (a root architect's, a sub-architect's or a phase
-  // worker's, keyed by its role) or the claimed controller's; a `task` subagent holds neither and
-  // is refused, as is a session whose boot has not registered yet.
+  // worker's, under the claim token its registration was answered with, on the role its step is on
+  // now) or the claimed controller's; a `task` subagent holds neither and is refused, as is a
+  // session whose boot has not registered yet.
   let legionToolRegistered = false;
   const registerLegionTool = (): void => {
     if (legionToolRegistered) return;
@@ -1096,7 +1110,8 @@ export default function legionExtension(pi: PiApi): void {
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
-            currentSessionID()
+            currentSessionID(),
+            PI_LEGION_USER_AGENT
           )(phase, role),
         branchHead: () => findPushedBranchHead({ env: process.env }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
@@ -1111,7 +1126,9 @@ export default function legionExtension(pi: PiApi): void {
           );
           return config === null
             ? undefined
-            : new DispatchClient(config.url, config.credential, fetch);
+            : new DispatchClient(config.url, config.credential, fetch, {
+                userAgent: PI_LEGION_USER_AGENT,
+              });
         },
       })
     );

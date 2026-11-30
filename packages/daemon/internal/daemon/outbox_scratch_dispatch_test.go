@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,7 +26,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -244,6 +247,69 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	}
 }
 
+// The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
+// carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
+// binary) sends, and the /api/v1 path the client still calls.
+func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
+	t.Parallel()
+	served := &syncBuffer{}
+	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
+	issue := createScratchDispatchIssue(t, d.base)
+	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).GetIssue(context.Background(), issue); err != nil {
+		t.Fatalf("read %s through the daemon's client: %v", issue, err)
+	}
+
+	// Dispatch writes the line once its handler has returned, which can be just after the answer
+	// reached the client.
+	path := "/api/v1/issues/" + issue
+	var line string
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+		line = accessLogLine(served.String(), http.MethodGet, path)
+		return line != ""
+	}) {
+		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
+	}
+	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
+		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
+	}
+}
+
+// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
+// internal/dispatch/accesslog) for method on path, or "" when it has written none.
+func accessLogLine(output, method, path string) string {
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
+			return strings.TrimRight(line, "\n")
+		}
+	}
+	return ""
+}
+
+// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
+// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
+func textLogValue(line, key string) string {
+	at := strings.Index(line, " "+key+"=")
+	if at < 0 {
+		return ""
+	}
+	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
+	if strings.HasPrefix(rest, `"`) {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return ""
+		}
+		value, err := strconv.Unquote(quoted)
+		if err != nil {
+			return ""
+		}
+		return value
+	}
+	if end := strings.IndexByte(rest, ' '); end >= 0 {
+		return rest[:end]
+	}
+	return rest
+}
+
 // The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
 // tree, and the route stores them: the tester's ready claim is the one holder Dispatch lists. Once
 // the claim retires, the next publication sends the empty set and the tester's session leaves the
@@ -261,31 +327,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 
 	holders := func() []dispatch.RoleHolder {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-		if err != nil {
-			t.Fatalf("build the role-holder read: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := pollClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the role holders of %s: %v", issue, err)
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
-			t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
-		}
-		var read struct {
-			Issue   string                `json:"issue"`
-			Holders []dispatch.RoleHolder `json:"holders"`
-		}
-		if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-			t.Fatalf("decode the role holders of %s: %v", issue, err)
-		}
-		if read.Issue != issue {
-			t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
-		}
-		return read.Holders
+		return scratchRoleHolders(t, baseURL, token, issue)
 	}
 	run := func() {
 		t.Helper()
@@ -302,7 +344,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{ownHolder(t, issue, claim.RoleTester, "ses-tester")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
@@ -332,6 +374,154 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	if len(refused) != 1 || !strings.Contains(refused[0], "level=ERROR") || !strings.Contains(refused[0], "issue="+issue) ||
 		!strings.Contains(refused[0], "code=INVALID_ROLE_HOLDER") {
 		t.Fatalf("the refusal was logged as %q, want one ERROR line naming %s and INVALID_ROLE_HOLDER", refused, issue)
+	}
+}
+
+// scratchRoleHolders is the role holders of issue as the scratch Dispatch at baseURL answers them
+// (GET /api/v1/issues/{key}/role-holders), each with its role, session, claim and whether it works
+// its role's step.
+func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
+	if err != nil {
+		t.Fatalf("build the role-holder read: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := pollClient.Do(request)
+	if err != nil {
+		t.Fatalf("read the role holders of %s: %v", issue, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
+	}
+	var read struct {
+		Issue   string                `json:"issue"`
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
+		t.Fatalf("decode the role holders of %s: %v", issue, err)
+	}
+	if read.Issue != issue {
+		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
+	}
+	return read.Holders
+}
+
+// Two live claims of one issue hold one role: the agent implementer's claim, which the tester's
+// phases row names on the tester's step, and the tester's own claim of an earlier version of the
+// plan. The daemon's board lane publishes both to a real Dispatch built from this tree, each with
+// its token and whether it works the step, and Dispatch lists both sessions as holders of the
+// tester's role. Before 20261124213825 Dispatch refused the set, a role named twice (400
+// INVALID_ROLE_HOLDER), the lane ended the row, and Dispatch kept a set with neither session.
+func TestTwoLiveClaimsOfOneRoleBothHoldItOnScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	r := newRoleHoldersRig(t)
+	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: issue, Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"})
+	own := r.seedClaim(issue, claim.RoleTester, "ses-own", "ready", time.Minute)
+	keyed := r.seedClaim(issue, claim.RoleImplementer, "ses-keyed", "working", time.Minute)
+	if _, err := r.pool.Exec(r.ctx, `update claims set role = 'tester' where token = $1`, string(keyed)); err != nil {
+		t.Fatalf("re-role the keyed claim to the tester: %v", err)
+	}
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+	}); err != nil {
+		t.Fatalf("name the keyed claim on the tester's step: %v", err)
+	}
+
+	r.enqueue(issue)
+	if err := r.runner.RunOnce(r.ctx); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	if rows := outboxRows(t, r.pool); rows != 0 {
+		t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
+	}
+	want := []dispatch.RoleHolder{
+		{Role: "tester", Session: "ses-keyed", Claim: string(keyed), WorksStep: true},
+		{Role: "tester", Session: "ses-own", Claim: string(own)},
+	}
+	if got := scratchRoleHolders(t, baseURL, token, issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Dispatch lists %+v, want both claims of the tester %+v", got, want)
+	}
+}
+
+// A result's stored role is the one its session holds in the set the daemon last published, and a
+// session whose claim ended records with no role once the daemon publishes the end. Against a real
+// Dispatch built from this tree: the issue's Verification document holds one check, a ready tester
+// claim with session ses-tester is published, and a pass ses-tester records through the results
+// route, naming no role, is stored as the tester's. The claim retires and the daemon publishes the
+// set again, and the next pass is stored with no role, under a pull-request line that says so.
+//
+// The control is the pass recorded after the retirement and before its publication: Dispatch still
+// holds the set that names ses-tester, so it is stored as the tester's. What moves the stored role
+// is the publication, not the retirement in the daemon's own database.
+func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, baseURL)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+		"name": "verification.md",
+		"content": ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
+			"The scratch Dispatch records a result against the check.\n:::\n",
+	}, nil)
+	r := newRoleHoldersRig(t)
+	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
+
+	publish := func() {
+		t.Helper()
+		r.enqueue(issue)
+		if err := r.runner.RunOnce(r.ctx); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+		if rows := outboxRows(t, r.pool); rows != 0 {
+			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
+		}
+	}
+	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
+	// naming no role, and answers the role Dispatch stored and the pull-request body line.
+	recordPass := func(when string) (string, string) {
+		t.Helper()
+		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
+			"actor": map[string]string{"kind": "session", "id": "ses-tester"},
+		}, bearing(token))
+		if status != http.StatusCreated {
+			t.Fatalf("%s: record a pass as ses-tester = %d: %s", when, status, answer)
+		}
+		var recorded struct {
+			Line   string `json:"line"`
+			Result struct {
+				Role    string `json:"role"`
+				Session string `json:"session"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(answer, &recorded); err != nil {
+			t.Fatalf("%s: decode the answer %s: %v", when, answer, err)
+		}
+		if recorded.Result.Session != "ses-tester" {
+			t.Fatalf("%s: the pass was recorded as session %q, want ses-tester", when, recorded.Result.Session)
+		}
+		return recorded.Result.Role, recorded.Line
+	}
+
+	publish()
+	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
+		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
+	}
+	r.moveClaim(tester, "retired")
+	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
+		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	}
+	publish()
+	role, line := recordPass("after the retirement was published")
+	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
+		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }
 

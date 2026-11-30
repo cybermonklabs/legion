@@ -144,7 +144,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 // the repair (workerSilentEventID).
 func silenceFact(c *supervise.Claim, bound time.Duration, now time.Time, waits bool) (sweptFact, bool) {
 	last := c.Step.LastStep()
-	fact := intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(), LastStep: last, Bound: bound}
+	fact := intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(), LastStep: last, Bound: bound}
 	if !waits {
 		return sweptFact{ID: workerSilentEventID(c.Token, c.Generation, last), Fact: fact}, true
 	}
@@ -185,7 +185,7 @@ func backgroundStalledFact(c *supervise.Claim, bound time.Duration, now time.Tim
 	}
 	return sweptFact{
 		ID: workerBackgroundEventID(c.Token, c.Generation, reported),
-		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
+		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(),
 			ReportedAt: reported, Kinds: c.ActivityKinds, Bound: bound},
 	}, true
 }

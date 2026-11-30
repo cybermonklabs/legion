@@ -181,10 +181,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		t.Errorf("supervise.Claim.DeathCharged stands in %q for %q, want %q with a reason of its own: it is the supervisor's accounting of one dead process",
 			entry.Column, entry.Reason, api.ColumnWithheld)
 	}
-	// The memory-only cases: the store writes none of the four, so the state route — which reads
+	// The memory-only cases: the store writes none of the five, so the state route — which reads
 	// its claims from the store — would serve a constant for them while the operator route reads
 	// the live machine.
-	for _, field := range []string{"ProcessGone", "SuspensionHeld", "SuspensionHeldBy", "Compacting"} {
+	for _, field := range []string{"ProcessGone", "SuspensionHeld", "SuspensionHeldBy", "Compacting", "UnrecordedRefusal"} {
 		if entry := claimTable[field]; entry.Column != api.ColumnOperator {
 			t.Errorf("supervise.Claim.%s stands in %q, want %q: the store never writes it, so the state route would serve a constant for it",
 				field, entry.Column, api.ColumnOperator)
@@ -202,12 +202,13 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own.
+	// suppressed by its tree's linger, not by its own. Its hold took it out of step, so the role
+	// of its running step, which no phase names, is served beside the phase the hold left.
 	issue := record.Issue{
 		Key: held, Tree: root, Project: "OTHER", Title: "the held child", Parent: &parent,
 		Phase: phase.AwaitingPerson, Generation: 3, Status: "in_progress", Rank: "00042", Priority: record.P1,
 		Resolved:    record.Resolved{Priority: record.P0, From: "OTHER-1", Known: true},
-		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
+		LingerUntil: &lingerUntil, Hold: &record.Hold{From: phase.Step, Reason: record.HoldEscalated},
 		LastDispatchSeq: 91,
 		HandedOver:      true, TakenBack: true, DispatchStatus: "needs_review",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -219,6 +220,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		},
 		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
+		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+			Phase: phase.Step, Agent: "checker", Held: true}},
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
@@ -298,6 +301,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: projectedAt.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
+		RoleChange:  supervise.RoleChange{From: claim.RoleTester},
 		SessionLost: supervise.SessionLossGone,
 		Step: supervise.StepRecord{
 			At: projectedAt.Add(-time.Minute), TurnStartedAt: projectedAt.Add(-2 * time.Minute),
@@ -331,6 +335,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
 
 		want := wire(t, map[string]any{
+			"token":             current.Token,
 			"session":           current.Session,
 			"state":             string(current.State),
 			"locator":           current.Locator,
@@ -395,15 +400,16 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// `workers` is written on every issue, empty rather than null, and is built from the
 		// phases and the claims rather than from the issue record. `assignments` and the three
 		// memory fields are built from the assignment record, which has a table of its own
-		// (api.AssignmentRecordFields, the subtest below).
+		// (api.AssignmentRecordFields, the subtest below). `stepRole` is a reading of the running
+		// steps, the role of the first at step, which the table withholds whole (Running).
 		servedKeys(t, "record.Issue", document, api.IssueRecordFields,
-			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt"})
+			[]string{"workers", "assignments", "memoryGroup", "memoryDrawMode", "memoryDrawnAt", "stepRole"})
 
 		want := wire(t, map[string]any{
 			"key": issue.Key, "tree": issue.Tree, "phase": issue.Phase,
 			"generation": issue.Generation, "status": issue.Status,
 			"lingerUntil": issue.LingerUntil,
-			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From,
+			"holdReason":  issue.Hold.Reason, "heldFrom": issue.Hold.From, "stepRole": issue.Running[0].Role,
 			"repo": issue.Repo, "defaultBranch": issue.DefaultBranch,
 			"repoBefore": issue.RepoCorrection.Before, "repoCorrectedAt": issue.RepoCorrection.At,
 			"repoChangePending": issue.RepoChange.Pending, "repoChangeReason": issue.RepoChange.Reason,

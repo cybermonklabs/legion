@@ -51,9 +51,11 @@ import (
 // the fold here both call. Each counts an item or an opening only while the record still holds the
 // run it was rendered in (design_news_current: record.DeliveryNewsItem.Generation and
 // TreeGeneration), so a copy of a run that a clear of a generation ended tells the next run
-// nothing. A final credit is folded through the SQL function design_news_folded, the one write
-// record.Postgres.RaiseTold makes too, and its openings through design_news_opening_told, the
-// delivery's settlement of the owed opening.
+// nothing. Each item and opening names the agent whose record it raises (record.DeliveryNewsItem.Agent,
+// record.DeliveryOpening.Agent), so a credit, standing or final, raises that agent's record and no
+// other (store migration 20261129005419_design_news_agents). A final credit is folded through the
+// SQL function design_news_folded, the one write record.Postgres.RaiseTold makes too, and its
+// openings through design_news_opening_told, the delivery's settlement of the owed opening.
 
 // settleDesignNews folds a delivery's final credit into the told rows: on a write of a confirmed
 // delivery whose turn's result said the turn ran (supervise.Delivery.Ran), what its copy carried
@@ -69,19 +71,22 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 	return foldDesignNews(ctx, tx, token, d.ID, carried, d.ConfirmedAt)
 }
 
-// foldDesignNews folds what carried told into the told rows: the credits of each audience it spoke
-// to (design_news_credits), each counted from its item's From (design_news_folded, which writes the
-// row where there is none), and each opening it said opened (design_news_openings) as owed no
-// longer where the row still holds that same opening (its Seq, design_news_opening_told). An
-// opening it said closed clears nothing, an item or an opening of a run the record no longer holds
-// (design_news_current) folds nothing, and a copy that carried no news folds nothing.
+// foldDesignNews folds what carried told into the told rows: the credits of each audience and agent
+// it spoke to (design_news_credits), each counted from its item's From on that agent's record
+// (design_news_folded, which writes the record where there is none and names the session token's
+// claim records on a record written before its agent's session was known), and each opening it
+// said opened (design_news_openings) as owed no longer where that agent's record still holds that
+// same opening (its Seq, design_news_opening_told). An opening it said closed clears nothing, an
+// item or an opening of a run the record no longer holds (design_news_current) folds nothing, and a
+// copy that carried no news folds nothing.
 func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time) error {
-	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, jsonb_agg(credit.link), $2::timestamptz)
+	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent,
+			coalesce((select held.session from claims held where held.token = $3), ''), jsonb_agg(credit.link), $2::timestamptz)
 		from design_news_credits($1::jsonb) credit
-		group by credit.issue, credit.audience`, carried, at); err != nil {
+		group by credit.issue, credit.audience, credit.agent`, carried, at, string(token)); err != nil {
 		return fmt.Errorf("fold what the delivery %s on %s told of the approved design: %w", delivery, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.seq)
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq)
 		from design_news_openings($1::jsonb) opened`, carried); err != nil {
 		return fmt.Errorf("clear the opening the delivery %s on %s carried: %w", delivery, token, err)
 	}

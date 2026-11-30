@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -223,8 +224,9 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // moveTask at the hold). The retro's Dispatch status is queued through Engine.status, since the
 // hold wrote none and the record still holds the status of the last step (PhaseStatus(held) is
 // empty). The implementer is started with the task the pass into the retro would have started it
-// with (transition): the handoff of the step the task passed last, which the hold kept on that
-// step's phases row, and the pull request. Its start raises its entry and the count of starts of
+// with (transition): the report of the step the task passed last, its handoff, or the verdict of
+// a role of the deployment, which writes none, as the hold kept them on that step's phases row,
+// and the pull request. Its start raises its entry and the count of starts of
 // the retro's place (start, which writes the retro's step), not restart, which raises neither,
 // since this retro never ran. The act is children_done, which the log line names: no row of the
 // table moves a held issue.
@@ -239,10 +241,19 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
 		return false, err
 	}
-	w, err := e.walk(ctx, tx, parent)
+	// The task held for the issues beneath the parent is the one whose copy stands held for them
+	// (scopeStanding), whatever the plan's count of tasks: the task whose line runs a retro, or a
+	// running task at its retro whose issue the release before held for them.
+	scopes, err := e.scopes(ctx, tx, parent)
 	if err != nil {
 		return false, err
 	}
+	at := slices.IndexFunc(scopes, func(s TaskScope) bool { return record.HeldForChildren(s.issue) })
+	if at < 0 {
+		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
+	}
+	s := scopes[at]
+	w := s.walk
 	// A parent whose plan rows a way back dropped is held by no plan (planHold): it is a plain
 	// hold, which a retry releases, and nothing starts a retro its task cannot stand at.
 	if !w.Stored {
@@ -259,7 +270,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if len(steps) == 0 || w.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
 		return false, fmt.Errorf("start the held retro of %s: task %s stands at %+v of the line %v, not at its retro", parent.Key, w.Task, w.Place, w.Line)
 	}
-	last, err := e.phaseRow(ctx, tx, parent.Key, phase.RoleFor(steps[len(steps)-1]))
+	// The report of the task's last step is on the row of that step's role, whatever runs it: one of
+	// Legion's roles or a role the deployment defines, whose phase (step) names no role of its own.
+	last, err := e.phaseRow(ctx, tx, parent.Key, claim.Role(w.Steps[len(w.Steps)-1].Role))
 	if err != nil {
 		return false, err
 	}
@@ -271,10 +284,16 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
-	parent.Phase, parent.Hold, parent.Status = phase.Retro, nil, status
-	if err := e.WriteIssue(ctx, tx, parent); err != nil {
+	// The task held with its parent at its retro runs again there (releaseTask, the scope's release
+	// of its own task), as the parent does: the release moves no task.
+	if err := e.releaseTask(ctx, tx, &s); err != nil {
 		return false, err
 	}
+	s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Retro, nil, status
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return false, err
+	}
+	parent = s.issue
 	// The release takes the issue out of held into a phase, which is a movement (the rule in
 	// dispatchIssue).
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {
@@ -292,9 +311,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.clearHandoff(ctx, tx, parent.Key, role); err != nil {
 		return false, err
 	}
-	if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {
-		return task(parent, at, last, pr, "")
-	}, phase.Held, false); err != nil {
+	if err := e.start(ctx, tx, s, role, stepStart{report: startReport(parent, last, pr), from: phase.Held}); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have

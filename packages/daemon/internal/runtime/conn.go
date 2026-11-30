@@ -89,22 +89,13 @@ func RefusalReason(err error) string {
 // an unknown command. Asking the same shim again changes neither.
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-// WorkspaceWorkTimeout is how long the agent's side is given to read whether its workspace holds
-// work origin does not hold (WorkspaceWorkReader): two jj reads, one of which snapshots the
-// working copy; nothing is packed or pushed. It is the runtimes' budget for the request, not a
-// setting: a read that cannot finish in this long is one the caller is told about rather than one
-// the daemon waits longer for. It is half of the daemon's one-minute sweep, which bounds the
-// sweep's runtime calls, so a jj that runs out of time is answered by the shim's own timeout
-// inside that bound rather than by the caller's deadline.
-const WorkspaceWorkTimeout = 30 * time.Second
-
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
 // whole transcript where every other request on this interface is a frame the far side answers
-// at once. It is a constant rather than a setting for the reason WorkspaceWorkTimeout is one: a
-// compaction that cannot finish in this long is one the caller is told about rather than one the
-// daemon waits longer for. Ten minutes is the ladder's own widest step (supervise's
-// promptRetryMax), so a compaction never outlasts the wait the stuck claim is already in.
+// at once. It is a constant rather than a setting: a compaction that cannot finish in this long is
+// one the caller is told about rather than one the daemon waits longer for. Ten minutes is the
+// ladder's own widest step (supervise's promptRetryMax), so a compaction never outlasts the wait
+// the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
 // Conn is one agent's live connection, as everything above the transport sees it: a way to ask
@@ -133,9 +124,11 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
-	// AdoptWorkingCopy makes the agent's side set the author of its working copy, for a
-	// workspace the daemon cannot reach itself.
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, timeout time.Duration) error
+	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
+	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
+	// itself. This release's shim adopts the issue's own working copy alone and refuses a task's
+	// branch, and its daemon sends none (shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
 	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude

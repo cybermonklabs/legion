@@ -75,6 +75,11 @@ var (
 // deployment that runs one has it done.
 var testLeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("example-org/deployment"), ManifestSHA256: strings.Repeat("5e", 32)}
 
+// testSlowCommandTimeout is the budget of the jj requests in testOptions (SlowCommandTimeout):
+// seven minutes, which is no other duration of testOptions, so a request asked within it was asked
+// within this setting and no other.
+const testSlowCommandTimeout = 7 * time.Minute
+
 // testOptions are direct runtime-test options: production's shape — a store that keeps sessions in
 // a database included, which configure requires, here the postgres one with its URL key — both
 // pods' reservations at the daemon's defaults (reservations), the deployment's shared leak check
@@ -108,7 +113,7 @@ func testOptions() Options {
 		// what each does, and a tick of the runtime's own a run reached would add its reads and
 		// writes to theirs. A test that wants the runtime's ticks sets a short interval.
 		GitHubRefreshInterval: time.Duration(math.MaxInt64),
-		AdoptTimeout:          time.Minute,
+		SlowCommandTimeout:    testSlowCommandTimeout,
 		Tokens:                staticTokens{},
 		GitHubCredential:      staticCredential,
 		ControllerCredential:  staticControllerCredential,
@@ -120,6 +125,7 @@ func testOptions() Options {
 		},
 		CacheRepositories: func() []ghrepo.Repository { return nil },
 		LeakCheckSetting:  testLeakCheck,
+		Contracts:         testContracts,
 		Log:               slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}
 }
@@ -134,17 +140,38 @@ func (staticTokens) Token(_ context.Context, repo ghrepo.Repository) (string, er
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
+// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
+// defines no role of its own); a role it does not define fails the test.
+func appOf(t testing.TB, role claim.Role) appauth.AppRole {
+	t.Helper()
+	app, err := appauth.AppRoleFor(role, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
+// not define, which only a test of a role Legion does not have reaches.
+func legionApp(role claim.Role) appauth.AppRole {
+	app, err := appauth.AppRoleFor(role, nil)
+	if err != nil {
+		panic(err)
+	}
+	return app
+}
+
 // staticCredentialToken is the write token staticCredential renders for role: one per App, so a
 // review role's files and an implement role's differ as the two Apps' tokens do.
 func staticCredentialToken(role claim.Role) string {
-	return "ghs_" + string(appauth.AppRoleFor(role)) + "_token"
+	return "ghs_" + string(legionApp(role)) + "_token"
 }
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // issue's: that owner's own installation lease, which a role's bundle holds at the role's own
 // permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
 func staticOwnerToken(role claim.Role, owner string) string {
-	return "ghs_" + string(appauth.AppRoleFor(role)) + "_lease_" + owner
+	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
 
 // staticCredential is the runtime's GitHubCredential in every test: a bundle of repo's owner —
@@ -152,14 +179,17 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // controller's — holding the role's App's token for that owner (appauth.AppRoleFor), and acme
 // holding acme's own, rendered as gh's files with a fixed expiry; repo's owner is the default.
 func staticCredential(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app := string(appauth.AppRoleFor(role))
+	app, err := appauth.AppRoleFor(role, nil)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
 	owner := strings.ToLower(repo.Owner())
 	if owner == "" {
 		owner = "sjawhar"
 	}
 	return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-		"acme": ghconfig.Render(staticOwnerToken(role, "acme"), app, staticCredentialExpiry),
-		owner:  ghconfig.Render(staticCredentialToken(role), app, staticCredentialExpiry),
+		"acme": ghconfig.Render(staticOwnerToken(role, "acme"), string(app), staticCredentialExpiry),
+		owner:  ghconfig.Render(staticCredentialToken(role), string(app), staticCredentialExpiry),
 	}}, nil
 }
 
@@ -215,7 +245,7 @@ func servingAddedOwner(o *Options) {
 		if err != nil {
 			return bundle, err
 		}
-		bundle.Dirs[addedOwner] = ghconfig.Render(staticOwnerToken(role, addedOwner), string(appauth.AppRoleFor(role)), staticCredentialExpiry)
+		bundle.Dirs[addedOwner] = ghconfig.Render(staticOwnerToken(role, addedOwner), string(legionApp(role)), staticCredentialExpiry)
 		return bundle, nil
 	}
 	o.GitHubCredential = credential
@@ -295,7 +325,7 @@ func servingRenamed(repos ...ghrepo.Repository) func(*Options) {
 		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
 		o.CacheRepositories = listed
 		o.Tokens = servingTokens{served: served, renames: renames}
-		o.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, nil)
+		o.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, nil, nil)
 		o.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -460,7 +490,7 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(role) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 // claudeResumeSpec is claudeWorkerSpec relaunched on the transcript a replaced pod's role
@@ -570,6 +600,15 @@ type rig struct {
 	// (shimwire.LauncherHello.ResumesBySession, withResumesBySession): unset, each is a launcher
 	// built before it could.
 	resumesBySession bool
+	// noCredentialWait has every fake launcher's hello say nothing of waiting for a start's
+	// credential (shimwire.LauncherHello.CredentialWait, withoutCredentialWait): a launcher of the
+	// release before, which starts a child at once. Unset, each says it waits, as a launcher of
+	// this release does.
+	noCredentialWait bool
+	// holdStart, when set, is what every fake launcher waits on, or the rig's end, before it
+	// answers a start it has recorded: a start the launcher is still waiting on, as a real
+	// launcher waits for its slot's gh files to hold the start's credential. Guarded by commandsMu.
+	holdStart chan struct{}
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
 	// such launcher answers a workspace-work request with, its ID set to the request's.
@@ -680,6 +719,10 @@ func withCauselessLeakCheck() rigOption {
 // withResumesBySession has every fake launcher's hello say it can look a session up by its id and
 // resume the file it finds, as a launcher of this release says.
 func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resumesBySession = true } }
+
+// withoutCredentialWait has every fake launcher's hello say nothing of waiting for a start's
+// credential, as a launcher of the release before says nothing.
+func withoutCredentialWait() rigOption { return func(g *rig, _ *Options) { g.noCredentialWait = true } }
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
@@ -1523,14 +1566,15 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
 		return
 	}
 	g.connect(token)
 }
 
-// launcherOf is the session the runtime holds for token's launcher, or nil.
-func launcherOf(g *rig, token claim.Token) *launcherSession {
+// launcherSessionOf is the session the runtime holds for token's launcher, or nil. (launcherOf is
+// the runtime's own: the role of the pod's launcher that serves a slot.)
+func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
 	g.r.launchers.mu.Lock()
 	defer g.r.launchers.mu.Unlock()
 	return g.r.launchers.sessions[token]
@@ -1592,6 +1636,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
+		CredentialWait: !g.noCredentialWait,
 		ReadsWorkspace: g.readsWorkspace,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1627,6 +1672,18 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
+				if _, start := frame.(shimwire.LauncherStart); start {
+					g.commandsMu.Lock()
+					hold := g.holdStart
+					g.commandsMu.Unlock()
+					if hold != nil {
+						select {
+						case <-hold:
+						case <-g.ctx.Done():
+							return
+						}
+					}
+				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
 				}
@@ -1843,28 +1900,28 @@ func claimLabels(_ claim.Role) map[string]string {
 	return map[string]string{labelProject: testProject, labelTree: testTree, labelIssue: testTree}
 }
 
-// sandboxLocator is a recorded role process locator in its claim's pod's one container.
+// sandboxLocator is a recorded process locator in its claim's pod's one container.
 func sandboxLocator(token claim.Token, uid string) runtime.Locator {
-	role, ok := token.Role()
+	slot, ok := token.Slot()
 	if !ok {
-		panic("test token has no role")
+		panic("test token names no slot")
 	}
 	return runtime.Locator{
 		Runtime:     runtime.RuntimeSandbox,
 		Claim:       token,
 		Incarnation: runtime.SandboxIncarnation(uid, 1),
-		Sandbox:     &runtime.SandboxLocator{Namespace: testNamespace, Name: SandboxName(token), PodUID: uid, Container: podContainer(role), Generation: 1},
+		Sandbox:     &runtime.SandboxLocator{Namespace: testNamespace, Name: SandboxName(token), PodUID: uid, Container: podContainer(launcherOf(slot)), Generation: 1},
 	}
 }
 
 // isMergePatch is whether a Sandbox patch body is a JSON merge patch, an object, rather than a JSON
-// patch, an array of operations: a role's address record (recordAddresses) or the suspension that
+// patch, an array of operations: a slot's address record (recordAddresses) or the suspension that
 // names a displaced pod (displacing, suspendAnnotating).
 func isMergePatch(body string) bool {
 	return strings.HasPrefix(strings.TrimSpace(body), "{")
 }
 
-// addressRecordPatch is whether a Sandbox patch body is a role's address record alone: a merge
+// addressRecordPatch is whether a Sandbox patch body is a slot's address record alone: a merge
 // patch of metadata, which changes nothing of the pod.
 func addressRecordPatch(body string) bool {
 	var patch struct {

@@ -35,7 +35,8 @@ const golden = JSON.parse(
     "utf8"
   )
 );
-// The issue pod's workflow roles, in the order the runtime names them (claim.Roles).
+// The issue pod's roles in a run whose deployment defines no role of its own: Legion's six, in the
+// order the runtime names them (claim.Roles).
 const roles = ["architect", "planner", "implementer", "tester", "reviewer", "merger"];
 const goldenStream = "tcp://192.0.2.250:13371";
 // A moved stream: a restart on the run's other port, so the worker stream takes the API's.
@@ -957,7 +958,8 @@ pod_shape_verdict "$work/pod-watch-wrong-shape.json" | sed 's/^/control /'`);
 });
 
 // The pod-watch-verdict checkpoint's matching (pod_watch_verdict, never_scheduled_deaths): the
-// daemon names a dead process by its claim, whose last word is its role, and its incarnation,
+// daemon names a dead process by its claim, whose last word is its agent's name, here the role the
+// agent is named for, since no step of this run is keyed, and its incarnation,
 // `<pod uid>/<generation>`; the driver records an action by pod uid, with the role for a kill
 // (driver_action). A `kill-role` accounts for a death of the role it killed, any generation, in
 // its pod and no other role's; a `delete-pod` or `close` for a death of any role in its pod. Neither

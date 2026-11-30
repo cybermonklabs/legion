@@ -165,8 +165,8 @@ func startsWork(request record.SuperviseRequest) bool {
 // start newer than the stop counts, which is the body StartFor reads the same rows with.
 //
 // Two tests the caller holds are deliberately not here, because each is about the issue rather
-// than about the role's entry: that the role is the one the issue's current phase names
-// (phase.RoleFor), and that a worker of the issue has work where it stands (record.AtWork).
+// than about the role's entry: that the role is the one that works the issue's current phase
+// (a running step of the role there, record.Issue.RunningAt: at step the role the plan names), and that a worker of the issue has work where it stands (record.AtWork).
 // admit's owedEntryRoles answers both from the records it has already read for the whole pass,
 // and asking them here would mean reading the issue again per role.
 //
@@ -207,6 +207,24 @@ func GivenEntry(run record.RoleRun) int64 {
 func queuedStart(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
 		if startsWork(queued.Request) {
+			return true
+		}
+	}
+	return false
+}
+
+// startBringsBack is whether a queued start of the claim resumes it once the pod that refused the
+// claim's launch is replaced (podRefusedLaunch): any start that reaches the claim's token at the
+// issue's generation, whatever role its payload names (record.Store.ClaimQueued), the outbox start
+// whose own launch the pod refused among them, but a wake's. A keyed agent's claim holds the role
+// of each of its steps in turn, so the start of its next step reaches it as much as a start of the
+// role it holds now. A wake's start (record.SuperviseRequest.WakeKind) finishes without acting on a
+// claim the daemon suspended, and the daemon suspends every claim whose launch its pod refused
+// (supervise's podRefused). A start of an earlier generation finishes without acting too, and
+// ClaimQueued reads none.
+func startBringsBack(queued []record.QueuedSupervise) bool {
+	for _, row := range queued {
+		if row.Request.Op == "start" && row.Request.WakeKind == "" {
 			return true
 		}
 	}

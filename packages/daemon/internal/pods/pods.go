@@ -5,6 +5,9 @@
 package pods
 
 import (
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,6 +36,38 @@ const (
 	WakePause        = "pause"
 )
 
+// RetroWakeWindow is how long after the last retro Legion ran after a close in a tree ended the
+// architect of the tree's root still takes the wake of a retro's finding (record.SuperviseRequest.
+// RetroWake): the hour the Envoy listener keeps a role message that no live session holds, which is
+// roleKeepWindow in packages/envoy/cmd/listener/role_keep.go. That is the listener's main package,
+// which nothing imports, so the value is written again here, and it moves with that one. A retro's
+// agent publishes its finding to the root architect's role topic and reports a moment later, and
+// its report can end the tree's last open retro before the listener's report of the message has
+// woken anyone; the message waits for its reader that long, and so does the wake that brings the
+// architect back to read it.
+const RetroWakeWindow = time.Hour
+
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
+var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+
+// RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
+// finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
+// read at: a retro after the close of an issue of the tree is open (run_retros: opened, not ended),
+// or one ended no earlier than RetroWakeWindow before now. It holds in a tree past its linger too:
+// the end of such a tree's last retro leaves its close until that hour has passed (the workflow's
+// closeTreeAfterRetros), so the architect a finding wakes there runs in the lifecycle the retro
+// ran in, and the close that comes due then stops it again.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the record's read
+// (record.Postgres.TreeTakesRetroWake), which the workflow's wake of a root architect, the outbox's
+// fence of that wake's start and the send of its task each make, and the store's pod gate, which
+// holds the root's pod for the architect so woken (store's retroHoldsPod). The store reads now as
+// its own clock (now()); the record's read is given the caller's.
+func RetroWakeHoldsSQL(root, now string) string {
+	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
+		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + retroWakeInterval + `))`
+}
+
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
 // store and none from a live machine: the claims table, but for the four of its role's record
 // (RowEntry, RowCompleted, MergeForwardHeld, MergedInMerging). The activity columns are written
@@ -40,6 +75,10 @@ const (
 // conflict update, so a machine's in-memory claim shows their zero values until the claim is
 // read again.
 type IdleClaim struct {
+	// Token is the claim's token, which names its agent: a release suspends each live claim by
+	// it, since two claims of the pod can hold one role (a keyed agent on a step of another role,
+	// beside that role's own claim from an earlier version of the plan).
+	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
 	PluginContract int
@@ -157,6 +196,13 @@ func (c IdleClaim) SuspensionHolds() bool {
 	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
+// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
+// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
+type IdlePhase struct {
+	Claim    claim.Token
+	StepTask string
+}
+
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
 	Phase       phase.Phase
@@ -170,43 +216,158 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// StartWaitsForPodPrefix begins the last error of a start row that waits for the issue's live pod:
+// the pod was built without the slot of the start's claim, or before the deployment defined the
+// role of its step (the outbox's roleWaitsForItsPod); the start gives its claim another role in a
+// slot whose launcher was built before the credential wait (the outbox's
+// reroleWaitsForCredential); or the pod refused the launch of the start's claim (the outbox's
+// start, on runtime.ErrAwaitsPodUpdate). It is the one text the outbox writes and the idle view,
+// the release's boundary and the served state read.
+const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
+// RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
+// StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
+// stands at (record.TaskPlace's Kind and Position), and the plan step whose agent works that place:
+// the step at the place for a step, and for a retro the task's last step of the type
+// implementation, which runs it. Role, Key, Agent and At are that step's role, agent key, agent
+// name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where
+// no step works the place: a merge, and the retro of a task with no step of the type
+// implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
+// reads the steps from them.
+type RunningRow struct {
+	Task     string `json:"task"`
+	Held     bool   `json:"held"`
+	Kind     string `json:"kind"`
+	Position int    `json:"position"`
+	Role     string `json:"role"`
+	Key      string `json:"key"`
+	Agent    string `json:"agent"`
+	At       int    `json:"at"`
+}
+
+// RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
+// over key and generation, the SQL of the issue's key and run generation. record's issueColumns
+// reads it with every issue, and the idle view and an update round's keep read it with the
+// issue's pod (store.readIdleView, PodKeepOf): the store and record
+// import neither each other, and both import this package. It is NULL where the run has no plan
+// rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
+// for each task of the run in the state running or held whose step's start was delivered
+// (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro or at its
+// merge, in task id order: a held task stands at its place as the running task of a held issue
+// does, and its row says it is held. A step that waits for its agent is in no row, and neither is
+// a task at no act, waiting, stopped, done or left. DecodeRunning reads it.
+func RunningColumn(key, generation string) string {
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
+}
+
+// StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
+// the step each stands at, which its stop ended (record.StoppedStep).
+func StoppedColumn(key, generation string) string {
+	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
+}
+
+// AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
+// step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
+// longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
+// (record's AgentWaiter).
+func AgentWaitersColumn(key, generation string) string {
+	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
+}
+
+// stepsColumn is the read RunningColumn, StoppedColumn and AgentWaitersColumn make, of the tasks
+// the SQL condition which names, over their alias t, in the SQL order order names.
+func stepsColumn(key, generation, which, order string) string {
+	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
+		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
+		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
+		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
+		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
+		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
+		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
+		`order by s.position desc limit 1) a on true ` +
+		`where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which + ` ` +
+		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
+}
+
+// DecodeRunning reads what RunningColumn answers: planned is false for NULL, a run with no plan
+// rows, and rows is the array otherwise, in its order.
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
+	if raw == nil {
+		return nil, false, nil
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, false, fmt.Errorf("read the running steps %s: %w", raw, err)
+	}
+	return rows, true, nil
+}
+
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, the issue's own place
 // in the workflow and its tree root's. Found is false for an issue the record does not hold under
 // the daemon's own project, which is no pod of the workflow's to release: a record another
 // project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView).
+// (store.readIdleView). HeldFrom is the phase the issue's hold is from, "" where it is not held.
+// Planned and Running are the read of the issue's running steps (RunningColumn), as the issue's own
+// record reads them with the issue: Planned says the issue's run has plan rows, and Running holds
+// one row for each task of them whose step runs. record.RunningOf reads the steps from them, the
+// issue's open steps among them, whose roles at step no phase names.
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
 // for it.
 type IdleView struct {
-	Issue       string
+	Issue string
+	// Project is the project token the view was read under (claim.ProjectToken), which the claims
+	// of the pod are spelled with.
+	Project     string
 	Tree        string
 	Found       bool
 	Phase       phase.Phase
+	HeldFrom    phase.Phase
+	Planned     bool
+	Running     []RunningRow
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
+	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
+	// role: the claim the row names and the task of the plan's step it runs. The worker of the open
+	// phase is read from it as every reader of a role's worker reads it, through record.WorkerClaim
+	// (workflow's idlePhaseOpen): two claims of one issue can hold one role — the agent of a key on
+	// a step of another role, beside that role's own claim of an earlier version of the plan — and
+	// only one of them works the role's phase. This package sits below record, so the view carries
+	// the row's fields rather than the rule.
+	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message to a role with no claim this pod answers: such a role comes back only by a start or
-	// a resume, the operator's or the controller's, which brings a pod of its own (store's
-	// idleWaitingRow). The rule reads only whether there is one, so the store reads only that.
+	// message with no claim this pod answers: such a claim comes back only by a start or a resume,
+	// the operator's or the controller's, which brings a pod of its own (store's idleWaitingRow). A
+	// start that waits for the pod (StartWaitsForPodPrefix: the pod lacks the slot of its claim or
+	// the role of its step, its claim's slot runs a launcher from before the credential wait, or the
+	// pod refused its launch) is no such delivery either: the pod cannot run it, so it is counted in
+	// StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads only
+	// that.
 	Waiting bool
+	// StartsWaitingForPod are the roles of the start rows, distinct and in the order the rows were
+	// queued, that wait for the issue's pod (an outbox start row whose last error begins with
+	// StartWaitsForPodPrefix, for one of the causes Waiting names): only the pod's update round or its
+	// release lets them start.
+	StartsWaitingForPod []claim.Role
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
 	// deletes its Sandbox, its pod and its disk. CheckLookOpen is whether a look of the issue's
 	// production check is open: its bound row (record.CheckLook) still waits, and the look's end
-	// stops the checking role and deletes the Sandbox. Only the rule for the pod of an issue the
+	// stops the checking role and deletes the Sandbox. The rule for the pod of an issue the
 	// workflow has taken out reads the three (workflow.LeftPodClose): each says a close of that
 	// pod is still under way or still to come, so the rule leaves the pod to it rather than
-	// stopping it a second time.
+	// stopping it a second time. The idle rule reads CheckLookOpen too, and hands that rule a pod
+	// that only RetroHolds keeps the workflow's while the look is open (workflow.IdleRelease).
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -252,23 +413,36 @@ type IdleView struct {
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
 	Holding bool
+	// RetroHolds is whether a retro Legion runs after a close is open for the issue, or, where the
+	// issue is its tree's root, whether the tree takes the wake of a retro's finding
+	// (RetroWakeHoldsSQL: a retro of the tree open, or the last one ended within
+	// RetroWakeWindow): the retro's agent, and for a root the architect a finding wakes, hold the
+	// pod, so the pod gate treats the issue as the workflow's to run while it stands
+	// (Standing.RetroHolds), and the idle release, not a close, stops the architect once its turn
+	// ends. The store's idle view fills it.
+	RetroHolds bool
 }
 
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
 // holds: the children of a root that waits on a person are released like any other issue.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
 
-// Standing is where one issue stands in the three plain fields the pod gate reads: its phase,
-// its Dispatch status and whether it lingers after a close.
+// Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
+// Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
+// pod.
 type Standing struct {
 	Phase   phase.Phase
 	Status  string
 	Lingers bool
+	// RetroHolds is whether a retro Legion runs after the issue's close holds its pod
+	// (IdleView.RetroHolds): it leaves InWorkflow as it is, and InWorkflowNotLingering reads it to
+	// say the pod is still a retro's.
+	RetroHolds bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
 func (v IdleView) Standing() Standing {
-	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil}
+	return Standing{Phase: v.Phase, Status: v.Status, Lingers: v.LingerUntil != nil, RetroHolds: v.RetroHolds}
 }
 
 func (v IdleView) RootStanding() Standing {
@@ -293,7 +467,8 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 
 // InWorkflowNotLingering is whether an issue and its tree root are both still the workflow's to
 // run: neither is out of the workflow by status or phase (InWorkflow), and neither lingers after
-// its close.
+// its close. An issue whose pod a retro after a close holds (Standing.RetroHolds) is the
+// workflow's to run as well, whatever it and its root stand at: the retro runs after the close.
 //
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
@@ -301,7 +476,7 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // workflow's is a close's to stop, never a release's to take or a wake's to bring back. The store
 // is one of the four and sits below workflow, so the rule lives here, where both reach it.
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
-	return issue.live(outOfWorkflow) && root.live(outOfWorkflow)
+	return issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)
 }
 
 // live is one issue's half of InWorkflowNotLingering.
@@ -429,18 +604,22 @@ func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
 
 // StartedSince is whether a claim whose newest start row is startRow had its process started again
 // after the decline's last check (a start row above StartedRow). It and TurnedSince are the two
-// tests of a claim that ends a decline: the idle rules read them (Stands, HoldsUnpushedWork), and
-// so does the read that may end an update round's keep of a pod (internal/daemon's
-// keptPodReadDue).
+// tests of a claim that ends a decline, which the idle rules read (Stands, HoldsUnpushedWork).
 func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
 
+// CheckedSince is whether the decline's last check began at at or after it. The daemon's update
+// round reads it against the moment the oldest start or claim that waits on the pod began to wait
+// (internal/daemon's podKeepStands): a decline checked before every such wait began was read for
+// nothing that waits now, so it holds back no round for them. A check at the very moment the wait
+// began is read as one made for it.
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
-// DeclineUnreadRetry has passed at now since its last check (Stands, and internal/daemon's
-// keptPodReadDue).
+// DeclineUnreadRetry has passed at now since its last check (Stands).
 func (d IdleDecline) RetryDue(now time.Time) bool {
 	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
 }

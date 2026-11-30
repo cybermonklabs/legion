@@ -11,14 +11,14 @@ Every issue you file carries one line in its spec, which triage reads to tell yo
 
 ## File a clear defect
 
-A role writes a clear defect to you: a comment that mentions your role, on the report issue or on its own issue, first line `Clear defect from <role>`. For a clear defect you find yourself, post its evidence on the report issue with `controller` as the role.
+A role writes a clear defect to you: a comment that mentions your role, on the report issue or on its own issue, first line `Clear defect from <role>`, whose token is the finder's claim token. Reply to that claim token, not to one spelled from the role: two claims of one issue can hold one role, and `dispatch steps --issue <KEY>` gives the agent of each run. For a clear defect you find yourself, post its evidence on the report issue with `controller` as the role.
 A defect that stops its sender's work, in a repository the sender's token reaches, is the sender's to fix, unless an issue that tracks it is claimed, `in_progress` and its holder said on Envoy that it works on it now: reply `Not filed: it stops your work, so it is yours to fix`, and take none of the steps.
 File any other only when it is clear, in a repository both role GitHub Apps are installed on, no open issue tracks it (an open issue that no live tree owns gets the evidence as a comment, and the reply `Filed dispatch://<KEY>`), and no live tree's open pull request changes the files the fix touches. Otherwise file nothing and reply under its evidence, mentioning the finder: `Not filed:` with a mention of the live tree's architect, or with the reason the finder opens its ask.
 The reply's form and the five steps are in `skill://legion-controller/references/finding-asks-steps.md#file-a-clear-defect`: read them before every such defect.
 
 ## Follow it
 
-A finding ask another role opened reaches you as `dispatch://<KEY>/ask/<id>`. Follow it, so its answer reaches you (`dispatch follow --ask '<that reference>' --action follow`); when `dispatch read --ref` shows it answered already, act on its answer now.
+A finding ask another role opened reaches you as `dispatch://<KEY>/ask/<id>`. Follow it, so its answer reaches you (`dispatch follow --ask '<that reference>'`); when `dispatch read --ref` shows it answered already, act on its answer now.
 
 ## Act on its answer
 
@@ -27,8 +27,6 @@ A park ask's answer goes to `skill://legion-controller/references/park-asks.md` 
 - `Do not file`: file nothing.
 - `File an issue`: `dispatch issue --project <PROJECT> --title '<the problem>' --spec-file -` in the project where the fix belongs (this one when the answer names none). The spec states the problem and where the fix belongs, cites the ask and its evidence, and carries `Filed for <the answer's By:> at their request: dispatch://<ASK KEY>/ask/<id>`.
 - `File it for Legion`: the same, with `--label legion`; its triage wake brings it back.
-
-An ask that re-files an escalated child also takes the steps of `skill://legion-controller/references/escalation.md#a-child-that-looks-independent`.
 
 Then reply under the ask, first line exactly `Filed dispatch://<NEW KEY>` or `Not filed: <reason>`: `dispatch comment --issue <the ask's issue> --reply-to-ask '<ask id>' --body-file -`. Dispatch cannot resolve an answered ask, so that reply is its record. Close an open finding ask that turned moot with `dispatch resolve-ask --kind retracted`, naming why.
 
