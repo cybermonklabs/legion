@@ -165,3 +165,55 @@ test("a tool call's arguments and its result are each a region named for what it
     sheet.remove();
   }
 });
+
+/** The tool call of `toolTurn` with its arguments as `argsText`: the turn as a live session
+ *  sends it again and again while the call's arguments stream in. */
+function withArguments(argsText: string): KeyedMessage {
+  return {
+    ...toolTurn,
+    content: [
+      {
+        argsText,
+        isError: false,
+        result: "- the relay",
+        toolCallId: "call-1",
+        toolName: "read",
+        type: "tool-call",
+      },
+    ],
+  };
+}
+
+// dispatch://INFRA-5614: a live session's tool call streams its arguments in, and each longer text
+// is written into the same box's one text node. The box stops growing at its 16 rem, so from the
+// frame after the one that filled it the text runs past it while nothing the box holds was added
+// or removed and its size did not change. Firefox makes it a Tab stop from then on, and it must be
+// named from then on (measured in Firefox: 15 lines of `text-xs` fill the 16 rem exactly, and at
+// 16 lines the box ran past it with no role and no name, a Tab stop of the page).
+test("a tool call's arguments that grow in place past their box are named once they run past it", async () => {
+  const user = userEvent.setup();
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  let restore = (): void => {};
+  try {
+    const view = render(<Harness messages={[withArguments('{"path":"notes.md"}')]} />);
+    await user.click(within(screen.getByTestId("agent-tool-call")).getByRole("button"));
+    await act(async () => {});
+    // It fits its box, so it is no stop and takes no name.
+    expect(screen.queryByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toBeNull();
+
+    // The next frame's longer text runs past the box, and the box keeps its size.
+    restore = overflowing('[data-testid="agent-tool-call"] pre');
+    view.rerender(
+      <Harness messages={[withArguments('{"path":"notes.md","lines":"one line past the box"}')]} />
+    );
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: TOOL_TEXT_NAMES.arguments })).toHaveTextContent(
+      "one line past the box"
+    );
+  } finally {
+    restore();
+    sheet.remove();
+  }
+});
