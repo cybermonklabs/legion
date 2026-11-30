@@ -3,6 +3,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -27,11 +28,10 @@ import { answerSettled, type GoingAnswer } from "./useGoingAnswer";
 const noteClassName = `text-xs ${textMutedOnSurface}`;
 
 /** The run's failure (`run-states.ts`) that each failure of the short answer is, by the code its
- *  `error` frame carries: the model's time ran out, the model failed or refused, the Dispatch
- *  has no answering model, or the answer is withdrawn, as a comment or an issue message it read
- *  was deleted since, which a run reads in the same words (`WITHDRAWN_WORDS`). */
+ *  `error` frame carries: the model failed or refused, the Dispatch has no answering model, or
+ *  the answer is withdrawn, as a comment or an issue message it read was deleted since, which a
+ *  run reads in the same words (`WITHDRAWN_WORDS`). */
 const RUN_FAILURES: Readonly<Record<string, string>> = {
-  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: "MODEL_CALL_TIME",
   [GOING_ERROR_ANSWER_FAILED]: "MODEL_FAILED",
   [GOING_ERROR_ANSWER_WITHDRAWN]: GOING_ERROR_ANSWER_WITHDRAWN,
   [GOING_ERROR_NO_MODEL_CONFIGURED]: "NO_MODEL",
@@ -41,14 +41,31 @@ const RUN_FAILURES: Readonly<Record<string, string>> = {
  *  starts. */
 const FULL_ANSWER_STEP = "Ask for the full answer.";
 
+/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: its model calls took
+ *  longer than four model calls of a background run may take, which only a model service that
+ *  does not reply reaches (spec R16). The card says it in words of its own: a run's
+ *  `MODEL_CALL_TIME` words say that one model call passed its own time. */
+const NO_REPLY_WORDS = "The model did not reply.";
+
+/** The sentence of a short answer its server ended as it shut down
+ *  (`GOING_ERROR_SERVER_RESTARTED`): no person stopped it, and asking again answers it on a
+ *  server that runs, so it offers no full answer. */
+const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
+
+/** The note of an answer the person stopped, with the card's Stop or Esc in the box. */
+const STOPPED_WORDS = "You stopped this answer.";
+
 /**
  * A failed short answer in the reader's words (design v3, rules 1 and 7), by the code its `error`
- * frame carries: why, in the sentence a run's same failure says (`endWords`), then its one next
- * step, the full answer. A code this page does not know, one a later Dispatch added, is said in
- * words too, never as the code. A Dispatch with no answering model says the one sentence of
- * state 13 and offers no step, as a run does.
+ * frame carries: why, in the sentence a run's same failure says (`endWords`), or in the card's own
+ * where the model did not reply, then its one next step, the full answer. A code this page does
+ * not know, one a later Dispatch added, is said in words too, never as the code. A Dispatch with
+ * no answering model says the one sentence of state 13 and offers no step, as a run does, and an
+ * answer its server ended as it shut down says to ask again.
  */
 function errorText(code: string): string {
+  if (code === GOING_ERROR_SERVER_RESTARTED) return RESTARTED_WORDS;
+  if (code === GOING_ERROR_ANSWER_DID_NOT_ARRIVE) return `${NO_REPLY_WORDS} ${FULL_ANSWER_STEP}`;
   const reason = RUN_FAILURES[code];
   const words = reason === undefined ? undefined : endWords("failed", reason, "", "");
   if (words?.noModel === true) return words.text;
@@ -88,7 +105,9 @@ function issueOf(href: string): string | undefined {
  * answer is the panel's. Under the text, `Open in panel` (`onOpenInPanel`) is a button of its own,
  * which the bar offers only for an answer to the words in the box now - never for one typed past
  * (`stale`), whose words are no longer the question - and which submits those words, as Enter on
- * the line Ask does. Nothing the card draws writes anything or opens the panel by itself.
+ * the line Ask does. Beside it, while that answer is asked or streams, `Stop` (`onStop`) cancels
+ * its run, as Esc in the box does: the card keeps the text, links and block it drew, settled, and
+ * says the person stopped it. Nothing the card draws writes anything or opens the panel by itself.
  *
  * The text is the stream's `text` frames drawn through the page's markdown renderer as plain
  * text: the server escaped every punctuation byte of it, so no link, image, tag or code span
@@ -100,8 +119,8 @@ function issueOf(href: string): string | undefined {
  * of issue keys links each issue too (`TableBlock`), a key the server's steps put there from the
  * run's own reads. Each line below says what the stream said about the answer: that it was cut,
  * that the server changed it, that the model wrote none, that it rests on no source, how fresh the
- * roster it read was, or that it failed. A failure says why and its own next step
- * (`errorText`), which the button is.
+ * roster it read was, or that it failed - or that the person stopped it. A failure says why and
+ * its own next step (`errorText`), which the button is.
  *
  * An answer to words the person has typed past (`stale`) is drawn as it stood when they typed
  * on, its links, block and lines with it, inside a dashed outline with its text muted, under a
@@ -116,18 +135,24 @@ function issueOf(href: string): string | undefined {
 export function AnswerPanel({
   answer,
   onOpenInPanel,
+  onStop,
   stale,
 }: {
   readonly answer: GoingAnswer;
   /** Submits the words in the box as a run in the panel; undefined where the card offers none,
    *  as the bar passes it for a `stale` answer. */
   readonly onOpenInPanel: (() => void) | undefined;
+  /** Stops the answer and cancels its run, which the card offers while the answer is asked or
+   *  streams; undefined where the card offers none, as the bar passes it for a `stale` answer
+   *  and for the last answer drawn again. */
+  readonly onStop: (() => void) | undefined;
   /** Whether `answer` answers words the person has typed past. */
   readonly stale: boolean;
 }): ReactNode {
   const answering = !stale && !answerSettled(answer);
   // A Dispatch with no answering model says its one sentence and offers no step.
   const offered = onOpenInPanel !== undefined && answer.error !== GOING_ERROR_NO_MODEL_CONFIGURED;
+  const stoppable = onStop !== undefined && answering;
   return (
     <section
       aria-busy={answering}
@@ -137,25 +162,40 @@ export function AnswerPanel({
       data-state={stale ? "stale" : answer.state}
       data-testid="going-answer"
     >
-      {/* The text scrolls inside its own box, short of the button, so a tall block or a long
-          list of sources never pushes the button out of reach. Its padding keeps a link's focus
-          ring clear of the box's edge, which would clip it. */}
+      {/* The text scrolls inside its own box, short of the buttons, so a tall block or a long
+          list of sources never pushes them out of reach. Its padding keeps a link's focus ring
+          clear of the box's edge, which would clip it. */}
       <div
-        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${offered ? "pb-1" : "pb-3"}`}
+        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${offered || stoppable ? "pb-1" : "pb-3"}`}
         data-testid="going-answer-body"
       >
         <AnswerBody answer={answer} stale={stale} />
       </div>
-      {offered ? (
-        <div className="flex justify-end px-3 pt-1 pb-3">
-          <button
-            className={secondaryButtonCompact}
-            data-testid="going-answer-open"
-            onClick={onOpenInPanel}
-            type="button"
-          >
-            Open in panel
-          </button>
+      {offered || stoppable ? (
+        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+          {stoppable ? (
+            <button
+              className={secondaryButtonCompact}
+              data-testid="going-answer-stop"
+              onClick={onStop}
+              // A press leaves the focus in the box, so the person types on after the stop; the
+              // button leaves with the answer it stopped.
+              onMouseDown={(event) => event.preventDefault()}
+              type="button"
+            >
+              Stop
+            </button>
+          ) : null}
+          {offered ? (
+            <button
+              className={secondaryButtonCompact}
+              data-testid="going-answer-open"
+              onClick={onOpenInPanel}
+              type="button"
+            >
+              Open in panel
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -312,6 +352,11 @@ function AnswerBody({
                 : `roster ${Math.round(answer.roster.age_ms / 1000)} s old`}
             </p>
           )}
+          {answer.state === "stopped" ? (
+            <p className={noteClassName} data-testid="going-answer-stopped" role="status">
+              {STOPPED_WORDS}
+            </p>
+          ) : null}
           {answer.error === undefined ? null : (
             <p className={`text-xs ${dangerText}`} data-testid="going-answer-error" role="alert">
               {errorText(answer.error)}

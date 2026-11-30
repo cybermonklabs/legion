@@ -179,7 +179,8 @@ test("while Jev may still decide, the line reads Ask with a faint pulsing dot in
     expect(within(row).getByTestId("search-line-deciding")).toBeInTheDocument();
     expect(lineWords()).toHaveTextContent("Ask who looks after the astrolabe");
     expect(row).toHaveTextContent("↵");
-    expect(footHints()).toHaveTextContent("↵ Ask · Esc Close");
+    // The short answer is asked, so Esc in the box stops it rather than closing the bar.
+    expect(footHints()).toHaveTextContent("↵ Ask · Esc Stop");
 
     // Past the wait the line reads Ask for good: the dot goes, and its place stays.
     await tick(LINE_WAIT_MS);

@@ -29,18 +29,19 @@ import { refusalText } from "./offer";
 import { MEANING_PAUSE_MS } from "./useTieredSearch";
 
 /** Where one answer stands: asked and not yet streaming, streaming, ended with its `end` frame,
- *  or failed - an `error` frame, or a request that never reached the stream. */
-export type GoingAnswerState = "asking" | "streaming" | "ended" | "failed";
+ *  failed - an `error` frame, or a request that never reached the stream - or stopped by the
+ *  person, with what it had drawn by then. */
+export type GoingAnswerState = "asking" | "streaming" | "ended" | "failed" | "stopped";
 
-/** Whether the answer has settled: ended or failed, so no frame of it is still to come. */
+/** Whether the answer has settled: ended, failed or stopped, so no frame of it is still to come. */
 export function answerSettled(answer: GoingAnswer): boolean {
-  return answer.state === "ended" || answer.state === "failed";
+  return answer.state === "ended" || answer.state === "failed" || answer.state === "stopped";
 }
 
 /** Whether the answer has come to something of its own for the panel to draw: its first words,
  *  the model writing none, the server replacing a first answer it refused, or its end - an `end`
- *  or an `error` frame, or a request that never reached the stream. Until then the panel keeps the
- *  answer to the words before (`earlier`). */
+ *  or an `error` frame, a request that never reached the stream, or the person's stop. Until then
+ *  the panel keeps the answer to the words before (`earlier`). */
 function answerArrived(answer: GoingAnswer): boolean {
   return answer.text !== "" || answer.none || answer.replaced || answerSettled(answer);
 }
@@ -234,13 +235,18 @@ interface OutRun {
 }
 
 /** What `useGoingAnswer` answers: the answer, the earlier answer the panel keeps in its place,
- *  and the drop of the answer no card draws. */
+ *  the person's stop of the answer, and the drop of the answer no card draws. */
 export interface GoingAnswerHook {
   readonly answer: GoingAnswer | undefined;
   /** The answer to words the person has typed past, as it stood at the keystroke, which the
    *  panel keeps marked as theirs while `answer` has come to nothing of its own
    *  (`answerArrived`); undefined while the box is empty, and never a replay. */
   readonly earlier: GoingAnswer | undefined;
+  /** The person's stop of the answer to the words in the box, the card's Stop and Esc in the
+   *  box: cancels its run on Dispatch and lets its stream go, as a keystroke does, and keeps
+   *  what it drew, settled as `stopped`. A replay, or an answer that has settled, has nothing to
+   *  stop. */
+  readonly stop: () => void;
   /** Drops the answer to the words in the box, under a line on top that acts on the words
    *  rather than answers them (Do, or a File line): stops its run as a keystroke does, lets the
    *  answer go, so the next words keep nothing of it, and forgets its run where it is the last
@@ -252,10 +258,11 @@ export interface GoingAnswerHook {
  * Dispatch's answer to the words in the bar. A run starts on the pause the bar already waits for
  * before it searches by meaning (`MEANING_PAUSE_MS`), never on a keystroke, so a person typing
  * without stopping costs no model call; the bar has one run out at most, and the next keystroke,
- * closing the bar and a line on top that acts on the words (`drop`) each cancel it
- * (`POST /api/v1/going/requests/{id}/cancel`), so a run the person typed past stops spending and
- * no frame of it reaches the panel after the keystroke. A question goes with the chip's `context`,
- * and is asked only where `enabled` says this Dispatch answers at all.
+ * closing the bar, a line on top that acts on the words (`drop`) and the person's own stop
+ * (`stop`) each cancel it (`POST /api/v1/going/requests/{id}/cancel`), so a run the person typed
+ * past or stopped stops spending and no frame of it reaches the panel after the keystroke or the
+ * stop. A question goes with the chip's `context`, and is asked only where `enabled` says this
+ * Dispatch answers at all.
  *
  * What the panel drew of the run typed past stays, as it stood at the keystroke, as the `earlier`
  * answer, until the answer to the words in the box has words of its own, or finds none, or
@@ -267,7 +274,7 @@ export interface GoingAnswerHook {
  * still serves it.
  *
  * Answers the run of the words in the box, the replay while the box is empty, or undefined, the
- * earlier answer, and `drop`.
+ * earlier answer, `stop` and `drop`.
  */
 export function useGoingAnswer({
   context,
@@ -346,6 +353,24 @@ export function useGoingAnswer({
     }
     stop();
     setAnswer(undefined);
+  }, [stop]);
+
+  // The person's stop: the run is cancelled and let go as a keystroke lets it go, and the answer
+  // keeps what it drew, settled as `stopped`. A run that ended has no answer left to stop.
+  const stopAnswer = useCallback(() => {
+    const run = out.current;
+    if (run === null || run.replayed) {
+      return;
+    }
+    stop();
+    setAnswer((current) =>
+      current !== undefined &&
+      !current.replayed &&
+      current.words === run.words &&
+      !answerSettled(current)
+        ? { ...current, state: "stopped" }
+        : current
+    );
   }, [stop]);
 
   const follow = useCallback((run: OutRun, id: string, createdAt: string | undefined) => {
@@ -479,5 +504,6 @@ export function useGoingAnswer({
     answer: current,
     drop,
     earlier: current !== undefined && answerArrived(current) ? undefined : keeping.answer,
+    stop: stopAnswer,
   };
 }

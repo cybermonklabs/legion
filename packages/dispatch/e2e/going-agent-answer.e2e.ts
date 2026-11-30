@@ -21,6 +21,7 @@ import {
   scriptDecision,
 } from "./fake-models-helpers";
 import {
+  ANSWER_ENDS_MS,
   answerPanel,
   answerText,
   askAndWait,
@@ -34,7 +35,14 @@ import {
   searchBox,
   sidePanel,
 } from "./going-locators";
-import { countAskedRuns, countStartedRuns, plainWords, runFrames, seedIssues } from "./going-panel";
+import {
+  countAskedRuns,
+  countStartedRuns,
+  plainWords,
+  runFrames,
+  STATUS_CHART_SPEC,
+  seedIssues,
+} from "./going-panel";
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
@@ -75,6 +83,22 @@ import { withAlice } from "./users";
 // issue, the model reads the roster and links that issue; the card draws it as its chip and says
 // nothing of a dropped link. Negative control: a run whose citations hold no issue a read's rows
 // name (no loop over `keys` in `answerRun.readCall`) drops the link and says so.
+//
+// Every answer the card shows streams, a chart's too (R3): to words that ask for a chart of CORE's
+// issues by status, the model reads CORE's progress and answers with a chart and words that come
+// four characters a frame, a tenth of a second apart. The card shows the answer's first words
+// before its later ones, then the whole answer and the chart with the server's counts over the
+// seeded issues. Negative control: a server that holds such an answer until its reply is accepted
+// (`call.OnPartial` set only `if !r.names(checkedKinds)` in `answerRun.attempt`) shows it whole
+// at once, which fails the row's assertion that its first words came before its later ones.
+//
+// The person can stop the answer at any time (R3), in one row with the card's Stop and in another
+// with Esc in the box: while a slow reply still streams, the stop leaves the card the words it
+// showed, says "You stopped this answer." and offers Stop no more, keeps the bar open with the
+// words in its box, and ends the run on the server, whose cancel ends the model call: the fake
+// writing model records that the call's caller left before the reply was whole. Negative control:
+// a stop that changes the card and sends no cancel (no `api.cancelGoingRequest` in
+// `useGoingAnswer`'s stop) leaves the model call running, which fails each row's server check.
 
 /** The value the chart draws for the point of `status`, whether the chart writes it as stored
  *  (`in_progress`) or in words (`In progress`). */
@@ -340,6 +364,58 @@ test("each number of a chart is the server's count over the read, and the number
   });
 });
 
+// SLOW(>=2s): three seeded issues, a read, and an answer with its chart paced over seconds.
+test("a chart question's card streams its answer as the model writes it, then draws the chart with the server's counts", async ({
+  browser,
+}) => {
+  modelsLane();
+  test.setTimeout(90_000);
+  await createProject({ key: "CORE", name: "Core" });
+  for (const title of ["Grind the lens", "Silver the mirror"]) {
+    const made = await createIssue({ project: "CORE", title });
+    await patchIssue(made.key, { status: "in_progress" });
+  }
+  // The third issue keeps the status a new issue is given.
+  const unstarted = (await createIssue({ project: "CORE", title: "Align the finder" })).status;
+  const words = "chart the CORE issues by status";
+  // The answer writes no number, so the check, which holds each number beside a chart to the
+  // counts the run's reads returned, passes it.
+  const answer = "Most of the CORE issues are in progress and the rest wait to be started";
+  await scriptChat({
+    replies: [
+      {
+        // Four characters a frame, a tenth of a second apart, so the answer's first words reach
+        // the card well before the reply ends.
+        chunk: 4,
+        delayMs: 100,
+        final: {
+          answer,
+          block: { kind: "chart", spec: STATUS_CHART_SPEC, title: "CORE issues by status" },
+        },
+        toolCalls: [{ arguments: { project: "CORE" }, name: "read_progress" }],
+      },
+    ],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/projects/CORE/issues");
+    await recordCardTexts(page);
+    await askAndWait(page, words);
+    // The card showed the answer's first words before its later ones: it streamed, and was not
+    // held whole until the reply ended.
+    const shown = await cardTexts(page);
+    expect(
+      shown.some((text) => text.includes("Most of") && !text.includes("progress")),
+      `the card showed ${JSON.stringify(shown)}`
+    ).toBe(true);
+    await expect(answerText(page)).toHaveText(answer);
+    // Two issues are in progress and one keeps a new issue's status, each count beside its own.
+    const chart = answerPanel(page).getByTestId("going-block");
+    await expect(chart).toHaveAttribute("data-kind", "chart");
+    await expect(chartValue(chart, "in_progress")).toHaveText("2");
+    await expect(chartValue(chart, unstarted)).toHaveText("1");
+  });
+});
+
 // SLOW(>=2s): three seeded issues, a first reply paced over seconds, a read and the answer from it.
 test("an answer the card streamed and the server's check then refused gives way to the corrected answer, and the card says Dispatch replaced the first", async ({
   browser,
@@ -347,8 +423,8 @@ test("an answer the card streamed and the server's check then refused gives way 
   modelsLane();
   test.setTimeout(90_000);
   const keys = await seedIssues(["Grind the lens", "Silver the mirror", "Align the finder"]);
-  // The words name an issue list, which the read of CORE's progress fills, and no chart, table or
-  // count: the card streams their answer as it comes.
+  // The words name an issue list, which the read of CORE's progress fills: the card streams their
+  // answer as it comes, as it streams every answer.
   const words = "list the open issues of CORE";
   const corrected = "CORE holds three open issues.";
   await scriptChat({
@@ -388,14 +464,65 @@ test("an answer the card streamed and the server's check then refused gives way 
   });
 });
 
+/** The two ways the person stops the card's answer while it streams: the card's Stop, and Esc in
+ *  the box. */
+const STOPS: readonly (readonly [string, (page: Page) => Promise<void>])[] = [
+  ["the card's Stop", (page) => answerPanel(page).getByTestId("going-answer-stop").click()],
+  ["Esc in the box", (page) => searchBox(page).press("Escape")],
+];
+
+for (const [way, stop] of STOPS) {
+  // SLOW(>=2s): a seeded issue, a reply paced over a minute, its first words on the card, and the
+  // wait for the fake to see the call's caller leave.
+  test(`${way} stops the card's answer while it streams: the card keeps its words and says so, and the server ends the model call`, async ({
+    browser,
+  }) => {
+    modelsLane();
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Map the lunar craters" });
+    const words = "where are the lunar craters mapped";
+    // 200 words, four characters a frame, a fifth of a second apart: a reply of over a minute,
+    // so the card still streams when the row stops it.
+    await scriptChat({ default: prose(plainWords("crater", 200), { chunk: 4, delayMs: 200 }) });
+    await withAlice(browser, async (page) => {
+      await openBarOver(page, "/projects/CORE/issues");
+      await searchBox(page).fill(words);
+      const card = answerPanel(page);
+      await expect(answerText(page)).toContainText("crater0", { timeout: ANSWER_ENDS_MS });
+      await expect(card).toHaveAttribute("data-state", "streaming");
+      await expect(card.getByTestId("going-answer-stop")).toBeVisible();
+      // The model call is out, and its caller has not left it.
+      const out = (await chatCalls()).received;
+      expect(out).toHaveLength(1);
+      expect(out[0]?.left).toBeNull();
+
+      await stop(page);
+      await expect(card).toHaveAttribute("data-state", "stopped");
+      await expect(card.getByTestId("going-answer-stopped")).toHaveText("You stopped this answer.");
+      await expect(card.getByTestId("going-answer-stop")).toHaveCount(0);
+      await expect(answerText(page)).toContainText("crater0");
+      // The bar stays open, with the words in its box.
+      await expect(bar(page)).toBeVisible();
+      await expect(searchBox(page)).toHaveValue(words);
+      // The stop ended the run on the server, whose cancel ended its model call within one step
+      // of the stream: the fake saw the call's caller leave before the reply was whole.
+      await expect
+        .poll(async () => (await chatCalls()).received.map((call) => call.left !== null), {
+          timeout: 5_000,
+        })
+        .toEqual([true]);
+    });
+  });
+}
+
 // SLOW(>=2s): three seeded issues, a read and the count from it.
 test("a count answer rests on the read that returned its count: the card links that read's page and does not say it rests on no source", async ({
   browser,
 }) => {
   modelsLane();
   await seedIssues(["Grind the lens", "Silver the mirror", "Align the finder"]);
-  // The words ask for a count, so the card shows the answer whole once the server checked it
-  // against the read of CORE's progress, whose open issues are the three seeded.
+  // The words ask for a count, which the server checks against the read of CORE's progress, whose
+  // open issues are the three seeded.
   const words = "how many open issues does CORE hold";
   const answer = "CORE holds 3 open issues.";
   await scriptChat({

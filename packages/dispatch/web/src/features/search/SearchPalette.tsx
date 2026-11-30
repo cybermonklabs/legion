@@ -128,6 +128,7 @@ import {
   withoutDirectiveSyntax,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
+import { answerSettled } from "./useGoingAnswer";
 import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
@@ -1263,15 +1264,24 @@ function PaletteDialog({
   // the line on top Jev chooses for them. A filing that is out, or that failed, holds the line's
   // first row, under which no short answer is drawn (`doOrFilingOnTop`), so the pause asks none
   // while it holds that row.
-  const { answers, answersOff, decidesOff, deciding, enterLine, line, shownAnswer, stale } =
-    useGoingBar({
-      context: scope.context,
-      enabled: queryEnabled && !namesItsHit && filing === undefined,
-      login,
-      project: filters.project ?? "",
-      showHits,
-      words: searchText,
-    });
+  const {
+    answers,
+    answersOff,
+    decidesOff,
+    deciding,
+    enterLine,
+    line,
+    shownAnswer,
+    stale,
+    stopAnswer,
+  } = useGoingBar({
+    context: scope.context,
+    enabled: queryEnabled && !namesItsHit && filing === undefined,
+    login,
+    project: filters.project ?? "",
+    showHits,
+    words: searchText,
+  });
   const project = scope.context.project ?? "";
   // Enter on a line of Ask or Do: a run of the agent on the words, which records the line pressed.
   // Ask - the line, and the card's Open in panel with it - is one action that hands the run to the
@@ -1360,6 +1370,17 @@ function PaletteDialog({
   // listed, as over the empty box, which draws the last answer again; never under Do or a filing
   // line, which act on the words rather than answer them.
   const doOrFilingOnTop = lineRows[0] !== undefined && lineRows[0].line !== "ask";
+  // The card's Stop is offered as its Open in panel is: on the answer to the words in the box,
+  // never on one typed past (`stale`), whose run the keystroke already stopped, nor on the last
+  // answer drawn again, whose run ended. The card shows it while that answer is asked or streams
+  // (`answerStoppable`), and Esc in the box presses it then.
+  const answerStop =
+    shownAnswer === undefined || stale || shownAnswer.replayed ? undefined : stopAnswer;
+  const answerStoppable =
+    answerStop !== undefined &&
+    !doOrFilingOnTop &&
+    shownAnswer !== undefined &&
+    !answerSettled(shownAnswer);
   // Continue on the empty box: the newest conversation History lists, where it is from the last
   // hour, by its first question.
   const newest = conversations.data?.rows?.[0];
@@ -1614,14 +1635,22 @@ function PaletteDialog({
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
-  // The box before Enter: "/" in the empty box opens the filters, Tab and Backspace move the
-  // chip, the arrows walk the list, and Enter acts on the highlighted row. A key that is part of
-  // an input method's composition, or the one that ends it (`inputMethodKey`), is the
-  // composition's, and its default stays the browser's: it moves no highlight, moves no chip
-  // (Tab, Backspace), opens no filters, and the Enter that confirms a conversion opens no row.
+  // The box before Enter: Esc while the card's answer is asked or streams stops that answer, as
+  // the card's Stop does, and any other Esc is the dialog's, which closes the bar and so cancels
+  // a run still out; "/" in the empty box opens the filters, Tab and Backspace move the chip, the
+  // arrows walk the list, and Enter acts on the highlighted row. A key that is part of an input
+  // method's composition, or the one that ends it (`inputMethodKey`), is the composition's, and
+  // its default stays the browser's: it stops no answer, moves no highlight, moves no chip (Tab,
+  // Backspace), opens no filters, and the Enter that confirms a conversion opens no row.
   const handleSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event.nativeEvent)) return;
-    if (event.key === "/" && query === "") {
+    if (event.key === "Escape" && answerStoppable) {
+      // The dialog's own Escape, which closes the bar, never hears this one, and the browser's
+      // own Escape in a search box, which empties it, is cancelled: the box keeps its words.
+      event.preventDefault();
+      event.stopPropagation();
+      stopAnswer();
+    } else if (event.key === "/" && query === "") {
       // In a box with words, "/" is a character.
       event.preventDefault();
       setFiltersOpen(true);
@@ -1850,15 +1879,17 @@ function PaletteDialog({
                 </p>
               ) : null}
               {/* The short answer of the pause (R3), as a compact card above the hits and outside
-                  the list, with Open in panel: under the line Ask, never under Do or a filing line
-                  (`doOrFilingOnTop`), and no button on an answer to words typed past, nor on the
-                  last answer drawn again while the box is empty. */}
+                  the list, with Open in panel, and Stop while its answer is asked or streams:
+                  under the line Ask, never under Do or a filing line (`doOrFilingOnTop`), and no
+                  button on an answer to words typed past, nor on the last answer drawn again
+                  while the box is empty. */}
               {shownAnswer === undefined || doOrFilingOnTop ? null : (
                 <AnswerPanel
                   answer={shownAnswer}
                   onOpenInPanel={
                     stale || shownAnswer.replayed || searchText === "" ? undefined : askRow.select
                   }
+                  onStop={answerStop}
                   stale={stale}
                 />
               )}
@@ -2065,8 +2096,10 @@ function PaletteDialog({
               {/* The foot: the keys of the highlighted row alone (design v3, state 1), quieter
                   than any row above them - and only where there is a pointer that can hover,
                   since a touch reader has none of these keys - then History and the move, which
-                  the search keeps here rather than in a header of their own. Esc in the hints is
-                  the one Close the search shows. */}
+                  the search keeps here rather than in a header of their own. Esc in the hints
+                  says what Esc in the box does now: Stop while the card's answer is asked or
+                  streams (`answerStoppable`), and otherwise Close, the one Close the search
+                  shows. */}
               <div
                 className={`flex shrink-0 items-center gap-2 border-t px-3 py-1.5 ${borderDefault}`}
                 data-testid="search-foot"
@@ -2080,7 +2113,7 @@ function PaletteDialog({
                       <Key>↵</Key> {enterHint} ·{" "}
                     </>
                   )}
-                  <Key>Esc</Key> Close
+                  <Key>Esc</Key> {answerStoppable ? "Stop" : "Close"}
                 </p>
                 <span className="flex-1 pointer-fine:hidden" />
                 <button

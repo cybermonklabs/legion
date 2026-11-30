@@ -4,6 +4,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts";
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -27,11 +28,11 @@ import { forgetAnsweredRun } from "./useGoingAnswer";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 // The bar's answer as the person meets it: asked on the pause and never on a keystroke, one run
-// out at a time, cancelled by the next keystroke and by closing the bar, each frame of its stream
-// drawn as its line, the answer the person typed past kept, marked as the earlier words', until
-// the next answer's first words take its place, and the last answer drawn again as the bar
-// reopens. The clock is held, as in SearchPalette.test.tsx, so which of the bar's timers has
-// fired is the row's to decide.
+// out at a time, cancelled by the next keystroke, by closing the bar and by the card's Stop, each
+// frame of its stream drawn as its line, the answer the person typed past kept, marked as the
+// earlier words', until the next answer's first words take its place, and the last answer drawn
+// again as the bar reopens. The clock is held, as in SearchPalette.test.tsx, so which of the bar's
+// timers has fired is the row's to decide.
 
 let streams: OpenedStream[];
 let createGoingRequest: Mock<typeof api.createGoingRequest>;
@@ -525,6 +526,135 @@ test("closing the bar cancels the run out, and a run that ended is never cancell
   expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
 });
 
+// The person can stop the short answer at any time (R3): the card offers Stop beside Open in
+// panel, in its style, while the answer is asked or streams. Stop cancels the run on Dispatch,
+// once, and lets its stream go; the card keeps the text it drew, settled, says the person stopped
+// it, and offers Stop no more. The press leaves the focus in the box.
+test("Stop on the card of a streaming answer cancels its run once, keeps its text, and says the person stopped it", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const card = await screen.findByTestId("going-answer");
+    // Asked and not yet streaming, the card offers Stop already.
+    expect(card).toHaveAttribute("data-state", "asking");
+    expect(within(card).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+
+    send(streams[0], { data: { text: "The first answer" }, event: "text" });
+    await waitFor(() => expect(card).toHaveAttribute("data-state", "streaming"));
+    const stop = within(card).getByRole("button", { name: "Stop" });
+    expect(stop).toHaveAttribute("data-testid", "going-answer-stop");
+    const open = within(card).getByRole("button", { name: "Open in panel" });
+    expect(stop.parentElement).toBe(open.parentElement);
+    expect(stop.className).toBe(open.className);
+    expect(cancelGoingRequest).not.toHaveBeenCalled();
+
+    await user.click(stop);
+    await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
+    expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
+    expect(streams[0]?.signal.aborted).toBe(true);
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
+      "You stopped this answer."
+    );
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.queryByTestId("going-answer-status")).toBeNull();
+    expect(card).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByRole("combobox", { name: "Search" })).toHaveFocus();
+    // A frame the let-go stream still delivers is drawn nowhere.
+    send(streams[0], { data: { text: " and more" }, event: "text" });
+    await tick(0);
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+  } finally {
+    bar.unmount();
+  }
+  // Closing the bar after the stop cancels nothing more.
+  expect(cancelGoingRequest).toHaveBeenCalledTimes(1);
+});
+
+// Stop is offered only while the answer to the words in the box is asked or streams: never once
+// it ended or failed, since nothing of it is still to come, and never on an answer the person
+// typed past, whose run the keystroke already cancelled.
+test("the card offers Stop only while the answer to the words in the box streams: not once it ended or failed, nor on an answer typed past", async () => {
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(streams[0], { data: { text: "The first answer" }, event: "text" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
+    send(streams[0], { data: { items: 0, words: 3 }, event: "end" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "ended")
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open in panel" })).toBeInTheDocument();
+
+    await user.keyboard("s");
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    send(streams[1], { data: { text: "The second answer" }, event: "text" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument());
+    // One more letter: the answer still streaming is kept as the earlier words', with no Stop.
+    await user.keyboard("e");
+    await expectKeptFor("astrolabes");
+    expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stale");
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(() => expect(streams).toHaveLength(3));
+    send(streams[2], { data: { code: GOING_ERROR_ANSWER_FAILED }, event: "error" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "failed")
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+  // The keystroke cancelled the run it typed past; the run that ended and the one that failed
+  // were never cancelled.
+  expect(cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-2"]);
+});
+
+// A short answer its server ended as it shut down (`GOING_ERROR_SERVER_RESTARTED`) was stopped by
+// no person: the card keeps the words that streamed before, says Dispatch restarted and to ask
+// again, with no full-answer step, and says nothing of a stop.
+test("an answer its server ended as it shut down says Dispatch restarted and to ask again, and not that the person stopped it", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(
+      streams[0],
+      { data: { text: "The first answer" }, event: "text" },
+      { data: { code: GOING_ERROR_SERVER_RESTARTED }, event: "error" }
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-error").textContent).toBe(
+        "Dispatch restarted while it answered. Ask again."
+      )
+    );
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "failed");
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+    expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
+    expect(card.textContent).not.toContain("You stopped this answer.");
+    expect(card.textContent).not.toContain("Ask for the full answer.");
+    expect(card.textContent).not.toContain(GOING_ERROR_SERVER_RESTARTED);
+    expect(within(card).queryByRole("button", { name: "Stop" })).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
+});
+
 test("each frame of the stream is drawn as its own line, and the item frames are the only links, an issue's key in the text its chip", async () => {
   await warmMarkdownRenderer();
   const user = userOnFakeClock();
@@ -1008,19 +1138,17 @@ test("Open in panel is offered only on the answer to the words in the box, and s
   }
 });
 
-// A failed short answer says why in one sentence, in the words a run's same failure says, and
-// its one next step, the full answer; never its code (design v3, rules 1 and 7). A Dispatch with
-// no answering model says the one sentence of state 13, and offers no step. A withdrawn answer -
-// one that read a comment or an issue message deleted since - says so in a withdrawn run's words.
+// A failed short answer says why in one sentence, in the words a run's same failure says, or in
+// the card's own where the model did not reply (R16), and its one next step, the full answer;
+// never its code (design v3, rules 1 and 7). A Dispatch with no answering model says the one
+// sentence of state 13, and offers no step. A withdrawn answer - one that read a comment or an
+// issue message deleted since - says so in a withdrawn run's words.
 test("a failed short answer says why in words with its next step, and never its code", async () => {
   const user = userOnFakeClock();
   const bar = renderBar();
   const failures: readonly (readonly [string, string])[] = [
     [GOING_ERROR_ANSWER_FAILED, "Dispatch could not reach the model. Ask for the full answer."],
-    [
-      GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
-      "The model took too long to answer. Ask for the full answer.",
-    ],
+    [GOING_ERROR_ANSWER_DID_NOT_ARRIVE, "The model did not reply. Ask for the full answer."],
     [
       GOING_ERROR_NO_MODEL_CONFIGURED,
       "Answers are off on this Dispatch: it has no answering model.",

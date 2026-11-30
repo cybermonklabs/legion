@@ -51,12 +51,18 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
-import { CONFIGURED_CAPABILITY } from "./going-bar-fixture";
+import {
+  CONFIGURED_CAPABILITY,
+  type GoingBarSpies,
+  renderBar,
+  spyOnGoingBar,
+} from "./going-bar-fixture";
 import { NEW_ISSUE_OPTION_ID } from "./NewIssueOffer";
 import { firstCriterion } from "./new-issue";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
+import { forgetAnsweredRun } from "./useGoingAnswer";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -3348,6 +3354,107 @@ test("Esc in the empty box while the run works stops it, and the bar stays open"
     bar.restore();
     view.unmount();
     view.queryClient.clear();
+  }
+});
+
+/** Puts `words` in the box of a bar on a Dispatch that answers (`renderBar`), and moves the clock
+ *  past the pause, so the short answer is asked and its stream opened: `spies.streams[0]`. */
+async function askTheShortAnswer(
+  user: UserEvent,
+  spies: GoingBarSpies,
+  words: string
+): Promise<HTMLInputElement> {
+  const box = await searchFor(user, words);
+  await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
+  await waitFor(() => expect(spies.streams).toHaveLength(1));
+  return box;
+}
+
+// Esc in the box while the card's short answer is asked or streams stops that answer, as the
+// card's Stop does (R3): its run is cancelled on Dispatch, once, and the card keeps what it drew
+// and says the person stopped it. The dialog never hears that Esc, so the bar stays open with the
+// words in its box; the next Esc is the dialog's, and closes the bar. An Esc that ends an input
+// method's composition is the input method's, and stops nothing.
+test("Esc in the box while the short answer streams stops it once, and the bar stays open with the words in its box", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const spies = spyOnGoingBar();
+  let closed = 0;
+  const bar = renderBar(undefined, () => {
+    closed += 1;
+  });
+  try {
+    const box = await askTheShortAnswer(user, spies, "astrolabe");
+    act(() => spies.streams[0]?.send({ data: { text: "The first answer" }, event: "text" }));
+    const card = await screen.findByTestId("going-answer");
+    await waitFor(() => expect(card).toHaveAttribute("data-state", "streaming"));
+    // The foot's hints say what Esc does now.
+    const hints = screen.getByTestId("search-keyboard-hints");
+    expect(hints).toHaveTextContent("Esc Stop");
+
+    // user-event has no form for this: it cannot mark a key as an IME composition.
+    expect(fireEvent.keyDown(box, { isComposing: true, key: "Escape" })).toBe(true);
+    expect(card).toHaveAttribute("data-state", "streaming");
+    expect(spies.cancelGoingRequest).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
+    expect(spies.cancelGoingRequest.mock.calls.map(([id]) => id)).toEqual(["run-1"]);
+    expect(spies.streams[0]?.signal.aborted).toBe(true);
+    expect(screen.getByTestId("going-answer-stopped")).toHaveTextContent(
+      "You stopped this answer."
+    );
+    expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+    expect(closed).toBe(0);
+    expect(screen.getByRole("dialog", { name: "Search" })).toBeInTheDocument();
+    expect(box).toHaveValue("astrolabe");
+    expect(box).toHaveFocus();
+    // The answer stopped, Esc is the dialog's again, and the hints say so.
+    expect(hints).toHaveTextContent("Esc Close");
+
+    await user.keyboard("{Escape}");
+    expect(closed).toBe(1);
+    expect(spies.cancelGoingRequest).toHaveBeenCalledTimes(1);
+  } finally {
+    spies.restore();
+    bar.unmount();
+    forgetAnsweredRun();
+  }
+});
+
+// With no short answer asked or streaming - here one that has ended - Esc in the box is the
+// dialog's, as ever: it closes the bar, and cancels no run. The foot's hints say Esc stops the
+// answer while it streams, and closes the bar once it has ended.
+test("Esc in the box once the short answer has ended closes the bar", async () => {
+  const user = userOnFakeClock();
+  const spies = spyOnGoingBar();
+  let closed = 0;
+  const bar = renderBar(undefined, () => {
+    closed += 1;
+  });
+  try {
+    await askTheShortAnswer(user, spies, "astrolabe");
+    act(() => spies.streams[0]?.send({ data: { text: "The first answer" }, event: "text" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "streaming")
+    );
+    const hints = screen.getByTestId("search-keyboard-hints");
+    expect(hints).toHaveTextContent("Esc Stop");
+
+    act(() => spies.streams[0]?.send({ data: { items: 0, words: 3 }, event: "end" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "ended")
+    );
+    expect(hints).toHaveTextContent("Esc Close");
+
+    await user.keyboard("{Escape}");
+    expect(closed).toBe(1);
+    expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "ended");
+    expect(spies.cancelGoingRequest).not.toHaveBeenCalled();
+  } finally {
+    spies.restore();
+    bar.unmount();
+    forgetAnsweredRun();
   }
 });
 

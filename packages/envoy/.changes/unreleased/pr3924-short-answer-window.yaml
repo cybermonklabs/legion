@@ -5,10 +5,13 @@ body: |-
   calls of the five minutes the agent gives one model call), so no call the background agent's own
   bound of one call would let finish is cut. No card a person waits on meets it: it ends only a run
   whose model service holds a call open and that nobody stopped, with `ANSWER_DID_NOT_ARRIVE`, and
-  the person stops a run at any time. The window is still each run's `going_requests.ends_at`, by
-  which a reader or the maintenance sweep ends a run whose server died. `DISPATCH_GOING_RUN_WINDOW`,
-  a Go duration, sets another window; unset, it is 20 minutes, and a value that does not parse, or
-  one at or below zero, refuses boot, naming the setting. A run still answering when its server
-  shuts down is ended by that server once the HTTP drain is over: it stores the error frame
-  `SERVER_RESTARTED` as the run's ending, after the frames the run stored, and stops the answer, so
-  a reader on any pod reads that ending and the shutdown waits for no run's window.
+  the card then says "The model did not reply." The window is still each run's
+  `going_requests.ends_at`, by which a reader or the maintenance sweep ends a run whose server died.
+  `DISPATCH_GOING_RUN_WINDOW`, a Go duration, sets a shorter window; unset, it is 20 minutes, and a
+  value that does not parse, one at or below zero, or one above 20 minutes refuses boot, naming the
+  setting. A run still answering when its server shuts down is ended by that server once the HTTP
+  drain is over: it stores the error frame `SERVER_RESTARTED` as the run's ending, after the frames
+  the run stored, and stops the answer, so a reader on any pod reads that ending and the shutdown
+  waits for no run's window; the card says "Dispatch restarted while it answered. Ask again." The
+  card's Stop, and Esc in the search box, stop an answer that is asked or streams: the run is
+  cancelled on the server, and the card keeps what it drew and says "You stopped this answer."
