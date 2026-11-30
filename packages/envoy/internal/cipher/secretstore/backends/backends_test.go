@@ -1,15 +1,19 @@
 package backends_test
 
 import (
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
@@ -107,16 +111,93 @@ func TestEachRegistryFileIsBehindItsStoresTag(t *testing.T) {
 	}
 }
 
+// findModule walks up from the package directory to the first go.mod and reads its module path.
+func findModule() (path, root string, err error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", "", fmt.Errorf("UNKNOWN: working directory: %w", err)
+	}
+	for {
+		modFile := filepath.Join(dir, "go.mod")
+		data, err := os.ReadFile(modFile)
+		if err == nil {
+			path := parseModulePath(data)
+			if path == "" {
+				return "", "", fmt.Errorf("UNKNOWN: %s holds no module directive", modFile)
+			}
+			return path, dir, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", "", fmt.Errorf("UNKNOWN: read %s: %w", modFile, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", "", errors.New("UNKNOWN: no go.mod found above the package directory")
+		}
+		dir = parent
+	}
+}
+
+// parseModulePath reads the module directive's path from go.mod's bytes, supporting bare,
+// double-quoted and backtick-quoted paths. It returns "" when no module directive is found.
+func parseModulePath(data []byte) string {
+	text := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "module")
+		if !ok || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if rest == "" || strings.HasPrefix(rest, "//") {
+			continue
+		}
+		switch rest[0] {
+		case '"':
+			escaped := false
+			for i := 1; i < len(rest); i++ {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if rest[i] == '\\' {
+					escaped = true
+					continue
+				}
+				if rest[i] == '"' {
+					if path, err := strconv.Unquote(rest[:i+1]); err == nil {
+						return path
+					}
+					return ""
+				}
+			}
+			return ""
+		case '`':
+			if end := strings.IndexByte(rest[1:], '`'); end >= 0 {
+				if path, err := strconv.Unquote(rest[:end+2]); err == nil {
+					return path
+				}
+			}
+			return ""
+		default:
+			if i := strings.Index(rest, "//"); i >= 0 {
+				rest = rest[:i]
+			}
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				return fields[0]
+			}
+		}
+	}
+	return ""
+}
+
 // module answers the path and the root directory of the module this package is in.
 func module(t *testing.T) (path, root string) {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-f", "{{.Module.Path}} {{.Module.Dir}}", ".").Output()
+	path, root, err := findModule()
 	if err != nil {
-		t.Fatalf("go list .: %v", err)
-	}
-	path, root, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
-	if !ok || path == "" || root == "" {
-		t.Fatalf("UNKNOWN: go list answered %q, no module path and root", out)
+		t.Fatal(err)
 	}
 	return path, root
 }
@@ -132,9 +213,36 @@ func testSupport(path string) bool {
 	return strings.HasSuffix(path[strings.LastIndex(path, "/")+1:], "test")
 }
 
-// goList runs go list with args from the module's root and answers its output's lines.
-func goList(t *testing.T, root string, args ...string) []string {
-	t.Helper()
+// storeBinaries are the module-relative packages of the binaries that carry a store.
+var storeBinaries = []string{"cmd/cipherd", "cmd/cipher"}
+
+// listedPackage is one package row from the shared go list call: its import path, its direct
+// imports, and for the store binaries its transitive dependencies (.Deps).
+type listedPackage struct {
+	importPath string
+	imports    []string
+	deps       []string
+	hasDeps    bool
+}
+
+// sharedListing runs go list once per test binary so the store-boundary and binary-dependency tests
+// share one walk of the module graph rather than spawning separate go list processes.
+var sharedListing = sync.OnceValues(loadListing)
+
+// loadListing walks the module's packages once from the module root, requesting each package's
+// direct imports and, for the store binaries, their transitive dependencies in a separate
+// tab-delimited column so .Deps is never read as imports.
+func loadListing() ([]listedPackage, error) {
+	modulePath, root, err := findModule()
+	if err != nil {
+		return nil, err
+	}
+	format := fmt.Sprintf(
+		"{{.ImportPath}}\t{{join .Imports \" \"}}{{if or (eq .ImportPath %q) (eq .ImportPath %q)}}\t{{join .Deps \" \"}}{{end}}",
+		modulePath+"/"+storeBinaries[0],
+		modulePath+"/"+storeBinaries[1],
+	)
+	args := []string{"-f", format, "./..."}
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
 	cmd.Dir = root
 	out, err := cmd.Output()
@@ -143,9 +251,42 @@ func goList(t *testing.T, root string, args ...string) []string {
 		if exit, ok := err.(*exec.ExitError); ok {
 			stderr = string(exit.Stderr)
 		}
-		t.Fatalf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return nil, fmt.Errorf("go list %s: %v: %s", strings.Join(args, " "), err, stderr)
 	}
-	return strings.Split(strings.TrimSpace(string(out)), "\n")
+	trimmed := strings.TrimRight(string(out), "\r\n")
+	if trimmed == "" {
+		return nil, nil
+	}
+	lines := strings.Split(trimmed, "\n")
+	pkgs := make([]listedPackage, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		// Split strictly on tabs so a binary's .Deps column is never read as direct imports.
+		parts := strings.Split(line, "\t")
+		pkg := listedPackage{importPath: parts[0]}
+		if len(parts) >= 2 {
+			pkg.imports = strings.Fields(parts[1])
+		}
+		if len(parts) >= 3 {
+			pkg.deps = strings.Fields(parts[2])
+			pkg.hasDeps = true
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return pkgs, nil
+}
+
+// moduleListing answers the memoised module package listing, failing t if the shared walk failed.
+func moduleListing(t *testing.T) []listedPackage {
+	t.Helper()
+	pkgs, err := sharedListing()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return pkgs
 }
 
 // TestEachStoreStaysInItsPackage (c-store-boundary): no package of the module but a store's own
@@ -153,32 +294,27 @@ func goList(t *testing.T, root string, args ...string) []string {
 // package or one of its ServiceSDKs, so a store's code and its SDK enter a binary through the
 // registry alone, and a build tag that leaves the store out leaves them out.
 func TestEachStoreStaysInItsPackage(t *testing.T) {
-	modulePath, root := module(t)
+	modulePath, _ := module(t)
 	all := backends.All()
 	if len(all) == 0 {
 		t.Fatal("the registry holds no store")
 	}
 	registry := modulePath + "/internal/cipher/secretstore/backends"
-	lines := goList(t, root, "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
-	if len(lines) < 10 {
-		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(lines))
+	pkgs := moduleListing(t)
+	if len(pkgs) < 10 {
+		t.Fatalf("go list listed %d packages of the module; the walk read nothing", len(pkgs))
 	}
 	for _, b := range all {
 		own := reflect.TypeOf(b).PkgPath()
 		forbidden := append([]string{own}, b.ServiceSDKs()...)
-		for _, line := range lines {
-			fields := strings.Fields(line)
-			if len(fields) == 0 {
+		for _, pkg := range pkgs {
+			if under(pkg.importPath, own) || pkg.importPath == registry || testSupport(pkg.importPath) {
 				continue
 			}
-			pkg := fields[0]
-			if under(pkg, own) || pkg == registry || testSupport(pkg) {
-				continue
-			}
-			for _, imp := range fields[1:] {
+			for _, imp := range pkg.imports {
 				for _, f := range forbidden {
 					if under(imp, f) {
-						t.Errorf("%s imports %s, which only the %s store may import", pkg, imp, b.ID())
+						t.Errorf("%s imports %s, which only the %s store may import", pkg.importPath, imp, b.ID())
 					}
 				}
 			}
@@ -189,10 +325,37 @@ func TestEachStoreStaysInItsPackage(t *testing.T) {
 // TestNoBinaryLinksATestSupportPackage: neither binary that carries a store (cipherd, agent-secrets)
 // links a test-support package, whose fakes stand in for a store.
 func TestNoBinaryLinksATestSupportPackage(t *testing.T) {
-	modulePath, root := module(t)
-	deps := goList(t, root, "-deps", "./cmd/cipherd", "./cmd/cipher")
+	modulePath, _ := module(t)
+	pkgs := moduleListing(t)
+	byPath := make(map[string]listedPackage, len(pkgs))
+	for _, pkg := range pkgs {
+		byPath[pkg.importPath] = pkg
+	}
+	var missing []string
+	seen := map[string]bool{}
+	var deps []string
+	for _, rel := range storeBinaries {
+		bin := modulePath + "/" + rel
+		pkg, ok := byPath[bin]
+		if !ok {
+			missing = append(missing, bin)
+			continue
+		}
+		if !pkg.hasDeps {
+			t.Fatalf("go list ./... returned no deps column for %s", bin)
+		}
+		for _, dep := range pkg.deps {
+			if !seen[dep] {
+				seen[dep] = true
+				deps = append(deps, dep)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("go list ./... did not list %s", strings.Join(missing, ", "))
+	}
 	if len(deps) < 10 {
-		t.Fatalf("go list -deps listed %d packages; the walk read nothing", len(deps))
+		t.Fatalf("go list listed %d dependencies for the store binaries; the walk read nothing", len(deps))
 	}
 	for _, dep := range deps {
 		if under(dep, modulePath) && testSupport(dep) {
