@@ -25,7 +25,7 @@ Each item below names a variable, then its purpose.
 
   Postgres connection string.
   Dispatch applies embedded migrations before serving.
-  The pools' sizes are fixed in code (`store.sharedPoolSize` for the system pool and `store.requestPoolSize` for the request pool, "Database migrations" below), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
+  The pools' sizes are fixed in code (`store.systemPoolSize` for the system pool and `store.requestPoolSize` for the request pool, "Database migrations" below), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
 
 - `DISPATCH_AGENT_TOKEN`
 
@@ -1648,7 +1648,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens. |
-| System (`sharedPoolSize`) | 16 | The migrations, the background loops, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's two short reads before it has a viewer, its credential and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
+| System (`systemPoolSize`) | 16 | The migrations, the background loops, settlements, the document service, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's statements before it has a viewer, its credential's (a personal token's read of its row and the update that records its use) and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
 | Leases (`store.LeasePoolSize`) | 29 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the CI verify loop's lease, the embeddings `project_key` fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |

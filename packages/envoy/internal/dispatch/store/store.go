@@ -47,7 +47,7 @@ type Store struct {
 var migrationFiles embed.FS
 
 // poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
-// sharedPoolSize, so a connection string that asks for a pool size is asking for something
+// systemPoolSize, so a connection string that asks for a pool size is asking for something
 // that will not happen, and ignoring it silently would leave the operator tuning a number
 // nobody reads.
 //
@@ -60,7 +60,7 @@ const poolSizeParam = "pool_max_conns"
 const DSNSetting = "DATABASE_URL"
 
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
+// systemPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Every connection it opens scans timestamptz in UTC
 // (scanTimestampsInUTC), adds each statement and each wait for a connection a request makes to
 // that request's access-log line (requestTimer), and gives back a large statement's encoded
@@ -79,14 +79,14 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pools are fixed in code, %d connections for the system pool (store.sharedPoolSize) and %d for the request pool (store.requestPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize, requestPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the pools are fixed in code, %d connections for the system pool (store.systemPoolSize) and %d for the request pool (store.requestPoolSize). Remove the parameter",
+			poolSizeParam, systemPoolSize, requestPoolSize)
 	}
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	config.MaxConns = sharedPoolSize
+	config.MaxConns = systemPoolSize
 	config.AfterConnect = scanTimestampsInUTC
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -108,7 +108,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 // (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them
 // (plan D1). system closes it with itself and counts its connections in Use.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, requestSettingsSQL, requestPoolSize)
+	return openRequestPool(ctx, system, asRequestRole, requestPoolSize)
 }
 
 // OpenRequestPoolForTest is OpenRequestPool for a test's own database (storetest.Request): the
@@ -116,7 +116,7 @@ func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 // system store to fewer connections than requestPoolSize - one, to read what a single connection
 // prepared or planned - gets a request store pinned the same way. Nothing that serves calls it.
 func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, requestSettingsSQL, testRequestPoolSize(system))
+	return openRequestPool(ctx, system, asRequestRole, testRequestPoolSize(system))
 }
 
 // OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest with no role: the same wrapper, which
@@ -125,7 +125,7 @@ func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
 // whose baseline server answers as Dispatch did before row security
 // (storetest.RequestAsOwner, plan D1); nothing that serves calls it.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, ownerSettingsSQL, testRequestPoolSize(system))
+	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system))
 }
 
 // testRequestPoolSize is the size of a test's request pool beside system: requestPoolSize, or
@@ -138,13 +138,13 @@ func testRequestPoolSize(system *Pool) int32 {
 }
 
 // openRequestPool opens a request pool of size connections beside system whose transactions begin
-// with settings: the request pool's, which run as RequestRole on connections set to it and
-// checked at the open, or the owner's, which change no role.
-func openRequestPool(ctx context.Context, system *Pool, settings string, size int32) (*Pool, error) {
+// with the settings statement of form: the request pool's, which runs as RequestRole on connections
+// set to it and checked at the open, or the owner's, which changes no role.
+func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
 	if system == nil || system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool (store.Open), not beside another request pool")
 	}
-	asRole := settings == requestSettingsSQL
+	asRole := form == asRequestRole
 	config := system.Config()
 	config.MaxConns = size
 	config.AfterConnect = scanTimestampsInUTC
@@ -169,7 +169,7 @@ func openRequestPool(ctx context.Context, system *Pool, settings string, size in
 		opened.Close()
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
-	return &Pool{pool: opened, request: &requestPart{system: system, settings: settings}}, nil
+	return &Pool{pool: opened, request: &requestPart{system: system, form: form}}, nil
 }
 
 // runAsRequestRole is the request pool's AfterConnect: scanTimestampsInUTC, then set role

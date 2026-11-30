@@ -311,6 +311,13 @@ type Viewer struct {
 	Credential      *CallerCredential
 }
 
+// ReadsEveryRow reports whether every row-security policy passes every row to the viewer by its
+// fast path, `dispatch_viewer_open() and not dispatch_viewer_private()`: an open viewer while the
+// deployment holds no private project, which reads what the table owner reads.
+func (v Viewer) ReadsEveryRow() bool {
+	return v.Open && !v.AnyPrivate
+}
+
 // CallerCredential is a request's caller as the going rule of row security compares a going
 // request's author with it: the four fields of Actor that SameCredential compares, under their JSON
 // names, Owner and Service left out where they are unset, as a recorded actor leaves them. The
