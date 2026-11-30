@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +22,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -417,8 +420,20 @@ func releasedNames(read []releasedName) []string {
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding the fields use records beside the reason of the grant's request
 // (grantUse.recorded). The row says the values did leave the broker, so each caller writes it
-// last, once everything that release hands over is minted and recorded; the line follows the
-// row, so a release whose row failed logs nothing.
+// last, once everything that release hands over is minted and recorded.
+//
+// checkRelease found the grant live before the reads, which can take seconds and may not hold a
+// database transaction, so the grant can end while they run. The row is written in a short
+// transaction that first confirms the grant is still live and still held by the enrollment
+// checkRelease read, under the locks every writer that ends or moves it waits on, in the order
+// they take them: the enrollment's row for share while it is live (lockLiveEnrollment, as Create
+// and ApplyDecision take it), then the grant's row for share. Its liveness is read after both
+// locks are held, so a revoke, an enrollment's end, a lapsed lease or an adoption that committed
+// during the reads, or that commits while a lock is waited on, answers ErrGrantNotLive and writes
+// no row, and the caller gives back what it minted. The grant's expiry is compared with
+// clock_timestamp(), the statement's own moment, not now(), the transaction's start, so a grant
+// that expires while a lock is waited on is not released either. The line follows the commit, so
+// a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
 	detail := make(auditDetail, len(fields))
@@ -428,8 +443,32 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ('grant.used',$1,$2,$3,$4,$5)`,
-		checked.enrollmentID, checked.requestID, grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	tx, err := m.Store.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLiveEnrollment(ctx, tx, checked.enrollmentID); errors.Is(err, pgx.ErrNoRows) {
+		return ErrGrantNotLive
+	} else if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err = tx.QueryRow(ctx, `select enrollment_id=$2 and revoked_at is null and (expires_at is null or expires_at > clock_timestamp())
+		from grants where id=$1`, grantID, checked.enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	slog.Info(ReleasedMessage, attrs...)

@@ -2578,6 +2578,17 @@ service's token login included, `judge:<model id>` for one the model judge made,
 record, event or audit row ever holds a secret value.
 [Operating the broker](/legion/broker/operate/#the-audit-record) shows how to read them.
 
+The database holds the table to appends: it refuses every `UPDATE`, `DELETE` and `TRUNCATE` of
+`audit` with SQLSTATE `23514`, one that matches no row included, whatever role sends it, the
+broker's own login among them (migration `0054_audit_append_only`). Only the table's owner can
+drop that trigger, and the owner is the broker's own login, since it runs the migrations; no code
+of the broker does so. A release writes its
+`grant.used` row in the same transaction that, holding the session's and the grant's rows, finds
+the grant still live and still that session's. A revoke, an end of the session, a lapsed lease, an
+adoption or the grant's own expiry that lands while the release reads or mints its values
+releases nothing and writes no `grant.used` row: the session, or the airlock's proxy, is answered
+`GRANT_NOT_LIVE`, and a GitHub token minted for it is given back, as for any release that fails.
+
 A quarterly **access review** reads those rows over `GET /v1/grant-log`, the one route the caller
 name `access-review` reaches (`BROKER_API_ACCOUNTS`; the names `dispatch` and `listener` do not
 reach it, and the route changes nothing). It answers every `audit` row of a closed period, in the

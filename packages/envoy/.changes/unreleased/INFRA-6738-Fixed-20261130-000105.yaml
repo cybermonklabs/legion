@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The broker's `audit` table, the record of who asked for, was granted and released which
+  secret, can no longer be rewritten: migration 0054 refuses every `UPDATE`, `DELETE` and
+  `TRUNCATE` of it with SQLSTATE 23514, one that matches no row included, whatever role sends it,
+  the broker's own login among them. Before, any holder of the broker's database login could erase
+  or change the rows the access review reads. No release of the broker changes an audit row, so the
+  release before this one runs beside it unchanged.
+
+  A release now writes its `grant.used` row in the same transaction that confirms the grant is
+  still live: it takes the session's row and then the grant's row for share, then reads that the
+  grant is unrevoked, unexpired by the clock at that moment and still that session's. Before, the
+  row was written with no second check after the release read or minted its values, so a revoke,
+  an end of the session, a lapsed lease, an adoption or the grant's expiry that landed during a
+  slow mint still released the value and recorded it as released. Such a release, the session's
+  and the airlock proxy's alike, now answers `GRANT_NOT_LIVE`, writes no row and gives back what it
+  minted.
+time: 2026-11-30T00:01:05Z
+custom:
+    Issue: INFRA-6738
