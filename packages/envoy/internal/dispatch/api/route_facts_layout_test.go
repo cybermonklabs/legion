@@ -1,13 +1,14 @@
 package api
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
+	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -17,62 +18,73 @@ import (
 // v2RouteKey is a key that names an /api/v2 route the way a table of routes keys one.
 var v2RouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/|$)`)
 
-// v2RouteKeysIn names, as "<file>:<line>", each key of a composite literal in source that names
-// an /api/v2 route.
-func v2RouteKeysIn(t *testing.T, name string, source []byte) []string {
+// routeKeyConstants is stringConstants over sources and the net/http method constants a key of
+// this package is spelled with, which no file of the module declares: they are read as one more
+// source, so a constant written from one (http.MethodGet + " /api/v2/...") folds whole.
+func routeKeyConstants(t *testing.T, sources []moduleSource) map[string]string {
 	t.Helper()
-	files := token.NewFileSet()
-	parsed, err := parser.ParseFile(files, name, source, parser.SkipObjectResolution)
+	positions := token.NewFileSet()
+	methods, err := parser.ParseFile(positions, "net/http", fmt.Sprintf("package http\n\nconst (\n"+
+		"\tMethodGet = %q\n\tMethodPost = %q\n\tMethodPut = %q\n\tMethodPatch = %q\n\tMethodDelete = %q\n)\n",
+		http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete), 0)
 	if err != nil {
-		t.Fatalf("parse %s: %v", name, err)
+		t.Fatal(err)
 	}
+	constants, err := stringConstants(append(slices.Clip(sources), moduleSource{path: "net/http", file: methods, positions: positions}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return constants
+}
+
+// v2RouteKeysIn names, as "<file>:<line>", each key of a composite literal in source whose value
+// (literalText: a literal, a constant, or a + of them) names an /api/v2 route.
+func v2RouteKeysIn(source moduleSource, constants map[string]string) []string {
 	var keys []string
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		pair, isPair := node.(*ast.KeyValueExpr)
-		if !isPair {
-			return true
-		}
-		literal, isString := pair.Key.(*ast.BasicLit)
-		if !isString || literal.Kind != token.STRING {
-			return true
-		}
-		if key, err := strconv.Unquote(literal.Value); err == nil && v2RouteKey.MatchString(key) {
-			keys = append(keys, files.Position(literal.Pos()).String())
+	ast.Inspect(source.file, func(node ast.Node) bool {
+		if pair, isPair := node.(*ast.KeyValueExpr); isPair {
+			if key, known := literalText(pair.Key, source.file.Name.Name, constants); known && v2RouteKey.MatchString(key) {
+				keys = append(keys, source.positions.Position(pair.Key.Pos()).String())
+			}
 		}
 		return true
 	})
 	return keys
 }
 
-// Every fact of an /api/v2 route is a field of its own route file, so two pull requests that add
-// different routes edit no line in common (dispatch://INFRA-6759, as #5409 made the /api/v1
-// routes' files). A table outside the route files keyed by the routes - the read class of every
-// GET row was one, v2ReadClasses - is a table every route addition edits, in one gofmt-aligned
-// block that a key longer than the rest realigns whole. The control is a source holding such a
-// table, which the reading must find, so a clean answer is one the reading could have refused.
+// Every fact of an /api/v2 route is a field of its own row file, so two changes that add
+// different routes edit no line in common, where a table outside the row files keyed by route is
+// one every route addition edits. A key is read by its value, whether written as a literal, a
+// constant or a + of them. The control is a source holding such a table under each spelling
+// beside an /api/v1 key, which the reading must find and pass over, so a clean answer is one the
+// reading could have refused.
 func TestNoTableOutsideARouteFileIsKeyedByAV2Route(t *testing.T) {
 	t.Parallel()
-	control := []byte("package api\n\nvar classes = map[string]int{\n\t\"GET /api/v2/asks\": 1,\n\t\"GET /api/v1/asks\": 2,\n}\n")
-	if found := v2RouteKeysIn(t, "control.go", control); len(found) != 1 {
-		t.Fatalf("the control: a table keyed by one /api/v2 route reads as %v, want its one key", found)
-	}
-	entries, err := os.ReadDir(".")
+	positions := token.NewFileSet()
+	file, err := parser.ParseFile(positions, "control.go", "package api\n\nimport \"net/http\"\n\n"+
+		"const asksRoute = http.MethodGet + \" /api/v2/asks\"\n\n"+
+		"var classes = map[string]int{\n\t\"GET /api/v2/me\": 1,\n\tasksRoute: 2,\n"+
+		"\thttp.MethodPatch + \" /api/v2/issues/{key}\": 3,\n\t\"GET /api/v1/asks\": 4,\n}\n", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	control := moduleSource{path: "control.go", file: file, positions: positions}
+	if found := v2RouteKeysIn(control, routeKeyConstants(t, []moduleSource{control})); len(found) != 3 {
+		t.Fatalf("the control: a table keyed by three /api/v2 routes, each spelled another way, and one /api/v1 "+
+			"route reads as %v, want the three", found)
+	}
+
+	sources := moduleSources(t)
+	constants := routeKeyConstants(t, sources)
+	here := filepath.Join(moduleRoot, "internal", "dispatch", "api")
 	var keyed []string
 	read := 0
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || routefile.Is(name) {
+	for _, source := range sources {
+		if filepath.Dir(source.path) != here || routefile.Is(filepath.Base(source.path)) {
 			continue
 		}
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
 		read++
-		keyed = append(keyed, v2RouteKeysIn(t, name, source)...)
+		keyed = append(keyed, v2RouteKeysIn(source, constants)...)
 	}
 	if read < 50 {
 		t.Fatalf("read %d files of the package that are no route file, too few to be the package", read)

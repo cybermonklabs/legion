@@ -452,10 +452,12 @@ type routeRow struct {
 	IDs *idRoute
 	// Read is the read class of a GET route (readEntry), at every version it is served in, and the
 	// one the read-only and as_of gates read: a routeRow states it in its own row file, and v1Route
-	// copies a route file's routeDecl.Read into it. Every GET states one and no other route states
-	// any (readClassRefusals), so two changes that add routes edit no table in common
-	// (dispatch://INFRA-6759). A row that answers what a route file answers takes that file's class
-	// (declaredRead); readNoHistory and readNoHistoryNoted are the classes the other rows take.
+	// copies a route file's routeDecl.Read into it. Being a field of the route's own declaration is
+	// what keeps two changes that add routes from editing one table; readClassRefusals refuses a
+	// GET that states none and any other route that states one. A row that answers what a route
+	// file answers takes that file's class (declaredRead); GET /api/v2/delivery/measures,
+	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
+	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a

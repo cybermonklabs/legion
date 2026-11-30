@@ -9,10 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The catalogue's descriptions are committed in the OpenAPI documents, so a number of tool specs
-// written into one would change a committed line with every tool spec any pull request adds: 32
-// merges of main conflicted on that line in the 14 days to 2026-11-30 (dispatch://INFRA-6759).
-// The answer carries its total, so the description names no count.
+// The catalogue's descriptions name no count of the tool specs, for the reason
+// goingCatalogueDescription gives.
 func TestTheCatalogueDescriptionsNameNoCountOfToolSpecs(t *testing.T) {
 	t.Parallel()
 	// goingToolRoutes and goingToolRoutesV2 hold one action each per tool spec that writes, so two

@@ -250,15 +250,8 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // routes_table.go), so a GET route added later is served to no read-only credential and answers
 // no as_of until someone has read its handler and classed it.
 
-// readNoHistory is the read class a GET routeRow states (routeRow.Read) when it writes nothing and
-// holds no history, and readNoHistoryNoted that class with the note that says what its read
-// touches. Each GET row states its class in its own row file, so a new GET needs a review even
-// when it resembles an existing read, and two changes that add rows edit no table in common
-// (dispatch://INFRA-6759). No row answers as_of (asOfAnswers): /api/v2 stands at main's freeze
-// commit 67bcd7c7, which answered no read at a past time (dispatch://INFRA-4071/spec R2), so every
-// row holds no history but GET /api/v2/me, which describes the caller now as GET /api/v1/whoami
-// does (asOfCaller). The INFRA-979 rows hold no history at both paths, as their /api/v1 route
-// files said on main before they became rows.
+// readNoHistory is the read class of a GET row that writes nothing and holds no history, and
+// readNoHistoryNoted that class with the note that says what its read touches.
 var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 
 func readNoHistoryNoted(note string) readEntry {
@@ -282,7 +275,7 @@ func declaredRead(name string) readEntry {
 // its core takes. A route that describes the caller now (asOfCaller, GET /api/v1/whoami) keeps it:
 // its successor GET /api/v2/me names the cut a token carries as whoami does. Every other kind
 // holds no history at /api/v2 (asOfNoHistory), and says nothing of a cut. /api/v2 stands at the
-// freeze, which answered no read at a past time (readNoHistory), and a past-time answer names the
+// freeze, which answered no read at a past time, and a past-time answer names the
 // members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
 // hold. So a /api/v2 row refuses a read-only token that carries a cut 403 AS_OF_TOKEN_NOT_SERVED
