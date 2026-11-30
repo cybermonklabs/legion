@@ -2057,10 +2057,11 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
 # The stubs every run from here on puts first on PATH, each appending to the calls file $CALLS
-# names, one per run: go logs each call as `go <CGO_ENABLED> <GOOS> <GOARCH> <args>` and fails the
-# build of the target $FAIL_BUILD names, and the notices script logs `notices <file>` and writes
-# that file. A real go would stop on packages/daemon, which holds no go.mod, or be missing where
-# CI's test job runs this harness, before its setup-go.
+# names (/dev/null for these failed-read runs, which read none): go logs each call as
+# `go <CGO_ENABLED> <GOOS> <GOARCH> <args>` and fails the build of the target $FAIL_BUILD names,
+# and the notices script logs `notices <file>` and writes that file. A real go would stop on
+# packages/daemon, which holds no go.mod, or be missing where CI's test job runs this harness,
+# before its setup-go.
 mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
 cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
 #!/usr/bin/env bash
@@ -2087,7 +2088,7 @@ chmod +x "$nf/bin/jq"
 for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
   set +e
   out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
-    CALLS="$nf/calls-$target_list" PATH="$nf/bin:$PATH" \
+    CALLS=/dev/null PATH="$nf/bin:$PATH" \
     "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
   rc=$?
   set -e
