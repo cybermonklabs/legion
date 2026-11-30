@@ -20,13 +20,16 @@ var main16d6d3e2BacklinkCount embed.FS
 // files were written with them. A copy, since this package imports nothing of refs.
 var askExclusions = []string{"replies_to", "part_of"}
 
-// Main16d6d3e2BacklinkCountSQL is the oracle the count's tests hold refs's statement to: main's
+// Main16d6d3e2BacklinkCountSQL is the statement api's TestBacklinkCountEqualsTodaysStatement and
+// TestIssueReadAnswerUnchangedInEveryForm hold refs's statement to, and the slow control refs's
+// TestBacklinkCountStatementReadsEveryArmThroughAnIndex and
+// TestIssueBacklinkCountReadsInProportionToItsSources require their plan checks to fail on: main's
 // statement at 16d6d3e2 (main16d6d3e2BacklinkCount) for toKind's addresses with excludeKinds left
 // out, binding one address as itself where one is set (refs.backlinkCountStatement). It binds the
-// same parameters as the statement it stands for, so a test sends it in that one's place
-// (refs.WithCountStatement) and compares what each counts. It holds the issue read's two shapes
-// alone, an issue with no exclusion and an ask with refs.AskBacklinkExclusions; ok is false for
-// any other.
+// same parameters as the statement it stands for, so an api case sends it in that one's place
+// (refs.WithCountStatement) and compares what each counts, and a refs case plans it with the same
+// arguments beside that one. It holds the issue read's two shapes alone, an issue with no
+// exclusion and an ask with refs.AskBacklinkExclusions; ok is false for any other.
 func Main16d6d3e2BacklinkCountSQL(toKind string, excludeKinds []string, one bool) (string, bool) {
 	switch {
 	case toKind == "issue" && len(excludeKinds) == 0:
