@@ -9,10 +9,13 @@ body: |-
   The broker uses Dispatch's `closed_to_developer_boxes` membership answer, and reads an absent
   key, as an earlier Dispatch sends, as false. It stores a developer-box token only on membership
   answers younger than 30 seconds at its commit: when the oldest answer reaches that age first, it
-  rolls back, asks Dispatch again (skipping its cache) and decides once more on the new answer; a
-  failed read, or a second late commit, is refused as a failed first read is. While no project is
-  closed, every trade is answered as before, also by a broker that reaches production before this
-  Dispatch.
+  rolls back, asks Dispatch again (skipping its cache) and applies the same project refusals to the
+  new answers. While no project is closed, every trade is answered as before, also by a broker that
+  reaches production before this Dispatch, except for two outcomes after that rollback. If the
+  second read fails, the trade is refused as a failed first read is: `server_error` if Dispatch
+  refuses the broker's account or the broker cannot read its token file, and `temporarily_unavailable`
+  for other read failures. A second late commit also returns `temporarily_unavailable`. Neither
+  refusal stores anything.
   `GET /v1/admin/machine-tokens?project=<KEY>` counts live developer-box tokens that list the
   project, including limited members' machine-login tokens. Only the caller name `dispatch` may
   read the count.
