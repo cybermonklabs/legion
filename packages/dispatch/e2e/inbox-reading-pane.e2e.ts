@@ -697,6 +697,27 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
+// SLOW(>=2s): six Inbox items are seeded, then the approval and its reviews are read.
+test("on a phone the strip of an approval of one document keeps its chip, which opens the document's reviews @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(INBOX);
+    await selectRow(page, seed.approvalAskId);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    const chip = strip.locator('button[aria-haspopup="dialog"]');
+    await expect(chip).toHaveText("Awaiting approval");
+    await expect(strip.locator("[data-request-awaits]")).toHaveCount(0);
+    await chip.click();
+    await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
 // dispatch://INFRA-6757/spec#b-r-approve: a request of a spec and its Verification document,
 // either of which can take a new version while the request is open. The Inbox draws each
 // document with the version the request names and its own state, and Approve while either waits
@@ -836,9 +857,13 @@ test("an approval whose Verification changed since its request is approved from 
         if (mark === null || title === null || previous === null || more === null) {
           throw new Error("the strip lost its mark, its title or one of its controls");
         }
-        // The mark's shown words, its first text, beside the words it reads out alone.
+        const shown = mark.firstElementChild;
+        if (shown === null) {
+          throw new Error("the strip's mark has no visible label span");
+        }
+        // The label has only the visible words, not the words the mark reads out alone.
         const words = document.createRange();
-        words.selectNodeContents(mark.firstChild ?? mark);
+        words.selectNodeContents(shown);
         // The item's key, the title's first text: drawn whole before the mark.
         const key = document.createRange();
         key.selectNodeContents(
@@ -847,6 +872,7 @@ test("an approval whose Verification changed since its request is approved from 
         return {
           keyRight: key.getBoundingClientRect().right,
           lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
+          markCutsName: shown.scrollWidth > shown.clientWidth + 0.5,
           markLeft: mark.getBoundingClientRect().left,
           markRight: mark.getBoundingClientRect().right,
           moreRight: more.getBoundingClientRect().right,
@@ -855,6 +881,7 @@ test("an approval whose Verification changed since its request is approved from 
         };
       });
       expect(fit.lines, "the strip's mark wraps").toBe(1);
+      expect(fit.markCutsName, "the strip's mark cuts the document's name").toBe(false);
       expect(fit.keyRight, "the strip's mark covers the item's key").toBeLessThanOrEqual(
         fit.markLeft + 0.5
       );
@@ -862,6 +889,14 @@ test("an approval whose Verification changed since its request is approved from 
         fit.previousLeft + 0.5
       );
       expect(fit.moreRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+
+      const specChip = head.locator('button[aria-haspopup="dialog"]');
+      await expect(specChip).toHaveText("Approved v1");
+      await specChip.click();
+      const reviews = page.getByRole("dialog", { name: "Reviews" });
+      await expect(reviews).toBeVisible();
+      await reviews.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(reviews).toHaveCount(0);
     }
     await approve.click();
     await expect
