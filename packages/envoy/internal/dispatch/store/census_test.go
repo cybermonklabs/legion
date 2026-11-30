@@ -1402,7 +1402,7 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 // of the shipped set holds that name, in any case, with no ASCII letter, digit, _ or $ on either
 // side. The other versions' down and census files are not read: no runner applies them. So the
 // copy holds what applying every other migration in order holds. Applying them in order needed a
-// template at the version before the first, which no other test asks for, and the 50 migrations
+// template at the version before the first, which no other test asks for, and every migration
 // above it, one at a time.
 func requireCensusAdmitsLateIndexes(t *testing.T, versions ...int) {
 	t.Helper()
