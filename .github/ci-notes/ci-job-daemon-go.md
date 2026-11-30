@@ -101,18 +101,12 @@ The rules the legs keep:
   is not daemon-go, and check-ci-filters.test.sh holds that.
 - **Each leg runs in its step's mode.** A kind's legs are one matrix job with one step text, so
   -race, -skip and -timeout are the step's and no leg's own.
-- **The old check-run names stay.** The jobs daemon-go and daemon-go-race wait for their kind's
-  legs and pass only when every leg passed, so `daemon-go / daemon-go` and
-  `daemon-go / daemon-go-race` mean what they meant to a person and to anything outside this run
-  that reads a check run by name. ci-ok does not need them: it reads the result of
-  `.github/workflows/ci.yaml#daemon-go`, which already combines every job of this file, legs
-  included. Each leg also ends with the ci-ok report, so a failing leg posts a merge group's failing
-  ci-ok without waiting for the others.
-  The two jobs' error says they restate their legs' result, in the words
-  `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds, and that script passes over
-  a check run carrying them: otherwise their own `exit code 1` would read every leg's runner
-  shutdown as a failure of the change, and post an early failing ci-ok for it. ci-ok.test.sh holds
-  both the reading and the two steps' words.
+- **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
+  whose result GitHub makes out of every job of this file, legs included, so no job here waits
+  for the legs only to pass their result on
+  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
+  ci-ok report, so a failing leg posts a merge group's failing ci-ok without waiting for the
+  others.
 - **Rebalance from the legs' own times.** Each leg's log prints `ok <package> <seconds>s`. When
   a package's time moves, move packages between legs so no leg is longer than it has to be, and
   keep each leg's longest first.
@@ -123,14 +117,13 @@ What it costs:
   runner sits partly idle when one package sets its time, so a kind's legs use more runner
   minutes than one job did: 1,705 runner seconds (29 billed minutes) in merge group 45553934471,
   1,939 and 2,135 s (37 and 39 billed minutes) in this change's runs 45586895835 and 45601893438;
-- each of the two jobs that keep the old names is a second wait for a runner, after its kind's
-  last leg and before ci-ok can start: in run 45601893438 `daemon-go / daemon-go-race` waited 79 s
-  for a runner after the race legs ended at 11:23:39Z, then ran 6 s, and ci-ok started after it,
-  so that run's daemon jobs ended 86 s after its last leg. That wait is the price of keeping the
-  two names; dropping the two jobs and the restating marker would remove it and the names with it.
+- the two jobs daemon-go and daemon-go-race, which until 2026-11-30 kept the steps' old check-run
+  names by waiting for their kind's legs, were each a second wait for a runner after the last leg
+  and before ci-ok could start: in run 45601893438 `daemon-go / daemon-go-race` waited 79 s for a
+  runner after the race legs ended at 11:23:39Z, then ran 6 s, and ci-ok started after it. They
+  are gone, and the wait with them.
 
-Standard runners on this public repository bill no money; the cost is runner concurrency and that
-wait.
+Standard runners on this public repository bill no money; the cost is runner concurrency.
 
 ## Why internal/daemon's tests run in three legs
 

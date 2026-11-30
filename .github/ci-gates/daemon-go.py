@@ -2,9 +2,9 @@
 # the plain step over every package of the module but the five concurrent ones and the text
 # checks, and the Stage 1 proof, which builds ./cmd/legion and boots it, in the legs of its job
 # daemon-go-legs, and the race step over those five in the legs of its job daemon-go-race-legs,
-# every leg at the same time (.github/go-legs.yaml lists each leg's packages); its jobs daemon-go
-# and daemon-go-race report each kind's legs under the check-run names the two steps had before.
-# ci.yaml's daemon-go calls the file, so one gate holds all of it. The filter is
+# every leg at the same time (.github/go-legs.yaml lists each leg's packages). ci-ok reads the legs
+# through the result of ci.yaml's daemon-go, which calls the file, so one gate holds all of it, and
+# names ci.yaml as the file that holds the job of that id (`workflow=CI`). The filter is
 # daemon_go_tests, the list that already stood for exactly this closure while it was aliased
 # into the test filter and gated nothing of its own. The tests
 # the race step does not run are the plugin-pack job's (PLUGIN_PACK_TESTS), whose gate is
@@ -27,7 +27,7 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
-GATE = gate("daemon_go_tests", "daemon-go", runs=[
+GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
     forced_order_run(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON, DAEMON_FORCED_ORDER_PKGS, DAEMON_FILE),
@@ -118,7 +118,7 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
                                                           f"const PoolImage, "
                                                           f"{at(DAEMON_PLAIN_LEGS_JOB, 'Pull the PostgreSQL 16 test container image', DAEMON_FILE)} "
                                                           f"const Postgres16Image"),
-) + forced_order_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON_FILE)
+) + CI_SELF + job_self("daemon-go") + forced_order_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON_FILE)
   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)

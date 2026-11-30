@@ -39,12 +39,13 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
   + install_omp(STEP_MODELS_CHAIN_JOB)
   + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB))
 # The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
-# alone. That package's untagged tests are the race step's. The step is in daemon-go-race-legs, and
-# daemon-go-race passes only when every leg passed. It is the one run of them (docs/testing.md),
-# and daemon_go_tests is its filter (ci_job_reads.py's docstring says what TAG_RUNS holds).
+# alone. That package's untagged tests are the race step's, in the legs of daemon-go-race-legs,
+# whose results ci-ok reads through ci.yaml's daemon-go. It is the one run of them
+# (docs/testing.md), and daemon_go_tests is its filter (ci_job_reads.py's docstring says what
+# TAG_RUNS holds).
 TAG_RUNS = [
-    TagRun("step_models_chain", STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP, "daemon_go_tests", DAEMON_RACE_JOB,
-           f"the \"{DAEMON_RACE_STEP}\" step of {DAEMON_RACE_LEGS_JOB}, the legs {DAEMON_RACE_JOB} passes only "
-           f"when each passed, runs ./{STEP_MODELS_CHAIN_PACKAGE}'s untagged tests",
+    TagRun("step_models_chain", STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP, "daemon_go_tests", DAEMON_RACE_LEGS_JOB,
+           f"the \"{DAEMON_RACE_STEP}\" step of {DAEMON_RACE_LEGS_JOB}, whose legs ci-ok reads through "
+           f"daemon-go, runs ./{STEP_MODELS_CHAIN_PACKAGE}'s untagged tests",
            job_file(STEP_MODELS_CHAIN_JOB)),
 ]

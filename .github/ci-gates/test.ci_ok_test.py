@@ -6,7 +6,9 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
      "`.github/scripts/ci-ok.sh#$script_dir/runner-shutdown.sh` sources it, and the harness drives it with a stand-in gh: it is what reads "
      "a failure the platform caused off this run's check runs"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it for its bounded gh reads"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok.test.sh#ci-ok-classes.sh` reads ci-ok's classes off ci.yaml through it "
+     "for the cases of the jobs split into legs"),
+    (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),
     (".github/workflows/*.yaml",
-     "its restating-steps case reads every workflow for a step named `Pass only when every leg passed`, "
-     "which must write the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds"),
+     "`.github/scripts/ci-ok.test.sh#gate_facts` reads ci.yaml and the file each caller of a job split into legs calls"),
 ])

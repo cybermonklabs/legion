@@ -35,9 +35,8 @@ jobs:
   # .github/scripts/go_legs.py prints that group as an anchored -run before the package. A test
   # in two groups fails every leg; a test in none runs in the group go_legs.py places it in, the
   # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
-  # The job
-  # envoy-go-race-docs below waits for the legs and keeps the check-run name. Each leg carries the
-  # memory sampler and the cleanup detector, as the one job did.
+  # ci-ok reads the legs through ci.yaml's envoy-go-race-docs, which calls this file. Each leg
+  # carries the memory sampler and the cleanup detector, as the one job did.
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
@@ -150,46 +149,6 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-go-race-docs
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The check run `envoy-go-race-docs / envoy-go-race-docs`, which the one job carried before it
-  # ran in legs: it waits for every leg and passes only when all passed, so ci-ok, the merge queue
-  # and every reader of that name read what they read before. A leg's own failure has already
-  # posted its early ci-ok from the leg.
-  # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
-  envoy-go-race-docs:
-    needs: envoy-go-race-docs-legs
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
-      # only follows the leg's, and read as its own it would hide the leg's.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.envoy-go-race-docs-legs.result }}" != success ]; then
-            echo "::error::envoy-go-race-docs's legs ended ${{ needs.envoy-go-race-docs-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-go-race-docs's legs ended success"
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

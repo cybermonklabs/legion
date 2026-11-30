@@ -1872,9 +1872,9 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
 Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
-is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
-matrix that job passes only when every leg passed.
+untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
+is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
+reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
 file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
 output on. So a pull
@@ -3054,9 +3054,9 @@ to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open wi
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of .github/workflows/ci-job-daemon-go.yaml, all at the same time: the race
-step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it, and
-two jobs, daemon-go and daemon-go-race, that pass only when their kind's legs passed and keep the
-check-run names the two steps' jobs had (ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs).
+step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it
+(ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
+daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 ## Why the three plugin pack tests are a job of their own
 
@@ -3430,11 +3430,9 @@ line would run in leg 5 without the race detector that `./<tree>/...` gave it on
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses it as that file is imported: the
 ci-filters job fails naming it, and the changes job's generation falls open and selects every
 job, which the lint job fails on without naming the package; each leg runs in its step's mode;
-the jobs envoy-go and envoy-go-race keep their check-run names, wait for the jobs their `needs:`
-names and pass only when every one passed, reading the results once, through
-`needs.*.result`, and writing the words
-`.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds when one did not; and the legs
-are rebalanced from their own times. Two more are envoy's own:
+ci-ok reads the legs through ci.yaml's envoy-go and envoy-go-race
+([below](#a-job-split-into-legs-is-judged-through-its-caller)); and the legs are rebalanced from
+their own times. Two more are envoy's own:
 
 - **The NATS auth service runs in two jobs, once in each.** Its hold rows read the broker's hold row
   from Postgres and skip without it, and only database-skips.sh counts skips, so a plain unit leg
@@ -3449,13 +3447,39 @@ are rebalanced from their own times. Two more are envoy's own:
   and envoy-go-build's). check-ci-filters.test.sh holds those refusals.
 
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
-the legs use more runner minutes than the two jobs did, and each summary job is one more wait for
-a runner after its kind's last leg. envoy-go-race-impossible installs gotestsum, and envoy-go-skips
-installs gotestsum and jj. Neither installs Bun or sets a testcontainers variable. Neither pulls a
-test image other than the Postgres service's image, which envoy-go-race-impossible also runs as
-its second Postgres.
-Standard runners on this public repository bill no money; the cost is runner concurrency and that
-wait.
+the legs use more runner minutes than the two jobs did. envoy-go-race-impossible installs
+gotestsum, and envoy-go-skips installs gotestsum and jj. Neither installs Bun or sets a
+testcontainers variable. Neither pulls a test image other than the Postgres service's image, which
+envoy-go-race-impossible also runs as its second Postgres.
+Standard runners on this public repository bill no money; the cost is runner concurrency.
+
+## A job split into legs is judged through its caller
+
+ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
+envoy-go-race-api, envoy-go-race-docs), and GitHub gives that caller the combined result of every
+job of the called file: a job that failed fails it, and a cancelled one fails it too. A job that
+its own `if:` skipped fails nothing, so no job of those files carries an `if:` of its own: each
+runs whenever the call runs. ci-ok.sh then fails a selected caller that did not succeed, and
+`.github/scripts/runner-shutdown.sh` reads the legs' own check runs, under the caller's name,
+for a runner the platform shut down.
+
+Until 2026-11-30 each of those files also held a job named for its caller, or two in
+daemon-go's: it waited for the legs and failed when one had not passed, so that the check-run
+names `envoy-go / envoy-go`, `daemon-go / daemon-go`, `daemon-go / daemon-go-race`,
+`envoy-go-race / envoy-go-race`, `envoy-go-race-api / envoy-go-race-api` and
+`envoy-go-race-docs / envoy-go-race-docs` kept the meaning they had before the legs. No ruleset
+requires those names: main's requires `ci-ok` and `pr-title` alone
+(`gh api repos/cybermonklabs/legion/rules/branches/main`). Each of those jobs ran 0.1 minute and
+waited for a runner of its own after the last leg and before ci-ok could start. Over the 90 green
+merge-group runs created on 2026-11-30 from 00:00Z to 19:03Z, a job of the six was on the
+critical path of 37, and dropping all six took a modelled median of 0.00, a mean of 1.44 and a
+90th percentile of 5.53 minutes off each run's wall time (3.49 at the mean of the 37), with four
+fewer jobs a run (dispatch://INFRA-6366's critical-path report, change A). So they are gone, and
+so is the phrase they wrote, which runner-shutdown.sh passed over so that their own `exit code 1`
+did not hide a leg's shutdown. `.github/scripts/ci-ok.test.sh` holds each caller to the shape
+this needs: ci-ok needs it, its file holds no job of its id and no job with an `if:`, a failing
+leg fails ci-ok and names the caller, a leg the platform killed reads as a shutdown, and green
+legs pass.
 
 ## The envoy-infra module, its own workspace and its live tests
 
