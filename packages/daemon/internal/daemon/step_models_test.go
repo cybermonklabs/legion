@@ -210,6 +210,12 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		reviewer.take()
 		reviewer.endTurn()
 		implementer := r.worker(claim.RoleImplementer)
+		// This launch exits with real background activity to tell its replacement about.
+		// A settled report on an idle claim would correctly produce no relaunch notice.
+		implementer.mu.Lock()
+		sh := implementer.sh
+		implementer.mu.Unlock()
+		implementer.reportActivity(r.d, sh, claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
 		// The hook holds the fact's goroutine while the walk's own goroutine ends the launch and
 		// connects the next one. The rig's steps may fail the test, which only its own goroutine may do.
 		reached, done := make(chan struct{}), make(chan struct{})
