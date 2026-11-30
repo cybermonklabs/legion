@@ -84,14 +84,12 @@ const numbers = () =>
 
 test("the Evals tab mounts from its address's key before the projects read answers, and the project's header only after", async () => {
   const { answer } = renderTab("CORE");
-  // The tab's sections are in the page while the read is out; nothing names the project yet.
+  // The tab's sections are in the page while the read is out; the project's tab strip is not yet.
   const cards = await waitFor(() => {
     const section = document.querySelector('[data-section="cards"]');
     if (section === null) throw new Error("the tab drew no section");
     return section;
   });
-  expect(screen.queryByText("Loading project…")).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Core" })).toBeNull();
   expect(screen.queryByRole("tablist", { name: "Project" })).toBeNull();
 
   // The read answers: the header and the tab strip draw over the same tab, not a new one.

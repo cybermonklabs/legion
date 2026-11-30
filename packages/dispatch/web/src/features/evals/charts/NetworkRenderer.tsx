@@ -20,7 +20,7 @@ import {
 } from "../../../theme/classes";
 import type { ChartPoint, ChartRendererProps } from "../chart-model";
 import { ArrowMarker, cut, edgeTip, KeyDot, KeyList } from "./chart-parts";
-import { FigureTspan } from "./FigureText";
+import { FigureTspan, placeOf } from "./FigureText";
 import { toneClasses } from "./kind";
 import {
   type Colouring,
@@ -73,7 +73,7 @@ function NodeMark(props: {
       ?.tone ?? "other";
   const ring = compare ? node.compareRadius : null;
   const then = point.compare?.[size];
-  const place = { chart: model.name, point, series: model.series[0]?.name ?? "" };
+  const place = placeOf(model, point);
   return (
     <g data-network-node={node.id}>
       <title>{tipOf(model, point, compare)}</title>

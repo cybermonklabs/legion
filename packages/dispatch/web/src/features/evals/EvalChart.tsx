@@ -43,9 +43,8 @@ export const TILE = `flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${su
 /** What a chart shows: its graph, or its table. */
 export type ChartMode = "graph" | "table";
 
-/** A segmented toggle of two `options` (each its value and its words), as the Delivery page's
- *  Timeline | List toggle draws one: `size` its buttons' size classes, and `className` the classes
- *  its box takes before its own (with a space after them). */
+/** A segmented toggle of two `options` (each its value and its words): `size` its buttons' size
+ *  classes, and `className` the classes its box takes before its own. */
 export function SegmentedToggle<T extends string>(props: {
   className?: string;
   label: string;
@@ -70,7 +69,7 @@ export function SegmentedToggle<T extends string>(props: {
   return (
     <fieldset
       aria-label={props.label}
-      className={`${props.className ?? ""}flex rounded-md border ${borderStrong}`}
+      className={`${props.className === undefined ? "" : `${props.className} `}flex rounded-md border ${borderStrong}`}
     >
       {item(props.options[0])}
       <span aria-hidden="true" className={`w-px ${dragHandleBg}`} />

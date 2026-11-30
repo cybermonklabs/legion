@@ -3,10 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { evalItem, evalSeries, evalsView, installTextLayout } from "../../__tests__/evals-fixture";
+import {
+  evalItem,
+  evalSeries,
+  evalsView,
+  installTextLayout,
+  logged,
+} from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import type { EvalListItem } from "../../api/types";
 import * as chartModel from "./chart-model";
+import { JOB_LISTS } from "./jobLists";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
 import * as sectionCharts from "./sectionCharts";
@@ -33,11 +40,6 @@ function stated(name: string, unit: string, window: Record<string, number>) {
     is_primary: true,
     window,
   });
-}
-
-/** A logged eval: one an agent or a job writes readings of. */
-function logged(item: EvalListItem): EvalListItem {
-  return { ...item, definition: { ...item.definition, source: "logged" } };
 }
 
 /** The four boxes below the target cards, each over its own views, in the tab's column. */
@@ -128,4 +130,25 @@ test("a box builds no chart model, and a view's arrival sizes none of the evals 
     expect(sizings[id], id).not.toHaveBeenCalled();
   }
   for (const builder of builders) expect(builder).not.toHaveBeenCalled();
+});
+
+// The CI box renders again at every render of its views, its scope the same object (`EvalsTab`):
+// its job lists' queries stand, so no observer is told its options anew (`useEvalsViews`' row).
+test("a render with the same scope hands each job list's observer of the CI box the options it holds", () => {
+  const sockets = installFakeLiveSockets();
+  restores.push(installTextLayout(1000), () => sockets.restore());
+  const ci = evalsView("ci", [evalItem("pr-ci", "ci", [])]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const views = { ci: [ci], deploys: [], legion: [], logged: [] };
+  const { rerender } = render(page(client, views));
+  expect(client.getQueryCache().getAll()).toHaveLength(JOB_LISTS.length);
+  const told: string[] = [];
+  restores.push(
+    client.getQueryCache().subscribe((event) => {
+      if (event.type === "observerOptionsUpdated") told.push(event.query.queryHash);
+    })
+  );
+  // A new array of the same view, as a frame of another view hands the box: it renders again.
+  rerender(page(client, { ...views, ci: [ci] }));
+  expect(told).toEqual([]);
 });

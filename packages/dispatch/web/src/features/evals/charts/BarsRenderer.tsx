@@ -35,15 +35,17 @@ import {
   Hatch,
   KeyDot,
   KeyList,
+  logScale,
   MockupCover,
   MockupLine,
   niceStep,
   PlotEmpty,
   PlotNotes,
+  stepTicks,
 } from "./chart-parts";
-import type { FigureRange } from "./FigureText";
+import { type FigureRange, figureOf } from "./FigureText";
 import { type Tone, toneClasses } from "./kind";
-import { dayMonth } from "./plot";
+import { dayMonth, firstTimeTick } from "./plot";
 
 const WIDTH = 640;
 const MARGIN = { bottom: 40, left: 60, right: 16, top: 14 };
@@ -74,46 +76,9 @@ function linearScale(
   // A bar's baseline at 0 is an end of the axis, not half a tick inside it.
   const from = ends.min ?? (low === 0 ? 0 : low - step / 2);
   const to = ends.max ?? (high === 0 ? 0 : high + step / 2);
-  const ticks: number[] = [];
-  for (let tick = Math.ceil(from / step) * step; tick <= to + step * 1e-9; tick += step) {
-    ticks.push(Number(tick.toPrecision(12)));
-  }
+  const ticks = stepTicks(from, to, step);
   return {
     at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
-    ticks,
-  };
-}
-
-/** A log scale over the positive `values`: its ends at powers of ten, which it ticks, with 2 and 5
- *  times them where powers of ten alone give fewer than three ticks, and its low end where its
- *  range holds no power of ten. */
-function logScale(
-  values: readonly number[],
-  ends: { readonly min: number | null; readonly max: number | null },
-  range: readonly [number, number]
-): Scale {
-  const positive = values.filter((value) => value > 0);
-  const lowest = positive.length === 0 ? 1 : lowestOf(positive);
-  const highest = positive.length === 0 ? 10 : highestOf(positive);
-  const low = ends.min ?? 10 ** Math.floor(Math.log10(lowest));
-  const high = ends.max ?? 10 ** Math.ceil(Math.log10(highest));
-  const top = high > low ? high : low * 10;
-  const powers: number[] = [];
-  for (let power = Math.ceil(Math.log10(low)); 10 ** power <= top * (1 + 1e-9); power++) {
-    powers.push(10 ** power);
-  }
-  const ticks =
-    powers.length >= 3
-      ? powers
-      : powers
-          .flatMap((tick) => [tick, tick * 2, tick * 5])
-          .concat(powers.length === 0 ? [low] : [])
-          .filter((tick) => tick >= low && tick <= top);
-  const span = Math.log10(top) - Math.log10(low) || 1;
-  return {
-    at: (value) =>
-      range[0] +
-      ((Math.log10(Math.max(value, low / 1e6)) - Math.log10(low)) / span) * (range[1] - range[0]),
     ticks,
   };
 }
@@ -136,9 +101,7 @@ function isTiered(note: BarsAnnotation): boolean {
 
 /** The value of `statistic` at a point, the window's, the compare range's or the change. */
 function valueAt(point: BarsPoint, statistic: string, range: FigureRange): number | null {
-  const values =
-    range === "window" ? point.values : range === "compare" ? point.compare : point.change;
-  return values?.[statistic]?.value ?? null;
+  return figureOf(point, range, statistic)?.value ?? null;
 }
 
 /** The DOM names of a drawn value, as the chart's table names it; none where it has no value. */
@@ -796,9 +759,7 @@ function ColumnsPlot(props: {
     const weekly = bars.weekTicks;
     const unit = weekly ? 7 * DAY_MS : DAY_MS;
     const every = Math.max(1, Math.ceil((timeHigh - timeLow) / unit / 6));
-    const start = weekly
-      ? Math.ceil((timeLow - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
-      : Math.ceil(timeLow / DAY_MS) * DAY_MS;
+    const start = firstTimeTick(timeLow, weekly);
     for (let tick = start; tick < timeHigh; tick += unit * every) timeTicks.push(tick);
   }
   const unitTitle = axis.unit === "" || noNumbers ? axis.title : `${axis.title} (${axis.unit})`;

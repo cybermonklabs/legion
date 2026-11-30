@@ -125,6 +125,11 @@ export function evalItem(
   };
 }
 
+/** `item` as a logged eval: one an agent or a job writes readings of. */
+export function logged(item: EvalListItem): EvalListItem {
+  return { ...item, definition: { ...item.definition, source: "logged" } };
+}
+
 /** An evals view's answer over `window` and `compare`, holding `items`. */
 export function evalsAnswer(
   items: EvalListItem[],
@@ -238,13 +243,7 @@ export async function answerView(
   items: EvalListItem[]
 ): Promise<void> {
   const frame = await waitFor(() => {
-    const sent = socket
-      .subscribes()
-      .find(
-        (subscribe) =>
-          subscribe.view.kind === "evals" &&
-          new URLSearchParams(subscribe.view.query).get("kind") === kind
-      );
+    const sent = socket.subscribes().find((subscribe) => queryOf(subscribe).get("kind") === kind);
     if (sent === undefined) throw new Error(`no ${kind} view was subscribed`);
     return sent;
   });
@@ -326,6 +325,15 @@ function metricsOf(size: number): { ascent: number; descent: number } {
   return { ascent: Math.round(size * 0.9), descent: Math.round(size * 0.25) };
 }
 
+/** How wide the stubbed canvas draws `text` in a face of `size` and `weight`: `advance` a
+ *  character. */
+function drawnWidth(text: string, size: number, weight: number): number {
+  return [...text].length * advance(size, weight);
+}
+
+/** The root's font size the stubbed page is laid out at, in px. */
+const REM = 16;
+
 /** The text size classes the tab's parts carry, in rem (or px), each with the line height it sets
  *  as a multiple of its size, as Tailwind's theme defines them; one that sets none
  *  (`text-[11px]`) keeps the multiple it inherits. */
@@ -353,7 +361,7 @@ interface Face {
 
 /** The face `element` sets its words in: its text size, its weight and its line height's multiple
  *  each the nearest class's on it or an ancestor, else the root's 1rem, 400 and 1.5. */
-function faceOf(element: Element, rem: number): Face {
+function faceOf(element: Element): Face {
   let size: number | undefined;
   let weight: number | undefined;
   let leading: number | undefined;
@@ -361,13 +369,13 @@ function faceOf(element: Element, rem: number): Face {
     for (const name of at.classList) {
       const sized = SIZES[name];
       if (sized !== undefined) {
-        size ??= sized.px ?? (sized.rem ?? 1) * rem;
+        size ??= sized.px ?? (sized.rem ?? 1) * REM;
         if (sized.leading !== undefined) leading ??= sized.leading;
       }
       weight ??= WEIGHTS[name];
     }
   }
-  const px = size ?? rem;
+  const px = size ?? REM;
   const lineHeight = layoutUnit(px * (leading ?? 1.5));
   const { ascent, descent } = metricsOf(px);
   return {
@@ -391,7 +399,6 @@ function fontOf(font: string): { size: number; weight: number } {
  * classes set it (`faceOf`). The function it returns takes the stubs back.
  */
 export function installTextLayout(width: number, { column = true } = {}): () => void {
-  const rem = 16;
   const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => {
     let font = "";
     return {
@@ -408,7 +415,7 @@ export function installTextLayout(width: number, { column = true } = {}): () => 
         return {
           fontBoundingBoxAscent: ascent,
           fontBoundingBoxDescent: descent,
-          width: [...text].length * advance(size, weight),
+          width: drawnWidth(text, size, weight),
         };
       },
     };
@@ -416,10 +423,10 @@ export function installTextLayout(width: number, { column = true } = {}): () => 
   const computed = window.getComputedStyle.bind(window);
   const style = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
     const real = computed(element, pseudo);
-    const face = faceOf(element, rem);
+    const face = faceOf(element);
     const named: Record<string, string> =
       element === document.documentElement
-        ? { fontSize: `${rem}px` }
+        ? { fontSize: `${REM}px` }
         : {
             fontFamily: FAMILY,
             fontSize: `${face.size}px`,
@@ -455,12 +462,11 @@ export function installTextLayout(width: number, { column = true } = {}): () => 
  *  (`faceOf`), its words measured on the stubbed canvas, and, where `floor`, the style sheet's
  *  floor on its controls below 1280px (`styles.css`). For a row of the size functions alone. */
 export function boxLayout(width: number, { floor = false } = {}): BoxLayout {
-  const rem = 16;
   const fonts = Object.fromEntries(
     (Object.entries(TEXT_CLASSES) as [TextKind, string][]).map(([kind, classes]) => {
       const probe = document.createElement("span");
       probe.className = classes;
-      const face = faceOf(probe, rem);
+      const face = faceOf(probe);
       const font: TextFont = {
         above: face.above,
         font: `normal ${face.weight} ${face.size}px ${FAMILY}`,
@@ -472,12 +478,12 @@ export function boxLayout(width: number, { floor = false } = {}): BoxLayout {
   ) as Record<TextKind, TextFont>;
   const measure = (font: TextFont, text: string) => {
     const { size, weight } = fontOf(font.font);
-    return [...text].length * advance(size, weight);
+    return drawnWidth(text, size, weight);
   };
   const controls = floor
     ? { buttonFlex: true, buttonMinHeight: 44, buttonMinWidth: 44, checkLabelMinHeight: 44 }
     : { buttonFlex: false, buttonMinHeight: 0, buttonMinWidth: 0, checkLabelMinHeight: 0 };
-  return { controls, rem, text: textLayout(fonts, measure), width };
+  return { controls, rem: REM, text: textLayout(fonts, measure), width };
 }
 
 /** A part of a drawn section, read off its markup: how wide it is at the most and at the least,
@@ -485,27 +491,27 @@ export function boxLayout(width: number, { floor = false } = {}): BoxLayout {
 type Part = FlexItem;
 
 /** A length a part's style or class names (`12px`, `2.25rem`), in px. */
-function lengthOf(value: string, rem: number): number {
-  return value.endsWith("rem") ? Number.parseFloat(value) * rem : Number.parseFloat(value);
+function lengthOf(value: string): number {
+  return value.endsWith("rem") ? Number.parseFloat(value) * REM : Number.parseFloat(value);
 }
 
 /** The length a spacing class (`gap-1`, `px-2.5`, `h-7`, `w-px`) of `prefix` sets, in px; null for
  *  none. */
-function spacing(classes: DOMTokenList, prefix: string, rem: number): number | null {
+function spacing(classes: DOMTokenList, prefix: string): number | null {
   for (const name of classes) {
     if (!name.startsWith(`${prefix}-`)) continue;
     const step = name.slice(prefix.length + 1);
     if (step === "px") return 1;
     const steps = Number(step);
-    if (Number.isFinite(steps)) return steps * 0.25 * rem;
+    if (Number.isFinite(steps)) return steps * 0.25 * REM;
   }
   return null;
 }
 
 /** The gaps a flex row's classes set: across its lines and between its lines. */
-function gapsOf(classes: DOMTokenList, rem: number): { x: number; y: number } {
-  const both = spacing(classes, "gap", rem) ?? 0;
-  return { x: spacing(classes, "gap-x", rem) ?? both, y: spacing(classes, "gap-y", rem) ?? both };
+function gapsOf(classes: DOMTokenList): { x: number; y: number } {
+  const both = spacing(classes, "gap") ?? 0;
+  return { x: spacing(classes, "gap-x") ?? both, y: spacing(classes, "gap-y") ?? both };
 }
 
 /** How a flex row's classes align its items across a line. */
@@ -516,7 +522,7 @@ function alignOf(classes: DOMTokenList): FlexAlign {
 
 /** A run of words in `face`, measured on the stubbed canvas, as a part. */
 function wordsPart(face: Face, text: string): Part {
-  const width = (words: string) => [...words].length * advance(face.size, face.weight);
+  const width = (words: string) => drawnWidth(words, face.size, face.weight);
   return {
     at: (room) => ({ above: face.above, height: countLines(width, text, room) * face.lineHeight }),
     max: snappedWidth(width(collapsed(text))),
@@ -527,13 +533,13 @@ function wordsPart(face: Face, text: string): Part {
 /** A block's inline content: its words in its own face, or the one button it holds on the
  *  block's line, whose strut is the block's own face, aligned with it by the button's first
  *  line's baseline (a button is laid out as a flex container). */
-function inlinePart(element: Element, rem: number): Part {
-  const face = faceOf(element, rem);
+function inlinePart(element: Element): Part {
+  const face = faceOf(element);
   const button = element.querySelector(":scope > button");
   if (button === null || button.textContent !== element.textContent) {
     return wordsPart(face, element.textContent ?? "");
   }
-  const inner = faceOf(button, rem);
+  const inner = faceOf(button);
   const words = wordsPart(inner, button.textContent ?? "");
   return {
     ...words,
@@ -551,30 +557,30 @@ function inlinePart(element: Element, rem: number): Part {
 
 /** The parts a flex row lays out of `element`'s children: each element, and each run of words
  *  between them (an anonymous item in the row's face). */
-function itemsOf(element: Element, rem: number): Part[] {
+function itemsOf(element: Element): Part[] {
   return [...element.childNodes].flatMap((node) => {
-    if (node instanceof Element) return [partOf(node, rem)];
+    if (node instanceof Element) return [partOf(node)];
     const text = node.textContent ?? "";
-    return text.trim() === "" ? [] : [wordsPart(faceOf(element, rem), text)];
+    return text.trim() === "" ? [] : [wordsPart(faceOf(element), text)];
   });
 }
 
 /** What `element` lays out inside its padding and border, as its classes say. */
-function contentOf(element: Element, rem: number): Part {
+function contentOf(element: Element): Part {
   const classes = element.classList;
   const children = [...element.children];
   const tag = element.tagName.toLowerCase();
   if (tag === "svg" || tag === "input") {
     const side = tag === "input" ? 13 : 0;
-    return fixedItem(spacing(classes, "w", rem) ?? side, spacing(classes, "h", rem) ?? side);
+    return fixedItem(spacing(classes, "w") ?? side, spacing(classes, "h") ?? side);
   }
-  if (classes.contains("@container")) return partOf(children[0] ?? element, rem);
+  if (classes.contains("@container")) return partOf(children[0] ?? element);
   if (classes.contains("grid") && classes.contains("@min-[42rem]:grid-cols-2")) {
-    const gap = spacing(classes, "gap", rem) ?? 0;
-    const tiles = children.map((child) => partOf(child, rem));
+    const gap = spacing(classes, "gap") ?? 0;
+    const tiles = children.map((child) => partOf(child));
     return {
       at: (width) => {
-        const columns = width >= 42 * rem ? 2 : 1;
+        const columns = width >= 42 * REM ? 2 : 1;
         const tile = columns === 2 ? floorUnit((width - gap) / 2) : width;
         const rows: number[] = [];
         for (let at = 0; at < tiles.length; at += columns) {
@@ -587,19 +593,19 @@ function contentOf(element: Element, rem: number): Part {
     };
   }
   if (classes.contains("grid-cols-[8rem_minmax(0,1fr)_4rem]")) {
-    const [label, bar, value] = children.map((child) => partOf(child, rem));
+    const [label, bar, value] = children.map((child) => partOf(child));
     return fixedItem(
       0,
       Math.max(
-        label?.at(8 * rem).height ?? 0,
+        label?.at(8 * REM).height ?? 0,
         bar?.at(0).height ?? 0,
-        value?.at(4 * rem).height ?? 0
+        value?.at(4 * REM).height ?? 0
       )
     );
   }
   if (classes.contains("flex") && classes.contains("flex-col")) {
-    const gap = spacing(classes, "gap", rem) ?? 0;
-    const parts = children.map((child) => partOf(child, rem));
+    const gap = spacing(classes, "gap") ?? 0;
+    const parts = children.map((child) => partOf(child));
     return {
       at: (width) => ({
         above: 0,
@@ -613,8 +619,8 @@ function contentOf(element: Element, rem: number): Part {
     };
   }
   if (classes.contains("flex") && classes.contains("flex-wrap")) {
-    const items = itemsOf(element, rem);
-    const { x, y } = gapsOf(classes, rem);
+    const items = itemsOf(element);
+    const { x, y } = gapsOf(classes);
     return {
       at: (width) => wrapRow(items, width, { align: alignOf(classes), gapX: x, gapY: y }),
       max: stacked(
@@ -625,24 +631,24 @@ function contentOf(element: Element, rem: number): Part {
     };
   }
   if (classes.contains("flex")) {
-    return rowItem(itemsOf(element, rem), gapsOf(classes, rem).x, alignOf(classes));
+    return rowItem(itemsOf(element), gapsOf(classes).x, alignOf(classes));
   }
-  return inlinePart(element, rem);
+  return inlinePart(element);
 }
 
 /** `element` as a part of the section it is in: its content inside its padding and border, as
  *  tall as its own style or its height class says where either says. */
-function partOf(element: Element, rem: number): Part {
+function partOf(element: Element): Part {
   const classes = element.classList;
   const stated = (element as HTMLElement).style?.height ?? "";
-  const inline = 2 * (spacing(classes, "px", rem) ?? 0);
-  const block = 2 * (spacing(classes, "py", rem) ?? 0);
+  const inline = 2 * (spacing(classes, "px") ?? 0);
+  const block = 2 * (spacing(classes, "py") ?? 0);
   const border = classes.contains("border") ? 2 : 0;
   const tag = element.tagName.toLowerCase();
-  const fixed = tag === "svg" || tag === "input" ? null : spacing(classes, "h", rem);
-  const wide = tag === "svg" ? null : spacing(classes, "w", rem);
-  if (stated !== "") return fixedItem(wide ?? 0, lengthOf(stated, rem));
-  const content = contentOf(element, rem);
+  const fixed = tag === "svg" || tag === "input" ? null : spacing(classes, "h");
+  const wide = tag === "svg" ? null : spacing(classes, "w");
+  if (stated !== "") return fixedItem(wide ?? 0, lengthOf(stated));
+  const content = contentOf(element);
   const max = wide ?? content.max + inline + border;
   return {
     at: (width) => {
@@ -670,11 +676,10 @@ function stacked(parts: readonly number[], gap: number): number {
  * lays its parts out. A section's box and its drawing are one height where these read alike.
  */
 export function sectionHeight(root: Element, width: number): number {
-  const rem = 16;
   return stacked(
     [...root.children]
       .filter((part) => part.tagName.toLowerCase() !== "h2")
-      .map((part) => partOf(part, rem).at(width).height),
-    0.5 * rem
+      .map((part) => partOf(part).at(width).height),
+    0.5 * REM
   );
 }

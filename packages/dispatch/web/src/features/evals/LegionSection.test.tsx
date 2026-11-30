@@ -1,6 +1,6 @@
 import { afterEach, test as bunTest, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -12,6 +12,7 @@ import {
   evalsView,
   itemRow,
   itemsPage,
+  openLiveSocket,
   WINDOW,
 } from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -362,9 +363,7 @@ test("the section is absent with no daemon", async () => {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
+  const socket = await openLiveSocket(sockets);
   await waitFor(() => expect(getLegionDaemon).toHaveBeenCalledWith("ACME"));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Legion measures" })).toBeNull());
   expect(document.querySelector("[data-eval^='legion-']")).toBeNull();

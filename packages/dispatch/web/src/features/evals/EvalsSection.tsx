@@ -16,12 +16,10 @@ import {
 } from "./useEvalsViews";
 
 /** A section's own state: `failed` while any of its views is refused, else `subscribed` while any
- *  has not answered, else `painted`. A section with no view is `closed`; the tab gives every
- *  section at least one kind. */
-type SectionState = EvalsViewStatus | "closed";
+ *  has not answered, else `painted`. */
+type SectionState = EvalsViewStatus;
 
 function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {
-  if (statuses.length === 0) return "closed";
   if (statuses.includes("failed")) return "failed";
   return statuses.includes("subscribed") ? "subscribed" : "painted";
 }

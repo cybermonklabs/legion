@@ -10,6 +10,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 
 import type { EvalItemsResponse, EvalListItem } from "../../api/types";
+import { RETRY_WORDS } from "../../components/QueryError";
 import {
   type ChartModel,
   type ChartRenderer,
@@ -40,6 +41,7 @@ import {
   evalFacts,
   JOB_LIST_TITLES,
   jobListEmpty,
+  jobListLoading,
   jobListNote,
   jobListRefused,
   jobTableHeight,
@@ -52,6 +54,7 @@ import {
   floorUnit,
   lineAround,
   rowItem,
+  stackHeight,
   type TextKind,
   type TextLayout,
   textHeight,
@@ -81,7 +84,7 @@ export interface BoxLayout {
 }
 
 /** One part's figure a box was laid out with, by its kind (and its eval or job list). */
-export interface TracedPart {
+interface TracedPart {
   readonly part: string;
   readonly height: number;
 }
@@ -193,13 +196,6 @@ const BORDER = 1;
 /** A checkbox's side, as Chromium draws one. */
 const CHECKBOX = 13;
 
-/** The heights of `parts` laid one under another `gap` apart. */
-export function stackHeight(parts: readonly number[], gap: number): number {
-  return parts.length === 0
-    ? 0
-    : parts.reduce((sum, part) => sum + part, 0) + gap * (parts.length - 1);
-}
-
 /** A box's height (`TILE`) around `parts`, each a child of the box, an empty one too: its border,
  *  its padding, and its parts `gap-1` apart. */
 export function tileHeight(layout: BoxLayout, parts: readonly number[], slug: string): number {
@@ -220,7 +216,7 @@ function buttonItem(layout: BoxLayout, kind: TextKind, text: string): FlexItem {
   const font = layout.text.fonts[kind];
   return {
     at: (width) => {
-      const words = layout.text.lines(kind, text, width) * font.lineHeight;
+      const words = textHeight(layout.text, kind, text, width);
       const height = Math.max(controls.buttonMinHeight, words);
       const top = controls.buttonFlex ? (height - words) / 2 : 0;
       return { above: top + font.above, height };
@@ -292,9 +288,9 @@ export function noDataHeight(
   );
 }
 
-/** What a section with no chart to draw says (`SectionNoData`), `width` wide. */
-export function sectionNoDataHeight(layout: BoxLayout, width: number): number {
-  return textHeight(layout.text, "sm", NO_DATA, width);
+/** What a section with no chart to draw says (`SectionNoData`), the tab's width wide. */
+export function sectionNoDataHeight(layout: BoxLayout): number {
+  return textHeight(layout.text, "sm", NO_DATA, layout.width);
 }
 
 /** A chart's caption row (`EvalChart`), `width` wide: its title, a button that opens the eval's
@@ -398,19 +394,18 @@ function categoryHeight(layout: BoxLayout, series: SizedSeries, width: number): 
 /** Whether a series draws a per-day graph: a series with no statistic draws none. */
 const charted = (series: SizedSeries) => series.statistics[0] !== undefined;
 
+/** The graph of a per-day bar chart or line (`PerDayBars`, `PerDayLine`), a part a series that
+ *  draws one. */
+const perDayGraph = (layout: BoxLayout, chart: SizedChart) =>
+  chart.series.filter(charted).map(() => REM.dayGraph * layout.rem);
+
 /** The heights of the graph each renderer of the sections draws of a chart, a part a series. */
 const GRAPHS = new Map<
   ChartRenderer,
   (layout: BoxLayout, chart: SizedChart, width: number) => number[]
 >([
-  [
-    PerDayBars,
-    (layout, chart) => chart.series.filter(charted).map(() => REM.dayGraph * layout.rem),
-  ],
-  [
-    PerDayLine,
-    (layout, chart) => chart.series.filter(charted).map(() => REM.dayGraph * layout.rem),
-  ],
+  [PerDayBars, perDayGraph],
+  [PerDayLine, perDayGraph],
   [PerDaySpread, (layout, chart) => chart.series.map(() => REM.spreadGraph * layout.rem)],
   [
     Timing,
@@ -465,7 +460,7 @@ export function sizedChart(model: ChartModel, renderer: ChartRenderer): SizedCha
  * compare legend, and each part of its graph, `gap-1` apart. A renderer no section draws adds no
  * graph.
  */
-export function sizedFigureHeight(
+function sizedFigureHeight(
   layout: BoxLayout,
   chart: SizedChart,
   renderer: ChartRenderer,
@@ -612,12 +607,12 @@ export function jobListHeight(
   const body = items.isError
     ? wrapRow(
         // QueryError's words and its Retry.
-        [textItem(text, "sm", jobListRefused(id)), buttonItem(layout, "smMedium", "Retry")],
+        [textItem(text, "sm", jobListRefused(id)), buttonItem(layout, "smMedium", RETRY_WORDS)],
         width,
         { align: "center", gapX: REM.ciGap * rem, gapY: REM.ciGap * rem }
       ).height
     : items.data === undefined
-      ? textHeight(text, "xs", `${title}: loading\u2026`, width)
+      ? textHeight(text, "xs", jobListLoading(id), width)
       : rows.length === 0
         ? textHeight(text, "xs", jobListEmpty(id, items.data), width)
         : jobTableHeight(rows.length);

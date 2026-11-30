@@ -238,6 +238,13 @@ export function rowItem(items: readonly FlexItem[], gap: number, align: FlexAlig
   };
 }
 
+/** The heights of `parts` laid one under another `gap` apart. */
+export function stackHeight(parts: readonly number[], gap: number): number {
+  return parts.length === 0
+    ? 0
+    : parts.reduce((sum, part) => sum + part, 0) + gap * (parts.length - 1);
+}
+
 /**
  * A row that wraps (`flex flex-wrap`) `room` wide, its items `gapX` apart on a line and its lines
  * `gapY` apart, each line `align`ed, as Chromium lays one out: an item goes on the line before
@@ -272,8 +279,10 @@ export function wrapRow(
   );
   return {
     above: laid[0]?.above ?? 0,
-    height:
-      laid.reduce((total, line) => total + line.height, 0) + gapY * Math.max(0, laid.length - 1),
+    height: stackHeight(
+      laid.map((line) => line.height),
+      gapY
+    ),
   };
 }
 
@@ -286,8 +295,9 @@ export function fixedItem(width: number, height: number): FlexItem {
  * What a section's box measures its words with: each face its parts set words in, how wide a run
  * of words is in one (its max-content width), its widest piece (its min-content width), and how
  * many lines it wraps to at a width, each read once per face, width and text and remembered for
- * the box's next render at the same width (the page's width and its faces stay; a new width or a
- * face that arrives makes a new one, `sectionLayout.tsx`).
+ * the box's next render (kept across widths, each line count keyed by its width; a face that
+ * arrives, a crossing of the controls' floor or a new root font size makes a new one,
+ * `sectionLayout.tsx`).
  */
 export interface TextLayout {
   readonly fonts: Readonly<Record<TextKind, TextFont>>;
@@ -348,7 +358,7 @@ export function textItem(layout: TextLayout, kind: TextKind, text: string): Flex
   return {
     at: (width) => ({
       above: font.above,
-      height: layout.lines(kind, text, width) * font.lineHeight,
+      height: textHeight(layout, kind, text, width),
     }),
     max: layout.width(kind, text),
     min: () => layout.minWidth(kind, text),

@@ -11,6 +11,7 @@ import {
   evalsAnswer,
   itemRow,
   itemsPage,
+  openLiveSocket,
   WINDOW,
 } from "../../__tests__/evals-fixture";
 import {
@@ -117,10 +118,7 @@ async function renderTitle(): Promise<FakeLiveSocket> {
     </MemoryRouter>
   );
   await userEvent.setup().click(screen.getByRole("button", { name: "Merge to production" }));
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
+  return openLiveSocket(sockets);
 }
 
 /** Dispatch answers the delivery evals view with `item`, and the eval's rows with `rows`. */

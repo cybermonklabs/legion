@@ -26,8 +26,8 @@ import {
   type WriteFigure,
 } from "./lib/target";
 import {
-  barPath,
   compareBarsPath,
+  dayBarPath,
   usePlaceUnderPointer,
   type ValueMarks,
   valueList,
@@ -152,17 +152,13 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     minutes === null
       ? null
       : { met: ownVerdict(judged?.target ?? null, statistic, "day", minutes), minutes };
-  /** Day `i`'s bar of `minutes`, or the stub of a day with nothing to measure. */
-  const dayBar = (i: number, minutes: number | null) =>
-    minutes === null
-      ? barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1)
-      : barPath(i * BAR + inset, y(minutes), BAR - 2 * inset, Math.max(HEIGHT - y(minutes), 1));
   if (drawn)
     days.forEach((d, i) => {
       const median = verdict(MEDIAN, d.median_minutes);
       const p90 = verdict(P90, d.p90_minutes);
       if (median === null || p90 === null) {
-        empty[`${d.partial}`] += dayBar(i, null);
+        // The stub of a day with nothing to measure.
+        empty[`${d.partial}`] += dayBarPath(i, null, y, BAR, HEIGHT, inset);
         return;
       }
       for (const [statistic, one] of [
@@ -175,7 +171,7 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
             statistic,
             tone: toneOf(one.met),
           },
-          dayBar(i, one.minutes)
+          dayBarPath(i, one.minutes, y, BAR, HEIGHT, inset)
         );
     });
   // The compare range's values at the days' places: one past the last day is drawn nowhere.

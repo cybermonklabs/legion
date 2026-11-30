@@ -12,8 +12,10 @@ import {
   installTextLayout,
   itemRow,
   itemsPage,
+  logged,
   sectionHeight,
 } from "../../__tests__/evals-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   errorFrame,
   type FakeLiveSockets,
@@ -122,11 +124,6 @@ function compared(
     window,
     ...overrides,
   });
-}
-
-/** A logged eval: one an agent or a job writes readings of. */
-function logged(item: EvalListItem): EvalListItem {
-  return { ...item, definition: { ...item.definition, source: "logged" } };
 }
 
 /** `item` named `name`, in `unit` where given. */
@@ -506,6 +503,9 @@ test("a section that draws nothing of its views shows no box", async () => {
     { ...evalsView("experiment", []), answer: undefined, status: "subscribed" as const },
   ];
   const { box, drawn } = renderBoth("logged", views, 360);
+  // Past the column's first reading, which happy-dom's `ResizeObserver` never reports, so the
+  // reading comes at the end of the first frame (`SectionColumn`).
+  await afterFrameAndTasks();
   expect(drawn.childElementCount).toBe(0);
   expect(box.childElementCount).toBe(0);
 });

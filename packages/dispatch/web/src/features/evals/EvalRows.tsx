@@ -123,15 +123,10 @@ export function EvalRows({
   scope: EvalsScope;
   slug: string;
 }): ReactNode {
+  const repos = logged ? [] : scope.repos;
   // The page is the query's: another eval, project, window or set of repositories starts again
   // at the first page, so it never asks past the end of a shorter list.
-  const queryKey = JSON.stringify([
-    scope.project,
-    slug,
-    logged,
-    logged ? [] : scope.repos,
-    scope.window,
-  ]);
+  const queryKey = JSON.stringify([scope.project, slug, logged, repos, scope.window]);
   const [page, setPage] = useState({ key: queryKey, offset: 0 });
   const offset = page.key === queryKey ? page.offset : 0;
   const setOffset = (next: number) => setPage({ key: queryKey, offset: next });
@@ -141,7 +136,7 @@ export function EvalRows({
       limit,
       offset,
       project: scope.project,
-      repos: logged ? [] : scope.repos,
+      repos,
       slug,
       sources: logged ? ["readings"] : undefined,
       window: scope.window,

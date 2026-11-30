@@ -115,8 +115,24 @@ function at(value: number): number {
 
 /** One bar as a subpath of a `<path>`: its top left corner, its width, and down to the chart's
  *  foot (`height` tall), so the bars of one fill draw as one path. */
-export function barPath(x: number, y: number, width: number, height: number): string {
+function barPath(x: number, y: number, width: number, height: number): string {
   return `M${at(x)} ${at(y)}h${at(width)}v${at(height)}h${at(-width)}z`;
+}
+
+/** Place `i`'s bar of `value` in a chart whose places are `bar` wide and `height` tall, on the
+ *  scale `y`, `inset` from each side of its place; or the stub of a place with nothing to measure
+ *  (null). */
+export function dayBarPath(
+  i: number,
+  value: number | null,
+  y: (value: number) => number,
+  bar: number,
+  height: number,
+  inset: number
+): string {
+  return value === null
+    ? barPath(i * bar + 1, height - 1, bar - 2, 1)
+    : barPath(i * bar + inset, y(value), bar - 2 * inset, Math.max(height - y(value), 1));
 }
 
 /** The compare range's muted bars of a chart whose places are `bar` wide and `height` tall, one
@@ -129,9 +145,7 @@ export function compareBarsPath(
   height: number
 ): string {
   return values
-    .map((value, i) =>
-      value === null ? "" : barPath(i * bar + 1, y(value), bar - 2, Math.max(height - y(value), 1))
-    )
+    .map((value, i) => (value === null ? "" : dayBarPath(i, value, y, bar, height, 1)))
     .join("");
 }
 
@@ -220,11 +234,6 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
       compared === undefined ? "" : `; compare ${compared === null ? NO_DATA : write(compared)(0)}`;
     return `${p.label}${p.partial ? " (partial day)" : ""}: ${figureText(p)}${versus}`;
   };
-  /** Day `i`'s bar of `value`, or the stub of a day with nothing to measure. */
-  const dayBar = (i: number, value: number | null) =>
-    value === null
-      ? barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1)
-      : barPath(i * BAR + inset, y(value), BAR - 2 * inset, Math.max(HEIGHT - y(value), 1));
   // The window's bars by fill and fade, each set one path. A bar's fill is its own verdict
   // (`ownVerdict`, which `judgeFigure` reads too); only its title, read on hover, writes its value.
   const paths = new Map<string, { fill: Fill; partial: boolean; d: string }>();
@@ -234,7 +243,8 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
         p.value === null
           ? "empty"
           : toneOf(ownVerdict(judged?.target ?? null, judged?.statistic ?? "", "day", p.value));
-      const d = dayBar(i, p.value);
+      // Day `i`'s bar, or the stub of a day with nothing to measure.
+      const d = dayBarPath(i, p.value, y, BAR, HEIGHT, inset);
       const key = `${fill}:${p.partial}`;
       const set = paths.get(key);
       if (set === undefined) paths.set(key, { d, fill, partial: p.partial });

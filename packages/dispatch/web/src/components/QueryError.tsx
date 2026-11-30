@@ -16,6 +16,10 @@ export interface QueryErrorProps {
   retrying?: boolean;
 }
 
+/** The words of the error's Retry button, which a section's box on the Evals tab measures
+ *  (`sectionSizes.ts`). */
+export const RETRY_WORDS = "Retry";
+
 /**
  * The line every view shows while Envoy's agent list refills, in place of any claim that an
  * agent is absent. One test id on every view, so a browser test finds it the same way on each.
@@ -52,7 +56,7 @@ export function QueryError({
           {...heldPress(retrying, onRetry)}
           type="button"
         >
-          Retry
+          {RETRY_WORDS}
         </button>
       )}
     </div>

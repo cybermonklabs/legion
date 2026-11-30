@@ -11,7 +11,7 @@ import {
   type WindowChoice,
   windowDays,
 } from "../delivery/lib/window";
-import { useLaterShellParts } from "../shell/later-work";
+import { useLaterShellWorkGone } from "../shell/later-work";
 import type { EvalsUrlState } from "./evals-url";
 import type { EvalsScope } from "./useEvalsViews";
 
@@ -114,9 +114,9 @@ const allAnswered = (views: readonly UseQueryResult<true>[]): boolean =>
  * meanwhile, until every delivery view of it has landed or been refused, and, where the page
  * opened on the tab, until the tab's first screen has painted too: the tab's route holds the
  * shell's later work until then (`main.tsx`, `firstScreenDrawn`), and the tab waits for the moment
- * the shell's later parts wait for (`useLaterShellParts`), BOOT_WORK_HOLD_MS after the page started
- * at the latest. So a tab opened from an address that sets a facet but the repository, or the
- * search, paints first from the unnarrowed delivery views alone, the narrowed cards under their
+ * the shell's later parts wait for (`useLaterShellWorkGone`), BOOT_WORK_HOLD_MS after the page
+ * started at the latest. So a tab opened from an address that sets a facet but the repository, or
+ * the search, paints first from the unnarrowed delivery views alone, the narrowed cards under their
  * loading mark, and no narrowed read runs beside that paint, where it would share Dispatch's
  * database with the paint's own reads. Once that screen has painted, and on a tab the reader
  * opened from another page of the app, the narrowing waits for the held views alone. Then both
@@ -135,7 +135,7 @@ export function useTabScopes(
   const [subscribed, setSubscribed] = useState("");
   // Whether the first screen of the route that held the shell's later work has painted, or none
   // held it: once true, it stays true.
-  const painted = useLaterShellParts();
+  const painted = useLaterShellWorkGone();
   const scope = useEvalsScope(project, state, { held, narrowing: subscribed, wanted: narrowing });
   const cards = useCardsScope(scope, state);
   const scopes = [...new Set([scope, cards])];

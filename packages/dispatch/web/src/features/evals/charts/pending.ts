@@ -10,7 +10,6 @@ import {
   type ChartPoint,
   type ChartSeries,
   NO_WINDOW_FIGURES,
-  writerOf,
 } from "../chart-model";
 import {
   type ChartKind,
@@ -118,7 +117,6 @@ export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingM
   const xAxis = specObject(mockup.x);
   const yAxis = specObject(mockup.y);
   const unit = specText(yAxis.unit) ?? "";
-  const write = writerOf(unit, "value");
   // Each series' points, by the place each takes, in the order the points name them.
   const bySeries = new Map<string, Map<string, number>>();
   const places = new Map<string, SketchPlace & { readonly order: number }>();
@@ -165,7 +163,7 @@ export function pendingModel(spec: DeclaredSpec, input: DeclaredInput): PendingM
           y:
             y === undefined
               ? ABSENT
-              : { label: write(y)(0), note: "mock-up", state: "plain", value: y },
+              : { label: writeNumber(y, unit), note: "mock-up", state: "plain", value: y },
         },
         x: place.x,
       };

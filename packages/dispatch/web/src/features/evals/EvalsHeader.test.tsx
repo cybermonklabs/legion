@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { openLiveSocket } from "../../__tests__/evals-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
@@ -56,14 +57,6 @@ function renderHeader(
   );
 }
 
-/** The page's live socket, once the header has opened one, as Dispatch accepts it. */
-async function openSocket(live: FakeLiveSockets): Promise<FakeLiveSocket> {
-  await waitFor(() => expect(live.sockets.length).toBeGreaterThan(0));
-  const socket = live.latest();
-  act(() => socket.open());
-  return socket;
-}
-
 /** The header's daemon read line, once it draws one. */
 function daemonLine(): Promise<HTMLElement> {
   return waitFor(() => {
@@ -86,7 +79,7 @@ async function paintedWith(
   const live = installFakeLiveSockets();
   sockets = live;
   renderHeader("", { daemon: "ACME" });
-  const socket = await openSocket(live);
+  const socket = await openLiveSocket(live);
   const { sub, view } = await waitFor(() => socket.subscribed("legion-read"));
   expect(view).toEqual({ kind: "legion-read", project: "ACME" });
   act(() => socket.receive(snapshotFrame(sub, read)));
@@ -279,7 +272,7 @@ test("no daemon read line for a project with no daemon", async () => {
   // Until that read answers the tab opens the view, which Dispatch refuses for a project that
   // names no daemon: still no line.
   renderHeader("", { daemon: "ACME" });
-  const socket = await openSocket(live);
+  const socket = await openLiveSocket(live);
   const { sub } = await waitFor(() => socket.subscribed("legion-read"));
   act(() =>
     socket.receive(

@@ -25,7 +25,11 @@ test("the shell asks for the bar's, the keyboard help's and the create dialog's 
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
+  // Each later part's code's `preload`, which still loads it: this test's own record that the
+  // shell asked for it, whatever another file of the same worker loaded before.
+  const preloads = LATER_PART_CODE.map((code) => spyOn(code, "preload"));
   const spies = [
+    ...preloads,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
@@ -43,9 +47,11 @@ test("the shell asks for the bar's, the keyboard help's and the create dialog's 
   );
   try {
     await screen.findByRole("heading", { name: "Inbox" });
-    // Asked for as the shell first committed, with no route holding its later work, and in by
-    // the time the reader presses a key.
-    await waitFor(() => expect(LATER_PART_CODE.every((code) => code.loaded())).toBe(true));
+    // Asked for as the shell first committed, with no route holding its later work, before the
+    // reader presses a key.
+    await waitFor(() => {
+      for (const preload of preloads) expect(preload).toHaveBeenCalled();
+    });
 
     await user.keyboard("{Control>}k{/Control}");
     expect(await screen.findByRole("dialog", { name: "Search" })).toBeInTheDocument();

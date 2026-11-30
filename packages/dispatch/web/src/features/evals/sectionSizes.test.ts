@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import { boxLayout, COMPARE } from "../../__tests__/evals-fixture";
 import type { ChartModel, ChartRenderer, ChartValue } from "./chart-model";
 import { CategoryBars, PerDayBars, PerDayLine, PerDaySpread, Timing } from "./chart-renderers";
-import { figureHeight, gridHeight, noDataHeight, stackHeight, tileHeight } from "./sectionSizes";
+import { figureHeight, gridHeight, noDataHeight, tileHeight } from "./sectionSizes";
+import { stackHeight } from "./textLayout";
 
 // The heights a section's parts take (dispatch://INFRA-2918, the architect's (c)), each written
 // out from its parts as the stubbed canvas measures their words (`boxLayout`: a character 0.5 of

@@ -19,7 +19,7 @@ import {
 } from "../../../theme/classes";
 import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import { EvalTable } from "../EvalTable";
-import { KeyDot, KeyList, niceStep } from "./chart-parts";
+import { KeyDot, KeyList, niceStep, stepTicks } from "./chart-parts";
 import { toneClasses } from "./kind";
 import {
   isRunsModel,
@@ -63,12 +63,7 @@ function RunValue(props: {
 /** About four round ticks from `low` to `high`: 1, 2, 2.5 or 5 times a power of ten apart. */
 function ticksOf(low: number, high: number): number[] {
   if (low === high) return [low];
-  const step = niceStep(high - low, 4, false);
-  const ticks: number[] = [];
-  for (let tick = Math.ceil(low / step) * step; tick <= high + step * 1e-9; tick += step) {
-    ticks.push(Number(tick.toPrecision(12)));
-  }
-  return ticks;
+  return stepTicks(low, high, niceStep(high - low, 4, false));
 }
 
 /** A linear map of `values`' span onto [from, to], and the round ticks `ticksOf` gives inside that

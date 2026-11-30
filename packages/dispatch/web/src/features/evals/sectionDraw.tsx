@@ -25,7 +25,7 @@ const SETTLE_WAIT_MS = 1000;
  * outside a section that holds its drawing back (anywhere but the Evals tab, or a part a test
  * renders alone) draws at once.
  */
-export const ChartsDrawn = createContext(true);
+const ChartsDrawn = createContext(true);
 
 /** Whether the charts here draw their marks (`ChartsDrawn`). */
 export function useChartsDrawn(): boolean {

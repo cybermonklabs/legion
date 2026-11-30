@@ -531,6 +531,19 @@ const TABLE_GROUP = textParam();
 const TABLE_SEARCH = textParam();
 const TABLE_FILTER = repeatedParam();
 
+/** `?sort=`'s text as the sorted columns it names in order, `-` before a descending one. */
+export function sortingOf(text: string): SortingState {
+  return text
+    .split(",")
+    .filter((part) => part !== "" && part !== "-")
+    .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }));
+}
+
+/** `sorting` as `?sort=` spells it (`sortingOf`). */
+export function sortText(sorting: SortingState): string {
+  return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
+}
+
 /**
  * The address grammar of an ordinary `DataTable`: `sort` (the sorted columns, `-` for
  * descending), `group`, `q`, `page` (counted from 1), `size`, and one repeatable `f.<columnId>`
@@ -557,10 +570,7 @@ export function tableAddressGrammar(names: TableAddressNames = {}): TableAddress
   const size = numberParam(defaultPageSize);
   return {
     read: (params) => ({
-      sorting: TABLE_SORT.read(params, sortName)
-        .split(",")
-        .filter((part) => part !== "" && part !== "-")
-        .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") })),
+      sorting: sortingOf(TABLE_SORT.read(params, sortName)),
       grouping: TABLE_GROUP.read(params, groupName) === "" ? [] : [params.get(groupName) ?? ""],
       filters: [...new Set(params.keys())]
         .filter((key) => key.startsWith(filterPrefix))
@@ -574,11 +584,7 @@ export function tableAddressGrammar(names: TableAddressNames = {}): TableAddress
       for (const key of [...next.keys()]) {
         if (key.startsWith(filterPrefix)) next.delete(key);
       }
-      TABLE_SORT.write(
-        next,
-        sortName,
-        view.sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",")
-      );
+      TABLE_SORT.write(next, sortName, sortText(view.sorting));
       TABLE_GROUP.write(next, groupName, view.grouping[0] ?? "");
       for (const filter of view.filters) {
         const values = Array.isArray(filter.value) ? filter.value : [filter.value];

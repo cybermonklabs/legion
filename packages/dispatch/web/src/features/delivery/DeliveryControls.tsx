@@ -14,6 +14,7 @@ import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { plural } from "../evals/chart-model";
 import {
   FACET_PARAMS,
   type FacetKey,
@@ -228,7 +229,7 @@ export function DeliveryControls({
       const title = data?.components?.[value]?.title ?? value;
       const children = subComponents.get(value) ?? 0;
       if (children === 0) return title;
-      return `${title} (includes ${children} sub-component${children === 1 ? "" : "s"})`;
+      return `${title} (includes ${plural(children, "sub-component")})`;
     }
     return value;
   };

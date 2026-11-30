@@ -63,8 +63,6 @@ export interface DeclaredReading {
  *  sign is `compareTimestamps`'), without parsing them again. */
 export function compareReadings(a: DeclaredReading, b: DeclaredReading): number {
   if (
-    a.measuredAt !== "" &&
-    b.measuredAt !== "" &&
     Number.isFinite(a.measuredMs) &&
     Number.isFinite(b.measuredMs) &&
     a.measuredMs !== b.measuredMs

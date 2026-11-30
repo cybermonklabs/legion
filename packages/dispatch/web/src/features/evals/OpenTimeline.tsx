@@ -33,7 +33,13 @@ import type {
 } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { textParam, useAddressParams, useAddressUpdate } from "../../lib/page-address";
+import {
+  sortingOf,
+  sortText,
+  textParam,
+  useAddressParams,
+  useAddressUpdate,
+} from "../../lib/page-address";
 import {
   borderStrong,
   linkText,
@@ -125,15 +131,8 @@ function selectionOf(row: ProjectTimelineRow): TimelineSelection {
  *  caller can memoize on it: the object the router hands out is new on every write of the
  *  address, the text only on a new sort. */
 function readSorting(sorted: string): SortingState {
-  const columns = sorted
-    .split(",")
-    .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
-    .filter(({ id }) => SORTABLE_COLUMNS.includes(id));
+  const columns = sortingOf(sorted).filter(({ id }) => SORTABLE_COLUMNS.includes(id));
   return columns.length === 0 ? DEFAULT_SORT : columns;
-}
-
-function sortingText(sorting: SortingState): string {
-  return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 }
 
 /** The table mode's columns: one row per merge, deploy or failed run, each its time, kind, name
@@ -458,17 +457,17 @@ export function OpenTimeline({
   // it, on the parameter's text so a write of any other parameter keeps the same sort.
   const address = useAddressParams();
   const update = useAddressUpdate();
-  const sortText = SORT_PARAM.read(address, "sort");
-  const sorting = useMemo(() => readSorting(sortText), [sortText]);
+  const sorted = SORT_PARAM.read(address, "sort");
+  const sorting = useMemo(() => readSorting(sorted), [sorted]);
   const setSorting: OnChangeFn<SortingState> = (change) => {
     const next = typeof change === "function" ? change(sorting) : change;
     // A third press on a header takes TanStack's sort off the column; this list has always
     // cycled between the two directions instead, so a sort it removed goes back to the
     // ascending one the column offers first.
     const kept = next.length > 0 ? next : sorting.map(({ id }) => ({ id, desc: false }));
-    const text = sortingText(kept);
+    const text = sortText(kept);
     update((query) => {
-      SORT_PARAM.write(query, "sort", text === sortingText(DEFAULT_SORT) ? "" : text);
+      SORT_PARAM.write(query, "sort", text === sortText(DEFAULT_SORT) ? "" : text);
       return query;
     });
   };
@@ -518,7 +517,7 @@ export function OpenTimeline({
       {data === undefined ? null : (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <SegmentedToggle
-            className="mr-4 "
+            className="mr-4"
             label="View"
             onChange={(mode) => setView({ ...url.view, mode })}
             options={[

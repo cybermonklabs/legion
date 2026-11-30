@@ -1514,7 +1514,7 @@ function placeSections(tops: Readonly<Record<string, number>>): void {
     // The tab's column, as wide as its sections.
     if (this.hasAttribute("data-evals-column")) return new DOMRect(0, 0, COLUMN_WIDTH, 0);
     const top = tops[this.getAttribute("data-section") ?? ""];
-    return top === undefined ? new DOMRect() : new DOMRect(0, top, 1000, 300);
+    return top === undefined ? new DOMRect() : new DOMRect(0, top, COLUMN_WIDTH, 300);
   });
   spies.push(spy);
 }

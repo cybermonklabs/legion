@@ -8,6 +8,7 @@
 // same row or step, so a reading's change is its value less the compare range's there. A chart
 // with `curve: "step"` over measured time draws each group by the step rule (D21, `stepRuns`).
 // Pure.
+import { DAY_MS } from "../../delivery/lib/window";
 import {
   ABSENT,
   type ChartAxis,
@@ -16,6 +17,7 @@ import {
   type ChartSeries,
   type ChartStatistic,
   type ChartValue,
+  changeLabel,
   NO_WINDOW_FIGURES,
   plural,
   timeLabel,
@@ -266,6 +268,15 @@ export function dayMonth(ms: number): string {
   return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}`;
 }
 
+/** The first tick of a time axis from `from`: a day's first moment, or a Monday's where it ticks
+ *  weeks (`weekly`; the epoch began on a Thursday). */
+export function firstTimeTick(from: number, weekly: boolean): number {
+  const week = 7 * DAY_MS;
+  return weekly
+    ? Math.ceil((from - 4 * DAY_MS) / week) * week + 4 * DAY_MS
+    : Math.ceil(from / DAY_MS) * DAY_MS;
+}
+
 /** `value` as a chart writes a number of `unit`, its bound's sign before it. */
 export function writeNumber(value: number, unit = "", bound: Bound | null = null): string {
   const text = writerOf(unit, "value")(value)(0);
@@ -279,9 +290,15 @@ export function mockupLine(mockup: DeclaredSpec): string {
   return `Mock-up: nothing is measured yet; ${by} drew it${at === "" ? "" : ` on ${at.slice(0, 10)}`}.`;
 }
 
-/** What a reading with no value reads as, with its reason where it gives one. */
-export function notMeasuredLabel(reason: string): string {
-  return reason === "" ? "not measured" : `not measured: ${reason}`;
+/** What a reading with no value reads as, with its reason where it gives one, and its note: its
+ *  reason, or `unexplained` where it gives none. */
+export function notMeasuredValue(reason: string, unexplained: string | null = null): ChartValue {
+  return {
+    label: reason === "" ? "not measured" : `not measured: ${reason}`,
+    note: reason === "" ? unexplained : reason,
+    state: "absent",
+    value: null,
+  };
 }
 
 /** The lines under a chart that say what its bounds mean, an upper bound's first, each where one
@@ -748,15 +765,7 @@ function cellValue(cell: Cell | undefined, id: string, compare: boolean): ChartV
       };
     }
     case "y": {
-      if (reading.value === null) {
-        const reason = reading.absentReason;
-        return {
-          label: notMeasuredLabel(reason),
-          note: reason === "" ? measured : reason,
-          state: "absent",
-          value: null,
-        };
-      }
+      if (reading.value === null) return notMeasuredValue(reading.absentReason, measured);
       const notes = [
         reading.bound === null ? "" : BOUND_WORDS[reading.bound],
         reading.note,
@@ -800,10 +809,7 @@ export function changeOf(
       const then = compare[id]?.value ?? null;
       if (now === null || then === null) return [id, ABSENT];
       const change = now - then;
-      const label =
-        change === 0
-          ? "no change"
-          : `${change > 0 ? "+" : "\u2212"}${writeNumber(Math.abs(change), unitOf(id))}`;
+      const label = changeLabel(writerOf(unitOf(id), "value"), change);
       return [id, { label, note: null, state: "plain", value: change }];
     })
   );
@@ -1068,12 +1074,14 @@ export function plotReads(spec: DeclaredSpec): ChartRead[] {
 export type StepGroup = "col" | "row" | "row_group";
 
 /** Whether `spec` is an `xy` or a `band` with `curve: "step"` over measured time (no `x.series`,
- *  no `x.steps`), which draws by the step rule (plan D21). */
+ *  no `x.steps`), which draws by the step rule (plan D21). A chart with a `panels` field is none,
+ *  as the server's step reads (`charts.Steps`) leave it out. */
 function isStepChart(spec: DeclaredSpec): boolean {
   const x = specObject(spec.x);
   return (
     (spec.kind === "xy" || spec.kind === "band") &&
     spec.curve === "step" &&
+    spec.panels === undefined &&
     specText(x.series) === null &&
     specList(x.steps).length === 0 &&
     spec.points !== "only"

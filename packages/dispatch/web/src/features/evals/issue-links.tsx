@@ -91,7 +91,7 @@ export function openWords(count: number): string {
 /** A group link's control (`link`): a refused read with a retry under `message`, else a button
  *  naming its count (`data-group-count`) that says so while it reads; `busy` where the button
  *  itself is marked busy while it reads, and `size` the class of its text's size where its box sets
- *  none (with its space after it). */
+ *  none. */
 export function IssuesLinkControl(props: {
   busy?: boolean;
   count: number;
@@ -107,7 +107,7 @@ export function IssuesLinkControl(props: {
   return (
     <button
       aria-busy={props.busy === true && resolving ? true : undefined}
-      className={`${props.size ?? ""}hover:underline disabled:opacity-50 ${linkText}`}
+      className={`${props.size === undefined ? "" : `${props.size} `}hover:underline disabled:opacity-50 ${linkText}`}
       data-group-count={props.count}
       disabled={resolving}
       onClick={link.open}
@@ -141,7 +141,7 @@ export function IssuesLink({
       count={count}
       link={link}
       message={`Could not read the issues: ${label}.`}
-      size="text-xs "
+      size="text-xs"
     />
   );
 }

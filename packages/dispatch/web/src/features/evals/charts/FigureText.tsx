@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 
 import { textMutedOnSurface } from "../../../theme/classes";
-import type { ChartPoint, ChartValue } from "../chart-model";
+import type { ChartModel, ChartPoint, ChartValue } from "../chart-model";
 
 /** Which of a point's figures: its own, the compare range's, or the change between them. */
 export type FigureRange = "window" | "compare" | "change";
@@ -17,8 +17,13 @@ export interface FigurePlace {
   readonly point: ChartPoint;
 }
 
+/** Where `point` of `model`'s first series stands, as its figures name it. */
+export function placeOf(model: ChartModel, point: ChartPoint): FigurePlace {
+  return { chart: model.name, point, series: model.series[0]?.name ?? "" };
+}
+
 /** The point's figure of `statistic` in `range`; undefined where the point has none. */
-function figureOf(
+export function figureOf(
   point: ChartPoint,
   range: FigureRange,
   statistic: string

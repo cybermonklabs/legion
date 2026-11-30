@@ -26,16 +26,21 @@ import {
   Hatch,
   KeyDot,
   KeyList,
+  logScale,
   MockupCover,
   MockupLine,
   niceStep,
   PlotEmpty,
   PlotNotes,
+  type Scale,
+  stepTicks,
 } from "./chart-parts";
+import { figureOf } from "./FigureText";
 import { type Tone, toneClasses } from "./kind";
 import {
   type Annotation,
   dayMonth,
+  firstTimeTick,
   isPlotModel,
   type PlotAxis,
   type PlotModel,
@@ -51,15 +56,6 @@ const DIRECT_LABELS = 112;
 const SECOND_AXIS = 60;
 const MISSING_STRIP = 56;
 const POINT = 3;
-
-/** A scale from values to pixels, with its ticks. */
-interface Scale {
-  readonly at: (value: number) => number;
-  readonly ticks: readonly number[];
-  readonly low: number;
-  readonly high: number;
-  readonly log: boolean;
-}
 
 /** A linear scale over `values` onto [from, to]: an end the spec declares is the axis's end, and
  *  an end it does not reaches half a tick past the outermost value. */
@@ -77,52 +73,13 @@ function linearScale(
   const step = niceStep(high - low, 5, whole);
   const from = ends.min ?? low - step / 2;
   const to = ends.max ?? high + step / 2;
-  const ticks: number[] = [];
-  for (let tick = Math.ceil(from / step) * step; tick <= to + step * 1e-9; tick += step) {
-    ticks.push(Number(tick.toPrecision(12)));
-  }
+  const ticks = stepTicks(from, to, step);
   return {
     at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
     high: to,
     log: false,
     low: from,
     ticks,
-  };
-}
-
-/** A log scale over the positive `values`: its ends at powers of ten, which it ticks, with 2 and 5
- *  times them where powers of ten alone give fewer than three ticks. */
-function logScale(
-  values: readonly number[],
-  ends: { min: number | null; max: number | null },
-  range: [number, number]
-): Scale {
-  const positive = values.filter((value) => value > 0);
-  const lowest = positive.length === 0 ? 1 : lowestOf(positive);
-  const highest = positive.length === 0 ? 10 : highestOf(positive);
-  const low = ends.min ?? 10 ** Math.floor(Math.log10(lowest));
-  const high = ends.max ?? 10 ** Math.ceil(Math.log10(highest));
-  const top = high > low ? high : low * 10;
-  const ticks: number[] = [];
-  for (let power = Math.ceil(Math.log10(low)); 10 ** power <= top * (1 + 1e-9); power++) {
-    ticks.push(10 ** power);
-  }
-  const all =
-    ticks.length >= 3
-      ? ticks
-      : ticks
-          .flatMap((tick) => [tick, tick * 2, tick * 5])
-          .concat(ticks.length === 0 ? [low] : [])
-          .filter((tick) => tick >= low && tick <= top);
-  const span = Math.log10(top) - Math.log10(low) || 1;
-  return {
-    at: (value) =>
-      range[0] +
-      ((Math.log10(Math.max(value, low / 1e6)) - Math.log10(low)) / span) * (range[1] - range[0]),
-    high: top,
-    log: true,
-    low,
-    ticks: all,
   };
 }
 
@@ -141,10 +98,7 @@ function timeScale(
   const to = ends.max ?? high + (high - low) * 0.03;
   const unit = weekly ? 7 * DAY_MS : DAY_MS;
   const every = Math.max(1, Math.ceil((to - from) / unit / 6));
-  // A day's first moment, or a Monday's (the epoch began on a Thursday).
-  const start = weekly
-    ? Math.ceil((from - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
-    : Math.ceil(from / DAY_MS) * DAY_MS;
+  const start = firstTimeTick(from, weekly);
   const ticks: number[] = [];
   for (let tick = start; tick <= to; tick += unit * every) ticks.push(tick);
   return {
@@ -362,7 +316,7 @@ function areaPath(
 
 /** The value of `statistic` at a point, window's or compare range's. */
 function valueAt(point: PlotPoint, statistic: string, range: "window" | "compare"): number | null {
-  return (range === "window" ? point.values : point.compare)?.[statistic]?.value ?? null;
+  return figureOf(point, range, statistic)?.value ?? null;
 }
 
 /** The zoom area over a plot, `top` to `bottom` and `left` to `right` in the plot's own units,

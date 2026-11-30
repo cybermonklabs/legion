@@ -32,6 +32,15 @@ export function useSectionLayout(): BoxLayout | null {
 /** The faces of `TextKind`, as many as there are. */
 const KINDS = Object.keys(TEXT_CLASSES) as TextKind[];
 
+/** A holder of stand-ins to read the page's style from: out of the flow and hidden. */
+function hiddenHolder(): HTMLDivElement {
+  const holder = document.createElement("div");
+  holder.setAttribute("aria-hidden", "true");
+  holder.style.position = "absolute";
+  holder.style.visibility = "hidden";
+  return holder;
+}
+
 /**
  * The face of each part a box measures, read once from the computed style of a stand-in of the
  * part's classes inside `column`, so each inherits what the part inherits there (the page's
@@ -43,10 +52,7 @@ function readFonts(
   column: HTMLElement,
   context: CanvasRenderingContext2D | null
 ): Record<TextKind, TextFont> {
-  const holder = document.createElement("div");
-  holder.setAttribute("aria-hidden", "true");
-  holder.style.position = "absolute";
-  holder.style.visibility = "hidden";
+  const holder = hiddenHolder();
   const probes = KINDS.map((kind) => {
     const probe = document.createElement("span");
     probe.className = TEXT_CLASSES[kind];
@@ -117,10 +123,7 @@ function pixels(value: string): number {
  *  (`Controls`), read from stand-ins inside `column`, out of the flow and hidden, gone before the
  *  next paint: at each reading, since the sheet's floor holds below a viewport width (1280px). */
 function readControls(column: HTMLElement): Controls {
-  const holder = document.createElement("div");
-  holder.setAttribute("aria-hidden", "true");
-  holder.style.position = "absolute";
-  holder.style.visibility = "hidden";
+  const holder = hiddenHolder();
   const button = document.createElement("button");
   const label = document.createElement("label");
   const box = document.createElement("input");
@@ -212,14 +215,7 @@ export function SectionColumn({
     const publish = () => {
       if (style === null) return;
       const { controls, rem, text } = style;
-      setLayout((held) =>
-        held?.width === width &&
-        held.rem === rem &&
-        held.text === text &&
-        held.controls === controls
-          ? held
-          : { controls, rem, text, width }
-      );
+      setLayout({ controls, rem, text, width });
     };
     const firstReading = (at: number) => {
       width = at;

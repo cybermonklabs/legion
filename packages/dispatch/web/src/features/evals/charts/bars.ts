@@ -45,7 +45,7 @@ import {
   dayMonth,
   MEASURED_TIME,
   mockupLine,
-  notMeasuredLabel,
+  notMeasuredValue,
   rangesLine,
   writeNumber,
 } from "./plot";
@@ -544,14 +544,8 @@ function cellValue(
       : null;
   if (id === "value") {
     if (drawn.value === null) {
-      const reason = drawn.reason;
-      return {
-        // A reading's own words, which the chart draws as plain text: `eval-reading-reason`
-        label: notMeasuredLabel(reason),
-        note: reason === "" ? measured : reason,
-        state: "absent",
-        value: null,
-      };
+      // A reading's own words, which the chart draws as plain text: `eval-reading-reason`
+      return notMeasuredValue(drawn.reason, measured);
     }
     const notes = [
       drawn.bound === null ? "" : BOUND_WORDS[drawn.bound],
@@ -582,12 +576,7 @@ function cellValue(
     const part = drawn.parts.get(id.slice("part:".length));
     if (part === undefined) return ABSENT;
     return part.value === null
-      ? {
-          label: notMeasuredLabel(part.absentReason),
-          note: part.absentReason === "" ? null : part.absentReason,
-          state: "absent",
-          value: null,
-        }
+      ? notMeasuredValue(part.absentReason)
       : {
           label: writeNumber(part.value, part.unit, part.bound),
           note: part.note === "" ? null : part.note,

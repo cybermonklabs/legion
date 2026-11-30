@@ -10,6 +10,7 @@ import {
   evalsView,
   itemRow,
   itemsPage,
+  openLiveSocket,
 } from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
@@ -81,10 +82,7 @@ async function renderSection(items: EvalListItem[]): Promise<FakeLiveSocket> {
       <CiHealth scope={SCOPE} views={[evalsView("ci", items)]} />
     </QueryClientProvider>
   );
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
+  return openLiveSocket(sockets);
 }
 
 /** The items view of pr-ci in `sort`'s order, once the section has subscribed it. */

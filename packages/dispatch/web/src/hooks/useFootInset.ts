@@ -1013,7 +1013,7 @@ function publish(): void {
  * which measures the element as it mounts, or where the observer has not reported by the end of
  * the first frame (an element with no box, or a DOM that lays nothing out: happy-dom's observer
  * never reports), which measures it then (`afterFirstFrame`), as `SectionColumn` reads the Evals
- * tab's column. An element that names a `topProperty` is measured as it mounts, as before: its
+ * tab's column. An element that names a `topProperty` is measured as it mounts: its
  * first measure writes the property, and the page lays itself out against it in the same task
  * (`FOOT_TOP_EVENT`: the issues table's box fits its height to the room), so the box has that
  * height before the browser first lays it out. Inside a notice, that fit would resize, after the

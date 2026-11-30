@@ -32,8 +32,9 @@ import {
 import { CategoryBars, PerDayBars, PerDaySpread, PHASE_SEGMENTS } from "./chart-renderers";
 import { type JobListId, SLOWEST_JOBS } from "./jobLists";
 import { isLogged } from "./logged";
+import { type Narrowing, narrowingOf } from "./narrowing";
 import { TARGET_CARDS } from "./TargetCards";
-import type { EvalsViewState } from "./useEvalsViews";
+import type { EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
 
 /** The sections below the target cards, each drawn by the code the tab loads after its first
  *  commit (`laterSections.tsx`) and, until then, by its box (`sectionBoxes.tsx`). */
@@ -532,6 +533,11 @@ export function jobListRefused(id: JobListId): string {
   return `${JOB_LIST_TITLES[id]}: could not load.`;
 }
 
+/** What CI job list `id` says while its items view is out. */
+export function jobListLoading(id: JobListId): string {
+  return `${JOB_LIST_TITLES[id]}: loading\u2026`;
+}
+
 /** A CI job list table's box's border, its header row (a line of `text-xs` between its cell's
  *  padding, over its rule) and each of its rows (`h-7`), in CSS pixels, as `DataTable` lays a
  *  table of the Evals tab out (`EvalTable`). */
@@ -724,6 +730,20 @@ export function deployChartSizing(
   return sizedDayChart(answer, item, { name: chart.slug, title: chart.title }, [
     { name: chart.series, spec: chart.spec },
   ]);
+}
+
+/** What delivery chart `chart` of `item` says of the facets (`narrowingOf`), from the series the
+ *  chart draws. */
+export function deployNarrowing(
+  facets: EvalsViewFacets | undefined,
+  chart: DeployChart,
+  item: EvalListItem
+): Narrowing | null {
+  return narrowingOf(
+    facets,
+    chart.slug,
+    item.series?.find((series) => series.series === chart.series)
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -34,9 +34,10 @@ import {
   timeLabel,
 } from "../chart-model";
 import { MockupLine, MockupStamp, PlotEmpty, PlotNotes } from "./chart-parts";
+import { figureOf } from "./FigureText";
 import { STATE_TEXT, toneClasses } from "./kind";
 import type { Lane, LaneRange, LaneSpan, LanesModel } from "./lanes";
-import { dayMonth } from "./plot";
+import { dayMonth, firstTimeTick } from "./plot";
 
 /** A tier of the rules' labels: a label and its detail. */
 const TIER = 24;
@@ -70,7 +71,7 @@ function valueNames(
   point: ChartPoint,
   range: "window" | "compare"
 ): Record<string, string | undefined> {
-  const value = (range === "window" ? point.values : point.compare)?.[statistic]?.value ?? null;
+  const value = figureOf(point, range, statistic)?.value ?? null;
   return {
     "data-chart": model.name,
     "data-range": range,
@@ -85,10 +86,7 @@ function valueNames(
  *  Monday ticks the start of its first day. */
 function ticksOf(from: number, to: number, weekly: boolean): number[] {
   const unit = weekly ? 7 * DAY_MS : DAY_MS;
-  // A day's first moment, or a Monday's (the epoch began on a Thursday).
-  const start = weekly
-    ? Math.ceil((from - 4 * DAY_MS) / unit) * unit + 4 * DAY_MS
-    : Math.ceil(from / DAY_MS) * DAY_MS;
+  const start = firstTimeTick(from, weekly);
   if (start > to) return [Math.floor(from / DAY_MS) * DAY_MS];
   const every = Math.max(1, Math.ceil((Math.floor((to - start) / unit) + 1) / 8));
   const ticks: number[] = [];

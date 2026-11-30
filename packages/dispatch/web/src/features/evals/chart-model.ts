@@ -195,11 +195,7 @@ export function seriesFigures(series: ChartSeries, compare: boolean): SeriesFigu
     return [
       {
         change:
-          change === undefined
-            ? null
-            : change.value === null
-              ? "no change to compare"
-              : `${change.label} vs compare`,
+          change === undefined ? null : changeWords(change.value === null ? null : change.label),
         id,
         label: label.toLowerCase(),
         lead: index === 0,
@@ -256,9 +252,15 @@ export function writerOf(unit: string, statistic: string): (value: number) => Wr
 }
 
 /** A change from a compare value to a value, written with its sign. */
-function changeLabel(write: (value: number) => WriteFigure, change: number): string {
+export function changeLabel(write: (value: number) => WriteFigure, change: number): string {
   if (change === 0) return "no change";
   return `${change > 0 ? "+" : "\u2212"}${write(Math.abs(change))(0)}`;
+}
+
+/** What a figure's change from the compare range says: `label`, the change written, or that
+ *  there is none to compare where null. */
+function changeWords(label: string | null): string {
+  return label === null ? "no change to compare" : `${label} vs compare`;
 }
 
 /** Every value with nothing to measure: one object, read by every chart. */
@@ -371,6 +373,12 @@ function daysOf(range: EvalRange): readonly string[] {
 function dataNoteOf(dataSince: string | null, window: EvalRange): string | null {
   if (dataSince === null) return "its input has not begun";
   return utcDate(window.from) < dataSince ? `no data before ${dataSince}` : null;
+}
+
+/** What a series says of the rows the window counts that reached the project through its default
+ *  repository (`viaRepository`): none where there are none. */
+function repositoryNoteOf(viaRepository: number): string | null {
+  return viaRepository > 0 ? `${viaRepository} by default repository` : null;
 }
 
 /** What a chart shows of one series: its label, every statistic its table holds, the headline
@@ -564,8 +572,7 @@ export function chartSeries(
             }),
         }),
     dataNote: dataNoteOf(values.data_since, context.window),
-    repositoryNote:
-      values.via_repository > 0 ? `${values.via_repository} by default repository` : null,
+    repositoryNote: repositoryNoteOf(values.via_repository),
     target: context.target,
   };
 }
@@ -887,9 +894,7 @@ function sizedSeriesOf(
           change:
             change === undefined
               ? null
-              : change === null
-                ? "no change to compare"
-                : `${changeLabel(write, change)} vs compare`,
+              : changeWords(change === null ? null : changeLabel(write, change)),
           label: statistic.label.toLowerCase(),
           lead: index === 0,
           value:
@@ -906,8 +911,7 @@ function sizedSeriesOf(
       ];
     }),
     places: [],
-    repositoryNote:
-      values.via_repository > 0 ? `${values.via_repository} by default repository` : null,
+    repositoryNote: repositoryNoteOf(values.via_repository),
     statistics: spec.statistics.map(({ id }) => id),
   };
 }
@@ -985,8 +989,7 @@ export function sizedCategoryChart(
           const value = statistic === undefined ? null : (values.window?.[statistic] ?? null);
           return { label, value: value === null ? NO_DATA : write(value)(0) };
         }),
-        repositoryNote:
-          first.via_repository > 0 ? `${first.via_repository} by default repository` : null,
+        repositoryNote: repositoryNoteOf(first.via_repository),
         statistics: spec.statistics.map(({ id }) => id),
       },
     ],

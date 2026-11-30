@@ -6,9 +6,15 @@ import type { EvalListItem, EvalListResponse } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";
 import { EvalChart, TILE } from "./EvalChart";
-import { NarrowedChart, narrowingOf } from "./narrowing";
+import { NarrowedChart } from "./narrowing";
 import { MethodToggle, NoData, SectionNoData, TileGrid } from "./sectionBoxes";
-import { DEPLOY_CHARTS, type DeployChart, deployChartModel, heldCharts } from "./sectionCharts";
+import {
+  DEPLOY_CHARTS,
+  type DeployChart,
+  deployChartModel,
+  deployNarrowing,
+  heldCharts,
+} from "./sectionCharts";
 import type { EvalsViewFacets, EvalsViewState } from "./useEvalsViews";
 
 /** The eval's method under its chart (plan D12): closed on the first paint, so the tab reads no
@@ -65,11 +71,7 @@ function DeployChartBox({
     () => deployChartModel(chart, item, { compare, window }, Date.now(), true),
     [chart, compare, item, window]
   );
-  const narrowing = narrowingOf(
-    facets,
-    chart.slug,
-    item.series?.find((series) => series.series === chart.series)
-  );
+  const narrowing = deployNarrowing(facets, chart, item);
   return (
     <article aria-label={chart.title} className={TILE} data-eval={chart.slug}>
       <NarrowedChart narrowing={narrowing}>

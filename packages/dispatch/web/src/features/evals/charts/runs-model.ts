@@ -18,7 +18,6 @@ import {
   type ChartValue,
   NO_WINDOW_FIGURES,
   timeLabel,
-  writerOf,
 } from "../chart-model";
 import {
   type ChartRead,
@@ -32,7 +31,7 @@ import {
   specText,
   type Tone,
 } from "./kind";
-import { notMeasuredLabel } from "./plot";
+import { notMeasuredValue, writeNumber } from "./plot";
 import type { DeclaredReading } from "./readings";
 
 /** The series of the run table, one point at each run's row: no eval series, whose names hold no
@@ -153,17 +152,9 @@ const STEP = /^-?\d+$/;
 
 /** What a reading of a number draws: its value with its unit, or that it was not measured. */
 function readingValue(reading: DeclaredReading): ChartValue {
-  if (reading.value === null) {
-    const reason = reading.absentReason;
-    return {
-      label: notMeasuredLabel(reason),
-      note: reason === "" ? null : reason,
-      state: "absent",
-      value: null,
-    };
-  }
+  if (reading.value === null) return notMeasuredValue(reading.absentReason);
   return {
-    label: writerOf(reading.unit, "value")(reading.value)(0),
+    label: writeNumber(reading.value, reading.unit),
     note: reading.note === "" ? null : reading.note,
     state: "plain",
     value: reading.value,

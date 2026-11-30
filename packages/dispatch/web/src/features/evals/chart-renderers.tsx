@@ -284,7 +284,7 @@ export const PHASE_SEGMENTS: readonly (ChartStatistic & { id: keyof typeof chart
 
 /** The phase-time segments `series`' statistics hold, which split each of its bars and its
  *  legend names (`CategoryBars`); none for a series of plain bars. */
-export function phaseSegmentsOf(series: ChartSeries): typeof PHASE_SEGMENTS {
+function phaseSegmentsOf(series: ChartSeries): typeof PHASE_SEGMENTS {
   return PHASE_SEGMENTS.filter((segment) => series.statistics.some(({ id }) => id === segment.id));
 }
 

@@ -70,21 +70,28 @@ export function holdLaterShellReads(client: QueryClient): void {
   onceLaterShellWorkGoes(holdBackReads(client, { keys: laterShellReads() }));
 }
 
+/** Whether no route holds the shell's later work: at once, unless a route held it when the caller
+ *  first rendered; then from the moment that route's first screen has painted. Once true it stays
+ *  true, whatever holds later. The Evals tab subscribes the narrowing its address sets by this
+ *  moment (`useTabScopes`), so that its read runs after the tab's first paint too. */
+export function useLaterShellWorkGone(): boolean {
+  const [gone, setGone] = useState(() => !laterShellWorkHeld());
+  // The hold may have gone between the render and this effect, which then answers it at once.
+  useEffect(() => (gone ? undefined : onceLaterShellWorkGoes(() => setGone(true))), [gone]);
+  return gone;
+}
+
 /**
  * Whether the shell draws its later parts: the ones that show nothing until the reader opens
  * them or moves to a page that has them (the search bar, the Inbox drawer, the keyboard help, the
- * margin, the reference hover card's host and the live views it keeps mounted). At once, unless a
- * route held the shell's later work when the shell first rendered; then from the moment that
- * route's first screen has painted. Once drawn they stay, whatever holds later: each keeps what
- * the reader left in it. As they draw, the shell asks for the code of those that load apart from
- * the entry (`preloadLaterParts`), so it is in before the reader opens one. The Evals tab
- * subscribes the narrowing its address sets by the same moment (`useTabScopes`), so that its read
- * runs after the tab's first paint too.
+ * margin, the reference hover card's host and the live views it keeps mounted). From the moment
+ * no route holds the shell's later work (`useLaterShellWorkGone`). Once drawn they stay, whatever
+ * holds later: each keeps what the reader left in it. As they draw, the shell asks for the code
+ * of those that load apart from the entry (`preloadLaterParts`), so it is in before the reader
+ * opens one.
  */
 export function useLaterShellParts(): boolean {
-  const [drawn, setDrawn] = useState(() => !laterShellWorkHeld());
-  // The hold may have gone between the render and this effect, which then draws them at once.
-  useEffect(() => (drawn ? undefined : onceLaterShellWorkGoes(() => setDrawn(true))), [drawn]);
+  const drawn = useLaterShellWorkGone();
   useEffect(() => {
     if (drawn) preloadLaterParts();
   }, [drawn]);

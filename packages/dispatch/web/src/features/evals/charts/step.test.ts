@@ -10,7 +10,7 @@ import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import { bandKind } from "./band";
 import type { ChartKind, DeclaredSpec } from "./kind";
-import { isPlotModel, type PlotModel, type StepHold } from "./plot";
+import { isPlotModel, type PlotModel, type StepHold, stepReads } from "./plot";
 import { type KeptRole, readingsOf } from "./readings";
 import { xyKind } from "./xy";
 
@@ -731,4 +731,14 @@ test("every kind that accepts curve step draws by the step rule", () => {
     )
   );
   expect([...accepting].sort()).toEqual(Object.keys(MODELS).sort());
+});
+
+// An xy with panels draws each panel against an x series, not over measured time, so it reads no
+// series by the step rule, as the server's step reads (`charts.Steps`) leave it out.
+test("an xy with panels has no step reads", () => {
+  const spec: DeclaredSpec = {
+    ...stepSpec("xy", "col"),
+    panels: [{ x: { series: "load" }, y: { series: "limit" } }],
+  };
+  expect(stepReads(spec)).toEqual([]);
 });

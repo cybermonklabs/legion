@@ -255,7 +255,8 @@ function saysYes(value: unknown): boolean {
  *  node whose edge reaches it, the nodes placed in the order of their first readings and, where
  *  the edges make a cycle, from its first node not yet placed; each column's nodes stand in that
  *  order. The nodes no edge touches stand under them, as many to a row as the columns the edges
- *  place, or `LOOSE_PER_ROW` where they place fewer. */
+ *  place, or `LOOSE_PER_ROW` where they place fewer. `edges` are those the graph draws
+ *  (`drawnEdges`), none from a node to itself. */
 function layout(
   ids: readonly string[],
   edges: readonly GraphEdge[]
@@ -264,10 +265,9 @@ function layout(
   readonly columns: number;
   readonly rows: number;
 } {
-  const joining = edges.filter((edge) => edge.from !== edge.to);
   const into = new Map(ids.map((id) => [id, [] as string[]]));
-  for (const edge of joining) into.get(edge.to)?.push(edge.from);
-  const linked = new Set(joining.flatMap((edge) => [edge.from, edge.to]));
+  for (const edge of edges) into.get(edge.to)?.push(edge.from);
+  const linked = new Set(edges.flatMap((edge) => [edge.from, edge.to]));
   const columnOf = new Map<string, number>();
   const waiting = ids.filter((id) => linked.has(id));
   while (waiting.length > 0) {

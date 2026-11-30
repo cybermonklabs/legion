@@ -55,17 +55,20 @@ generated.
   `ProjectTimelineViewParams` and `EvalsAcrossProjectsParams`: what the page keys and subscribes
   each Evals tab read by, which `live-views.ts` and the client turn into the view or the query
   the generated document types.
+- **`queries.ts`'s projections of generated types** — `EvalKind` is the `kind` of
+  `Query<"/api/v1/projects/{key}/evals", "get">`, and `ItemsQuery` is
+  `Query<"/api/v1/projects/{key}/evals/{slug}/items", "get">`. Each is derived from the document
+  rather than declared beside it.
 - **`event-feed.ts`'s `EventPages`, `query-refresh.ts`'s `RefreshTarget`, `RefreshCheck`,
-  `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies`, and
-  `reachability.ts`'s `Reachable`** — the page's cache, its refresh scheduler and its
-  reachability map.
+  `DeferredCheck` and `SchedulerState`, `queries.ts`'s `DeliveryLiveBodies` and
+  `ReferenceTargetsAnswer`, and `reachability.ts`'s `Reachable`** — the page's cache, its refresh
+  scheduler and its reachability map.
 - **A re-export is a hit of the grep and not a declaration of its own.**
   `IdempotencyLandedCode` in `client.ts` is `@legion/contracts`', and `QueryKey`,
   `QueryFunctionContext`, `RefetchOptions` and `RefetchQueryFilters` in `query-client.ts` are
   TanStack Query's. Each is read here under its own package's name.
-- **A test file's fake is not a wire shape either**: `query-refresh.test.ts`'s `ServedQuery`
-  and `live-socket.test.ts`'s `FakeLiveSocket` and `FakeLiveSockets` are the stand-ins each
-  test drives its subject with.
+- **A test file's fake is not a wire shape either**: `query-refresh.test.ts`'s `ServedQuery` is
+  the stand-in its test drives its subject with.
 
 ## `e2e`
 

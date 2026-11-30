@@ -6,6 +6,7 @@
 import { type ChartModel, type ChartSeries, NO_WINDOW_FIGURES } from "../chart-model";
 import {
   type ChartKind,
+  type DeclaredInput,
   type DeclaredSpec,
   declaredChartName,
   declaredChartTitle,
@@ -20,11 +21,7 @@ export const PARAGRAPHS = "paragraphs";
 /** The model of a `prose` spec: one series of its paragraphs in the order the spec lists them, a
  *  row of the table each, every paragraph's text its row's value. No compare value and no change:
  *  prose holds no number. */
-function proseModel(
-  spec: DeclaredSpec,
-  slug: string,
-  compare: ChartModel["compareRange"]
-): ChartModel {
+function proseModel(spec: DeclaredSpec, input: DeclaredInput): ChartModel {
   const paragraphs = specList(spec.paragraphs).filter(
     (paragraph): paragraph is string => typeof paragraph === "string" && paragraph !== ""
   );
@@ -51,16 +48,16 @@ function proseModel(
   return {
     axis: { label: "Paragraph", many: "paragraphs", one: "paragraph" },
     comparable: true,
-    compareRange: compare,
+    compareRange: input.compare,
     kind: "prose",
-    name: declaredChartName(slug, spec),
+    name: declaredChartName(input.slug, spec),
     series: [series],
     title: declaredChartTitle(spec),
   };
 }
 
 export const proseKind: ChartKind = {
-  model: (spec, input) => proseModel(spec, input.slug, input.compare),
+  model: proseModel,
   reads: () => [],
   renderer: ProseRenderer,
 };

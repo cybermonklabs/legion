@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { itemRow, itemsPage } from "../../__tests__/evals-fixture";
+import { itemRow, itemsPage, openLiveSocket } from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -74,10 +74,7 @@ async function renderRows(logged: boolean, open = true): Promise<FakeLiveSocket>
     </QueryClientProvider>
   );
   if (!open) await userEvent.setup().click(screen.getByRole("button", { name: "Open the rows" }));
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
+  return openLiveSocket(sockets);
 }
 
 /** The query of the items view subscribed last. */

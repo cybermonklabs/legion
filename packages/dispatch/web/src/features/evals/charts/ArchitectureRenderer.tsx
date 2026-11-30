@@ -28,7 +28,7 @@ import {
   isArchitectureModel,
 } from "./architecture-model";
 import { ArrowMarker, cut, edgeTip, KeyList } from "./chart-parts";
-import { FigureTspan } from "./FigureText";
+import { FigureTspan, placeOf } from "./FigureText";
 
 const COLUMN = 176;
 const ROW = 64;
@@ -103,10 +103,7 @@ function PartBox(props: {
   const y = props.rowTop(part.row) + INSET;
   const value = point?.values.value;
   const note = value?.note ?? null;
-  const place =
-    point === undefined
-      ? undefined
-      : { chart: model.name, point, series: model.series[0]?.name ?? "" };
+  const place = point === undefined ? undefined : placeOf(model, point);
   return (
     <g data-architecture-part={part.id} data-bin={part.bin ?? undefined}>
       <title>

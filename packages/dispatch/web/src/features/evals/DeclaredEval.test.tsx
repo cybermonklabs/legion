@@ -3,7 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { COMPARE, deltaOf, evalItem, evalsAnswer, WINDOW } from "../../__tests__/evals-fixture";
+import {
+  COMPARE,
+  deltaOf,
+  evalItem,
+  evalsAnswer,
+  openLiveSocket,
+  WINDOW,
+} from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -177,10 +184,7 @@ async function renderLogged(scope: EvalsScope = SCOPE): Promise<FakeLiveSocket> 
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
-  return socket;
+  return openLiveSocket(sockets);
 }
 
 /** The items views of `series` the page has subscribed. */

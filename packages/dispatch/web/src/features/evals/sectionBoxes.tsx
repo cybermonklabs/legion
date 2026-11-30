@@ -6,12 +6,13 @@
 // (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0). The box is one element
 // with no part in it (dispatch://INFRA-2918/comment/d51cf341-db7f-4034-a87c-a870771801f3), of the
 // height the section's parts take at the tab's width (`sectionSizes.ts`), read from what the
-// section's views answer, each chart's series without their days (`chartSeries`'s `days`), its
-// words' lines counted as the section wraps them
+// section's views answer, each chart sized from its eval's series alone with no chart model (the
+// `*Sizing` functions: `sizedDayChart`, `sizedCategoryChart`), its words' lines counted as the
+// section wraps them
 // (dispatch://INFRA-2918/comment/507a422f-1677-45c9-aa32-4be4ed45b6d1). So the section draws in
 // its box's place at the box's height.
 import { type UseQueryResult, useQueries } from "@tanstack/react-query";
-import { memo, type ReactNode, useId } from "react";
+import { memo, type ReactNode, useId, useMemo } from "react";
 
 import { type EvalKind, itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow, EvalItemsResponse, EvalListItem } from "../../api/types";
@@ -26,7 +27,6 @@ import {
 import { fieldClass } from "../delivery/WindowControl";
 import { everyEvalSizing, NO_DATA } from "./chart-model";
 import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
-import { narrowingOf } from "./narrowing";
 import {
   CI_CHARTS,
   CUTS,
@@ -34,11 +34,13 @@ import {
   ciChartSizing,
   DEPLOY_CHARTS,
   deployChartSizing,
+  deployNarrowing,
   evalFacts,
   type HeldEval,
   heldCharts,
   JOB_LIST_TITLES,
   jobListEmpty,
+  jobListLoading,
   jobListNote,
   jobListRefused,
   jobTableHeight,
@@ -63,11 +65,11 @@ import {
   legionTileHeight,
   sectionGap,
   sectionNoDataHeight,
-  stackHeight,
   TOGGLE_REM,
   tileOnce,
   traceSection,
 } from "./sectionSizes";
+import { stackHeight } from "./textLayout";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
 // ---------------------------------------------------------------------------------------------
@@ -230,7 +232,7 @@ export function JobListContent({
     <section aria-label={title} className="flex flex-col gap-1" data-job-list={id}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>{title}</h3>
       <p className={`text-xs ${textMutedOnCanvas}`}>{jobListNote(id, items.data, windowTo)}</p>
-      {jobListBody(id, title, items, table)}
+      {jobListBody(id, items, table)}
     </section>
   );
 }
@@ -240,7 +242,6 @@ export function JobListContent({
  *  (`jobTableHeight`), which the table fills rather than its rows setting it. */
 function jobListBody(
   id: JobListId,
-  title: string,
   items: UseQueryResult<EvalItemsResponse>,
   table: (answer: EvalItemsResponse, rows: EvalItemRow[]) => ReactNode
 ): ReactNode {
@@ -256,7 +257,7 @@ function jobListBody(
   if (items.data === undefined) {
     return (
       <p className={`text-xs ${textMutedOnCanvas}`} role="status">
-        {title}: loading…
+        {jobListLoading(id)}
       </p>
     );
   }
@@ -290,6 +291,12 @@ function evalGrid(layout: BoxLayout, drawn: readonly HeldEval[], rows: boolean):
   );
 }
 
+/** A section's grid of charts (`TileGrid`), each box's height that of `tiles` at the width its
+ *  parts get, or what the section says where it has no chart to draw (`SectionNoData`). */
+function chartGrid(layout: BoxLayout, tiles: readonly ((inner: number) => number)[]): number {
+  return tiles.length === 0 ? sectionNoDataHeight(layout) : gridHeight(layout, layout.width, tiles);
+}
+
 /** The grid of `kind`'s computed evals no section draws by name (`UnnamedEvals`), none where it
  *  holds none. */
 function unnamedPart(
@@ -313,28 +320,25 @@ function legionParts(layout: BoxLayout, views: readonly EvalsViewState[]): numbe
       stackHeight(
         [
           CUT_PICKER_REM * layout.rem,
-          drawn.length === 0
-            ? sectionNoDataHeight(layout, layout.width)
-            : gridHeight(
-                layout,
-                layout.width,
-                drawn.map(
-                  ({ item, spec }) =>
-                    (inner: number) =>
-                      tileOnce(
-                        item,
-                        ["legion", spec, answer.window, answer.compare, layout, inner],
-                        () =>
-                          legionTileHeight(
-                            layout,
-                            spec,
-                            legionChartSizing(spec, item, answer, "all"),
-                            legionHeadlineCount(spec, item, "all"),
-                            inner
-                          )
+          chartGrid(
+            layout,
+            drawn.map(
+              ({ item, spec }) =>
+                (inner: number) =>
+                  tileOnce(
+                    item,
+                    ["legion", spec, answer.window, answer.compare, layout, inner],
+                    () =>
+                      legionTileHeight(
+                        layout,
+                        spec,
+                        legionChartSizing(spec, item, answer, "all"),
+                        legionHeadlineCount(spec, item, "all"),
+                        inner
                       )
-                )
-              ),
+                  )
+            )
+          ),
         ],
         sectionGap(layout)
       )
@@ -358,28 +362,25 @@ function ciParts(
     own.push(
       stackHeight(
         [
-          drawn.length === 0
-            ? sectionNoDataHeight(layout, layout.width)
-            : gridHeight(
-                layout,
-                layout.width,
-                drawn.map(
-                  ({ item, spec }) =>
-                    (inner: number) =>
-                      tileOnce(
+          chartGrid(
+            layout,
+            drawn.map(
+              ({ item, spec }) =>
+                (inner: number) =>
+                  tileOnce(
+                    item,
+                    ["ci", spec.title, answer.window, answer.compare, layout, inner],
+                    () =>
+                      ciTileHeight(
+                        layout,
                         item,
-                        ["ci", spec.title, answer.window, answer.compare, layout, inner],
-                        () =>
-                          ciTileHeight(
-                            layout,
-                            item,
-                            ciChartSizing(item, answer, spec.title),
-                            spec.title,
-                            inner
-                          )
+                        ciChartSizing(item, answer, spec.title),
+                        spec.title,
+                        inner
                       )
-                )
-              ),
+                  )
+            )
+          ),
           ...JOB_LISTS.flatMap((id, index) => {
             const items = lists[index];
             return items === undefined
@@ -403,34 +404,27 @@ function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[]): numb
   if (view !== undefined && answer !== undefined) {
     const drawn = heldCharts(view, DEPLOY_CHARTS);
     own.push(
-      drawn.length === 0
-        ? sectionNoDataHeight(layout, layout.width)
-        : gridHeight(
-            layout,
-            layout.width,
-            drawn.map(({ item, spec }) => {
-              const narrowing = narrowingOf(
-                view.facets,
-                spec.slug,
-                item.series?.find((series) => series.series === spec.series)
-              );
-              // What it says of the facets is its own object at each draw: its words key it.
-              const facets = narrowing === null ? null : JSON.stringify(narrowing);
-              return (inner: number) =>
-                tileOnce(
-                  item,
-                  ["deploy", spec, answer.window, answer.compare, layout, inner, facets],
-                  () =>
-                    deployTileHeight(
-                      layout,
-                      spec,
-                      deployChartSizing(spec, item, answer),
-                      narrowing,
-                      inner
-                    )
-                );
-            })
-          )
+      chartGrid(
+        layout,
+        drawn.map(({ item, spec }) => {
+          const narrowing = deployNarrowing(view.facets, spec, item);
+          // What it says of the facets is its own object at each draw: its words key it.
+          const facets = narrowing === null ? null : JSON.stringify(narrowing);
+          return (inner: number) =>
+            tileOnce(
+              item,
+              ["deploy", spec, answer.window, answer.compare, layout, inner, facets],
+              () =>
+                deployTileHeight(
+                  layout,
+                  spec,
+                  deployChartSizing(spec, item, answer),
+                  narrowing,
+                  inner
+                )
+            );
+        })
+      )
     );
   }
   return [...own, ...unnamedPart(layout, "delivery", views)];
@@ -441,9 +435,7 @@ function deploysParts(layout: BoxLayout, views: readonly EvalsViewState[]): numb
 function loggedParts(layout: BoxLayout, views: readonly EvalsViewState[]): number[] {
   const drawn = loggedEvals(views);
   if (drawn.length > 0) return [evalGrid(layout, drawn, true)];
-  return views.every((view) => view.status === "painted")
-    ? [sectionNoDataHeight(layout, layout.width)]
-    : [];
+  return views.every((view) => view.status === "painted") ? [sectionNoDataHeight(layout)] : [];
 }
 
 /** The box itself: one element as tall as `parts` one under another `gap-2` apart, as a section
@@ -481,9 +473,13 @@ function CiBox({
   views: readonly EvalsViewState[];
 }): ReactNode {
   const answered = views.some((view) => view.kind === "ci" && view.answer !== undefined);
-  const lists = useQueries({
-    queries: answered ? JOB_LISTS.map((id) => itemsViewQuery(jobListView(id, scope))) : [],
-  });
+  // The same queries while the views' answer and the scope stand, as each section's
+  // (`useEvalsViews`): no observer is told its options anew at a render of the tab.
+  const queries = useMemo(
+    () => (answered ? JOB_LISTS.map((id) => itemsViewQuery(jobListView(id, scope))) : []),
+    [answered, scope]
+  );
+  const lists = useQueries({ queries });
   useHoldBox(lists.some((items) => items.data === undefined && !items.isError));
   if (layout === null) return null;
   traceSection("ci");

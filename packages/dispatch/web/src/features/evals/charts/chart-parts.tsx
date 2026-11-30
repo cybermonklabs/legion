@@ -1,11 +1,12 @@
 // The parts several declared charts' renderers draw alike (dispatch://INFRA-2918/artifact/
 // plan-md, D10): the line over a mock-up that says whose it is, its hatched MOCK-UP over an SVG
 // plot or an HTML chart, the key of a chart's colours, the line in a plot's place where it has no
-// reading, the lines under it, and an edge's arrowhead; with the tick step of a value axis and the
-// cut of a long name.
+// reading, the lines under it, and an edge's arrowhead; with the tick step of a value axis, its
+// ticks, a log scale and the cut of a long name.
 import type { ReactNode } from "react";
 
 import { chartPlot, textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/classes";
+import { highestOf, lowestOf } from "../chart-model";
 
 /** The step of about `count` ticks over `span`: 1, 2, 2.5 or 5 times a power of ten, a whole
  *  number where the axis ticks whole numbers only. */
@@ -15,6 +16,63 @@ export function niceStep(span: number, count: number, whole: boolean): number {
   const power = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map((times) => times * power).find((one) => one >= raw) ?? raw;
   return whole ? Math.max(1, Math.ceil(step)) : step;
+}
+
+/** The ticks `step` apart from the first at or past `from` to `to` (and a rounding error past it),
+ *  each rounded to 12 significant digits. */
+export function stepTicks(from: number, to: number, step: number): number[] {
+  const ticks: number[] = [];
+  for (let tick = Math.ceil(from / step) * step; tick <= to + step * 1e-9; tick += step) {
+    ticks.push(Number(tick.toPrecision(12)));
+  }
+  return ticks;
+}
+
+/** An axis's scale: where a value stands on it, its ticks, its ends, and whether it is a log
+ *  scale. */
+export interface Scale {
+  readonly at: (value: number) => number;
+  readonly ticks: readonly number[];
+  readonly low: number;
+  readonly high: number;
+  readonly log: boolean;
+}
+
+/** A log scale over the positive `values`: its ends at powers of ten, which it ticks, with 2 and 5
+ *  times them where powers of ten alone give fewer than three ticks, and its low end where its
+ *  range holds no power of ten. */
+export function logScale(
+  values: readonly number[],
+  ends: { readonly min: number | null; readonly max: number | null },
+  range: readonly [number, number]
+): Scale {
+  const positive = values.filter((value) => value > 0);
+  const lowest = positive.length === 0 ? 1 : lowestOf(positive);
+  const highest = positive.length === 0 ? 10 : highestOf(positive);
+  const low = ends.min ?? 10 ** Math.floor(Math.log10(lowest));
+  const high = ends.max ?? 10 ** Math.ceil(Math.log10(highest));
+  const top = high > low ? high : low * 10;
+  const ticks: number[] = [];
+  for (let power = Math.ceil(Math.log10(low)); 10 ** power <= top * (1 + 1e-9); power++) {
+    ticks.push(10 ** power);
+  }
+  const all =
+    ticks.length >= 3
+      ? ticks
+      : ticks
+          .flatMap((tick) => [tick, tick * 2, tick * 5])
+          .concat(ticks.length === 0 ? [low] : [])
+          .filter((tick) => tick >= low && tick <= top);
+  const span = Math.log10(top) - Math.log10(low) || 1;
+  return {
+    at: (value) =>
+      range[0] +
+      ((Math.log10(Math.max(value, low / 1e6)) - Math.log10(low)) / span) * (range[1] - range[0]),
+    high: top,
+    log: true,
+    low,
+    ticks: all,
+  };
 }
 
 /** `text`, cut to `chars` characters with an ellipsis where it is longer. */

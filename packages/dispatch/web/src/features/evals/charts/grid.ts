@@ -25,7 +25,6 @@ import {
   lowestOf,
   NO_DATA,
   NO_WINDOW_FIGURES,
-  writerOf,
 } from "../chart-model";
 import { GridRenderer } from "./GridRenderer";
 import {
@@ -45,7 +44,7 @@ import {
   specText,
   type ValueStateEntry,
 } from "./kind";
-import { mockupLine, notMeasuredLabel, rangesLine, writeNumber } from "./plot";
+import { mockupLine, notMeasuredValue, rangesLine, writeNumber } from "./plot";
 import { type Bound, type DeclaredReading, newestByCell } from "./readings";
 
 /** A chart's `value_states`: each entry that names a state and a label. */
@@ -65,9 +64,8 @@ const WRITTEN_UNITS: ReadonlySet<string> = new Set(["", "minutes", "hours", "rat
 /** `value` as a chart writes it, its bound's sign before it, and `unit` after it where the unit is
  *  not one the writer already names (`WRITTEN_UNITS`). */
 export function valueText(value: number, unit: string, bound: Bound | null = null): string {
-  const number = writerOf(unit, "value")(value)(0);
-  const text = WRITTEN_UNITS.has(unit) ? number : `${number} ${unit}`;
-  return bound === null ? text : `${bound === ">=" ? "\u2265" : "\u2264"} ${text}`;
+  const text = writeNumber(value, unit, bound);
+  return WRITTEN_UNITS.has(unit) ? text : `${text} ${unit}`;
 }
 
 /** A change from a compare value to a value, with its sign and its unit. */
@@ -276,15 +274,7 @@ function cellValue(
   if (reading === undefined) return ABSENT;
   switch (id) {
     case "value": {
-      if (reading.value === null) {
-        const reason = reading.absentReason;
-        return {
-          label: notMeasuredLabel(reason),
-          note: reason === "" ? null : reason,
-          state: "absent",
-          value: null,
-        };
-      }
+      if (reading.value === null) return notMeasuredValue(reading.absentReason);
       return {
         label: valueText(reading.value, reading.unit, reading.bound),
         note: reading.note === "" ? null : reading.note,

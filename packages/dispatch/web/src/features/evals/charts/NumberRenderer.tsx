@@ -9,13 +9,9 @@ import type { ReactNode } from "react";
 
 import { textMutedOnSurface, textPrimaryOnSurface } from "../../../theme/classes";
 import type { ChartRendererProps } from "../chart-model";
-import { ComparedText, type FigurePlace, FigureText } from "./FigureText";
+import { ComparedText, type FigurePlace, FigureText, placeOf } from "./FigureText";
 import { STATE_TEXT, toneClasses } from "./kind";
 import { isNumberModel, type NumberModel, type NumberPoint } from "./number-model";
-
-function placeOf(model: NumberModel, point: NumberPoint): FigurePlace {
-  return { chart: model.name, point, series: model.series[0]?.name ?? "" };
-}
 
 /** A value and, where it has one, "of" its total. */
 function Valued(props: { className: string; place: FigurePlace }): ReactNode {

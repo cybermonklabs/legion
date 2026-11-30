@@ -6,11 +6,7 @@
 // a `repo`; the merge timeline's brush is the Delivery page's `ws` and `we`.
 import { useCallback, useEffect, useMemo } from "react";
 
-import {
-  useAddressParams,
-  useAddressUpdate,
-  useRepeatableAddressParams,
-} from "../../lib/page-address";
+import { useAddressParams, useAddressUpdate } from "../../lib/page-address";
 import {
   type CompareChoice,
   DEFAULT_WINDOW_PRESET,
@@ -38,7 +34,6 @@ export interface EvalsUrlState {
   readonly brush: BrushWindow | null;
 }
 
-const REPO_PARAM = ["repo"] as const;
 /** The parameters `readCompare` and `readWindow` read. */
 const COMPARE_PARAMS = ["compare", "compare_from", "compare_to"] as const;
 const WINDOW_PARAMS = ["from", "to", "window"] as const;
@@ -76,8 +71,7 @@ export function useEvalsUrlState(): [EvalsUrlState, (next: EvalsUrlState) => voi
   const windowKey = JSON.stringify(WINDOW_PARAMS.map((name) => searchParams.get(name)));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `windowKey` is the trigger: `readWindow` reads only those parameters
   const windowChoice = useMemo(() => readWindow(searchParams), [windowKey]);
-  const { repo } = useRepeatableAddressParams(REPO_PARAM);
-  const repoKey = JSON.stringify(repo);
+  const repoKey = JSON.stringify(searchParams.getAll("repo"));
   // biome-ignore lint/correctness/useExhaustiveDependencies: `repoKey` is the trigger: `readRepos` reads only those values, which a new array of the same values keeps
   const repos = useMemo(() => readRepos(searchParams), [repoKey]);
   const ws = searchParams.get("ws");

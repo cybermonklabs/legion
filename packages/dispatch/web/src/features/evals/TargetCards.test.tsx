@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
-import { drawnValues, queryOf } from "../../__tests__/evals-fixture";
+import { drawnValues, openLiveSocket, queryOf } from "../../__tests__/evals-fixture";
 import { installFakeLiveSockets, snapshotFrame } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
@@ -494,9 +494,7 @@ test("a facet set re-subscribes the delivery view with the facets, and the narro
   const sockets = installFakeLiveSockets();
   spies.push({ mockRestore: sockets.restore });
   const rescope = renderSubscribedCards(SCOPE);
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
+  const socket = await openLiveSocket(sockets);
   const [plain, legion] = await waitFor(() =>
     ["delivery", "legion"].map((kind) => {
       const frame = socket.subscribes().find((sent) => queryOf(sent).get("kind") === kind);
@@ -549,9 +547,7 @@ test("a window change keeps a card's chart under a loading mark until the new wi
   const sockets = installFakeLiveSockets();
   spies.push({ mockRestore: sockets.restore });
   const rescope = renderSubscribedCards(SCOPE);
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket = sockets.latest();
-  act(() => socket.open());
+  const socket = await openLiveSocket(sockets);
   /** The evals view of `kind` over the last `preset` days, once the cards have subscribed it. */
   const viewOf = (kind: string, preset: number) =>
     waitFor(() => {
