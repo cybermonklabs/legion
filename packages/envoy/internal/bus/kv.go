@@ -68,8 +68,9 @@ type KeyValue struct {
 	owner *Client
 }
 
-// RequestTimeout bounds one send of a request to a bucket's stream where a call sets it, such as
-// the STREAM.INFO that opens the jetstream handle, a read of that stream or a key's history.
+// RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
+// request, such as the STREAM.INFO that opens the jetstream handle or a read of a stream, or a
+// whole bounded read, such as a key's history.
 // It is the JetStream MaxWait the listener and Dispatch open their legacy handles
 // with, so a read moved off the legacy handle waits no longer than it did there, and no less,
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
