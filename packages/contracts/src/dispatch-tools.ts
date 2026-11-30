@@ -1311,10 +1311,10 @@ function resultsProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "json"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
-    : `With issue, the read takes at, brief and as_of alone, and this call also carries ${projectOnly.join(", ")}.`;
+    : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
 /**
@@ -2972,7 +2972,7 @@ export const dispatchToolSpecs = [
       brief: z
         .boolean()
         .describe(
-          "Cut each reading whose result stands at none of the compared commits to its first 200 characters. Every other reading prints whole."
+          "In issue text output, cut each reading whose result stands at none of the compared commits to its first 200 characters. JSON always includes the complete results."
         )
         .optional(),
       as_of: asOfArgument(

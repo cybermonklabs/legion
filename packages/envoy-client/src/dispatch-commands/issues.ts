@@ -24,6 +24,7 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
+import { printableJson } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import {
@@ -742,12 +743,12 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
+/** True when the CLI must print one complete JSON document and send its notices to stderr. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
+  return (
+    args["json"] === true &&
+    (tool === "dispatch_issues" || (tool === "dispatch_results" && args["issue"] !== undefined))
+  );
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
@@ -950,9 +951,16 @@ export async function resultsCommand(
   }
   const issue = stringArg(args, "issue");
   const at = optionalString(args, "at");
-  const brief = optionalBoolean(args, "brief") === true;
+  const json = optionalBoolean(args, "json") === true;
   const results = await client.issueResults(issue, at, reading.cut);
   const checks = results.checks ?? [];
+  const details = {
+    issue,
+    checks: checks.length,
+    results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
+  };
+  if (json) return { text: printableJson(JSON.stringify(results, null, 2)), details };
+  const brief = optionalBoolean(args, "brief") === true;
   // A basis omits the issue's own repository. Resolve it only for the two answers that name
   // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
@@ -973,10 +981,6 @@ export async function resultsCommand(
   );
   return {
     text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
+    details,
   };
 }

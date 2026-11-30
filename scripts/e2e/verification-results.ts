@@ -33,6 +33,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
   CheckBasis,
   CheckBlock,
@@ -424,16 +425,24 @@ async function runDispatch(
   {
     stdin,
     cwd,
+    host = "omp",
     token,
-  }: { readonly stdin?: string; readonly cwd?: string; readonly token?: string } = {}
+  }: {
+    readonly stdin?: string;
+    readonly cwd?: string;
+    readonly host?: "omp" | "claude" | "codex";
+    readonly token?: string;
+  } = {}
 ): Promise<DispatchRun> {
   const home = mkdtempSync(join(tmpdir(), "verification-results-cli-"));
   try {
     const child = Bun.spawn([process.execPath, dispatchCommand, ...argv], {
       cwd,
       env: {
-        DISPATCH_HOST: "omp",
+        DISPATCH_HOST: host,
         DISPATCH_SESSION_ID: session,
+        CLAUDE_CODE_SESSION_ID: host === "claude" ? session : undefined,
+        CODEX_THREAD_ID: host === "codex" ? session : undefined,
         DISPATCH_TOKEN: token ?? agentToken,
         DISPATCH_URL: dispatchUrl,
         HOME: home,
@@ -859,7 +868,82 @@ The result read back under this check is the one that was recorded.
   if (answered.result.created_at !== recorded.created_at) {
     return `the record answered created_at ${answered.result.created_at}, the read gives ${recorded.created_at}`;
   }
+  const wire = await asSession("GET", issuePath(a2Issue, `/results?at=${commits.a2}`));
+  const argv = ["results", "--issue", a2Issue, "--at", commits.a2, "--json"];
+  const failure = await compareResultsJSON(argv, wire);
+  if (failure) return failure;
+  const cut = answered.result.created_at;
+  const historicalWire = await asSession(
+    "GET",
+    issuePath(a2Issue, `/results?as_of=${encodeURIComponent(cut)}`)
+  );
+  if (!JSON.stringify(historicalWire).includes(recorded.id)) {
+    return "the historical API answer does not contain the recorded result";
+  }
+  return compareResultsJSON(["results", "--issue", a2Issue, "--as-of", cut, "--json"], historicalWire);
+});
+
+async function compareResultsJSON(
+  argv: string[],
+  wire: unknown,
+  host?: "claude" | "codex"
+): Promise<string | undefined> {
+  const run = await runDispatch(argv, host === undefined ? {} : { host });
+  const label = host ?? "omp";
+  if (run.code !== 0) {
+    const firstLine = (run.stderr || run.stdout).split("\n")[0];
+    return `${label}: ${commandText(argv)} exited ${run.code}, want 0: ${firstLine}`;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(run.stdout);
+  } catch {
+    return `${label}: ${commandText(argv)} did not print a JSON document (${run.stdout.length} characters)`;
+  }
+  if (!isDeepStrictEqual(value, wire)) {
+    return `${label}: JSON differs from the issue-results API response`;
+  }
+  note(`${label}: ${commandText(argv)} returned the complete issue-results response`);
   return undefined;
+}
+
+await runCase("issue-results-json-is-not-shortened", async () => {
+  const ids = Array.from({ length: 16 }, (_, i) => `reading-${i}`);
+  const observed = "Stored explanation. ".repeat(90) + "End of the stored explanation.";
+  const issue = await seedIssue(
+    "VRF",
+    "Complete result readings on hosts with an output limit",
+    ids
+      .map(
+        (id) =>
+          `:::check{#${id} serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}
+The full reading remains available when it stands at another commit.
+:::
+`
+      )
+      .join("\n")
+  );
+  for (const check of ids) {
+    await record(issue, { check, commit: commits.a2, observed, run: "read the result", surface: "cli" });
+  }
+  const at = commits.mainHead;
+  const wire = await asSession("GET", issuePath(issue, `/results?at=${at}`));
+  if (JSON.stringify(wire).length <= 25_000) return "the fixture did not exceed the host's text limit";
+  const args = ["results", "--issue", issue, "--at", at];
+  const full = await resultsCommand(issue, at);
+  const brief = await runDispatch([...args, "--brief"]);
+  if (
+    brief.code !== 0 ||
+    !full.includes("End of the stored explanation.") ||
+    brief.stdout.includes("End of the stored explanation.")
+  ) {
+    return "the same result reading was not shortened in brief text output";
+  }
+  const argv = [...args, "--json", "--brief"];
+  const failures = await Promise.all(
+    (["claude", "codex"] as const).map((host) => compareResultsJSON(argv, wire, host))
+  );
+  return failures.filter(Boolean).join("; ") || undefined;
 });
 
 // A4. The head a `before_merge` result is compared with is the one the bus taught Dispatch: a
