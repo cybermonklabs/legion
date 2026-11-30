@@ -207,7 +207,8 @@ func (f *answerFilter) Settle() error {
 	}
 	// none says the model produced no answer text at all, and says nothing else: an answer the
 	// server reduced or dropped every word of is still an answer the model wrote, changed says
-	// so, and end's items of 0 is what tells the reader it rests on no source of Dispatch's.
+	// so, and an end that counts 0 items says it rests on no source of Dispatch's, unless it
+	// draws a block, which rests on the read that filled it.
 	if !f.wrote {
 		if err := f.emit(None()); err != nil {
 			return err

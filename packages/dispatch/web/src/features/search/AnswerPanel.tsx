@@ -170,9 +170,15 @@ function AnswerBody({
   readonly stale: boolean;
 }): ReactNode {
   const stopped = stale && !answerSettled(answer);
-  // An answer that ended citing nothing rests on no source of Dispatch's; one the model wrote no
-  // text for says that instead, and its end frame's count of nothing says nothing more.
-  const restsOnNothing = answer.end !== undefined && answer.end.items === 0 && !answer.none;
+  // An answer that ended citing nothing and drawing no block rests on no source of Dispatch's; a
+  // block is filled from a read the server made, so an answer that draws one rests on that read.
+  // One the model wrote no text for says that instead, and its end frame's count of nothing says
+  // nothing more.
+  const restsOnNothing =
+    answer.end !== undefined &&
+    answer.end.items === 0 &&
+    answer.block === undefined &&
+    !answer.none;
   // The issues of the item frames whose keys the text writes are drawn there, as their chips,
   // each once however often the text writes its key (`MarkdownBody`); every other item is drawn
   // beneath it, but for an item of an issue the text draws as its chip, such as that issue's spec:

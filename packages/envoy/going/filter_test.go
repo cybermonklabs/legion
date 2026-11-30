@@ -861,7 +861,8 @@ func TestFilterOffersARendererNoAutolink(t *testing.T) {
 // TestFilterSaysNoneOnlyWhenTheModelWroteNothing: none says the model produced no answer text at
 // all - a run that spent its calls and wrote nothing - and says nothing about what became of
 // that text. An answer the server reduced or dropped every word of is still an answer the model
-// wrote: changed says what the server did, and end's items of 0 says it rests on no source.
+// wrote: changed says what the server did, and an end that counts 0 items says it rests on no
+// source, unless it draws a block, which rests on the read that filled it.
 func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

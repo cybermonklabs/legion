@@ -707,6 +707,50 @@ test("no answer text says none was found, and an answer citing nothing says it r
   }
 });
 
+// A block is filled from a read the server made, so an answer that draws one rests on that read,
+// though it cites nothing.
+test("an answer citing nothing that draws a block rests on the block's read, and says nothing of no source", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(
+      streams[0],
+      { data: { text: "Here it is" }, event: "text" },
+      {
+        data: {
+          kind: "table",
+          rows: [
+            { count: 3, status: "todo" },
+            { count: 2, status: "done" },
+          ],
+          spec: {
+            columns: ["status", "count"],
+            params: { project: "LEGION" },
+            source: "read_progress",
+            table: "statuses",
+          },
+          title: "LEGION issues by status",
+        },
+        event: "block",
+      },
+      { data: { items: 0, words: 3 }, event: "end" }
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "ended")
+    );
+    expect(screen.getByTestId("going-block")).toHaveAttribute("data-kind", "table");
+    expect(screen.queryByTestId("going-answer-item")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("going-answer-no-source")).not.toBeInTheDocument();
+  } finally {
+    bar.unmount();
+  }
+});
+
 test("reopening the bar draws the last answered run again from its stream's first frame", async () => {
   const user = userOnFakeClock();
   const bar = renderBar();

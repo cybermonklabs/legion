@@ -49,7 +49,8 @@ export const GOING_EVENT_CHANGED = "changed";
 
 /** The frame saying the model produced no answer text at all. An answer that kept no link is
  *  not this, and neither is one the server reduced or dropped every word of: each is shown
- *  with what it came to, and its `end` frame's `items` of 0 says it rests on no source.
+ *  with what it came to. Such an answer whose `end` frame counts 0 `items` rests on no source,
+ *  unless it draws a block, which rests on the read that filled it.
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
 

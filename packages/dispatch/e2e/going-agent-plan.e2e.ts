@@ -24,7 +24,7 @@ import {
   sidePanel,
 } from "./going-locators";
 import { type Split, seedSplit } from "./going-panel";
-import { expect, type Page, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
 import { withAlice } from "./users";
 
 // Check c4 of dispatch://INFRA-1588/artifact/verification-md (spec R4, plan.md settlement 7): a
@@ -277,32 +277,55 @@ test("a row whose item another person changes after the plan showed shows the ne
   const words = `split ${split.parent} while bob renames`;
   await scriptSplit(words, split);
   await withAlice(browser, async (page) => {
+    const planReadsOut = new Set<Request>();
+    const heldReads = new Set<Request>();
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "GET" && /^\/api\/v1\/going\/runs\/[^/]+\/plan$/u.test(path)) {
+        planReadsOut.add(request);
+      }
+    });
+    const ended = (request: Request) => {
+      planReadsOut.delete(request);
+    };
+    page.on("requestfinished", ended);
+    page.on("requestfailed", ended);
     await openBarOver(page, "/");
     await askTheAgent(page, words);
     await planWaits(page);
+    // The run's frames say it waits before the page's read of its plan lands, and until that read
+    // lands Enter approves nothing (`useAsk`), so the reads are held only once the card shows the
+    // plan.
+    await expect(planCard(page)).toHaveAttribute("data-state", "waiting", {
+      timeout: RUN_STEPS_MS,
+    });
     // The row is of a page that has not read the plan again since bob's write: such a page shows
     // the old title, and its Enter approves the plan as it showed it. A page that has read it again
     // shows bob's title, and its Enter approves that, so the row runs; which of the two a page is
-    // when Enter lands is the live update's race (7 of 8 and 5 of 8 runs at 5676cdad and b8db472b
-    // were the first). So the page's reads of the plan are held from before the write until the
-    // approval is answered, and then go on; the route stays, and lets every later read through.
-    const plan = "**/api/v1/going/runs/*/plan";
+    // when Enter lands is the live update's race. So the page's reads of the plan are held from
+    // before the write until the approval's answer has reached the page, and then go on; the
+    // routes stay, and let every later read and approval through.
     const { promise: approvalAnswered, resolve: answered } = Promise.withResolvers<void>();
-    await page.route(plan, async (route) => {
+    await page.route("**/api/v1/going/runs/*/plan", async (route) => {
       if (route.request().method() === "GET") {
+        heldReads.add(route.request());
         await approvalAnswered;
       }
       await route.continue();
     });
+    await page.route("**/api/v1/going/runs/*/plan/approve", async (route) => {
+      await route.fulfill({ response: await route.fetch() });
+      answered();
+    });
+    // A read already out when the hold came is not held, and answered after bob's write it would
+    // draw his title.
+    await expect
+      .poll(() => [...planReadsOut].filter((request) => !heldReads.has(request)).length)
+      .toBe(0);
     await patchIssue(split.second, { title: "Bob's dome" }, { login: "bob" });
-    const approval = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" && response.url().endsWith("/plan/approve")
-    );
     await conversationBox(page).focus();
+    await expect(boxHint(page)).toHaveText("↵ Approve");
     await conversationBox(page).press("Enter");
-    expect((await approval).ok()).toBe(true);
-    answered();
     const changed = planRows(planCard(page)).filter({
       has: page.getByTestId("going-plan-changed"),
     });

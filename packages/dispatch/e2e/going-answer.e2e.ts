@@ -1,6 +1,6 @@
 import { GOING_ANSWER_WORD_MAX } from "@legion/contracts";
 
-import { getGoingCapability } from "./api";
+import { getGoingCapability, patchIssue } from "./api";
 import {
   chatCalls,
   decisionCalls,
@@ -18,7 +18,15 @@ import {
   openBarOver,
   searchBox,
 } from "./going-locators";
-import { countAskedRuns, plainWords, seedIssue, shownWords } from "./going-panel";
+import {
+  countAskedRuns,
+  plainWords,
+  STATUS_CHART_SPEC,
+  seedIssue,
+  seedIssues,
+  shownWords,
+  withBlock,
+} from "./going-panel";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -214,6 +222,35 @@ test("an answer that kept no link is shown, saying it rests on no source", async
     );
     await expect(answerPanel(page).getByTestId("going-answer-item")).toHaveCount(0);
     await expect(page.getByTestId("going-answer-none")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a decision, an answer and the read its chart names.
+test("an answer that kept no link but draws a chart rests on the chart's read: the chart is shown, and no line says it rests on no source", async ({
+  browser,
+}) => {
+  modelsLane();
+  test.setTimeout(90_000);
+  // The chart plots CORE's issues by status, and a chart takes two points at least.
+  const [plates] = await seedIssues(["Quasar plates", title]);
+  await patchIssue(plates, { status: "done" });
+  await scriptChat({ default: withBlock("chart", STATUS_CHART_SPEC) });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openBarOver(page, "/projects/CORE/issues");
+    await askAndWait(page, "chart the CORE issues by status");
+
+    await expect(answerText(page)).toContainText("Here it is.");
+    await expect(answerPanel(page).getByTestId("going-answer-item")).toHaveCount(0);
+    await expect(answerPanel(page).getByTestId("going-block")).toHaveAttribute(
+      "data-kind",
+      "chart"
+    );
+    await expect(page.getByTestId("going-block-chart")).toHaveAttribute("data-chart-drawn", "true");
+    await expect(page.getByTestId("going-answer-no-source")).toHaveCount(0);
   } finally {
     await context.close();
   }
