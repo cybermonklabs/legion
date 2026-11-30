@@ -90,11 +90,13 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	// proxy's cleanup closes each connection the command holds through it, so its op or its held
 	// read ends, then this cleanup joins the command, and only then the helper and the broker close:
 	// a gated handler never holds broker.Close, and the row ends with its own message rather than at
-	// the test binary's deadline.
+	// the test binary's deadline. When this cleanup runs, the gate is open and the proxy's cleanup
+	// has ended every call the command holds and closed its listener, so the command returns at
+	// once, or after one pollBackoff of at most 10 s.
 	var done chan struct{}
 	t.Cleanup(func() {
 		if done != nil {
-			testwait.Receive(t, "machine login to return once its calls ended", done)
+			<-done
 		}
 	})
 	hold := holdLoginStatus(t, h.sock)

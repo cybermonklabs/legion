@@ -47,10 +47,9 @@ func tableRows(t *testing.T, stdout string) (header []string, rows [][]string) {
 // loggedInElsewhere logs another machine of the rig's operator in, with a key of its own, and
 // returns its helper.Broker and the launcher credential its approval minted. The Broker's Clock is
 // a fake of its own, so its device poll of the login waits until the login is decided and
-// pollDecidedLogin moves the fake past the rig's 5 s interval; it then waits, through testwait, for
-// that poll's answer to install the credential, and a failure prints the login state it read last.
-// The fake starts at the wall clock's moment, since the expiry watch arms the wall-clock expiry
-// less the fake's moment.
+// pollDecidedLogin moves the fake past the rig's 5 s interval; it then waits for that poll's answer
+// to install the credential. The fake starts at the wall clock's moment, since the expiry watch
+// arms the wall-clock expiry less the fake's moment.
 func loggedInElsewhere(t *testing.T, rig *ciphertest.Rig, host string) (*helper.Broker, string) {
 	t.Helper()
 	polls := clocktest.New(time.Now())
@@ -80,7 +79,7 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	machine := func(args ...string) (string, string, int) {
@@ -153,7 +152,7 @@ func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grant := func(args ...string) (string, string, int) {
@@ -360,9 +359,8 @@ func stopOnInputClose(t *testing.T, what string, cmd *exec.Cmd, stdin io.Closer,
 	})
 }
 
-// run runs one CLI command inside the session and returns its outcome, waiting through
-// testwait.Until for the helper to append the result line for it; a failure prints the results
-// file's lines it read last.
+// run runs one CLI command inside the session and returns its outcome, waiting for the helper to
+// append the result line for it.
 func (s *grantSession) run(args ...string) grantSessionResult {
 	s.t.Helper()
 	line, err := json.Marshal(args)
@@ -409,7 +407,7 @@ func TestGrantRevokeInsideASessionEndsItsOwnGrant(t *testing.T) {
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {
@@ -446,7 +444,7 @@ func TestGrantRevokeInsideASessionRefusesAnotherEnrollmentsGrant(t *testing.T) {
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	grantOutside := func(args ...string) (string, string, int) {

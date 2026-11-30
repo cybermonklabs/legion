@@ -208,7 +208,7 @@ func TestRegisterSessionIDInsideAnUnregisteredOmpAttachesTheOmpTree(t *testing.T
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	self, err := os.Executable()
@@ -316,7 +316,7 @@ func TestRegisterSessionIDInsideAnExecSessionWithNoOmpNamesIt(t *testing.T) {
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("machine login (code %s): exit %d, stderr %q", code, exit, stderr)
 	}
 	code, stdout, stderr := runWithNoLauncherAbove(t, binary,
@@ -386,8 +386,7 @@ mv "$d/code.tmp" "$d/code"
 	return code, readFile(t, filepath.Join(dir, "out")), readFile(t, filepath.Join(dir, "err"))
 }
 
-// atoiFile is the number in path once it is there, waiting for it through testwait.Until, whose
-// failure prints the last read's error.
+// atoiFile is the number in path once it is there, waiting for it.
 func atoiFile(t *testing.T, path string) int {
 	t.Helper()
 	var data []byte

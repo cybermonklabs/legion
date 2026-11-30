@@ -1775,14 +1775,12 @@ type loginTrace struct {
 	entries []string
 }
 
-// add appends entry to the trace.
 func (tr *loginTrace) add(entry string) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	tr.entries = append(tr.entries, entry)
 }
 
-// list is a copy of the trace's entries so far.
 func (tr *loginTrace) list() []string {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()

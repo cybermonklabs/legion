@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -154,74 +155,115 @@ func liveIDs(rows []brokerEnrollment) []string {
 	return ids
 }
 
-// TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow: the broker makes the
-// enrollment at once, and its answer reaches the helper 8 s later on the helper's own clock, a
-// fake the row moves. While the transport holds the answer, the helper's op has armed its bound at
-// exactly 20 s, its timer at 21 s and its connection's deadline at 25 s, the deadline its write of
-// the answer has; the row moves that clock 8 s, past a 5 s write deadline, requires that the
-// command has not ended, and lets the answer go. `enroll --helper` exits 0, prints the enrollment
-// id alone, records it in the key directory's enrollment file, and the broker holds exactly that
-// one live enrollment for the runtime id. The broker's rows are read before the exit is judged,
-// and every failure names the exit, both streams and those rows, so a failure shows whether the
-// broker made an enrollment the client was not told about.
+// TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow runs `enroll --helper`
+// (cmdEnrollHelper, in process) through a real helper whose broker makes the enrollment at once
+// and whose answer the transport holds until the row lets it go. The command and the helper's op
+// run on one fake clock of the row's own. While the transport holds the answer, the command has
+// armed its wait for the enroll op at exactly 30 s and the helper's op its bound at 20 s, its
+// timer at 21 s and its connection's deadline at 25 s, the deadline its write of the answer has;
+// the row moves that clock 8 s, the time the broker's answer takes to reach the helper, requires
+// that the same four deadlines are still armed (nothing on the clock ended in the move) and that
+// the command has not returned, and lets the answer go. The command returns 0, prints the
+// enrollment id alone, records it in the key directory's enrollment file, and the broker holds
+// exactly that one live enrollment for the runtime id. The broker's rows are read before the exit
+// is judged, and every failure names the exit, both streams and those rows, so a failure shows
+// whether the broker made an enrollment the client was not told about.
+//
+// A client that waits less than the broker takes (5 s, say) fails the armed check, naming
+// start+5s in place of start+30s, and so does a helper whose write deadline is 5 s, naming
+// start+5s in place of start+25s.
 func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *testing.T) {
-	t.Parallel()
-	// The row's own durations, never read from the code under test: the helper's bound on one
-	// broker-call op, how long after the bound the helper's timer answers, and how long after the
-	// timer the connection stays open for the answer's write.
+	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_KEY_DIR, which cmdEnrollHelper reads from the process.
+
+	// The row's own durations, never read from the code under test: the client's wait for the
+	// enroll op, the helper's bound on one broker-call op, how long after the bound the helper's
+	// timer answers, and how long after the timer the connection stays open for the answer's write.
 	const (
-		opBound = 20 * time.Second
-		opSlack = time.Second
-		opSpare = 4 * time.Second
+		clientWait = 30 * time.Second
+		opBound    = 20 * time.Second
+		opSlack    = time.Second
+		opSpare    = 4 * time.Second
 	)
-	calls := clocktest.New(time.Now())
+	start := time.Now()
+	calls := clocktest.New(start)
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	release := make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	slow := &slowEnrollments{base: http.DefaultTransport, release: release}
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, &http.Client{Transport: slow}, func(srv *helper.Server) { srv.Clock = calls })
-	// Cleanups run last first, so on a failure before the row lets the held answer go, this one
-	// lets it go before the helper's cleanup waits for Serve, which waits for each broker call's
-	// answer: the row ends with its own message rather than at the test binary's deadline.
+	// done closes once cmdEnrollHelper returns, and stays nil until the command starts. Cleanups
+	// run last first, so on a failure before the row lets the held answer go, letGo lets it go,
+	// then this cleanup joins the command, which the helper's answer ends, and only then the
+	// helper's cleanup waits for Serve, which waits for each broker call's answer: the row ends
+	// with its own message rather than at the test binary's deadline.
+	var done chan struct{}
+	t.Cleanup(func() {
+		if done != nil {
+			<-done
+		}
+	})
 	t.Cleanup(letGo)
-	if code, exit, stderr := machineLoginThen(t, rig, binary, h, "approve", nil); exit != 0 {
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}
 	runtimeID := "slow-box-" + t.Name()
 	keyDir := filepath.Join(t.TempDir(), "keys")
+	thumbprint := freshThumbprint(t)
 
 	slow.holds.Store(1)
-	c := startAgentSecrets(t, binary, rig.URL, keyDir, []string{"AGENT_SECRETS_HELPER_SOCK=" + h.sock},
-		"enroll", "--helper", "--runtime-id", runtimeID, "--thumbprint", freshThumbprint(t))
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", h.sock)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
+	var stdout, stderr cmdtest.LockedBuffer
+	var exit int
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		exit = cmdEnrollHelper(calls, runtimeID, thumbprint, "", nil, &stdout, &stderr)
+	}()
+
+	// offsets names each deadline by how far past the row's start it is.
+	offsets := func(armed []time.Time) []string {
+		named := make([]string, len(armed))
+		for i, at := range armed {
+			named[i] = fmt.Sprintf("start+%s", at.Sub(start))
+		}
+		return named
+	}
 	type opState struct {
 		Held  int64
-		Armed []time.Time
+		Armed []string
 	}
-	// requireRunning fails the row once enroll --helper has exited: the transport holds the
-	// answer, so no exit may come before the row lets it go.
-	requireRunning := func(state opState) {
-		if c.ended() {
-			t.Fatalf("enroll --helper exited while the transport held the enrollment's answer (the op's clock holds %+v): exit %d, stdout %q, stderr %q", state, c.cmd.ProcessState.ExitCode(), c.stdout.String(), c.stderr.String())
+	// requireRunning fails the row once the command has returned: the transport holds the answer,
+	// so no return may come before the row lets it go.
+	requireRunning := func(when string) {
+		select {
+		case <-done:
+			t.Fatalf("enroll --helper returned %s (the clock holds %v): exit %d, stdout %q, stderr %q", when, offsets(calls.Armed()), exit, stdout.String(), stderr.String())
+		default:
 		}
 	}
-	held := testwait.Until(t, "the transport to hold the enrollment's answer while the helper's op arms its bound, its timer and its connection's deadline", func() (opState, bool) {
-		state := opState{Held: slow.held.Load(), Armed: calls.Armed()}
-		requireRunning(state)
-		return state, state.Held == 1 && len(state.Armed) == 3
+	held := testwait.Until(t, "the transport to hold the enrollment's answer while the command arms its wait and the helper's op its bound, its timer and its connection's deadline", func() (opState, bool) {
+		requireRunning("while the transport held the enrollment's answer")
+		state := opState{Held: slow.held.Load(), Armed: offsets(calls.Armed())}
+		return state, state.Held == 1 && len(state.Armed) == 4
 	})
-	now := calls.Now()
-	if want := []time.Time{now.Add(opBound), now.Add(opBound + opSlack), now.Add(opBound + opSlack + opSpare)}; !slices.EqualFunc(held.Armed, want, time.Time.Equal) {
-		t.Fatalf("while the transport holds the enrollment's answer the helper's op has armed %v on its clock; want only %v: its %s bound, its timer %s after that and the connection's deadline %s after the timer", held.Armed, want, opBound, opSlack, opSpare)
+	want := offsets([]time.Time{start.Add(opBound), start.Add(opBound + opSlack), start.Add(opBound + opSlack + opSpare), start.Add(clientWait)})
+	if !slices.Equal(held.Armed, want) {
+		t.Fatalf("while the transport holds the enrollment's answer the command and the helper's op have armed %v on their clock; want only %v: the helper's %s bound, its timer %s after that, the connection's deadline %s after the timer, and the command's %s wait",
+			held.Armed, want, opBound, opSlack, opSpare, clientWait)
 	}
 	calls.Advance(8 * time.Second)
-	requireRunning(opState{Held: slow.held.Load(), Armed: calls.Armed()})
+	if after := offsets(calls.Armed()); !slices.Equal(after, want) {
+		t.Fatalf("8s into the transport's hold the command and the helper's op have armed %v on their clock; want still %v: nothing on the clock ends before the broker's answer reaches the helper",
+			after, want)
+	}
+	requireRunning("8s into the transport's hold, before the row let the answer go")
 	letGo()
-	exit := c.end(t)
-	stdout, stderr := c.stdout.String(), c.stderr.String()
-	c.requireRan(t, "run enroll --helper: %v\nstdout: %s\nstderr: %s", c.err, stdout, stderr)
+	testwait.Receive(t, "enroll --helper to read the helper's answer and return", done)
+	printed := stdout.String()
 	rows := enrollmentsOf(t, rig, runtimeID)
-	outcome := fmt.Sprintf("exit %d, stdout %q, stderr %q; the broker's rows for %s: %+v", exit, stdout, stderr, runtimeID, rows)
+	outcome := fmt.Sprintf("exit %d, stdout %q, stderr %q; the broker's rows for %s: %+v", exit, printed, stderr.String(), runtimeID, rows)
 
 	if n := slow.held.Load(); n != 1 {
 		t.Fatalf("the transport held %d answers of POST /v1/enrollments, want 1: %s", n, outcome)
@@ -233,7 +275,7 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	if len(live) != 1 {
 		t.Fatalf("enroll --helper against a broker 8 s slow to answer: %s; want exactly one live row", outcome)
 	}
-	if stdout != live[0]+"\n" {
+	if printed != live[0]+"\n" {
 		t.Fatalf("enroll --helper against a broker 8 s slow to answer: %s; want stdout to be the live row's id alone", outcome)
 	}
 	if recorded, err := os.ReadFile(filepath.Join(keyDir, "enrollment")); err != nil || string(recorded) != live[0]+"\n" {
