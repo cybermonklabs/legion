@@ -1262,9 +1262,9 @@ function InboxBody({
   };
   // The header line: the title, the search box and what ends the line - the page's link to the
   // answers page, or the drawer's close button - in one line that never wraps, the box filling
-  // the room between and the others keeping their width. Each part takes the line's height, so
-  // every part's box starts at the line's top. It stands 8 px over the control bar, and every
-  // return below draws it first in one fragment, while the list loads and where it failed too.
+  // the room between and the others keeping their width. The search box is centred on the line.
+  // It stands 8 px over the control bar, and every return below draws it first in one fragment,
+  // while the list loads and where it failed too.
   // A reading view from 768 px to below 1280 px keeps the title and what ends the line above it,
   // and hides the search box there (`reading`), mounted so the reader comes back to the box as
   // they left it. A phone draws its own list bar or reading strip instead of this line.
@@ -1287,6 +1287,7 @@ function InboxBody({
           hidden={reading}
           // `f`, the key that puts the reader in the box (`inboxKeys` below).
           hint="f"
+          inBar
           label="Search asks"
           // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes
           // whole is still cut to what the address and the list agree on (`typeQuery`).

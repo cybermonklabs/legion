@@ -376,8 +376,8 @@ export interface ControlRowProps<TData = unknown> {
  * toolbars draw theirs (`BarLook`) - but the chosen part of the switch, which has a filled
  * surface and a heavier label, and the main action, the one filled button, last, as Apple puts a
  * toolbar's one primary action on its trailing side. Each control writes its name into
- * `data-control`. Below 1280 px of the window's width each keeps the 44 px touch floor
- * `styles.css` sets for every button.
+ * `data-control`. `styles.css` draws the bar's controls at 28 px with a fine pointer or 36 px
+ * with a coarse pointer, with a 44 px touch target that takes no extra height in the line.
  *
  * **Filter** reads **Filter · N** while N narrowings differ from the page's own, on a tint, with
  * **Clear filters**, a × button, beside it in the same tinted group: two buttons, not one inside
@@ -409,7 +409,7 @@ export interface ControlRowProps<TData = unknown> {
  * row where it was. The whole arithmetic is these points:
  *
  * - the bar is one flex line (`flex-nowrap`), its items centred, so its height is its tallest
- *   control's, one control at the bar's size;
+ *   control's, except the phone Inbox's fixed 44 px line;
  * - every slot lays its own nodes out in one line, so a slot handed more to draw grows sideways,
  *   never downward;
  * - the chips stand in that line, in the box the empty space is, which takes the line's room the
@@ -670,8 +670,14 @@ export function ControlRow<TData = unknown>({
 
   // The chips, in the bar's empty space: the box takes the room the rest of the line leaves,
   // and gives way rather than push a control after it past the bar's edge.
+  // In a narrow bar with no Filter, +N more stands in the line and needs a slot of its own.
   const chipsBox = (
-    <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-2" ref={boxRef}>
+    <div
+      className={`flex min-w-0 flex-nowrap items-center gap-2 ${
+        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
+      }`}
+      ref={boxRef}
+    >
       {/* `[&>*]:shrink-0`: the line never squeezes a chip it draws. A box a chip is drawn in
           with its link could otherwise shrink narrower than its text, and the next chip would
           sit over its end and take its clicks. The line draws only the chips that fit it whole
@@ -748,7 +754,7 @@ export function ControlRow<TData = unknown>({
             {search.placeholder}
           </span>
         )}
-        <SearchBox {...search} className="w-full" size={size} />
+        <SearchBox {...search} className="w-full" inBar size={size} />
       </div>
     );
 
@@ -866,7 +872,8 @@ export function ControlRow<TData = unknown>({
       onClick: () => setOptionsOpen((was) => !was),
       ref: optionsRef,
     },
-    search: search === undefined ? null : <SearchBox {...search} className="w-full" size={size} />,
+    search:
+      search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />,
   });
   // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
   // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge

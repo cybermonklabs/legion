@@ -111,7 +111,7 @@ async function headerLineOf(root: Locator): Promise<
 }
 
 /** `k-one-row`'s reading of a header line at `where`: the parts `expected` in that order from its
- *  start, each after the one before it, every part's top within 1 px of the others', the line as
+ *  start, each after the one before it, every part centred on the same line within 1 px, the line as
  *  tall as its tallest part within 1 px, so it is one line, and room in its search box for the
  *  whole placeholder. */
 async function expectOneHeaderLine(
@@ -139,9 +139,9 @@ async function expectOneHeaderLine(
       before.right - 0.5
     );
   }
-  const tops = line.parts.map((part) => part.top);
+  const centres = line.parts.map((part) => part.top + part.height / 2);
   expect(
-    Math.max(...tops) - Math.min(...tops),
+    Math.max(...centres) - Math.min(...centres),
     `${said}: its parts do not stand in one line`
   ).toBeLessThanOrEqual(1);
   const tallest = Math.max(...line.parts.map((part) => part.height));
@@ -682,13 +682,12 @@ test("k-bar: each page on the bar's slots draws its design's controls and no oth
 }, testInfo) => {
   test.setTimeout(420_000);
   const phone = isPhoneProject(testInfo);
-  const size = phone
-    ? (page.viewportSize() ?? { height: 664, width: 390 })
-    : { height: 800, width: 1280 };
-  if (!phone) await page.setViewportSize(size);
-  for (const name of STUBBABLE_SURFACES) {
-    if (phone && name === "Inbox") continue; // Its controls are in Options, read below.
-    await expectBarDesign(page, name, scene, size, phone);
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of STUBBABLE_SURFACES) {
+      if (phone && name === "Inbox") continue; // Its controls are in Options, read below.
+      await expectBarDesign(page, name, scene, size, phone);
+    }
   }
 });
 

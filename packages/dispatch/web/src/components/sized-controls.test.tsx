@@ -311,10 +311,11 @@ test.each(BAR_CONTROLS)(
   }
 );
 
-test("the bar draws Clear filters, +N more and More at the page's size", () => {
-  /** The touch target each draws at `size`: the compact size gives it up from `md`. */
-  const compactly = (element: HTMLElement) => element.classList.contains("md:min-h-8");
-  const read: Record<"comfortable" | "compact", boolean[]> = { comfortable: [], compact: [] };
+test("Clear filters, More and +N more are in the bar's height scope at either size", () => {
+  const inBar = (name: string) =>
+    expect(
+      screen.getByRole("button", { name }).closest('[data-control="control-row"]')
+    ).not.toBeNull();
   for (const size of ["compact", "comfortable"] as const) {
     // Wide, with something to clear and an action kept in More.
     const wide = render(
@@ -333,10 +334,8 @@ test("the bar draws Clear filters, +N more and More at the page's size", () => {
       />
     );
     try {
-      read[size].push(
-        compactly(screen.getByRole("button", { name: "Clear filters" })),
-        compactly(screen.getByRole("button", { name: "More" }))
-      );
+      inBar("Clear filters");
+      inBar("More");
     } finally {
       wide.unmount();
     }
@@ -352,11 +351,13 @@ test("the bar draws Clear filters, +N more and More at the page's size", () => {
       />
     );
     try {
-      read[size].push(compactly(screen.getByRole("button", { name: "2 more filters" })));
+      inBar("2 more filters");
+      expect(screen.getByRole("button", { name: "2 more filters" }).parentElement).toHaveClass(
+        "shrink-0"
+      );
     } finally {
       narrow.unmount();
       restoreLayout();
     }
   }
-  expect(read).toEqual({ comfortable: [false, false, false], compact: [true, true, true] });
 });

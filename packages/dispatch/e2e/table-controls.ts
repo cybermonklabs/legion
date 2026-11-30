@@ -521,6 +521,9 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(rows).toHaveCount(scene.count + 1);
   const bar = page.locator("[data-inbox-phone-bar]");
   const where = `Inbox bar at ${page.viewportSize()?.width}px`;
+  const row = controlRow(page);
+  await expect(bar).toBeVisible();
+  expectControlSizes((await readBar(row, true)).controls, where, true);
   const buttons = bar.getByRole("button");
   const names = ["Open navigation", "Inbox search", "Inbox options"] as const;
   await expect(buttons).toHaveCount(names.length);
@@ -545,8 +548,6 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
     // The button's name and resting style were read, so its box must be drawn now.
     const box = await button.boundingBox();
     if (box === null) throw new Error(`${where}: no box for ${name}`);
-    expect(box.height, `${where}: ${name}'s touch height`).toBeGreaterThanOrEqual(44);
-    expect(box.width, `${where}: ${name}'s touch width`).toBeGreaterThanOrEqual(44);
     expect(
       box.x,
       `${where}: ${name} starts before the end of the last button`
@@ -557,6 +558,10 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
     );
   }
   await assertPageFits(page);
+  await bar.getByRole("button", { name: "Inbox search" }).click();
+  await expect(control(bar, CONTROL.searchBox)).toBeFocused();
+  expectControlSizes((await readBar(row, true)).controls, `${where}, search open`, true);
+  await bar.getByRole("button", { name: "Close search" }).click();
 
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
@@ -1457,6 +1462,7 @@ interface BarControl {
   readonly control: string;
   readonly height: number;
   readonly left: number;
+  readonly missedTouchPoints: readonly string[];
   readonly name: string;
   /** Whether it is the chosen part of the switch (`aria-pressed`). */
   readonly pressed: boolean;
@@ -1522,16 +1528,38 @@ interface BarReading extends PlaceholderRoom {
 
 /** The bar read: its box and every control of its line that a reader sees, in one pass, and its
  *  search box's room (`placeholderRoom`). */
-export async function readBar(bar: Locator): Promise<BarReading> {
-  const line = await bar.evaluate((node) => {
+export async function readBar(bar: Locator, readTouch = false): Promise<BarReading> {
+  // Some pages have enough content above the bar to put it below the phone's viewport.
+  if (readTouch) await bar.scrollIntoViewIfNeeded();
+  const line = await bar.evaluate((node, touch) => {
     const trigger = node.querySelector('[data-control="panel-trigger"]');
     const controls = [...node.querySelectorAll<HTMLElement>("input, button, a[href]")]
       .filter((element) =>
         element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       )
       .map((element) => {
-        const style = getComputedStyle(element);
-        const box = element.getBoundingClientRect();
+        const drawn = element.matches(".bar-search-input")
+          ? (element.parentElement ?? element)
+          : element;
+        const style = getComputedStyle(drawn);
+        const box = drawn.getBoundingClientRect();
+        // Probe a centred 44×44 px target just inside its edges, including the corners.
+        // A glyph or label inside a button is also a hit on that button.
+        const missedTouchPoints: string[] = [];
+        if (touch) {
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          for (const dx of [-21.75, 0, 21.75]) {
+            for (const dy of [-21.75, 0, 21.75]) {
+              const hit = document.elementFromPoint(x + dx, y + dy);
+              if (!element.contains(hit)) {
+                missedTouchPoints.push(
+                  `(${x + dx}, ${y + dy}): ${hit?.getAttribute("aria-label") ?? hit?.tagName ?? "outside viewport"}`
+                );
+              }
+            }
+          }
+        }
         // The name a screen reader hears: its label, else its words without what it hides.
         const spoken = element.cloneNode(true) as HTMLElement;
         for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
@@ -1560,6 +1588,7 @@ export async function readBar(bar: Locator): Promise<BarReading> {
             (name === "Clear filters" ? "clear" : element.tagName.toLowerCase()),
           height: box.height,
           left: box.left,
+          missedTouchPoints,
           name,
           pressed: element.getAttribute("aria-pressed") === "true",
           right: box.right,
@@ -1571,8 +1600,25 @@ export async function readBar(bar: Locator): Promise<BarReading> {
       });
     const box = node.getBoundingClientRect();
     return { controls, height: box.height, width: box.width };
-  });
+  }, readTouch);
   return { ...line, ...(await placeholderRoom(bar)) };
+}
+
+function expectControlSizes(controls: readonly BarControl[], where: string, phone: boolean): void {
+  const height = phone ? 36 : 28;
+  const drawn = (one: BarControl) => `${one.control} "${one.name}": ${one.height}px`;
+  const off = controls.filter((one) => Math.abs(one.height - height) > 1).map(drawn);
+  expect(off, `${where}: drawn control height should be ${height}px; ${off.join(", ")}`).toEqual(
+    []
+  );
+  if (phone) {
+    const missed = controls
+      .filter((one) => one.missedTouchPoints.length > 0)
+      .map((one) => `${drawn(one)} missed ${one.missedTouchPoints.join(", ")}`);
+    expect(missed, `${where}: controls without a 44×44px touch area; ${missed.join(", ")}`).toEqual(
+      []
+    );
+  }
 }
 
 /** A bar as a failure names it: its width and height, and each control with its height. */
@@ -1914,7 +1960,8 @@ async function expectRestingBar(
 ): Promise<BarReading> {
   await expect(bar, `${where}: no control bar`).toBeVisible();
   // The bar's own width determines the layout, not the viewport width.
-  const rest = await readBar(bar);
+  const rest = await readBar(bar, phone);
+  expectControlSizes(rest.controls, where, phone);
   const narrow = rest.width < NARROW_BELOW;
   const said = `${where}: ${saidOf(rest)}`;
   expect(
@@ -1937,17 +1984,6 @@ async function expectRestingBar(
     painted.map((one) => `${one.control} "${one.name}": ${one.border}px border, ${one.background}`),
     `${said}, buttons with a border or a fill at rest`
   ).toEqual([]);
-  if (phone) {
-    const small = rest.controls.filter(
-      (one) => one.button && (one.width < 43.5 || one.height < 43.5)
-    );
-    expect(
-      small.map(
-        (one) => `${one.control} "${one.name}" ${Math.round(one.width)}x${Math.round(one.height)}px`
-      ),
-      `${said}, buttons under the 44 px floor`
-    ).toEqual([]);
-  }
   return rest;
 }
 
@@ -2198,10 +2234,11 @@ async function expectPageFitsAt(page: Page, at: string): Promise<void> {
 }
 
 /** `k-bar` on the page `name` at `size`: its design's controls and no other in the layout its
- *  bar's width gives, each button quiet at rest and, at the phone's width, at least 44 px each
- *  way; and on a page with a trigger, **Filter**'s tint and count, **Clear filters** in its group
- *  where the page has one, and its chips in the line, behind `+N more` or - below 640 px - behind
- *  the trigger's badge, each listed at the top of its panel. On the priorities page the bar above
+ *  bar's width gives, each button quiet at rest, and each control at the pointer's drawn height
+ *  with a 44×44 px target on a phone; and on a page with a trigger, **Filter**'s tint and count,
+ *  **Clear filters** in its group where the page has one, and its chips in the line, behind
+ *  `+N more` or - below 640 px - behind the trigger's badge, each listed at the top of its panel.
+ *  On the priorities page the bar above
  *  each fault tab's issues table, which is the List's, is read as the List's is: under one flag
  *  and one column filter, which **Clear filters** takes off in the wide layout, and under six
  *  narrowings, whose chips stand inside the bar, behind `+N more` in the wide layout, on a page
@@ -2216,6 +2253,21 @@ export async function expectBarDesign(
   const where = `${name} at ${size.width}x${size.height}`;
   const surface = await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM });
   const bar = surface.row;
+  expect(
+    await page.evaluate(
+      (kind) => matchMedia(`(pointer: ${kind})`).matches,
+      phone ? "coarse" : "fine"
+    ),
+    `${where}: primary pointer is not ${phone ? "coarse" : "fine"}`
+  ).toBe(true);
+  if (INBOXES.includes(name)) {
+    const header = surface.root.locator("[data-inbox-header-line]");
+    await expect(control(header, CONTROL.searchBox)).toBeVisible();
+    const search = (await readBar(header, phone)).controls.filter(
+      (one) => one.control === CONTROL.searchBox
+    );
+    expectControlSizes(search, `${where}, header search`, phone);
+  }
   // At rest: no narrowing, nothing hovered, nothing focused.
   const toRest = async () => {
     await page.mouse.move(size.width - 1, size.height - 1);
@@ -2239,11 +2291,11 @@ export async function expectBarDesign(
   }
   if (name === "priorities page") {
     // The priorities table's own chips, which have no Filter trigger to stand for them.
-    if (!narrow) {
-      await narrowBar(page, name, scene, surface, 4, phone, where);
-      const { line, listed } = await chipsOfBar(page, bar, 4, `${where}, four narrowings on`);
-      expect(new Set([...line, ...listed]).size, `${where}: four chips, each once`).toBe(4);
-    }
+    await narrowBar(page, name, scene, surface, 4, phone, where);
+    const at = `${where}, four narrowings on`;
+    expectControlSizes((await readBar(bar, phone)).controls, at, phone);
+    const { line, listed } = await chipsOfBar(page, bar, 4, at);
+    expect(new Set([...line, ...listed]).size, `${at}: four chips, each once`).toBe(4);
     for (const fault of PRIORITY_FAULTS) {
       const tab = await openPriorityFault(page, fault);
       const at = `${where}, ${fault.label}`;
@@ -2269,6 +2321,8 @@ export async function expectBarDesign(
       const six = `${at}, six narrowings on`;
       await page.goto(faultAddress(fault, 6));
       await settledBar(page, tab.name, tab.row, 6, six);
+      if (phone) await closeControlPanel(tab.root);
+      expectControlSizes((await readBar(tab.row, phone)).controls, six, phone);
       await expectLineFits(tab.row, six);
       await expectNarrowingsListed(page, tab.row, tab.root, 6, six);
       await expectPageFitsAt(page, six);
@@ -2291,11 +2345,14 @@ export async function expectBarDesign(
   // One narrowing: the trigger on a tint, its count in its name, and - on the List's bar in the
   // wide layout - Clear filters beside it in its group, a button of its own.
   await narrowBar(page, name, scene, surface, 1, phone, where);
+  // The Board opens Filters from a narrowed URL. Close the overlay before hit-testing the line.
+  if (phone) await closeControlPanel(surface.root);
   // `narrowBar` waited until the trigger counted the one narrowing, and two frames more for the
   // chips line (`settledBar`), so the bar read here stands for it. The pointer can still be on the
   // trigger - picks in its panel end on the click that shuts it - so the trigger's fill is read at
   // rest (`restingTriggerFill`).
-  const one = await readBar(bar);
+  const one = await readBar(bar, phone);
+  expectControlSizes(one.controls, `${where}, one narrowing on`, phone);
   expect(
     await restingTriggerFill(page, bar, `${where}, one narrowing on`),
     `${where}, one narrowing on: its trigger has no fill`
@@ -2327,6 +2384,8 @@ export async function expectBarDesign(
   const wanted = phone ? 3 : 6;
   const count = name === "search bar" ? Math.min(wanted, SEARCH_BAR_PICKS.length) : wanted;
   const at = `${where}, ${await narrowBar(page, name, scene, surface, count, phone, where)}`;
+  if (phone) await closeControlPanel(surface.root);
+  expectControlSizes((await readBar(bar, phone)).controls, at, phone);
   await expectNarrowingsListed(page, bar, surface.root, count, at);
 }
 

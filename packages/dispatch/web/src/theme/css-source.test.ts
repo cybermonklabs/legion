@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 import {
   declarationsWithTrailingComment,
@@ -163,4 +164,32 @@ describe("css-source", () => {
     expect(found).toEqual(["${f({ a })}", "${a ? `x-${b}` : c}", "${b}", "${path}"]);
     // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the fixture is source text, whose template literals these are.
   });
+});
+
+test("the bar stylesheet separates drawn height from the coarse hit target", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const rules = topLevelBlocks(css);
+  const isBarSizing = ({ prelude }: { prelude: string }) => prelude.startsWith(":is(.bar-control,");
+  const base = rules.find(isBarSizing);
+  const coarse = rules.find(({ prelude }) => prelude === "@media (pointer: coarse)");
+  const coarseSize = topLevelBlocks(coarse?.body ?? "").find(isBarSizing);
+  for (const [rule, expected] of [
+    [
+      base,
+      { "--bar-control-height": "28px", height: "var(--bar-control-height)", "min-height": "0" },
+    ],
+    [
+      coarseSize,
+      {
+        "--bar-control-height": "36px",
+        "--bar-control-target": "44px",
+        "min-width": "var(--bar-control-target)",
+      },
+    ],
+  ] as const) {
+    const declarations = ruleDeclarations(rule?.body ?? "");
+    expect(
+      Object.fromEntries(declarations.map(({ property, value }) => [property, value]))
+    ).toMatchObject(expected);
+  }
 });

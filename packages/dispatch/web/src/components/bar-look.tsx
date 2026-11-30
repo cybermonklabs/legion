@@ -48,17 +48,16 @@ const TONES: Record<BarTone, string> = {
   tint: `font-medium ${tableFilterActive}`,
 };
 
-/** A button that shows its glyph alone, at each size: square, at the touch target of
- *  `controlPadding`, which the compact size gives up only from `md`, where a mouse is, and the
- *  toolbar size only from 1280 px up, for the toolbar's one height (`toolbarHeight`). */
+/** A button that shows its glyph alone: square outside the line (such as in phone Options).
+ * In the line, styles.css sets the drawn height and target independently of the page's size. */
 const ICON_ONLY: Record<ControlSize, string> = {
   comfortable: "min-h-11 min-w-11 p-2",
   compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
   toolbar: `min-h-11 min-w-11 p-1 ${toolbarHeight} xl:min-w-8.5`,
 };
 
-/** The classes of one button of the bar: its tone, at the page's size, with its words
- *  (`controlPadding`) or with its glyph alone, and its corners. */
+/** A bar button's tone, corners and padding at the page's size. The bar's CSS sets the
+ * height of every control in its line, including controls that do not use this recipe. */
 export function barButton(
   size: ControlSize,
   tone: BarTone,

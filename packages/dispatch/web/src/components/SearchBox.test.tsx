@@ -223,3 +223,17 @@ test("a search box given a hint draws it inside its box and keeps data-control o
     view.unmount();
   }
 });
+
+test.each([false, true])("only a bar search paints a separate field (inBar=%s)", (inBar) => {
+  const view = render(
+    <SearchBox inBar={inBar} label="Search" onChange={() => undefined} value="" />
+  );
+  try {
+    const input = screen.getByRole("searchbox", { name: "Search" });
+    expect(input.classList.contains("bar-search-input")).toBe(inBar);
+    expect(input.parentElement?.classList.contains("bar-control")).toBe(inBar);
+    expect(input.classList.contains("min-h-11")).toBe(!inBar);
+  } finally {
+    view.unmount();
+  }
+});

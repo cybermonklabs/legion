@@ -6,7 +6,6 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../__tests__/chips-line";
-import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
 import { primaryButtonBg, tableFilterActive } from "../theme/classes";
@@ -1031,7 +1030,9 @@ test("the bar is one line, and however many chips are on they stand in it", () =
     // A chip the line draws is never squeezed.
     for (const each of strip.children) expect(getComputedStyle(each).flexShrink).toBe("0");
     // Every other slot keeps its width but the search box, which gives way.
-    const search = screen.getByRole("searchbox", { name: "Search asks" }).parentElement;
+    const search = screen
+      .getByRole("searchbox", { name: "Search asks" })
+      .closest("[data-row-slot]");
     expect(search === null ? undefined : getComputedStyle(search).flexGrow).toBe("1");
     for (const slot of row().children) {
       if (slot === box || slot === search) continue;
@@ -1109,23 +1110,6 @@ test("the bar draws no Clear filters without clear, chips or no chips", () => {
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     view.rerender(<Bar clear={undefined} narrowings={[]} />);
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Clear filters keeps the 44 px target, and gives it up from md only at the compact size", () => {
-  const view = render(<Bar />);
-  // Its height under `css`: a window below `md` (`SIZE_CSS` alone), or from it (with `md:`).
-  const minHeight = (css: string) =>
-    sizeUnder(screen.getByRole("button", { name: "Clear filters" }), css).minHeight;
-  try {
-    // happy-dom computes these lengths in px: 2.75rem is the 44 px target, 2rem 32 px.
-    expect(minHeight(SIZE_CSS)).toBe("44px");
-    expect(minHeight(`${SIZE_CSS}${MOUSE_CSS}`)).toBe("44px");
-    view.rerender(<Bar size="compact" />);
-    expect(minHeight(SIZE_CSS)).toBe("44px");
-    expect(minHeight(`${SIZE_CSS}${MOUSE_CSS}`)).toBe("32px");
   } finally {
     view.unmount();
   }
@@ -1845,7 +1829,7 @@ test("the search box's slot is never narrower than its placeholder, in the box's
   const view = render(<Bar />);
   try {
     const box = screen.getByRole("searchbox", { name: "Search asks" });
-    const sizer = box.parentElement?.firstElementChild;
+    const sizer = box.closest("[data-row-slot]")?.firstElementChild;
     if (!(sizer instanceof HTMLElement) || sizer === box) {
       throw new Error("the search box's slot holds no placeholder of its own");
     }
@@ -1864,24 +1848,29 @@ test("the search box's slot is never narrower than its placeholder, in the box's
   }
 });
 
-test("the bar's controls take their size from the page", () => {
+test("the bar sizes every slot, leaving the page's size to choose side padding", () => {
   const view = render(<Bar size="compact" />);
   try {
-    for (const control of [
-      screen.getByRole("searchbox", { name: "Search asks" }),
-      screen.getByRole("button", { name: "All" }),
-      screen.getByRole("button", { name: "Filter · 1" }),
-      chip("Type: Question"),
-      screen.getByRole("button", { name: "Save view" }),
-      screen.getByRole("button", { name: "New document" }),
-      screen.getByRole("button", { name: "Columns" }),
-      screen.getByRole("button", { name: "View" }),
-      screen.getByRole("button", { name: "New message" }),
+    const search = screen.getByRole("searchbox", { name: "Search asks" });
+    expect(search.parentElement).toHaveClass("bar-control");
+    for (const name of [
+      "All",
+      "Filter · 1",
+      "Remove Type: Question filter",
+      "Save view",
+      "New document",
+      "Columns",
+      "View",
+      "New message",
     ]) {
-      expect(control).toHaveClass("md:min-h-8");
+      const button = screen.getByRole("button", { name });
+      expect(button.closest('[data-control="control-row"]')).toBe(row());
     }
+    expect(search).toHaveClass("px-2");
+    expect(screen.getByRole("button", { name: "New message" })).toHaveClass("px-2");
     view.rerender(<Bar size="comfortable" />);
-    expect(screen.getByRole("button", { name: "New message" })).not.toHaveClass("md:min-h-8");
+    expect(search).toHaveClass("px-3");
+    expect(screen.getByRole("button", { name: "New message" })).toHaveClass("px-3");
   } finally {
     view.unmount();
   }

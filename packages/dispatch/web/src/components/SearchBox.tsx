@@ -1,8 +1,8 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
-import { focusVisibleRing, inputClasses, kbdHint } from "../theme/classes";
-import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { focusVisibleRing, hasFocusVisibleRing, inputClasses, kbdHint } from "../theme/classes";
+import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 
 export interface SearchBoxProps {
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
@@ -29,6 +29,8 @@ export interface SearchBoxProps {
    *  - and told to a screen reader as the box's shortcut (`aria-keyshortcuts`). The box keeps
    *  its `data-control`; the hint is a mark beside the text, drawn over the box's own room. */
   readonly hint?: string;
+  /** The control bar paints its search field separately from its larger coarse-pointer target. */
+  readonly inBar?: boolean;
   /** The box's accessible name: it carries no visible label of its own. */
   readonly label: string;
   /** Defaults to what the server accepts, so no reader types a query it would refuse. `null`
@@ -66,6 +68,7 @@ export function SearchBox({
   "data-testid": testId,
   hidden,
   hint,
+  inBar = false,
   label,
   maxLength = SEARCH_QUERY_MAX,
   onBlur,
@@ -88,14 +91,14 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
-  // With a hint, the box fills a wrapper that takes the caller's layout, and leaves room at its
-  // end for the hint.
-  const boxClass =
-    hint === undefined
-      ? className === undefined
-        ? own
-        : `${own} ${className}`
-      : `${own} w-full ${SEARCH_HINT_ROOM}`;
+  // In the bar the wrapper paints the field; outside it, only the hint needs a wrapper.
+  const wrapped = inBar || hint !== undefined;
+  const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
+  const boxClass = inBar
+    ? `bar-search-input block border border-transparent bg-transparent text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
+    : wrapped
+      ? `${own} w-full${hintRoom}`
+      : `${own}${className === undefined ? "" : ` ${className}`}`;
   const box = (
     <input
       aria-keyshortcuts={hint}
@@ -103,8 +106,7 @@ export function SearchBox({
       className={boxClass}
       data-control={CONTROL.searchBox}
       data-testid={testId}
-      // The box itself where it is the whole control; with a hint, the wrapper below.
-      hidden={hint === undefined ? hidden : undefined}
+      hidden={wrapped ? undefined : hidden}
       maxLength={maxLength === null ? undefined : maxLength}
       onBlur={onBlur}
       onChange={(event) => onChange(event.target.value)}
@@ -117,20 +119,22 @@ export function SearchBox({
       {...drives}
     />
   );
-  if (hint === undefined) return box;
+  if (!wrapped) return box;
+  const frame = inBar
+    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 focus-within:border-sky-600 dark:focus-within:border-sky-400 ${inputClasses(true)} ${hasFocusVisibleRing}`
+    : "relative block min-w-0";
   return (
-    <span
-      className={`relative block min-w-0${className === undefined ? "" : ` ${className}`}`}
-      hidden={hidden}
-    >
+    <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>
       {box}
       {/* Hidden from a screen reader, which hears the key as the box's `aria-keyshortcuts`. */}
-      <span
-        aria-hidden="true"
-        className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
-      >
-        <kbd className="font-sans">{hint}</kbd>
-      </span>
+      {hint === undefined ? null : (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
+        >
+          <kbd className="font-sans">{hint}</kbd>
+        </span>
+      )}
     </span>
   );
 }

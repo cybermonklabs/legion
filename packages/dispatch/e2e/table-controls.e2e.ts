@@ -246,11 +246,10 @@ test("k-bar: the Agents page and the Delivery page draw the search box, Filter a
   test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
-  const size = phone
-    ? (page.viewportSize() ?? { height: 664, width: 390 })
-    : { height: 800, width: 1280 };
-  if (!phone) await page.setViewportSize(size);
-  for (const name of REAL_STACK_SURFACES) await expectBarDesign(page, name, scene, size, phone);
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of REAL_STACK_SURFACES) await expectBarDesign(page, name, scene, size, phone);
+  }
 });
 
 // SLOW(>=2s): the same two pages, each narrowed, opened and - on the Agents page - selected at
